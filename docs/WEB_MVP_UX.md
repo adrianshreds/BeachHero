@@ -1,0 +1,431 @@
+# BeachHero Web MVP — UX Specification (HERO-4)
+
+**Status:** Implementation contract for Next.js web MVP  
+**Linear:** [HERO-4](https://linear.app/achxvesprojects/issue/HERO-4/next-specify-beachhero-web-mvp-surfer-photographer-and-moderator)  
+**Roadmap:** [START HERE — Web App First](https://linear.app/achxvesprojects/document/start-here-beachhero-web-app-first-a60dd595a40e)  
+**Requirements:** [MVP Requirements (Web First)](https://linear.app/achxvesprojects/document/beachhero-mvp-requirements-web-first-1f66498fbeba)
+
+This document is the functional UX contract **independent of final Figma**. Provisional styling only until [HERO-23](https://linear.app/achxvesprojects/issue/HERO-23/later-integrate-user-approved-figma-uiux-redesign). Native Expo / GPS ([HERO-3](https://linear.app/achxvesprojects/issue/HERO-3/later-validate-expo-geofencing-when-real-iosandroid-devices-are), [HERO-11](https://linear.app/achxvesprojects/issue/HERO-11/later-implement-opt-in-native-beach-geofencing-after-device-testing)) is **out of scope** for this web MVP.
+
+---
+
+## 1. Scope layers
+
+| Layer | Meaning | Examples |
+| --- | --- | --- |
+| **Prototype (done)** | Public shell on `main` | `/`, `/beaches`, `/beaches/[slug]`, `/photographers` placeholder |
+| **Web MVP (this contract)** | Signed-in surfer/photographer/moderator flows in the browser | Email-code auth, manual sessions, uploads, galleries, claims, rankings |
+| **Final visual** | Approved Figma | HERO-23 — does not block functional builds |
+| **Future native** | Device geofencing | Deferred; same Supabase session model later with `source=native_geofence` |
+
+**Hard bans (all layers):** no live attendance map, no real-time person-at-beach view, no global GPS trail, no unverified identity as fact, no private media in public routes, no auto SurfHero credit from “find footage” alone.
+
+---
+
+## 2. Roles & access
+
+| Role | How obtained | Primary jobs |
+| --- | --- | --- |
+| **Visitor** (anonymous) | Default | Public beaches, public galleries, rankings (public fields only), sign-in entry |
+| **Surfer** | Auth + role | Manual sessions, Your Footage, claims, SurfHero view, settings |
+| **Photographer** | Auth + role (may hold both) | Dashboard, uploads, Surf Drops, referral links, claim review, BeachHero rankings |
+| **Moderator** | Elevated server role | Reports, disputes, eligibility corrections, takedowns |
+
+A user may be surfer and photographer. Role switch is available in account settings / header account menu after onboarding.
+
+---
+
+## 3. Screen inventory
+
+### 3.1 Public / shared
+
+| ID | Screen | Route (proposed) | Auth |
+| --- | --- | --- | --- |
+| P-01 | Home / product landing | `/` | Public |
+| P-02 | Beach directory | `/beaches` | Public |
+| P-03 | Beach detail + public gallery | `/beaches/[slug]` | Public (gallery = approved public media only) |
+| P-04 | SurfHero leaderboard (beach/month) | `/beaches/[slug]/surfhero` or `/rankings/surfhero` | Public safe fields |
+| P-05 | BeachHero photographer leaderboard | `/rankings/beachhero` | Public safe fields |
+| P-06 | Sign in — email | `/sign-in` | Public |
+| P-07 | Sign in — enter code | `/sign-in/verify` | Public |
+| P-08 | Legal / privacy summary | `/privacy` | Public |
+| P-09 | Referral landing (prefill) | `/invite/[token]` | Public → continues to sign-in |
+
+### 3.2 Onboarding
+
+| ID | Screen | Route | Auth |
+| --- | --- | --- | --- |
+| O-01 | Choose primary role | `/onboarding/role` | Signed in |
+| O-02 | Photographer capture prompt | `/onboarding/find-footage` | Surfer |
+| O-03 | Find footage — beach | `/onboarding/find-footage/beach` | Surfer |
+| O-04 | Find footage — date & time | `/onboarding/find-footage/when` | Surfer |
+| O-05 | Find footage — consent & confirm | `/onboarding/find-footage/confirm` | Surfer |
+| O-06 | Find footage — results / pending | `/onboarding/find-footage/results` | Surfer |
+
+Full referral build: [HERO-24](https://linear.app/achxvesprojects/issue/HERO-24/build-photographer-referral-onboarding-and-find-my-last-surf-footage). HERO-4 defines the screens; HERO-6 wires auth redirects into them.
+
+### 3.3 Surfer
+
+| ID | Screen | Route | Auth |
+| --- | --- | --- | --- |
+| S-01 | Surfer home / activity | `/app` | Surfer |
+| S-02 | Log surf session | `/app/sessions/new` | Surfer |
+| S-03 | Session detail / edit | `/app/sessions/[id]` | Surfer (owner) |
+| S-04 | Session list | `/app/sessions` | Surfer |
+| S-05 | Your Footage inbox | `/app/footage` | Surfer + matching opt-in |
+| S-06 | Footage item + claim | `/app/footage/[candidateId]` | Surfer |
+| S-07 | Claim status list | `/app/claims` | Surfer |
+| S-08 | Settings hub | `/app/settings` | Signed in |
+| S-09 | Account & security | `/app/settings/security` | Signed in |
+| S-10 | Privacy & matching | `/app/settings/privacy` | Surfer |
+| S-11 | Notifications prefs | `/app/settings/notifications` | Signed in |
+
+### 3.4 Photographer
+
+| ID | Screen | Route | Auth |
+| --- | --- | --- | --- |
+| H-01 | Photographer dashboard | `/studio` | Photographer |
+| H-02 | Upload single media | `/studio/upload` | Photographer |
+| H-03 | Surf Drops list | `/studio/drops` | Photographer |
+| H-04 | Surf Drop create/edit | `/studio/drops/[id]` | Photographer |
+| H-05 | Bulk upload | `/studio/upload/bulk` | Photographer |
+| H-06 | Media library | `/studio/media` | Photographer |
+| H-07 | Claim inbox (That's me) | `/studio/claims` | Photographer |
+| H-08 | Claim review detail | `/studio/claims/[id]` | Photographer |
+| H-09 | Share / referral link & QR | `/studio/drops/[id]/share` | Photographer |
+| H-10 | Photographer settings | `/studio/settings` | Photographer |
+
+Existing `/photographers` remains a **public marketing / entry** page that CTAs to `/sign-in` and `/studio`.
+
+### 3.5 Moderator
+
+| ID | Screen | Route | Auth |
+| --- | --- | --- | --- |
+| M-01 | Mod queue home | `/mod` | Moderator |
+| M-02 | Reports | `/mod/reports` | Moderator |
+| M-03 | Report detail | `/mod/reports/[id]` | Moderator |
+| M-04 | Claim disputes | `/mod/disputes` | Moderator |
+| M-05 | Session eligibility reviews | `/mod/sessions` | Moderator |
+| M-06 | Media takedown | `/mod/media` | Moderator |
+
+### 3.6 System / edge UI (overlays or dedicated)
+
+| ID | State | Where shown |
+| --- | --- | --- |
+| E-01 | Loading | Route `loading.tsx` + inline skeletons |
+| E-02 | Empty lists | Sessions, footage, claims, drops, mod queues |
+| E-03 | Not found / unauthorized | `not-found`, 403-style page |
+| E-04 | Offline / retry | Toast or banner |
+| E-05 | OTP expired / incorrect / rate-limited | P-07 |
+| E-06 | Email send failure / resend cooldown | P-06 / P-07 |
+| E-07 | Referral expired / invalid | P-09 |
+| E-08 | No shareable footage yet | O-06 / S-05 |
+| E-09 | Duplicate session suggestion | S-02 / O-05 |
+| E-10 | Optional password card dismissed | S-09 (persist dismiss) |
+| E-11 | Password forgotten (if password set) | `/sign-in` → email code recovery path |
+| E-12 | Private access denied | Footage detail |
+
+---
+
+## 4. Navigation
+
+### 4.1 Public header (visitor)
+
+`BeachHero` · Beaches · Rankings · Photographers · **Sign in**
+
+### 4.2 Signed-in header
+
+`BeachHero` · Beaches · Rankings · **App** (surfer) and/or **Studio** (photographer) · Account menu
+
+Account menu: Settings, Switch role (if both), Sign out.
+
+### 4.3 Surfer app nav (`/app/*`)
+
+Primary: Home · Sessions · Your Footage · Claims · Settings  
+Secondary links: Beach directory, SurfHero for selected beach.
+
+### 4.4 Photographer studio nav (`/studio/*`)
+
+Primary: Dashboard · Upload · Drops · Claims · Share tools · Settings  
+Emphasize laptop-friendly bulk upload on large breakpoints.
+
+### 4.5 Moderator nav (`/mod/*`)
+
+Primary: Queue · Reports · Disputes · Sessions · Media  
+No public surf-attendance tools.
+
+### 4.6 Mobile web
+
+Collapse primary nav into accessible hamburger / bottom bar for `/app` and `/studio`. Keep critical CTAs (Log session, Upload) one tap from home.
+
+---
+
+## 5. Recommended Next.js App Router structure
+
+Preserve existing public pages. Add authenticated areas under route groups.
+
+```text
+apps/web/src/app/
+  (public)/
+    page.tsx                         # P-01 (existing)
+    beaches/…                        # P-02, P-03 (existing)
+    rankings/surfhero/page.tsx
+    rankings/beachhero/page.tsx
+    photographers/page.tsx           # marketing entry (existing)
+    privacy/page.tsx
+    invite/[token]/page.tsx
+  (auth)/
+    sign-in/page.tsx
+    sign-in/verify/page.tsx
+  onboarding/
+    role/page.tsx
+    find-footage/…                   # O-02…O-06
+  app/                               # surfer shell + auth guard
+    layout.tsx
+    page.tsx
+    sessions/…
+    footage/…
+    claims/…
+    settings/…
+  studio/                            # photographer shell + auth guard
+    layout.tsx
+    page.tsx
+    upload/…
+    drops/…
+    media/…
+    claims/…
+    settings/…
+  mod/                               # moderator shell + role guard
+    layout.tsx
+    …
+```
+
+**Auth implementation:** Supabase Auth email OTP in [HERO-6](https://linear.app/achxvesprojects/issue/HERO-6/implement-email-code-sign-in-optional-password-and-surferphotographer). Middleware protects `/app`, `/studio`, `/mod`, `/onboarding`.
+
+**Data:** Schema/RLS in [HERO-5](https://linear.app/achxvesprojects/issue/HERO-5/design-supabase-postgresql-schema-rls-and-private-media-policies). Until then, HERO-7 may use typed stubs that match this contract.
+
+---
+
+## 6. Journeys (step-by-step)
+
+### 6.1 Email-code authentication (all roles)
+
+```text
+[P-06 Email] --send code--> [P-07 Enter code] --valid--> session
+                              |--invalid/expired--> retry / resend (E-05/E-06)
+                              |--rate limited--> wait message
+```
+
+1. User enters email (P-06). Copy: “We’ll email a one-time code. No password needed.”
+2. System sends OTP. UI does **not** reveal whether the email already has an account.
+3. User enters code (P-07). Success creates/continues Supabase session.
+4. If new user → O-01 role selection. If returning → last role home (`/app` or `/studio`).
+5. Optional password is **never** required here.
+6. Later: Settings → Account & Security (S-09) shows dismissible **Add password (optional)** if no password. Setting a password needs recent auth; email-code login remains available.
+7. If a password exists: sign-in can offer “Email me a code” (default) or password; forgotten password uses email-code reset, not SMS.
+
+**Issue ownership:** UX here; build in HERO-6.
+
+### 6.2 Surfer — discovery → account → optional find footage → manual sessions → rankings
+
+```text
+Public beaches (P-02/P-03)
+    → Sign in (P-06/P-07)
+    → Role: Surfer (O-01)
+    → Find footage? (O-02)
+         |-- Not now --> Surfer home (S-01)
+         |-- Yes --> Beach (O-03) → When (O-04) → Consent (O-05) → Results (O-06)
+    → Log sessions (S-02) → Confirm hours (S-03)
+    → SurfHero (P-04)
+    → Your Footage (S-05) → That's me (S-06)
+```
+
+**Manual session logging (primary web path, HERO-13 / HERO-12):**
+
+1. Choose beach, local date, start/end (or duration).
+2. Label clearly: **Self-reported — not GPS verified**.
+3. Overlap / duplicate checks (E-09).
+4. States: `draft` → `submitted` → `eligible` | `needs_review` | `rejected` (moderator).
+5. Eligible hours feed SurfHero only after server rules (HERO-14). No artificial hour cap on legitimate sessions.
+
+**Find footage / referral (HERO-24):**
+
+1. Entry: O-02 after signup **or** `/invite/[token]` (P-09) prefilling beach/date/photographer/drop.
+2. Surfer confirms/edits beach, date, approx water time.
+3. Consent: private search only; not identity proof; **not** auto SurfHero credit; beach/time not disclosed to photographers until an authorized claim.
+4. Persist `source=self_reported`, `purpose=media_discovery` session/search request.
+5. Show public gallery hits immediately; private candidates **only** if authorized. Else E-08 pending/no-results.
+6. “That’s me” → pending photographer verification (HERO-17). No auto attribution.
+
+### 6.3 Photographer — studio → upload → share → claims → BeachHero ranking
+
+```text
+Sign in → Role Photographer (O-01)
+  → Dashboard (H-01)
+  → Upload single (H-02) or Bulk (H-05) or Surf Drop (H-03/H-04)
+  → Set beach + capture window (≠ upload time) + public/private
+  → Share link/QR (H-09)
+  → Review claims (H-07/H-08) independently
+  → BeachHero leaderboard (P-05)
+```
+
+1. Capture metadata: beach, local capture date/window, visibility, moderation state.
+2. Public media appears on P-03 only when approved/public.
+3. Referral token scopes prefill fields; expires; never unlocks unrelated private media.
+4. Claim review: approve/reject with independent judgment; duplicates same surfer×beach×capture-day do not multi-score (HERO-18).
+
+### 6.4 Surfer footage claim loop
+
+```text
+Eligible historical session + opt-in matching
+  → Candidate appears in Your Footage (S-05)
+  → Open item (S-06) → Request "That's me"
+  → Photographer reviews (H-08)
+  → Approved / rejected / disputed (M-04)
+```
+
+Matching is server-side (HERO-16). Time overlap ≠ identity.
+
+### 6.5 Moderator
+
+```text
+Mod home (M-01)
+  → Reports (M-02/M-03): spam, abuse, takedown
+  → Disputes (M-04): contested claims
+  → Session reviews (M-05): suspicious hours / corrections
+  → Media (M-06): remove public/private access as needed
+```
+
+Always preserve auditability; never expose private GPS (none on web) or other users’ private inbox contents in public tools.
+
+---
+
+## 7. Permissions & visibility table
+
+| Data | Visitor | Surfer (owner) | Photographer (owner) | Other users | Moderator |
+| --- | --- | --- | --- | --- | --- |
+| Beach catalog | Read | Read | Read | Read | Read |
+| Public gallery media | Read approved | Read approved | Read own + approved | Read approved | Read + takedown |
+| Private media | — | — | Owner | — | Limited audit |
+| Your Footage candidates | — | Own inbox only | — | — | Dispute only |
+| Self-reported sessions | — | Own | — | — | Review queue |
+| Media-discovery beach/time | — | Own | Not disclosed until claim path | — | Review if needed |
+| Live attendance / GPS trail | **Never** | **Never** | **Never** | **Never** | **Never** |
+| SurfHero public ranking | Safe aggregates | Safe aggregates | Safe aggregates | Safe aggregates | Full review tools |
+| BeachHero points ledger | Public totals | — | Own detail | Public totals | Full ledger |
+| Referral token payload | Prefill only | Confirm/edit | Create/revoke | — | Invalidate |
+| Reports | Submit | Submit | Submit | Submit | Resolve |
+
+---
+
+## 8. Key object statuses (for HERO-5)
+
+### Surf session
+
+`draft` → `submitted` → `eligible` | `needs_review` | `rejected` | `corrected`  
+Fields: `source` = `self_reported` | `media_discovery` | (future `native_geofence`), beach, local date, start/end, purpose, eligibility flags.
+
+### Media / Surf Drop
+
+`uploading` → `processing` → `ready` → `public` | `private` → `removed`  
+Capture window ≠ upload timestamp.
+
+### Footage candidate
+
+`pending_auth` | `visible_to_surfer` | `claimed` | `withdrawn`
+
+### Claim (“That’s me”)
+
+`requested` → `approved` | `rejected` | `disputed` → `resolved`
+
+### Referral invite
+
+`active` | `expired` | `revoked`
+
+---
+
+## 9. Edge-case matrix (must design for)
+
+| Case | UX response |
+| --- | --- |
+| OTP wrong | Inline error; allow retry without leaking account existence |
+| OTP expired | Prompt resend; new code invalidates old |
+| Resend spam | Cooldown + rate-limit message |
+| Sign-in mid-referral | After verify, return to invite confirm with prefills intact |
+| Expired / invalid invite | Explain; allow manual beach/date entry |
+| Duplicate session | Offer open existing vs adjust times |
+| Wrong beach/time | Edit before confirm; after save, edit + optional mod review |
+| No results | Honest pending/empty copy; revisit later CTA |
+| Private media unauthorized | Show public hits only; never teaser private thumbnails |
+| Dismissed password card | Persist dismiss; re-show in security settings list as quiet link |
+| Password forgotten | Email-code path; optional password re-add in settings |
+| Role missing | Force O-01 before `/app` or `/studio` |
+| Photographer opens surfer URL | Soft switch or dual-role chooser |
+| Offline | Banner + disable submit; keep form draft locally when safe |
+| Account delete / matching opt-out | Settings privacy; removes candidates forward-looking |
+
+---
+
+## 10. Transition diagram (high level)
+
+```text
+                    ┌──────────── public site ────────────┐
+                    │  /  /beaches  /rankings  /invite/*   │
+                    └───────────────┬─────────────────────┘
+                                    │ sign-in OTP
+                                    ▼
+                            ┌───────────────┐
+                            │  onboarding   │
+                            │  role + opt.  │
+                            │ find-footage  │
+                            └───────┬───────┘
+                 ┌──────────────────┼──────────────────┐
+                 ▼                  ▼                  ▼
+           ┌─────────┐        ┌─────────┐        ┌─────────┐
+           │  /app   │        │ /studio │        │  /mod   │
+           │ surfer  │        │  photo  │        │  staff  │
+           └────┬────┘        └────┬────┘        └─────────┘
+                │                  │
+                │  claims          │  verify
+                └────────┬─────────┘
+                         ▼
+                  verified attribution
+                  → BeachHero points
+                  (eligible sessions → SurfHero)
+```
+
+---
+
+## 11. Implementation mapping
+
+| Spec area | Build issue |
+| --- | --- |
+| This UX contract | **HERO-4** (this doc) |
+| Schema / RLS / storage | HERO-5 |
+| Email OTP, optional password, roles | HERO-6 |
+| Functional screens / nav shells | HERO-7 |
+| Brand assets | HERO-8 |
+| Uploads / Surf Drops | HERO-9, HERO-10 |
+| Manual sessions + eligibility | HERO-13, HERO-12 |
+| Rankings | HERO-14, HERO-18 |
+| Galleries + Your Footage | HERO-15 |
+| Matching | HERO-16 |
+| Claims | HERO-17 |
+| Moderation | HERO-19 |
+| Find-footage end-to-end | **HERO-24** |
+| Native GPS | HERO-3 / HERO-11 (deferred) |
+| Figma polish | HERO-23 (later) |
+
+---
+
+## 12. Acceptance checklist (HERO-4)
+
+- [x] Screen inventory for web MVP (public, onboarding, surfer, photographer, moderator, edges)
+- [x] Step-by-step journeys including email-code auth and photographer referral
+- [x] Next.js route structure preserving existing public pages
+- [x] Navigation model (public / app / studio / mod)
+- [x] Permissions & visibility table (no live attendance)
+- [x] Prototype vs MVP vs Figma vs future native distinguished
+- [x] Actionable handoff notes for HERO-5/6/7/24
+
+**Non-goals of HERO-4:** implementing OTP, Supabase schema, UI screens, or Expo.

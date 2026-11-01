@@ -1,8 +1,8 @@
 # BeachHero web (`apps/web`)
 
-Next.js App Router + TypeScript public web app. Provisional UI only until Figma designs are approved (HERO-36).
+Next.js App Router + TypeScript public web app. Provisional UI only until Figma designs are approved (HERO-23).
 
-## Routes (HERO-37)
+## Routes (HERO-2)
 
 | Path | Purpose |
 | --- | --- |
@@ -11,7 +11,7 @@ Next.js App Router + TypeScript public web app. Provisional UI only until Figma 
 | `/beaches/[slug]` | Spot detail + public gallery placeholder |
 | `/photographers` | Future dashboard / sign-in entry (auth not implemented) |
 
-Sample beaches live in `src/data/beaches.ts`. Swap for secure Supabase public views after HERO-20.
+Sample beaches live in `src/data/beaches.ts`. Swap for secure Supabase public views after HERO-5.
 
 ## Requirements
 
@@ -43,4 +43,5 @@ npm start          # serve production build
 - Browser clients may only use `NEXT_PUBLIC_*` credentials.
 - `SUPABASE_SERVICE_ROLE_KEY` is server-only and must never ship to the client.
 - Do not render live user location, private visits, or private media match candidates here.
-- Background geofencing belongs in `apps/mobile` (Expo), not this web app.
+- Web sessions are manual/self-reported. Native Expo geofencing (`apps/mobile`, HERO-3/11) is deferred until devices exist.
+- Authenticated route map: `docs/WEB_MVP_UX.md`.

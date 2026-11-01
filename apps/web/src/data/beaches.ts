@@ -1,6 +1,6 @@
 /**
- * Temporary public beach catalog for HERO-37.
- * Replace with secure Supabase public views after HERO-20 RLS decisions.
+ * Temporary public beach catalog for HERO-2.
+ * Replace with secure Supabase public views after HERO-5 RLS decisions.
  * Never include private visits, attendee lists, exact visit times, or private media.
  */
 

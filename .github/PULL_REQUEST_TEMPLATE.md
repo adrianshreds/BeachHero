@@ -1,5 +1,5 @@
 ## Linear issue
-<!-- e.g. HERO-31; link to issue and summarize scope -->
+<!-- e.g. HERO-4 — Beach Hero team current Linear issues only (HERO-1…); link the issue -->
 
 ## What changed?
 <!-- Brief summary of files, behavior, and any visual changes -->
