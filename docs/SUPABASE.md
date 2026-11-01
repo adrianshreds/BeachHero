@@ -27,6 +27,10 @@ PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgre
 PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
   -v ON_ERROR_STOP=1 -f supabase/tests/rls_access.sql
 
+# Negative write/escalation tests (PR #4 security review)
+PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
+  -v ON_ERROR_STOP=1 -f supabase/tests/rls_security_negatives.sql
+
 # Always available offline:
 node scripts/validate-supabase.mjs
 ```
@@ -45,8 +49,10 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 | Capture vs upload | `capture_*` fields distinct from `uploaded_at` |
 | Referral links | `referral_tokens` stores **hash only**, expiry + revoke |
 | Private media | Bucket `media-private`; surfers get previews only via authorized candidates + **signed URLs** from trusted server |
-| Public media | Bucket `media-public` + `media_public_gallery` view |
-| BeachHero scoring | Ledger unique on `(surfer, photographer, beach, capture_local_date)` where active |
+| Public media | Upload to `media-private` first; trusted publish to `media-public` only after moderation (`public=false` bucket + approved-object SELECT) |
+| BeachHero scoring | Ledger unique on `(surfer, photographer, beach, capture_local_date)` where active; raw ledger not world-readable |
+| Referral resolve | `resolve_referral_token(hash)` only — no authenticated SELECT of token hashes |
+| Session length | No hard 18h reject; `duration_anomaly` + auto `needs_review` for long submits; overlap exclusion remains |
 | Overlap abuse | Exclusion constraint on active/submitted surf session time ranges |
 | Live attendance | Not modeled; no public presence tables |
 
@@ -64,10 +70,17 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 ## RLS summary (deny by default)
 
 - Guests: public beaches + approved public media/rankings views only.
-- Surfers: own sessions, own discovery requests, authorized candidates, own claims.
-- Photographers: own drops/media/tokens/claims to review; **cannot** read other users’ private session/discovery timestamps.
-- Moderators: review queues and takedown actions.
-- Service role: server-only matching job (HERO-16) and signed URL minting after authorization checks.
+- Surfers: own sessions (draft/submitted/needs_review only), own discovery requests, authorized candidates, claim requests — **cannot** self-approve claims, mark sessions eligible, forge candidates, or set `native_geofence`.
+- Photographers: own drops/media/tokens; decide claims on **their** media; authorize candidates on own media; **cannot** read other users’ private session/discovery timestamps or self-approve moderation.
+- Moderators: review queues, publish media, takedown actions, eligibility decisions.
+- Service role: matching job inserts (`footage_candidates`), signed URL minting, moderated publish to `media-public`.
+
+### PR #4 hardening
+
+- Identity claim approvals restricted to media photographer / moderator; `photographer_id` must match `media_assets.photographer_id`.
+- Footage candidate inserts are trusted-only; surfers cannot promote `pending_auth`.
+- Raw `beachhero_connection_ledger` limited to participants/moderators; public totals via `beachhero_public_rankings`.
+- Referral token rows are owner/moderator-only; clients resolve via `resolve_referral_token`.
 
 ## Scoring rules encoded
 
@@ -90,6 +103,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 - [x] SQL contract tests for constraints/RLS flags
 - [x] Runtime RLS role matrix (`supabase/tests/rls_access.sql`) against local Supabase (`db reset`)
 - [x] Security-definer helpers to avoid RLS recursion on media ↔ candidates / profiles
+- [x] Privilege-escalation negatives (`supabase/tests/rls_security_negatives.sql`)
 
 Migrations (repeatable via `supabase db reset`):
 
@@ -97,3 +111,4 @@ Migrations (repeatable via `supabase db reset`):
 2. `20261101172100_rls_policies.sql` — RLS + role helpers
 3. `20261101172200_storage_buckets.sql` — `media-public` / `media-private` / `avatars`
 4. `20261101172300_fix_rls_recursion.sql` — break recursive policy joins
+5. `20261101172400_security_hardening.sql` — PR #4 security review fixes

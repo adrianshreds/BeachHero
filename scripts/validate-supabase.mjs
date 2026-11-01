@@ -119,6 +119,52 @@ if (!existsSync(accessTest)) {
   ok("rls_access.sql covers anon/surfer/photographer/moderator private access cases");
 }
 
+const negativesTest = path.join(root, "supabase", "tests", "rls_security_negatives.sql");
+if (!existsSync(negativesTest)) {
+  fail("supabase/tests/rls_security_negatives.sql missing");
+} else {
+  const negSql = readFileSync(negativesTest, "utf8");
+  for (const needle of [
+    "surfer must not approve own identity claim",
+    "surfer must not insert footage candidates",
+    "surfer must not self-mark session eligible",
+    "must not read raw BeachHero ledger",
+    "must not enumerate referral_tokens",
+    "must not self-approve or publish media",
+    "needs_review with anomaly flag",
+  ]) {
+    if (!negSql.includes(needle)) {
+      fail(`rls_security_negatives.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_security_negatives.sql covers PR #4 escalation cases");
+}
+
+const hardening = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101172400_security_hardening.sql",
+);
+if (!existsSync(hardening)) {
+  fail("security hardening migration missing");
+} else {
+  const hardSql = readFileSync(hardening, "utf8");
+  for (const needle of [
+    "surf_sessions_client_guard",
+    "identity_claims_guard",
+    "footage_candidates_trusted_insert",
+    "resolve_referral_token",
+    "media_public_read_approved",
+    "drop constraint if exists surf_sessions_duration_cap",
+  ]) {
+    if (!hardSql.includes(needle)) {
+      fail(`security hardening migration missing marker: ${needle}`);
+    }
+  }
+  ok("security hardening migration present");
+}
+
 if (process.exitCode) {
   console.error("Supabase validation failed");
   process.exit(process.exitCode);
