@@ -4,8 +4,10 @@ import {
   MEDIA_MAX_BYTES,
   assertOwnedStoragePath,
   buildPrivateMediaPath,
+  storageObjectMatchesReservation,
   validateMediaFile,
 } from "../src/lib/media/upload-rules.ts";
+
 
 describe("media file validation", () => {
   it("accepts allowed photo and video types under the size cap", () => {
@@ -57,5 +59,40 @@ describe("private storage paths", () => {
       ),
       false,
     );
+  });
+});
+
+describe("storage finalize reservation matching", () => {
+  it("rejects missing objects and size/type mismatches", () => {
+    const reservation = {
+      declaredByteSize: 1024,
+      declaredContentType: "image/jpeg",
+    };
+    assert.equal(
+      storageObjectMatchesReservation(null, reservation).ok,
+      false,
+    );
+    assert.equal(
+      storageObjectMatchesReservation(
+        { size: 512, contentType: "image/jpeg" },
+        reservation,
+      ).ok,
+      false,
+    );
+    assert.equal(
+      storageObjectMatchesReservation(
+        { size: 1024, contentType: "image/png" },
+        reservation,
+      ).ok,
+      false,
+    );
+  });
+
+  it("accepts an exact Storage size and MIME match", () => {
+    const matched = storageObjectMatchesReservation(
+      { size: 2048, contentType: "video/mp4" },
+      { declaredByteSize: 2048, declaredContentType: "video/mp4" },
+    );
+    assert.equal(matched.ok, true);
   });
 });

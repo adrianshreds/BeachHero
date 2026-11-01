@@ -12,10 +12,13 @@ import {
   MEDIA_PRIVATE_BUCKET,
   assertOwnedStoragePath,
   buildPrivateMediaPath,
+  storageObjectMatchesReservation,
   validateMediaFile,
 } from "@/lib/media/upload-rules";
-
 import { createClient } from "@/lib/supabase/server";
+
+
+
 
 export type StudioActionResult = {
   ok: boolean;
@@ -212,7 +215,10 @@ export async function prepareMediaUploadAction(input: {
     status: "uploading",
     capture_taken_at: captureTakenAt,
     capture_local_date: input.captureLocalDate,
+    declared_byte_size: input.sizeBytes,
+    content_type: validated.mime,
   });
+
 
   if (error) {
     return {
@@ -231,17 +237,15 @@ export async function prepareMediaUploadAction(input: {
 
 export async function finalizeMediaUploadAction(input: {
   mediaId: string;
-  checksumSha256?: string | null;
-  widthPx?: number | null;
-  heightPx?: number | null;
-  durationSeconds?: number | null;
 }): Promise<StudioActionResult> {
   const { userId } = await requirePhotographer();
   const supabase = await createClient();
 
   const { data: media, error: loadError } = await supabase
     .from("media_assets")
-    .select("id, photographer_id, storage_path, storage_bucket, status")
+    .select(
+      "id, photographer_id, storage_path, storage_bucket, status, declared_byte_size, content_type",
+    )
     .eq("id", input.mediaId)
     .maybeSingle();
 
@@ -254,18 +258,61 @@ export async function finalizeMediaUploadAction(input: {
   if (media.storage_bucket !== MEDIA_PRIVATE_BUCKET) {
     return { ok: false, message: "Only private uploads can be finalized here." };
   }
+  if (media.status !== "uploading") {
+    return { ok: false, message: "Only uploading media can be finalized." };
+  }
+  if (
+    !media.declared_byte_size ||
+    media.declared_byte_size <= 0 ||
+    !media.content_type
+  ) {
+    return {
+      ok: false,
+      message: "Upload reservation is missing declared size/type metadata.",
+    };
+  }
+
+  const { data: objectInfo, error: infoError } = await supabase.storage
+    .from(MEDIA_PRIVATE_BUCKET)
+    .info(media.storage_path);
+
+  const matched = storageObjectMatchesReservation(
+    objectInfo
+      ? {
+          size: objectInfo.size,
+          contentType: objectInfo.contentType,
+        }
+      : null,
+    {
+      declaredByteSize: media.declared_byte_size,
+      declaredContentType: media.content_type,
+    },
+  );
+
+  if (!matched.ok) {
+    // Leave row as uploading so a genuine retry can still finalize; no ready transition.
+    return {
+      ok: false,
+      message:
+        infoError?.message && !objectInfo
+          ? `${matched.message} (${infoError.message})`
+          : matched.message,
+    };
+  }
 
   const { error } = await supabase
     .from("media_assets")
     .update({
       status: "ready",
-      checksum_sha256: input.checksumSha256 ?? null,
-      width_px: input.widthPx ?? null,
-      height_px: input.heightPx ?? null,
-      duration_seconds: input.durationSeconds ?? null,
+      // Client-reported checksums are not treated as verified integrity.
+      checksum_sha256: null,
+      width_px: null,
+      height_px: null,
+      duration_seconds: null,
     })
     .eq("id", media.id)
-    .eq("photographer_id", userId);
+    .eq("photographer_id", userId)
+    .eq("status", "uploading");
 
   if (error) {
     return { ok: false, message: error.message || "Could not finalize upload." };

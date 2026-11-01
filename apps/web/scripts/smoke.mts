@@ -200,7 +200,11 @@ describe("HERO-9 photographer upload surfaces", () => {
     assert.match(actions, /prepareMediaUploadAction/);
     assert.match(actions, /MEDIA_PRIVATE_BUCKET/);
     assert.match(actions, /requestMediaPublicationAction/);
+    assert.match(actions, /storageObjectMatchesReservation/);
+    assert.match(actions, /declared_byte_size/);
+    assert.match(actions, /\.info\(/);
   });
 });
+
 
 

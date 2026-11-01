@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { PageHeader } from "@/components/page-header";
+import { BeachesUnavailablePanel } from "@/components/studio/beaches-unavailable";
 import { MediaModerationControls } from "@/components/studio/media-moderation-controls";
 import { SingleUploadForm } from "@/components/studio/single-upload-form";
 import { StatePanel } from "@/components/state-panel";
@@ -9,6 +10,7 @@ import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links"
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import { listStudioBeaches } from "@/lib/media/beaches";
 import { createClient } from "@/lib/supabase/server";
+
 
 type DropPageProps = {
   params: Promise<{ id: string }>;
@@ -51,7 +53,7 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
     .eq("photographer_id", userId)
     .order("uploaded_at", { ascending: false });
 
-  const beaches = await listStudioBeaches();
+  const beachResult = await listStudioBeaches();
   const beachName =
     drop.beaches && typeof drop.beaches === "object" && "name" in drop.beaches
       ? String((drop.beaches as { name: string }).name)
@@ -124,12 +126,16 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
 
       <section className="max-w-xl space-y-4 border border-zinc-200 bg-white p-6">
         <h2 className="text-lg font-semibold text-zinc-900">Upload into this drop</h2>
-        <SingleUploadForm
-          beaches={beaches}
-          surfDropId={drop.id}
-          defaultBeachId={drop.beach_id}
-          defaultCaptureDate={drop.capture_local_date}
-        />
+        {beachResult.ok ? (
+          <SingleUploadForm
+            beaches={beachResult.beaches}
+            surfDropId={drop.id}
+            defaultBeachId={drop.beach_id}
+            defaultCaptureDate={drop.capture_local_date}
+          />
+        ) : (
+          <BeachesUnavailablePanel message={beachResult.message} />
+        )}
       </section>
     </div>
   );

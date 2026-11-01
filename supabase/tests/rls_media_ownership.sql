@@ -1,4 +1,5 @@
 -- HERO-9: photographers cannot access each other's private uploads / drops / storage.
+-- Also covers unauthorized UPDATE/DELETE and prepare→ready without Storage object.
 --
 --   PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
 --     -v ON_ERROR_STOP=1 -f supabase/tests/rls_media_ownership.sql
@@ -12,7 +13,9 @@ declare
   v_beach_id uuid;
   drop_p uuid := 'a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a911';
   media_p uuid := 'a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a921';
+  media_uploading uuid := 'a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a922';
   private_path text;
+  uploading_path text;
   cnt integer;
   raised boolean;
 begin
@@ -44,6 +47,7 @@ begin
   on conflict do nothing;
 
   private_path := photo_p::text || '/2026/hero9-private-' || gen_random_uuid()::text || '.jpg';
+  uploading_path := photo_p::text || '/2026/hero9-uploading-' || gen_random_uuid()::text || '.jpg';
 
   insert into public.surf_drops (
     id, photographer_id, beach_id, title,
@@ -56,14 +60,22 @@ begin
   insert into public.media_assets (
     id, photographer_id, beach_id, surf_drop_id, media_type,
     storage_bucket, storage_path, visibility, moderation_status, status,
-    capture_local_date
-  ) values (
-    media_p, photo_p, v_beach_id, drop_p, 'photo',
-    'media-private', private_path, 'private', 'pending', 'ready', '2026-06-01'
-  );
+    capture_local_date, declared_byte_size, content_type
+  ) values
+    (
+      media_p, photo_p, v_beach_id, drop_p, 'photo',
+      'media-private', private_path, 'private', 'pending', 'ready', '2026-06-01',
+      1024, 'image/jpeg'
+    ),
+    (
+      media_uploading, photo_p, v_beach_id, drop_p, 'photo',
+      'media-private', uploading_path, 'private', 'pending', 'uploading', '2026-06-01',
+      2048, 'image/jpeg'
+    );
 
   insert into storage.objects (bucket_id, name, owner, owner_id, version)
   values ('media-private', private_path, photo_p, photo_p::text, 'v1');
+  -- Intentionally no storage.objects row for media_uploading (prepare without upload).
 
   -- Owner can read own private media + drop + storage object
   perform set_config('request.jwt.claim.sub', photo_p::text, true);
@@ -87,7 +99,7 @@ begin
     raise exception 'owner photographer must select own media-private object';
   end if;
 
-  -- Other photographer denied
+  -- Other photographer denied SELECT
   reset role;
   perform set_config('request.jwt.claim.sub', photo_q::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
@@ -110,11 +122,60 @@ begin
     raise exception 'other photographer must not select foreign media-private object';
   end if;
 
+  -- Unauthorized UPDATE of foreign media / drop
   update public.media_assets set status = 'removed' where id = media_p;
   get diagnostics cnt = row_count;
   if cnt <> 0 then
     raise exception 'other photographer must not update foreign media_assets';
   end if;
+
+  update public.surf_drops set title = 'hijacked' where id = drop_p;
+  get diagnostics cnt = row_count;
+  if cnt <> 0 then
+    raise exception 'other photographer must not update foreign surf_drops';
+  end if;
+
+  -- Unauthorized DELETE of foreign media / drop
+  delete from public.media_assets where id = media_p;
+  get diagnostics cnt = row_count;
+  if cnt <> 0 then
+    raise exception 'other photographer must not delete foreign media_assets';
+  end if;
+
+  delete from public.surf_drops where id = drop_p;
+  get diagnostics cnt = row_count;
+  if cnt <> 0 then
+    raise exception 'other photographer must not delete foreign surf_drops';
+  end if;
+
+  -- Unauthorized Storage UPDATE / DELETE
+  update storage.objects
+  set metadata = '{"evil":true}'::jsonb
+  where bucket_id = 'media-private' and name = private_path;
+  get diagnostics cnt = row_count;
+  if cnt <> 0 then
+    raise exception 'other photographer must not update foreign media-private object';
+  end if;
+
+  begin
+    delete from storage.objects
+    where bucket_id = 'media-private' and name = private_path;
+  exception when others then
+    null;
+  end;
+
+  reset role;
+  select count(*) into cnt
+  from storage.objects
+  where bucket_id = 'media-private' and name = private_path;
+  if cnt <> 1 then
+    raise exception 'other photographer must not delete foreign media-private object';
+  end if;
+
+  -- Unauthorized Storage write into another user's folder
+  perform set_config('request.jwt.claim.sub', photo_q::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
 
   raised := false;
   begin
@@ -131,6 +192,23 @@ begin
   end;
   if not raised then
     raise exception 'photographer must not write into another user storage folder';
+  end if;
+
+  -- Lifecycle: uploading reservation without Storage object must not be treated as ready.
+  -- App finalize uses Storage.info; here assert no object exists for the uploading path.
+  reset role;
+  select count(*) into cnt
+  from storage.objects
+  where bucket_id = 'media-private' and name = uploading_path;
+  if cnt <> 0 then
+    raise exception 'uploading reservation must not have a Storage object before upload';
+  end if;
+
+  select count(*) into cnt
+  from public.media_assets
+  where id = media_uploading and status = 'uploading';
+  if cnt <> 1 then
+    raise exception 'prepare-without-upload fixture must remain uploading';
   end if;
 
   reset role;

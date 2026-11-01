@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
+import { BeachesUnavailablePanel } from "@/components/studio/beaches-unavailable";
 import { SingleUploadForm } from "@/components/studio/single-upload-form";
 import { secondaryButtonClass } from "@/components/ui-links";
 import { listStudioBeaches } from "@/lib/media/beaches";
@@ -13,7 +14,7 @@ type UploadPageProps = {
 
 export default async function StudioUploadPage({ searchParams }: UploadPageProps) {
   const params = await searchParams;
-  const beaches = await listStudioBeaches();
+  const beachResult = await listStudioBeaches();
 
   return (
     <div className="space-y-8">
@@ -26,16 +27,19 @@ export default async function StudioUploadPage({ searchParams }: UploadPageProps
           </Link>
         }
       />
-      <div className="max-w-xl border border-zinc-200 bg-white p-6">
-        <SingleUploadForm
-          beaches={beaches}
-          surfDropId={params.drop}
-        />
-      </div>
+      {beachResult.ok ? (
+        <div className="max-w-xl border border-zinc-200 bg-white p-6">
+          <SingleUploadForm
+            beaches={beachResult.beaches}
+            surfDropId={params.drop}
+          />
+        </div>
+      ) : (
+        <BeachesUnavailablePanel message={beachResult.message} />
+      )}
       <p className="text-sm text-zinc-500">
         Bulk drag-and-drop upload ships next in HERO-10.
       </p>
-
     </div>
   );
 }

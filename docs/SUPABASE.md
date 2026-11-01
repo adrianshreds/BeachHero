@@ -131,3 +131,5 @@ Migrations (repeatable via `supabase db reset`):
 4. `20261101172300_fix_rls_recursion.sql` — break recursive policy joins
 5. `20261101172400_security_hardening.sql` — PR #4 security review fixes
 6. `20261101172500_followup_review_fixes.sql` — approved media locks, profile privacy, SurfHero visibility
+7. `20261101172600_display_name_opt_in.sql` — no email-derived display names
+8. `20261101172700_media_upload_declared_size.sql` — declared size/type for finalize verification

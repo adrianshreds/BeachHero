@@ -9,13 +9,13 @@ import {
   requestMediaPublicationAction,
 } from "@/app/actions/studio";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
-import { sha256Hex } from "@/lib/media/checksum";
 import {
   MEDIA_ALLOWED_MIME,
   MEDIA_MAX_BYTES,
   validateMediaFile,
 } from "@/lib/media/upload-rules";
 import { createClient } from "@/lib/supabase/client";
+
 
 export type BeachOption = {
   id: string;
@@ -118,17 +118,10 @@ export function SingleUploadForm({
     }
 
     setPhase("finalizing");
-    let checksum: string | null = null;
-    try {
-      checksum = await sha256Hex(file);
-    } catch {
-      checksum = null;
-    }
-
     const finalized = await finalizeMediaUploadAction({
       mediaId: prepared.mediaId,
-      checksumSha256: checksum,
     });
+
     if (!finalized.ok) {
       setPhase("error");
       setMessage(finalized.message ?? "Could not finalize upload.");

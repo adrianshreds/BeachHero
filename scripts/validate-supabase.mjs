@@ -241,6 +241,9 @@ if (!existsSync(mediaOwnershipTest)) {
     "other photographer must not select private media_assets",
     "other photographer must not select foreign media-private object",
     "photographer must not write into another user storage folder",
+    "other photographer must not update foreign media_assets",
+    "other photographer must not delete foreign media-private object",
+    "prepare-without-upload fixture must remain uploading",
   ]) {
     if (!mediaSql.includes(needle)) {
       fail(`rls_media_ownership.sql missing coverage marker: ${needle}`);

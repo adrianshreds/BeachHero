@@ -97,3 +97,64 @@ export function assertOwnedStoragePath(
 ): boolean {
   return storagePath.startsWith(`${photographerId}/`);
 }
+
+export type StorageObjectSnapshot = {
+  size?: number | null;
+  contentType?: string | null;
+};
+
+export type ReservationSnapshot = {
+  declaredByteSize: number;
+  declaredContentType: string;
+};
+
+/**
+ * Pure check: Storage object must exist with matching declared size/MIME.
+ * Client-supplied checksums are intentionally not part of this gate.
+ */
+export function storageObjectMatchesReservation(
+  object: StorageObjectSnapshot | null | undefined,
+  reservation: ReservationSnapshot,
+):
+  | { ok: true; size: number; contentType: MediaAllowedMime }
+  | { ok: false; message: string } {
+  if (!object) {
+    return {
+      ok: false,
+      message:
+        "Upload object not found in private Storage. Finish uploading before finalizing.",
+    };
+  }
+
+  const size = object.size;
+  if (!Number.isFinite(size) || (size ?? 0) <= 0) {
+    return {
+      ok: false,
+      message: "Storage object is missing a positive byte size.",
+    };
+  }
+  if (size !== reservation.declaredByteSize) {
+    return {
+      ok: false,
+      message: "Storage object size does not match the reserved upload.",
+    };
+  }
+
+  const contentType = (object.contentType ?? "").trim().toLowerCase();
+  const declared = reservation.declaredContentType.trim().toLowerCase();
+  if (!contentType || contentType !== declared) {
+    return {
+      ok: false,
+      message: "Storage object type does not match the reserved upload.",
+    };
+  }
+  if (!isAllowedMime(contentType)) {
+    return {
+      ok: false,
+      message: "Storage object type is not an allowed media type.",
+    };
+  }
+
+  return { ok: true, size, contentType };
+}
+
