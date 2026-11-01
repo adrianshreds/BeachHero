@@ -267,6 +267,16 @@ describe("HERO-10 bulk upload and drop management", () => {
       ),
       "missing ready media provenance lock migration",
     );
+    assert.ok(
+      existsSync(
+        path.join(
+          root,
+          "../../supabase/migrations/20261101173100_surf_drop_capture_lock_sticky.sql",
+        ),
+      ),
+      "missing sticky Surf Drop capture lock migration",
+    );
+    assert.match(actions, /capture_locked_at/);
     const edit = readFileSync(
       path.join(root, "src/components/studio/edit-drop-form.tsx"),
       "utf8",

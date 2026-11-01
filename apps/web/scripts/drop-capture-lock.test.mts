@@ -59,4 +59,20 @@ describe("isSurfDropCaptureLocked", () => {
       true,
     );
   });
+
+  it("stays locked via sticky capture_locked_at after media returns to private", () => {
+    assert.equal(
+      isSurfDropCaptureLocked(
+        [
+          {
+            visibility: "private",
+            moderation_status: "pending",
+            status: "ready",
+          },
+        ],
+        { captureLockedAt: "2026-08-01T12:00:00Z" },
+      ),
+      true,
+    );
+  });
 });

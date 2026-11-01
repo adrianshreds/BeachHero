@@ -369,7 +369,7 @@ export async function updateSurfDropAction(
   const { data: existing } = await supabase
     .from("surf_drops")
     .select(
-      "id, photographer_id, beach_id, capture_local_date, capture_start_at, capture_end_at",
+      "id, photographer_id, beach_id, capture_local_date, capture_start_at, capture_end_at, capture_locked_at",
     )
     .eq("id", dropId)
     .maybeSingle();
@@ -392,7 +392,9 @@ export async function updateSurfDropAction(
     };
   }
 
-  const captureLocked = isSurfDropCaptureLocked(linkedMedia);
+  const captureLocked = isSurfDropCaptureLocked(linkedMedia, {
+    captureLockedAt: existing.capture_locked_at,
+  });
   if (captureLocked) {
     // Title / default visibility may still change; capture provenance stays fixed.
     const { error } = await supabase

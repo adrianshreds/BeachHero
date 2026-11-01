@@ -32,7 +32,7 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
   const { data: drop } = await supabase
     .from("surf_drops")
     .select(
-      "id, title, beach_id, capture_local_date, capture_start_at, capture_end_at, default_visibility, status, photographer_id, beaches(name, timezone)",
+      "id, title, beach_id, capture_local_date, capture_start_at, capture_end_at, default_visibility, status, photographer_id, capture_locked_at, beaches(name, timezone)",
     )
     .eq("id", id)
     .maybeSingle();
@@ -102,7 +102,9 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
           captureEndAt={drop.capture_end_at}
           defaultVisibility={drop.default_visibility}
           timeZone={timeZone}
-          captureLocked={isSurfDropCaptureLocked(media)}
+          captureLocked={isSurfDropCaptureLocked(media, {
+            captureLockedAt: drop.capture_locked_at,
+          })}
         />
       </section>
 

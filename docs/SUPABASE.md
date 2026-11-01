@@ -136,3 +136,4 @@ Migrations (repeatable via `supabase db reset`):
 9. `20261101172800_media_finalize_enforcement.sql` — DB finalize RPC + block client ready bypasses
 10. `20261101172900_surf_drop_capture_lock.sql` — lock Surf Drop capture provenance when linked media is public/approved
 11. `20261101173000_media_ready_provenance_lock.sql` — freeze ready/public media capture linkage; uploading-only owner deletes
+12. `20261101173100_surf_drop_capture_lock_sticky.sql` — sticky `capture_locked_at` so public→private cannot unlock capture windows

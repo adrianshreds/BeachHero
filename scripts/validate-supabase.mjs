@@ -325,12 +325,38 @@ if (!existsSync(captureLockTest)) {
     "photographer must not hard-delete ready public media",
     "photographer should delete incomplete uploading media reservation",
     "Surf Drop must stay locked after media detach/delete bypass attempts",
+    "public-review media must stamp surf_drops.capture_locked_at",
+    "Surf Drop must stay locked after public-to-private media toggle",
+    "photographer must not change capture window after public-to-private bypass",
+    "photographer should still update title after sticky capture lock",
   ]) {
     if (!lockTestSql.includes(needle)) {
       fail(`rls_surf_drop_capture_lock.sql missing coverage marker: ${needle}`);
     }
   }
   ok("rls_surf_drop_capture_lock.sql covers capture provenance lock");
+}
+
+const stickyLockMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173100_surf_drop_capture_lock_sticky.sql",
+);
+if (!existsSync(stickyLockMigration)) {
+  fail("surf drop sticky capture lock migration missing");
+} else {
+  const stickySql = readFileSync(stickyLockMigration, "utf8");
+  for (const needle of [
+    "capture_locked_at",
+    "media_assets_mark_drop_capture_locked",
+    "new.capture_locked_at := old.capture_locked_at",
+  ]) {
+    if (!stickySql.includes(needle)) {
+      fail(`surf drop sticky lock migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf drop sticky capture lock migration present");
 }
 
 const readyProvenanceMigration = path.join(

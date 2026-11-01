@@ -87,6 +87,14 @@ begin
     raise exception 'photographer should update unlocked Surf Drop capture window';
   end if;
 
+  -- Sticky lock must already be stamped from the public-review fixture insert.
+  if not exists (
+    select 1 from public.surf_drops
+    where id = drop_locked and capture_locked_at is not null
+  ) then
+    raise exception 'public-review media must stamp surf_drops.capture_locked_at';
+  end if;
+
   -- Locked drop: title/default visibility OK; capture mutations must fail.
   update public.surf_drops
   set title = 'Locked drop retitled'
@@ -195,6 +203,41 @@ begin
   end;
   if not raised then
     raise exception 'Surf Drop must stay locked after media detach/delete bypass attempts';
+  end if;
+
+  -- Public → private must not clear the sticky capture lock.
+  update public.media_assets
+  set visibility = 'private'
+  where id = media_public;
+  get diagnostics cnt = row_count;
+  if cnt <> 1 then
+    raise exception 'photographer should be able to return pending media to private';
+  end if;
+
+  if not public.surf_drop_capture_is_locked(drop_locked) then
+    raise exception 'Surf Drop must stay locked after public-to-private media toggle';
+  end if;
+
+  raised := false;
+  begin
+    update public.surf_drops
+    set
+      capture_start_at = '2026-07-02T09:00:00Z',
+      capture_end_at = '2026-07-02T21:00:00Z'
+    where id = drop_locked;
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'photographer must not change capture window after public-to-private bypass';
+  end if;
+
+  update public.surf_drops
+  set title = 'Locked drop still editable'
+  where id = drop_locked;
+  get diagnostics cnt = row_count;
+  if cnt <> 1 then
+    raise exception 'photographer should still update title after sticky capture lock';
   end if;
 
   reset role;
