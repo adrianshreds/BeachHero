@@ -36,5 +36,6 @@ Read and follow `AGENTS.md`, `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/WORKFLOW
 - Prefer typed Next.js / Supabase boundaries; small PRs; verifiable tests.
 - Functional provisional UI only; Figma is HERO-23. Do not invent an alternate logo (HERO-8).
 - Never publish live user location, private visit evidence, or private media match candidates.
-- Keep secrets out of Git and client bundles. Do not deploy or merge without asking.
+- Keep secrets out of Git and client bundles. Do not deploy or merge sensitive work without approval.
+- **Batch workflow:** read `docs/BATCH_WORKFLOW.md`; Cursor should develop multiple related issues per wave while keeping reviewable PRs and dependency order. Next wave is HERO-6 (human-reviewed auth), HERO-7 (web navigation), HERO-8 (approved brand asset required). Do not auto-merge auth, RLS, private media, identity, rankings/scoring, moderation, workflows or deploys. GitHub PR Gate + Web/Supabase checks are necessary but not sufficient.
 - Omarchy/Linux first for web development.
