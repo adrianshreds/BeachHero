@@ -1,0 +1,103 @@
+/**
+ * Temporary public beach catalog for HERO-37.
+ * Replace with secure Supabase public views after HERO-20 RLS decisions.
+ * Never include private visits, attendee lists, exact visit times, or private media.
+ */
+
+export type BeachStatus = "active" | "coming_soon";
+
+export type Beach = {
+  id: string;
+  slug: string;
+  name: string;
+  region: string;
+  country: string;
+  summary: string;
+  highlights: string[];
+  status: BeachStatus;
+};
+
+export const SAMPLE_BEACHES: readonly Beach[] = [
+  {
+    id: "beach_rincon",
+    slug: "rincon",
+    name: "Rincon",
+    region: "Santa Barbara County, CA",
+    country: "USA",
+    summary:
+      "Point-break classic known for long rights. Sample spot for directory and gallery placeholders.",
+    highlights: ["Point break", "Winter swell focus", "Photographer-friendly overlooks"],
+    status: "active",
+  },
+  {
+    id: "beach_trestles",
+    slug: "trestles",
+    name: "Trestles",
+    region: "San Clemente, CA",
+    country: "USA",
+    summary:
+      "World-class peak with multiple named sections. Public gallery will surface opted-in Surf Drop media later.",
+    highlights: ["High-performance peaks", "Consistent sandbars", "Popular contest venue"],
+    status: "active",
+  },
+  {
+    id: "beach_malibu",
+    slug: "malibu",
+    name: "Malibu First Point",
+    region: "Malibu, CA",
+    country: "USA",
+    summary:
+      "Iconic right-hand point. BeachHero matching will use opted-in surf sessions from the native app.",
+    highlights: ["Long walls", "Crowd-managed lineup", "Easy beach access"],
+    status: "active",
+  },
+  {
+    id: "beach_huntington",
+    slug: "huntington-beach",
+    name: "Huntington Beach Pier",
+    region: "Orange County, CA",
+    country: "USA",
+    summary:
+      "Beach-break pier setup for both sides. Sample data only — no live attendance or private media.",
+    highlights: ["Pier peaks", "South swell windows", "Wide sand beach"],
+    status: "active",
+  },
+  {
+    id: "beach_steamer",
+    slug: "steamer-lane",
+    name: "Steamer Lane",
+    region: "Santa Cruz, CA",
+    country: "USA",
+    summary:
+      "Cliffside reef/point with elevated photographer angles. Galleries stay empty until public media ships.",
+    highlights: ["Cliff vantage", "Reef sections", "Year-round swell"],
+    status: "active",
+  },
+  {
+    id: "beach_ocean-beach",
+    slug: "ocean-beach-sf",
+    name: "Ocean Beach",
+    region: "San Francisco, CA",
+    country: "USA",
+    summary:
+      "Powerful beach-break stretch. Marked coming soon in this sample catalog for empty-state coverage.",
+    highlights: ["Heavy beach break", "Fog banks", "Long shoreline"],
+    status: "coming_soon",
+  },
+] as const;
+
+export function getAllBeaches(): Beach[] {
+  return [...SAMPLE_BEACHES];
+}
+
+export function getActiveBeaches(): Beach[] {
+  return SAMPLE_BEACHES.filter((beach) => beach.status === "active");
+}
+
+export function getBeachBySlug(slug: string): Beach | undefined {
+  return SAMPLE_BEACHES.find((beach) => beach.slug === slug);
+}
+
+export function getBeachSlugs(): string[] {
+  return SAMPLE_BEACHES.map((beach) => beach.slug);
+}

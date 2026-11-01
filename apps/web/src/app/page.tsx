@@ -1,0 +1,90 @@
+import Link from "next/link";
+import { BeachCard } from "@/components/beach-card";
+import { getActiveBeaches } from "@/data/beaches";
+
+export default function HomePage() {
+  const featured = getActiveBeaches().slice(0, 3);
+
+  return (
+    <main>
+      <section className="border-b border-zinc-200 bg-white">
+        <div className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-14 sm:px-6 sm:py-20">
+          <p className="text-sm font-semibold tracking-wide text-zinc-500">
+            BeachHero
+          </p>
+          <h1 className="max-w-3xl text-4xl font-semibold tracking-tight text-zinc-900 sm:text-5xl">
+            Find your surf media. Photographers keep the credit.
+          </h1>
+          <p className="max-w-2xl text-base leading-7 text-zinc-600 sm:text-lg">
+            BeachHero connects local surfers and surf photographers. Surfers
+            earn SurfHero hours with opt-in native tracking. Photographers
+            publish Surf Drops so riders can discover and claim photos of their
+            sessions — without exposing private location streams on the web.
+          </p>
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <Link
+              href="/beaches"
+              className="inline-flex items-center justify-center rounded-md bg-zinc-900 px-5 py-3 text-sm font-medium text-zinc-50 hover:bg-zinc-800"
+            >
+              Browse beaches
+            </Link>
+            <Link
+              href="/photographers"
+              className="inline-flex items-center justify-center rounded-md border border-zinc-300 bg-white px-5 py-3 text-sm font-medium text-zinc-900 hover:bg-zinc-100"
+            >
+              Photographer entry
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      <section className="mx-auto grid max-w-5xl gap-10 px-4 py-12 sm:px-6 lg:grid-cols-2">
+        <div className="space-y-3">
+          <h2 className="text-xl font-semibold text-zinc-900">For surfers</h2>
+          <p className="text-sm leading-6 text-zinc-600">
+            Opt into beach geofencing in the BeachHero mobile app to log SurfHero
+            hours. Later, matched public media from photographers shows up for
+            the spots you rode — never as a live map of where you are now.
+          </p>
+        </div>
+        <div className="space-y-3">
+          <h2 className="text-xl font-semibold text-zinc-900">
+            For photographers
+          </h2>
+          <p className="text-sm leading-6 text-zinc-600">
+            Publish Surf Drops tied to a beach and capture window. Surfers find
+            and claim relevant frames while you keep attribution. Uploads and
+            auth ship in later milestones; this web shell is the public front
+            door.
+          </p>
+        </div>
+      </section>
+
+      <section className="border-t border-zinc-200 bg-white">
+        <div className="mx-auto max-w-5xl space-y-6 px-4 py-12 sm:px-6">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="text-2xl font-semibold tracking-tight text-zinc-900">
+                Supported sample beaches
+              </h2>
+              <p className="mt-1 text-sm text-zinc-500">
+                Temporary catalog for development. No real user data.
+              </p>
+            </div>
+            <Link
+              href="/beaches"
+              className="text-sm font-medium text-zinc-900 underline-offset-4 hover:underline"
+            >
+              Full directory
+            </Link>
+          </div>
+          <div className="grid gap-4 md:grid-cols-3">
+            {featured.map((beach) => (
+              <BeachCard key={beach.id} beach={beach} />
+            ))}
+          </div>
+        </div>
+      </section>
+    </main>
+  );
+}
