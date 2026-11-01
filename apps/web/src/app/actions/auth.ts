@@ -297,20 +297,3 @@ export async function setOptionalPasswordAction(
 export async function skipFindFootageAction(): Promise<void> {
   redirect("/app");
 }
-
-export async function requireRolesOrRedirect(
-  allowed: AppRole[],
-): Promise<{ userId: string; roles: AppRole[] }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    redirect(`/sign-in?next=${encodeURIComponent("/app")}`);
-  }
-  const roles = await fetchUserRoles(supabase, user.id);
-  if (!allowed.some((role) => roles.includes(role))) {
-    redirect("/onboarding/role");
-  }
-  return { userId: user.id, roles };
-}

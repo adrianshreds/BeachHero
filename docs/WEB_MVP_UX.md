@@ -459,3 +459,18 @@ Capture window ≠ upload timestamp.
 - [x] `source` and `purpose` kept as separate fields; media discovery ≠ SurfHero eligibility
 
 **Non-goals of HERO-4:** implementing OTP, Supabase schema, UI screens, or Expo.
+
+---
+
+## 13. HERO-7 implemented shells (provisional)
+
+Auth-independent shells now exist in `apps/web`; they load **no private data** and do not guard access (guards and roles arrive with HERO-6).
+
+- Public: `/rankings` (redirects), `/rankings/surfhero`, `/rankings/beachhero` (typed **sample** data in `src/data/rankings.ts`), `/privacy`
+- Surfer `/app`: `/app`, `/app/sessions`, `/app/sessions/new`, `/app/footage`, `/app/claims`
+- Photographer `/studio`: `/studio`, `/studio/upload`, `/studio/drops`
+- Moderator: `/mod` (access-messaging stub)
+- Header/footer link to Rankings and `/sign-in` (route lands with HERO-6)
+- Shared UI: `PageHeader`, `StatePanel` (loading/empty/error), `AppNav`, `StudioNav`
+
+Remaining routes in this document (detail pages, settings, claims inbox, `/mod/*` sub-pages, etc.) are still future work.

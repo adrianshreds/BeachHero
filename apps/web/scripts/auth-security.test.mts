@@ -46,4 +46,13 @@ describe("role routing guards", () => {
     assert.equal(isAppRole("surfer"), true);
     assert.equal(isAppRole("admin"), false);
   });
+
+  it("applies the same role rules to nested private routes", () => {
+    assert.equal(canAccessPath("/app/footage", ["surfer"]), true);
+    assert.equal(canAccessPath("/app/sessions/new", ["photographer"]), false);
+    assert.equal(canAccessPath("/studio/upload", ["photographer"]), true);
+    assert.equal(canAccessPath("/studio/drops", ["surfer"]), false);
+    assert.equal(canAccessPath("/mod", ["moderator"]), true);
+  });
 });
+

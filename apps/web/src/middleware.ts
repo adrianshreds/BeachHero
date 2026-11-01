@@ -1,25 +1,26 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { canAccessPath, type AppRole, isAppRole } from "@/lib/auth/roles";
+import {
+  isProtectedPath,
+  resolveProtectedAccess,
+  type AppRole,
+  isAppRole,
+} from "@/lib/auth/roles";
 import { updateSession } from "@/lib/supabase/middleware";
 
-const PROTECTED_PREFIXES = [
-  "/app",
-  "/studio",
-  "/mod",
-  "/onboarding",
-  "/settings",
-] as const;
-
-function isProtected(pathname: string): boolean {
-  return PROTECTED_PREFIXES.some(
-    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
-  );
+function applySearch(
+  url: URL,
+  search?: Record<string, string>,
+): void {
+  if (!search) return;
+  for (const [key, value] of Object.entries(search)) {
+    url.searchParams.set(key, value);
+  }
 }
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Public marketing and auth entry stay open.
+  // Public marketing and auth entry stay open (session refresh still runs).
   if (
     pathname.startsWith("/sign-in") ||
     pathname.startsWith("/auth") ||
@@ -47,7 +48,7 @@ export async function middleware(request: NextRequest) {
     supabase = session.supabase;
     supabaseResponse = session.supabaseResponse;
   } catch {
-    if (isProtected(pathname)) {
+    if (isProtectedPath(pathname)) {
       const url = request.nextUrl.clone();
       url.pathname = "/sign-in";
       url.searchParams.set("next", pathname);
@@ -56,35 +57,33 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  if (isProtected(pathname) && !user) {
-    const url = request.nextUrl.clone();
-    url.pathname = "/sign-in";
-    url.searchParams.set("next", pathname);
-    return NextResponse.redirect(url);
-  }
-
-  if (user && supabase && (pathname.startsWith("/app") || pathname.startsWith("/studio") || pathname.startsWith("/mod"))) {
+  let roles: AppRole[] = [];
+  if (user && supabase) {
     const { data } = await supabase
       .from("user_roles")
       .select("role")
       .eq("user_id", user.id);
 
-    const roles = (data ?? [])
+    roles = (data ?? [])
       .map((row) => row.role)
-      .filter((role): role is AppRole => typeof role === "string" && isAppRole(role));
+      .filter(
+        (role): role is AppRole =>
+          typeof role === "string" && isAppRole(role),
+      );
+  }
 
-    if (roles.length === 0) {
-      const url = request.nextUrl.clone();
-      url.pathname = "/onboarding/role";
-      return NextResponse.redirect(url);
-    }
+  const decision = resolveProtectedAccess({
+    pathname,
+    hasUser: Boolean(user),
+    roles,
+  });
 
-    if (!canAccessPath(pathname, roles)) {
-      const url = request.nextUrl.clone();
-      url.pathname = "/onboarding/role";
-      url.searchParams.set("error", "wrong-role");
-      return NextResponse.redirect(url);
-    }
+  if (decision.type === "redirect") {
+    const url = request.nextUrl.clone();
+    url.pathname = decision.pathname;
+    url.search = "";
+    applySearch(url, decision.search);
+    return NextResponse.redirect(url);
   }
 
   return supabaseResponse;

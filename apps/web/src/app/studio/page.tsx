@@ -1,45 +1,79 @@
+import type { Metadata } from "next";
 import Link from "next/link";
+import { PageHeader } from "@/components/page-header";
+import { primaryButtonClass } from "@/components/ui-links";
 import { fetchUserRoles } from "@/lib/auth/profile";
 import { createClient } from "@/lib/supabase/server";
-import { redirect } from "next/navigation";
+
+export const metadata: Metadata = { title: "Studio" };
+
+const SECTIONS = [
+  {
+    href: "/studio/upload",
+    title: "Upload",
+    body: "Add photos and video for a Surf Drop (placeholder).",
+  },
+  {
+    href: "/studio/drops",
+    title: "Drops",
+    body: "Your Surf Drops by beach and session (placeholder).",
+  },
+] as const;
 
 export default async function StudioHomePage() {
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) {
-    redirect("/sign-in?next=/studio");
-  }
-
-  const roles = await fetchUserRoles(supabase, user.id);
-  if (!roles.includes("photographer") && !roles.includes("moderator")) {
-    redirect("/onboarding/role?error=wrong-role");
-  }
+  const roles = user ? await fetchUserRoles(supabase, user.id) : [];
 
   return (
-    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-4 py-10 sm:px-6">
-      <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">
-        Photographer studio
-      </h1>
-      <p className="mt-2 text-sm text-zinc-600">
-        Uploads and Surf Drops land in Wave 2. Account security (including
-        optional password) lives under role-neutral settings.
-      </p>
-      <ul className="mt-8 flex flex-col gap-3 text-sm">
+    <div className="space-y-8">
+      <PageHeader
+        eyebrow="Photographer"
+        title="BeachHero studio"
+        description="Upload and publish Surf Drops. Account security (including optional password) lives under role-neutral settings."
+        actions={
+          <Link href="/studio/upload" className={primaryButtonClass}>
+            Upload media
+          </Link>
+        }
+      />
+      <ul className="grid gap-4 md:grid-cols-2">
+        {SECTIONS.map((section) => (
+          <li key={section.href} className="border border-zinc-200 bg-white p-5">
+            <h2 className="text-lg font-semibold text-zinc-900">
+              <Link href={section.href} className="hover:underline">
+                {section.title}
+              </Link>
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-zinc-600">
+              {section.body}
+            </p>
+          </li>
+        ))}
+      </ul>
+      <ul className="flex flex-col gap-2 text-sm text-zinc-600">
         <li>
-          <Link className="font-medium underline" href="/settings/security">
+          <Link className="font-medium underline underline-offset-2" href="/settings/security">
             Account &amp; security
           </Link>
         </li>
         {roles.includes("surfer") ? (
           <li>
-            <Link className="font-medium underline" href="/app">
+            <Link className="font-medium underline underline-offset-2" href="/app">
               Switch to surfer home
             </Link>
           </li>
         ) : null}
       </ul>
-    </main>
+      <p className="text-sm text-zinc-500">
+        See the public{" "}
+        <Link href="/rankings/beachhero" className="underline underline-offset-2">
+          BeachHero rankings
+        </Link>
+        .
+      </p>
+    </div>
   );
 }

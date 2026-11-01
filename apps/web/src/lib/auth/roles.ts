@@ -32,3 +32,75 @@ export function canAccessPath(pathname: string, roles: AppRole[]): boolean {
   }
   return true;
 }
+
+const PROTECTED_PREFIXES = [
+  "/app",
+  "/studio",
+  "/mod",
+  "/onboarding",
+  "/settings",
+] as const;
+
+export function isProtectedPath(pathname: string): boolean {
+  return PROTECTED_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
+
+export function isRoleGatedPath(pathname: string): boolean {
+  return (
+    pathname === "/app" ||
+    pathname.startsWith("/app/") ||
+    pathname === "/studio" ||
+    pathname.startsWith("/studio/") ||
+    pathname === "/mod" ||
+    pathname.startsWith("/mod/")
+  );
+}
+
+export type ProtectedAccessDecision =
+  | { type: "allow" }
+  | { type: "redirect"; pathname: string; search?: Record<string, string> };
+
+/**
+ * Pure route-access decision for middleware / tests.
+ * Anonymous users are sent to sign-in; wrong-role sessions to onboarding.
+ */
+export function resolveProtectedAccess(input: {
+  pathname: string;
+  hasUser: boolean;
+  roles: AppRole[];
+}): ProtectedAccessDecision {
+  const { pathname, hasUser, roles } = input;
+
+  if (!isProtectedPath(pathname)) {
+    return { type: "allow" };
+  }
+
+  if (!hasUser) {
+    return {
+      type: "redirect",
+      pathname: "/sign-in",
+      search: { next: pathname },
+    };
+  }
+
+  if (!isRoleGatedPath(pathname)) {
+    return { type: "allow" };
+  }
+
+  if (roles.length === 0) {
+    return { type: "redirect", pathname: "/onboarding/role" };
+  }
+
+  if (!canAccessPath(pathname, roles)) {
+    return {
+      type: "redirect",
+      pathname: "/onboarding/role",
+      search: { error: "wrong-role" },
+    };
+  }
+
+  return { type: "allow" };
+}
+
