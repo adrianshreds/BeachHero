@@ -1,0 +1,32 @@
+name: Supabase
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/**"
+      - "scripts/validate-supabase.mjs"
+      - "docs/SUPABASE.md"
+      - ".github/workflows/supabase.yml"
+  pull_request:
+    paths:
+      - "supabase/**"
+      - "scripts/validate-supabase.mjs"
+      - "docs/SUPABASE.md"
+      - ".github/workflows/supabase.yml"
+
+jobs:
+  validate:
+    name: Offline schema contract
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate migrations
+        run: node scripts/validate-supabase.mjs

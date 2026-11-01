@@ -1,0 +1,127 @@
+#!/usr/bin/env node
+/**
+ * Offline HERO-5 contract checks for migrations (no live Supabase required).
+ * Full RLS runtime tests need `supabase start` + db reset against a project.
+ */
+
+import { readFileSync, readdirSync, existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const migrationsDir = path.join(root, "supabase", "migrations");
+
+function fail(message) {
+  console.error(`FAIL: ${message}`);
+  process.exitCode = 1;
+}
+
+function ok(message) {
+  console.log(`OK: ${message}`);
+}
+
+if (!existsSync(migrationsDir)) {
+  fail("supabase/migrations missing");
+  process.exit(1);
+}
+
+const files = readdirSync(migrationsDir)
+  .filter((name) => name.endsWith(".sql"))
+  .sort();
+
+if (files.length < 3) {
+  fail(`expected at least 3 migrations, found ${files.length}`);
+} else {
+  ok(`${files.length} migration files`);
+}
+
+const sql = files
+  .map((name) => readFileSync(path.join(migrationsDir, name), "utf8"))
+  .join("\n");
+
+const requiredTables = [
+  "profiles",
+  "user_roles",
+  "beaches",
+  "surf_sessions",
+  "footage_search_requests",
+  "surf_drops",
+  "media_assets",
+  "referral_tokens",
+  "footage_candidates",
+  "identity_claims",
+  "beachhero_connection_ledger",
+  "surfhero_monthly_standings",
+  "moderation_reports",
+];
+
+for (const table of requiredTables) {
+  if (!sql.includes(`create table public.${table}`)) {
+    fail(`missing create table public.${table}`);
+  }
+}
+ok("required tables declared");
+
+const requiredSnippets = [
+  ["purpose = 'surf_hours'", "surf hours purpose constraint"],
+  ["purpose = 'media_discovery'", "media discovery purpose constraint"],
+  ["enable row level security", "RLS enabled"],
+  ["beachhero_ledger_active_unique", "BeachHero idempotency index"],
+  ["surf_sessions_no_overlap", "session overlap exclusion"],
+  ["media-public", "public media bucket"],
+  ["media-private", "private media bucket"],
+  ["handle_new_user", "auth profile bootstrap trigger"],
+  ["award_beachhero_point_on_claim_approval", "scoring trigger"],
+  ["media_public_gallery", "public gallery view"],
+];
+
+for (const [needle, label] of requiredSnippets) {
+  if (!sql.includes(needle)) {
+    fail(`missing ${label} (${needle})`);
+  }
+}
+ok("critical constraints, RLS, storage, and scoring snippets present");
+
+if (/password\s+text/i.test(sql) || /plaintext_password/i.test(sql)) {
+  fail("migrations must not store plaintext passwords");
+} else {
+  ok("no plaintext password columns");
+}
+
+if (!existsSync(path.join(root, "supabase", "seed.sql"))) {
+  fail("supabase/seed.sql missing");
+} else {
+  ok("seed.sql present");
+}
+
+if (!existsSync(path.join(root, "docs", "SUPABASE.md"))) {
+  fail("docs/SUPABASE.md missing");
+} else {
+  ok("docs/SUPABASE.md present");
+}
+
+const accessTest = path.join(root, "supabase", "tests", "rls_access.sql");
+if (!existsSync(accessTest)) {
+  fail("supabase/tests/rls_access.sql missing");
+} else {
+  const accessSql = readFileSync(accessTest, "utf8");
+  for (const needle of [
+    "set local role anon",
+    "surfer A should read own session",
+    "photographer must not read surfer discovery",
+    "moderator should read sessions",
+    "without visible_to_surfer",
+  ]) {
+    if (!accessSql.includes(needle)) {
+      fail(`rls_access.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_access.sql covers anon/surfer/photographer/moderator private access cases");
+}
+
+if (process.exitCode) {
+  console.error("Supabase validation failed");
+  process.exit(process.exitCode);
+}
+
+console.log("Supabase offline validation passed");

@@ -33,7 +33,7 @@ Use issues from this project only (**HERO-1 … HERO-24+**). Ignore deleted-team
 | `apps/web` | Active | Next.js App Router public + upcoming authenticated MVP |
 | `docs/WEB_MVP_UX.md` | HERO-4 | Screen inventory, journeys, routes, permissions |
 | `apps/mobile` | Deferred | Expo PoC later (HERO-3) |
-| `supabase/` | Next after HERO-4 | Migrations, RLS (HERO-5) |
+| `supabase/` | Active (HERO-5) | Migrations, RLS, storage policies — see `docs/SUPABASE.md` |
 | `packages/` | Optional later | Shared types when needed |
 
 Do not create nested Git repositories.

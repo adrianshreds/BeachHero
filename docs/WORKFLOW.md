@@ -4,7 +4,7 @@
 2. Read `AGENTS.md`, Cursor rules, `docs/WEB_MVP_UX.md`, and the Linear issue (**Beach Hero** team).
 3. Branch from latest `main`; keep PRs small.
 4. **Done:** `apps/web` foundation and public beach pages (HERO-1 / HERO-2).
-5. **Now:** HERO-4 UX spec → HERO-5 Supabase schema/RLS → HERO-6 email-code auth → HERO-7 functional screens.
+5. **Now:** After HERO-4 UX, implement HERO-5 Supabase schema/RLS (`docs/SUPABASE.md`), then HERO-6 email-code auth UI and HERO-7 screens.
 6. Continue uploads, manual sessions, galleries, claims, rankings, moderation, and web pilot per Linear order.
 7. **Defer** HERO-3 / HERO-11 (`apps/mobile`, native GPS) until physical devices exist.
 8. Apply approved Figma redesign only via HERO-23.

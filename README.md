@@ -17,8 +17,8 @@ Native Expo geofencing (HERO-3 / HERO-11) is **deferred** until test phones are 
 | `apps/web` Next.js foundation + CI | Done (HERO-1) |
 | Public homepage / beaches / photographer entry | Done (HERO-2) |
 | Web MVP UX journeys & routes | HERO-4 (`docs/WEB_MVP_UX.md`) |
-| Supabase schema / RLS | Next (HERO-5) |
-| Email-code auth | HERO-6 |
+| Supabase schema / RLS / storage | HERO-5 (`supabase/`, `docs/SUPABASE.md`) |
+| Email-code auth UI | HERO-6 |
 | `apps/mobile` | Deferred (HERO-3) |
 
 ## Repository layout
@@ -27,7 +27,7 @@ Native Expo geofencing (HERO-3 / HERO-11) is **deferred** until test phones are 
 | --- | --- |
 | `apps/web` | Next.js + TypeScript web app |
 | `apps/mobile` | Deferred Expo app |
-| `supabase/` | Planned Postgres/Auth/Storage migrations and RLS |
+| `supabase/` | Postgres migrations, RLS, storage policies (HERO-5) |
 | `docs/` | Product, UX, design, and workflow notes |
 
 ## Web local development
@@ -59,6 +59,8 @@ Copy root `.env.example` and/or `apps/web/.env.example` into ignored local files
 
 - **Public:** `NEXT_PUBLIC_SUPABASE_*`, `EXPO_PUBLIC_SUPABASE_*` (when mobile exists)
 - **Server-only:** `SUPABASE_SERVICE_ROLE_KEY`
+
+Schema/RLS: [`docs/SUPABASE.md`](docs/SUPABASE.md). Offline check: `node scripts/validate-supabase.mjs`.
 
 ## Design status
 
