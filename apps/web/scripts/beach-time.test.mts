@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  BeachTimeError,
   beachLocalRangeToUtc,
   formatDateInTimeZone,
+  formatWallInTimeZone,
   zonedWallTimeToUtc,
 } from "../src/lib/auth/beach-time.ts";
 
@@ -13,6 +15,10 @@ describe("beach-local time conversion", () => {
       "America/Costa_Rica",
     );
     assert.equal(utc.toISOString(), "2026-03-15T14:00:00.000Z");
+    assert.equal(
+      formatWallInTimeZone(utc, "America/Costa_Rica"),
+      "2026-03-15T08:00",
+    );
   });
 
   it("differs from treating the same wall clock as UTC", () => {
@@ -28,8 +34,7 @@ describe("beach-local time conversion", () => {
     );
   });
 
-  it("handles US Pacific DST spring forward correctly", () => {
-    // 2026-03-08 02:00 local does not exist; 01:30 PST = 09:30Z, 03:30 PDT = 10:30Z
+  it("accepts valid times around Pacific spring-forward", () => {
     const before = zonedWallTimeToUtc(
       "2026-03-08T01:30",
       "America/Los_Angeles",
@@ -40,6 +45,24 @@ describe("beach-local time conversion", () => {
     );
     assert.equal(before.toISOString(), "2026-03-08T09:30:00.000Z");
     assert.equal(after.toISOString(), "2026-03-08T10:30:00.000Z");
+  });
+
+  it("rejects nonexistent Pacific spring-forward local times", () => {
+    assert.throws(
+      () => zonedWallTimeToUtc("2026-03-08T02:30", "America/Los_Angeles"),
+      (error: unknown) =>
+        error instanceof BeachTimeError &&
+        /does not exist|daylight saving gap/i.test(error.message),
+    );
+  });
+
+  it("rejects ambiguous Pacific fall-back local times", () => {
+    assert.throws(
+      () => zonedWallTimeToUtc("2026-11-01T01:30", "America/Los_Angeles"),
+      (error: unknown) =>
+        error instanceof BeachTimeError &&
+        /ambiguous|daylight saving overlap/i.test(error.message),
+    );
   });
 
   it("validates local_surf_date against beach-local start date", () => {

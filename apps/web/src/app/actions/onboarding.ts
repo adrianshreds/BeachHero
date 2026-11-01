@@ -1,7 +1,10 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { beachLocalRangeToUtc } from "@/lib/auth/beach-time";
+import {
+  BeachTimeError,
+  beachLocalRangeToUtc,
+} from "@/lib/auth/beach-time";
 import { createClient } from "@/lib/supabase/server";
 
 export type OnboardingResult = {
@@ -58,9 +61,11 @@ export async function createFindFootageDraftAction(
     return {
       ok: false,
       message:
-        error instanceof Error
+        error instanceof BeachTimeError
           ? error.message
-          : "Could not interpret beach-local times.",
+          : error instanceof Error
+            ? error.message
+            : "Could not interpret beach-local times.",
     };
   }
 
