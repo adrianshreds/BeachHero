@@ -177,3 +177,30 @@ describe("HERO-7 route shells exist", () => {
     }
   });
 });
+
+describe("HERO-9 photographer upload surfaces", () => {
+  it("keeps Surf Drop create/detail, upload actions, and media helpers", () => {
+    const required = [
+      "src/app/studio/upload/page.tsx",
+      "src/app/studio/drops/page.tsx",
+      "src/app/studio/drops/new/page.tsx",
+      "src/app/studio/drops/[id]/page.tsx",
+      "src/app/actions/studio.ts",
+      "src/lib/media/upload-rules.ts",
+      "src/components/studio/single-upload-form.tsx",
+      "src/components/studio/create-drop-form.tsx",
+    ];
+    for (const relative of required) {
+      assert.ok(existsSync(path.join(root, relative)), `missing: ${relative}`);
+    }
+    const actions = readFileSync(
+      path.join(root, "src/app/actions/studio.ts"),
+      "utf8",
+    );
+    assert.match(actions, /prepareMediaUploadAction/);
+    assert.match(actions, /MEDIA_PRIVATE_BUCKET/);
+    assert.match(actions, /requestMediaPublicationAction/);
+  });
+});
+
+

@@ -32,7 +32,7 @@ export default async function StudioHomePage() {
       <PageHeader
         eyebrow="Photographer"
         title="BeachHero studio"
-        description="Upload and publish Surf Drops. Account security (including optional password) lives under role-neutral settings."
+        description="Upload private media and manage Surf Drops. Public gallery appearance always requires moderation. Account security lives under role-neutral settings."
         actions={
           <Link href="/studio/upload" className={primaryButtonClass}>
             Upload media

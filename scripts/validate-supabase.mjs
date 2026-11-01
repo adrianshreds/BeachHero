@@ -218,6 +218,7 @@ if (!existsSync(workflow)) {
     "rls_access.sql",
     "rls_security_negatives.sql",
     "rls_followup_regressions.sql",
+    "rls_media_ownership.sql",
   ]) {
     if (!wf.includes(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
@@ -225,6 +226,29 @@ if (!existsSync(workflow)) {
   }
   ok("supabase workflow runs migrations and executable RLS tests");
 }
+
+const mediaOwnershipTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_media_ownership.sql",
+);
+if (!existsSync(mediaOwnershipTest)) {
+  fail("supabase/tests/rls_media_ownership.sql missing");
+} else {
+  const mediaSql = readFileSync(mediaOwnershipTest, "utf8");
+  for (const needle of [
+    "other photographer must not select private media_assets",
+    "other photographer must not select foreign media-private object",
+    "photographer must not write into another user storage folder",
+  ]) {
+    if (!mediaSql.includes(needle)) {
+      fail(`rls_media_ownership.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_media_ownership.sql covers cross-photographer private media denial");
+}
+
 
 const displayNameMigration = path.join(
   root,

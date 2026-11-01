@@ -35,9 +35,14 @@ PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgre
 PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
   -v ON_ERROR_STOP=1 -f supabase/tests/rls_followup_regressions.sql
 
+# Cross-photographer private media denial (HERO-9)
+PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
+  -v ON_ERROR_STOP=1 -f supabase/tests/rls_media_ownership.sql
+
 # Always available offline:
 node scripts/validate-supabase.mjs
 ```
+
 
 GitHub Actions (`.github/workflows/supabase.yml`) runs the offline validator **and** boots local Supabase to execute `db reset` plus all SQL RLS suites above.
 
@@ -101,6 +106,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 ## Security notes for later issues
 
 - HERO-6: OTP UI + optional password via Auth API.
+- HERO-9: photographer uploads go to `media-private` first; capture times are beach-local form input (not EXIF proof); public gallery requires moderator approval.
 - HERO-16 matching: run with service role; insert `footage_candidates` with `pending_auth` / `visible_to_surfer` only when share rules allow; never return discovery `approx_*` times to photographers.
 - HERO-24: resolve referral by hashing presented token server-side; prefill only.
 

@@ -1,21 +1,41 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
-import { StatePanel } from "@/components/state-panel";
+import { SingleUploadForm } from "@/components/studio/single-upload-form";
+import { secondaryButtonClass } from "@/components/ui-links";
+import { listStudioBeaches } from "@/lib/media/beaches";
 
 export const metadata: Metadata = { title: "Upload" };
 
-export default function StudioUploadPage() {
+type UploadPageProps = {
+  searchParams: Promise<{ drop?: string }>;
+};
+
+export default async function StudioUploadPage({ searchParams }: UploadPageProps) {
+  const params = await searchParams;
+  const beaches = await listStudioBeaches();
+
   return (
     <div className="space-y-8">
       <PageHeader
-        title="Upload"
-        description="Upload placeholder. Media is private by default until you publish a moderated Surf Drop."
+        title="Upload media"
+        description="Individual photo or video upload to private Storage. Capture time is beach-local and separate from upload time. Public appearance always requires moderation."
+        actions={
+          <Link href="/studio/drops/new" className={secondaryButtonClass}>
+            New Surf Drop
+          </Link>
+        }
       />
-      <StatePanel
-        variant="empty"
-        title="Uploads are not available yet"
-        description="Single and bulk uploads arrive with HERO-9 / HERO-10 and require sign-in. This page accepts no files."
-      />
+      <div className="max-w-xl border border-zinc-200 bg-white p-6">
+        <SingleUploadForm
+          beaches={beaches}
+          surfDropId={params.drop}
+        />
+      </div>
+      <p className="text-sm text-zinc-500">
+        Bulk drag-and-drop upload ships next in HERO-10.
+      </p>
+
     </div>
   );
 }
