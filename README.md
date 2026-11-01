@@ -14,7 +14,7 @@ BeachHero connects surfers and photographers through automatic surf tracking, lo
 
 Background surf tracking requires the native app. The browser app is for public discovery and photographer/admin features, not a guaranteed always-running location client.
 
-## Web local development (HERO-18)
+## Web local development
 
 Requirements: Node.js 22+ and npm.
 
@@ -27,14 +27,18 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+Public routes: `/`, `/beaches`, `/beaches/[slug]`, `/photographers`.
+
 Useful checks:
 
 ```bash
 cd apps/web
 npm run lint
 npm run typecheck
+npm run smoke
 npm run build
 ```
+
 
 ## Environment variables
 

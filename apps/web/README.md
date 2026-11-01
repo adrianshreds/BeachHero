@@ -1,6 +1,17 @@
 # BeachHero web (`apps/web`)
 
-Next.js App Router + TypeScript public web app. Provisional UI only until Figma designs are approved (HERO-36). Product pages for landing, beach directory, and spots are HERO-37.
+Next.js App Router + TypeScript public web app. Provisional UI only until Figma designs are approved (HERO-36).
+
+## Routes (HERO-37)
+
+| Path | Purpose |
+| --- | --- |
+| `/` | Product homepage for surfers and photographers |
+| `/beaches` | Supported surf-spot directory (sample data) |
+| `/beaches/[slug]` | Spot detail + public gallery placeholder |
+| `/photographers` | Future dashboard / sign-in entry (auth not implemented) |
+
+Sample beaches live in `src/data/beaches.ts`. Swap for secure Supabase public views after HERO-20.
 
 ## Requirements
 
@@ -22,6 +33,7 @@ npm install
 npm run dev        # http://localhost:3000
 npm run lint
 npm run typecheck
+npm run smoke
 npm run build
 npm start          # serve production build
 ```

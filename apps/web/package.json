@@ -7,8 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "smoke": "node --experimental-strip-types --test scripts/smoke.mts"
   },
+
   "dependencies": {
     "next": "16.4.3",
     "react": "19.3.0",
