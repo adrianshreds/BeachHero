@@ -23,6 +23,10 @@ export const metadata: Metadata = {
   },
   description:
     "Connect surfers and photographers through automatic surf tracking and personalized media discovery.",
+  icons: {
+    icon: [{ url: "/brand/beachhero-b.png", type: "image/png" }],
+    apple: [{ url: "/brand/beachhero-b.png", type: "image/png" }],
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
