@@ -2,20 +2,13 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import {
-  finalizeMediaUploadAction,
-  markMediaUploadFailedAction,
-  prepareMediaUploadAction,
-  requestMediaPublicationAction,
-} from "@/app/actions/studio";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
+import { uploadPrivateMediaFile } from "@/lib/media/upload-client";
 import {
   MEDIA_ALLOWED_MIME,
   MEDIA_MAX_BYTES,
   validateMediaFile,
 } from "@/lib/media/upload-rules";
-import { createClient } from "@/lib/supabase/client";
-
 
 export type BeachOption = {
   id: string;
@@ -31,14 +24,7 @@ type SingleUploadFormProps = {
   defaultCaptureTime?: string;
 };
 
-type Phase =
-  | "idle"
-  | "validating"
-  | "preparing"
-  | "uploading"
-  | "finalizing"
-  | "done"
-  | "error";
+type Phase = "idle" | "validating" | "uploading" | "done" | "error";
 
 export function SingleUploadForm({
   beaches,
@@ -81,71 +67,45 @@ export function SingleUploadForm({
       return;
     }
 
-    setPhase("preparing");
-    const prepared = await prepareMediaUploadAction({
-      beachId,
-      surfDropId: surfDropId ?? null,
-      mimeType: file.type,
-      sizeBytes: file.size,
-      captureTakenLocal,
-      captureLocalDate,
-      intendedVisibility: submitForPublic ? "public" : "private",
-    });
-    if (!prepared.ok || !prepared.mediaId || !prepared.storagePath) {
-      setPhase("error");
-      setMessage(prepared.message ?? "Could not prepare upload.");
-      setRetryFile(file);
-      return;
-    }
-
-    setLastMediaId(prepared.mediaId);
     setPhase("uploading");
-    const supabase = createClient();
-    const { error: uploadError } = await supabase.storage
-      .from(prepared.storageBucket ?? "media-private")
-      .upload(prepared.storagePath, file, {
-        upsert: false,
-        contentType: validated.mime,
-        cacheControl: "3600",
+    try {
+      const result = await uploadPrivateMediaFile({
+        file,
+        beachId,
+        surfDropId: surfDropId ?? null,
+        captureTakenLocal,
+        captureLocalDate,
+        submitForPublic,
       });
 
-    if (uploadError) {
-      await markMediaUploadFailedAction(prepared.mediaId);
-      setPhase("error");
-      setMessage(uploadError.message || "Storage upload failed. You can retry.");
-      setRetryFile(file);
-      return;
-    }
-
-    setPhase("finalizing");
-    const finalized = await finalizeMediaUploadAction({
-      mediaId: prepared.mediaId,
-    });
-
-    if (!finalized.ok) {
-      setPhase("error");
-      setMessage(finalized.message ?? "Could not finalize upload.");
-      setRetryFile(file);
-      return;
-    }
-
-    if (submitForPublic) {
-      await requestMediaPublicationAction(prepared.mediaId);
-    }
-
-    setPhase("done");
-    setMessage(
-      submitForPublic
-        ? "Uploaded privately and submitted for moderation review."
-        : "Uploaded to private storage. Not visible in public galleries.",
-    );
-    setRetryFile(null);
-    startTransition(() => {
-      router.refresh();
-      if (surfDropId) {
-        router.push(`/studio/drops/${surfDropId}`);
+      if (!result.ok) {
+        setPhase("error");
+        setMessage(result.message);
+        setRetryFile(file);
+        return;
       }
-    });
+
+      setLastMediaId(result.mediaId);
+      setPhase("done");
+      setMessage(
+        submitForPublic
+          ? "Uploaded privately and submitted for moderation review."
+          : "Uploaded to private storage. Not visible in public galleries.",
+      );
+      setRetryFile(null);
+      startTransition(() => {
+        router.refresh();
+        if (surfDropId) {
+          router.push(`/studio/drops/${surfDropId}`);
+        }
+      });
+    } catch (error) {
+      setPhase("error");
+      setMessage(
+        error instanceof Error ? error.message : "Unexpected upload failure.",
+      );
+      setRetryFile(file);
+    }
   }
 
   return (
@@ -219,17 +179,14 @@ export function SingleUploadForm({
           className="rounded-md border border-zinc-300 bg-white px-3 py-2 file:mr-3 file:rounded file:border-0 file:bg-zinc-900 file:px-3 file:py-1.5 file:text-sm file:text-zinc-50"
         />
         <span className="text-xs text-zinc-500">
-          JPEG, PNG, WebP, MP4, or MOV up to {Math.floor(MEDIA_MAX_BYTES / (1024 * 1024))} MB.
-          Stored in private Storage first.
+          JPEG, PNG, WebP, MP4, or MOV up to{" "}
+          {Math.floor(MEDIA_MAX_BYTES / (1024 * 1024))} MB. Stored in private
+          Storage first.
         </span>
       </label>
 
       <label className="flex items-start gap-2 text-sm text-zinc-700">
-        <input
-          type="checkbox"
-          name="submit_for_public"
-          className="mt-1"
-        />
+        <input type="checkbox" name="submit_for_public" className="mt-1" />
         <span>
           Submit for public gallery after upload. A moderator must approve before
           anything appears publicly. Unchecked keeps the file private.
@@ -240,15 +197,13 @@ export function SingleUploadForm({
         <button
           type="submit"
           className={primaryButtonClass}
-          disabled={pending || phase === "uploading" || phase === "preparing" || phase === "finalizing"}
+          disabled={pending || phase === "uploading" || phase === "validating"}
         >
           {phase === "uploading"
             ? "Uploading…"
-            : phase === "preparing" || phase === "finalizing"
-              ? "Working…"
-              : phase === "error" && retryFile
-                ? "Retry upload"
-                : "Upload privately"}
+            : phase === "error" && retryFile
+              ? "Retry upload"
+              : "Upload privately"}
         </button>
         {surfDropId ? (
           <a href={`/studio/drops/${surfDropId}`} className={secondaryButtonClass}>
@@ -257,15 +212,9 @@ export function SingleUploadForm({
         ) : null}
       </div>
 
-      <p
-        role="status"
-        className="text-sm text-zinc-600"
-        aria-live="polite"
-      >
+      <p role="status" className="text-sm text-zinc-600" aria-live="polite">
         {phase === "validating" && "Validating file…"}
-        {phase === "preparing" && "Reserving private media slot…"}
         {phase === "uploading" && "Uploading to private Storage…"}
-        {phase === "finalizing" && "Finalizing metadata…"}
         {phase === "done" && (message ?? "Done.")}
         {phase === "error" && (message ?? "Upload failed.")}
         {phase === "idle" && !message

@@ -220,6 +220,7 @@ if (!existsSync(workflow)) {
     "rls_security_negatives.sql",
     "rls_followup_regressions.sql",
     "rls_media_ownership.sql",
+    "rls_surf_drop_capture_lock.sql",
   ]) {
     if (!wf.includes(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
@@ -282,6 +283,77 @@ if (!existsSync(finalizeMigration)) {
   ok("media finalize enforcement migration present");
 }
 
+const captureLockMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101172900_surf_drop_capture_lock.sql",
+);
+if (!existsSync(captureLockMigration)) {
+  fail("surf drop capture lock migration missing");
+} else {
+  const lockSql = readFileSync(captureLockMigration, "utf8");
+  for (const needle of [
+    "surf_drops_capture_lock_guard",
+    "surf_drop_capture_is_locked",
+    "capture provenance is locked",
+  ]) {
+    if (!lockSql.includes(needle)) {
+      fail(`surf drop capture lock migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf drop capture lock migration present");
+}
+
+const captureLockTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_surf_drop_capture_lock.sql",
+);
+if (!existsSync(captureLockTest)) {
+  fail("rls_surf_drop_capture_lock.sql missing");
+} else {
+  const lockTestSql = readFileSync(captureLockTest, "utf8");
+  for (const needle of [
+    "photographer should update unlocked Surf Drop capture window",
+    "photographer should still update title on locked Surf Drop",
+    "photographer must not change locked Surf Drop capture_local_date",
+    "photographer must not change locked Surf Drop capture window",
+    "photographer must not detach ready public media from Surf Drop",
+    "photographer must not rewrite capture times on ready public media",
+    "photographer must not hard-delete ready public media",
+    "photographer should delete incomplete uploading media reservation",
+    "Surf Drop must stay locked after media detach/delete bypass attempts",
+  ]) {
+    if (!lockTestSql.includes(needle)) {
+      fail(`rls_surf_drop_capture_lock.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_surf_drop_capture_lock.sql covers capture provenance lock");
+}
+
+const readyProvenanceMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173000_media_ready_provenance_lock.sql",
+);
+if (!existsSync(readyProvenanceMigration)) {
+  fail("media ready provenance lock migration missing");
+} else {
+  const readySql = readFileSync(readyProvenanceMigration, "utf8");
+  for (const needle of [
+    "status = 'uploading'",
+    "ready or reviewed media capture provenance is immutable",
+    "surf_drop_id is distinct from old.surf_drop_id",
+  ]) {
+    if (!readySql.includes(needle)) {
+      fail(`media ready provenance migration missing marker: ${needle}`);
+    }
+  }
+  ok("media ready provenance lock migration present");
+}
 
 const displayNameMigration = path.join(
   root,

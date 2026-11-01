@@ -229,5 +229,52 @@ describe("HERO-9 photographer upload surfaces", () => {
   });
 });
 
+describe("HERO-10 bulk upload and drop management", () => {
+  it("keeps bulk queue, media library, and drop edit surfaces", () => {
+    const required = [
+      "src/app/studio/upload/bulk/page.tsx",
+      "src/app/studio/media/page.tsx",
+      "src/components/studio/bulk-upload-queue.tsx",
+      "src/components/studio/edit-drop-form.tsx",
+      "src/lib/media/upload-client.ts",
+      "src/lib/media/bulk-queue.ts",
+      "src/lib/media/drop-capture-lock.ts",
+    ];
+    for (const relative of required) {
+      assert.ok(existsSync(path.join(root, relative)), `missing: ${relative}`);
+    }
+    const bulk = readFileSync(
+      path.join(root, "src/components/studio/bulk-upload-queue.tsx"),
+      "utf8",
+    );
+    assert.match(bulk, /Retry failed/);
+    assert.match(bulk, /Drag and drop/);
+    assert.match(bulk, /runBulkUploadJobs/);
+    const actions = readFileSync(
+      path.join(root, "src/app/actions/studio.ts"),
+      "utf8",
+    );
+    assert.match(actions, /updateSurfDropAction/);
+    assert.match(actions, /isSurfDropCaptureLocked/);
+    assert.match(actions, /Capture date and window stay locked/);
+    assert.match(actions, /Could not verify linked media before updating capture metadata/);
+    assert.ok(
+      existsSync(
+        path.join(
+          root,
+          "../../supabase/migrations/20261101173000_media_ready_provenance_lock.sql",
+        ),
+      ),
+      "missing ready media provenance lock migration",
+    );
+    const edit = readFileSync(
+      path.join(root, "src/components/studio/edit-drop-form.tsx"),
+      "utf8",
+    );
+    assert.match(edit, /captureLocked/);
+  });
+});
+
+
 
 

@@ -134,3 +134,5 @@ Migrations (repeatable via `supabase db reset`):
 7. `20261101172600_display_name_opt_in.sql` — no email-derived display names
 8. `20261101172700_media_upload_declared_size.sql` — declared size/type for finalize verification
 9. `20261101172800_media_finalize_enforcement.sql` — DB finalize RPC + block client ready bypasses
+10. `20261101172900_surf_drop_capture_lock.sql` — lock Surf Drop capture provenance when linked media is public/approved
+11. `20261101173000_media_ready_provenance_lock.sql` — freeze ready/public media capture linkage; uploading-only owner deletes
