@@ -1,0 +1,16 @@
+---
+description: "BeachHero repo-wide product, privacy and design rules"
+alwaysApply: true
+---
+
+# BeachHero Cursor rules
+
+Read and follow `AGENTS.md`, `docs/PRODUCT.md`, `docs/DESIGN.md`, and `docs/WORKFLOW.md` before planning implementation.
+
+- The official app name is **BeachHero**, singular. SurfHero = surfer title; BeachHero = photographer title.
+- Work from Linear project and issue acceptance criteria. Favor small PRs and verifiable tests.
+- Start with a real-device **one-beach geofence proof of concept** (HERO-31). Do not claim iOS/Android deliver constant location data after force termination.
+- Build a **functional, provisional** UI for the MVP. User's future **Figma** redesign must be approved before detailed layout or visual-polish work; Mobbin only offers UX references.
+- Never publish real-time user location or expose private media match candidates. Background tracking requires opt-in.
+- Prefer typed React Native/Expo and secure Supabase boundaries; preserve auditability and avoid duplicate scoring.
+- Don't commit secrets or real user/media/location data. Don't deploy or merge without asking.
