@@ -46,14 +46,18 @@ Do not create nested Git repositories.
 - Native later: React Native + Expo
 - Design: provisional UI now; approved Figma in HERO-23; official B logo in HERO-8
 
-## Workflow
+## Batch development and review workflow
 
-1. Read the Linear issue for the Beach Hero team.
-2. Branch from latest `main`; small PRs.
-3. Follow `docs/WEB_MVP_UX.md` for routes and journeys.
-4. Run lint / typecheck / tests / builds that apply.
-5. Summarize changes and limitations; update Linear from verified progress.
-6. Do not merge or deploy without approval.
+Read **`docs/BATCH_WORKFLOW.md`** before every development wave. Cursor implements **multiple related issues per wave**, in dependency order, with small reviewable PRs. Web and Supabase checks run in GitHub; `PR Gate` runs on every PR. ChatGPT reviews PRs directly through GitHub and merges approved PRs when the user authorizes; Linear tracks verified outcomes. Avoid stopping after each small independent task, but **never mix sensitive security changes with unrelated UI for an unattended merge**.
+
+**Wave 1: HERO-6 → HERO-7 → HERO-8** (HERO-8 needs approved B logo asset). HERO-6 authentication and roles **always require explicit review before merge**. UI/docs-only updates may be batched after passing checks, while migrations/RLS/private-media/scoring and deployment remain human-reviewed. Do not autonomously merge security-sensitive changes or deploy hosted Supabase.
+
+1. Read current Linear issues and their dependencies.
+2. Start from clean/synced `main`, create issue-scoped branches and PRs.
+3. Follow `docs/WEB_MVP_UX.md` for routes and user journeys.
+4. Run the applicable tests locally and verify CI on the **final commit**.
+5. Summarize wave PRs, decisions, checks and limitations; update Linear from verified merged progress.
+6. Require approval for security-sensitive merges and all deployments.
 
 ## Boundaries
 
