@@ -17,14 +17,20 @@ export default async function OnboardingRolePage({ searchParams }: RolePageProps
   }
 
   const params = await searchParams;
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("display_name")
+    .eq("id", user.id)
+    .maybeSingle();
 
   return (
     <main className="mx-auto flex w-full max-w-lg flex-1 flex-col px-4 py-12 sm:px-6">
       <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">
-        How will you use BeachHero?
+        Set up your BeachHero profile
       </h1>
       <p className="mt-2 text-sm text-zinc-600">
-        Choose one or both. You can change roles later. Moderators are granted
+        Choose a public display name and how you will use BeachHero. Your email
+        username is never used as a public name. Moderators are granted
         separately by admins.
       </p>
       {params.error === "wrong-role" ? (
@@ -39,7 +45,24 @@ export default async function OnboardingRolePage({ searchParams }: RolePageProps
           submitLabel="Continue"
           pendingLabel="Saving…"
         >
-          <fieldset className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1 text-sm">
+            <span className="font-medium text-zinc-800">Public display name</span>
+            <input
+              name="display_name"
+              type="text"
+              required
+              minLength={2}
+              maxLength={40}
+              autoComplete="nickname"
+              defaultValue={profile?.display_name ?? ""}
+              placeholder="e.g. Rincon Regular"
+              className="rounded-md border border-zinc-300 px-3 py-2"
+            />
+            <span className="text-xs text-zinc-500">
+              Shown on rankings and public profiles. Not your email.
+            </span>
+          </label>
+          <fieldset className="mt-2 flex flex-col gap-3">
             <legend className="sr-only">Roles</legend>
             <label className="flex items-start gap-3 rounded-md border border-zinc-200 p-3">
               <input

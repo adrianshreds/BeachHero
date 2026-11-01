@@ -19,16 +19,28 @@ export default async function FindFootageOnboardingPage() {
 
   const { data: beaches } = await supabase
     .from("beaches")
-    .select("id, name, slug")
+    .select("id, name, slug, timezone")
     .eq("is_public", true)
     .order("name");
 
   const beachOptions =
     beaches && beaches.length > 0
       ? beaches
-      : getAllBeaches().map((b) => ({ id: b.id, name: b.name, slug: b.slug }));
+      : getAllBeaches().map((b) => ({
+          id: b.id,
+          name: b.name,
+          slug: b.slug,
+          timezone: "America/Los_Angeles",
+        }));
 
-  const today = new Date().toISOString().slice(0, 10);
+  // Prefer a calendar date in a Pacific beach zone for the default label; the
+  // submitted local_surf_date is still validated against the chosen beach TZ.
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
 
   return (
     <main className="mx-auto flex w-full max-w-lg flex-1 flex-col px-4 py-12 sm:px-6">
@@ -76,7 +88,9 @@ export default async function FindFootageOnboardingPage() {
             />
           </label>
           <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium text-zinc-800">Approx start</span>
+            <span className="font-medium text-zinc-800">
+              Approx start (beach local time)
+            </span>
             <input
               type="datetime-local"
               name="approx_start_at"
@@ -85,13 +99,19 @@ export default async function FindFootageOnboardingPage() {
             />
           </label>
           <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium text-zinc-800">Approx end</span>
+            <span className="font-medium text-zinc-800">
+              Approx end (beach local time)
+            </span>
             <input
               type="datetime-local"
               name="approx_end_at"
               required
               className="rounded-md border border-zinc-300 px-3 py-2"
             />
+            <span className="text-xs text-zinc-500">
+              Times are interpreted in the selected beach&apos;s timezone, not
+              your browser or server clock.
+            </span>
           </label>
           <label className="flex items-start gap-2 text-sm text-zinc-700">
             <input type="checkbox" name="consent" required className="mt-1" />

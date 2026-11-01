@@ -86,10 +86,15 @@ describe("local email OTP auth", () => {
 
     const { data: profile } = await admin
       .from("profiles")
-      .select("id")
+      .select("id, display_name")
       .eq("id", verify.data.user!.id)
       .maybeSingle();
     assert.ok(profile, "handle_new_user should create profile");
+    assert.equal(
+      profile!.display_name,
+      null,
+      "new profiles must not publish email-derived display names",
+    );
 
     const pwd = await client.auth.updateUser({
       password: "SurfCode1",

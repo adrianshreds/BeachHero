@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "smoke": "node --experimental-strip-types --test scripts/smoke.mts scripts/auth-security.test.mts",
+    "smoke": "node --experimental-strip-types --test scripts/smoke.mts scripts/auth-security.test.mts scripts/auth-redirect.test.mts scripts/beach-time.test.mts",
     "test:auth-otp": "node --experimental-strip-types --test scripts/auth-otp.integration.mts"
   },
   "dependencies": {

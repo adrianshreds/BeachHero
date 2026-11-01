@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { beachLocalRangeToUtc } from "@/lib/auth/beach-time";
 import { createClient } from "@/lib/supabase/server";
 
 export type OnboardingResult = {
@@ -26,12 +27,6 @@ export async function createFindFootageDraftAction(
     };
   }
 
-  const start = new Date(approxStart);
-  const end = new Date(approxEnd);
-  if (!(end > start)) {
-    return { ok: false, message: "End time must be after start time." };
-  }
-
   const supabase = await createClient();
   const {
     data: { user },
@@ -40,14 +35,43 @@ export async function createFindFootageDraftAction(
     return { ok: false, message: "Sign in required." };
   }
 
+  const { data: beach, error: beachError } = await supabase
+    .from("beaches")
+    .select("id, timezone")
+    .eq("id", beachId)
+    .maybeSingle();
+
+  if (beachError || !beach?.timezone) {
+    return { ok: false, message: "Select a valid beach." };
+  }
+
+  let startUtc: Date;
+  let endUtc: Date;
+  try {
+    ({ startUtc, endUtc } = beachLocalRangeToUtc({
+      approxStartLocal: approxStart,
+      approxEndLocal: approxEnd,
+      localSurfDate: localDate,
+      timeZone: beach.timezone,
+    }));
+  } catch (error) {
+    return {
+      ok: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Could not interpret beach-local times.",
+    };
+  }
+
   const { error } = await supabase.from("footage_search_requests").insert({
     surfer_id: user.id,
     beach_id: beachId,
     source: "self_reported",
     purpose: "media_discovery",
     local_surf_date: localDate,
-    approx_start_at: start.toISOString(),
-    approx_end_at: end.toISOString(),
+    approx_start_at: startUtc.toISOString(),
+    approx_end_at: endUtc.toISOString(),
     consent_at: new Date().toISOString(),
     status: "submitted",
   });

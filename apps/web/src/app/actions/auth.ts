@@ -1,7 +1,9 @@
 "use server";
 
+import type { User } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { normalizeDisplayName } from "@/lib/auth/display-name";
 import {
   passwordsMatch,
   validatePassword,
@@ -11,7 +13,11 @@ import {
   resolvePostAuthPath,
 } from "@/lib/auth/profile";
 import type { AppRole } from "@/lib/auth/roles";
-import { isAppRole } from "@/lib/auth/roles";
+import { canAccessPath, isAppRole } from "@/lib/auth/roles";
+import {
+  appendSafeNext,
+  safeRedirectPath,
+} from "@/lib/auth/safe-redirect";
 import { createClient } from "@/lib/supabase/server";
 
 export type AuthActionResult = {
@@ -24,11 +30,30 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+async function redirectAfterAuth(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  user: User,
+  requestedNext: string | null,
+): Promise<string> {
+  const roles = await fetchUserRoles(supabase, user.id);
+  if (roles.length === 0) {
+    return "/onboarding/role";
+  }
+
+  const safeNext = safeRedirectPath(requestedNext);
+  if (safeNext && canAccessPath(safeNext, roles)) {
+    return safeNext;
+  }
+
+  return resolvePostAuthPath(supabase, user);
+}
+
 export async function sendEmailOtpAction(
   _prev: AuthActionResult | null,
   formData: FormData,
 ): Promise<AuthActionResult> {
   const email = normalizeEmail(String(formData.get("email") ?? ""));
+  const next = safeRedirectPath(String(formData.get("next") ?? ""));
   if (!email || !email.includes("@")) {
     return { ok: false, message: "Enter a valid email address." };
   }
@@ -57,7 +82,10 @@ export async function sendEmailOtpAction(
 
   return {
     ok: true,
-    redirectTo: `/sign-in/verify?email=${encodeURIComponent(email)}`,
+    redirectTo: appendSafeNext(
+      `/sign-in/verify?email=${encodeURIComponent(email)}`,
+      next,
+    ),
   };
 }
 
@@ -67,6 +95,7 @@ export async function verifyEmailOtpAction(
 ): Promise<AuthActionResult> {
   const email = normalizeEmail(String(formData.get("email") ?? ""));
   const token = String(formData.get("token") ?? "").trim();
+  const requestedNext = safeRedirectPath(String(formData.get("next") ?? ""));
 
   if (!email || token.length < 6) {
     return { ok: false, message: "Enter the 6-digit code from your email." };
@@ -92,7 +121,7 @@ export async function verifyEmailOtpAction(
     };
   }
 
-  const next = await resolvePostAuthPath(supabase, data.user);
+  const next = await redirectAfterAuth(supabase, data.user, requestedNext);
   revalidatePath("/", "layout");
   return { ok: true, redirectTo: next };
 }
@@ -103,6 +132,7 @@ export async function signInWithPasswordAction(
 ): Promise<AuthActionResult> {
   const email = normalizeEmail(String(formData.get("email") ?? ""));
   const password = String(formData.get("password") ?? "");
+  const requestedNext = safeRedirectPath(String(formData.get("next") ?? ""));
 
   if (!email || !password) {
     return { ok: false, message: "Email and password are required." };
@@ -121,7 +151,7 @@ export async function signInWithPasswordAction(
     };
   }
 
-  const next = await resolvePostAuthPath(supabase, data.user);
+  const next = await redirectAfterAuth(supabase, data.user, requestedNext);
   revalidatePath("/", "layout");
   return { ok: true, redirectTo: next };
 }
@@ -139,6 +169,7 @@ export async function selectRolesAction(
 ): Promise<AuthActionResult> {
   const selected = formData.getAll("roles").map(String).filter(isAppRole);
   const roles = selected.filter((role) => role !== "moderator");
+  const displayNameRaw = String(formData.get("display_name") ?? "");
 
   if (roles.length === 0) {
     return {
@@ -156,13 +187,21 @@ export async function selectRolesAction(
     return { ok: false, message: "Sign in again to continue." };
   }
 
+  const displayName = normalizeDisplayName(displayNameRaw, user.email);
+  if (!displayName.ok) {
+    return displayName;
+  }
+
   const primaryRole: AppRole = roles.includes("surfer")
     ? "surfer"
     : "photographer";
 
   const { error: profileError } = await supabase
     .from("profiles")
-    .update({ primary_role: primaryRole })
+    .update({
+      primary_role: primaryRole,
+      display_name: displayName.value,
+    })
     .eq("id", user.id);
 
   if (profileError) {

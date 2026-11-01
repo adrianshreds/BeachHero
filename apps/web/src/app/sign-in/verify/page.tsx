@@ -1,14 +1,16 @@
 import Link from "next/link";
 import { sendEmailOtpAction, verifyEmailOtpAction } from "@/app/actions/auth";
 import { AuthForm } from "@/components/auth-form";
+import { appendSafeNext, safeRedirectPath } from "@/lib/auth/safe-redirect";
 
 type VerifyPageProps = {
-  searchParams: Promise<{ email?: string }>;
+  searchParams: Promise<{ email?: string; next?: string }>;
 };
 
 export default async function VerifySignInPage({ searchParams }: VerifyPageProps) {
   const params = await searchParams;
   const email = params.email?.trim() ?? "";
+  const next = safeRedirectPath(params.next);
 
   return (
     <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 py-12 sm:px-6">
@@ -28,6 +30,7 @@ export default async function VerifySignInPage({ searchParams }: VerifyPageProps
           pendingLabel="Verifying…"
         >
           <input type="hidden" name="email" value={email} />
+          {next ? <input type="hidden" name="next" value={next} /> : null}
           <label className="flex flex-col gap-1 text-sm">
             <span className="font-medium text-zinc-800">6-digit code</span>
             <input
@@ -51,13 +54,17 @@ export default async function VerifySignInPage({ searchParams }: VerifyPageProps
               pendingLabel="Resending…"
             >
               <input type="hidden" name="email" value={email} />
+              {next ? <input type="hidden" name="next" value={next} /> : null}
             </AuthForm>
           </div>
         ) : null}
       </div>
 
       <p className="mt-4 text-sm text-zinc-600">
-        <Link href="/sign-in" className="font-medium text-zinc-900 underline">
+        <Link
+          href={appendSafeNext("/sign-in", next)}
+          className="font-medium text-zinc-900 underline"
+        >
           Use a different email
         </Link>
       </p>
