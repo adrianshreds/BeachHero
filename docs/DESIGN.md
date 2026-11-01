@@ -1,3 +1,5 @@
 # Design status
 
-The B logo is approved. The final UI will be designed in Figma. Build only basic functional screens until the designs have been reviewed.
+The BeachHero **B** logo is approved (coral / golden-yellow / turquoise on warm off-white). Integrate the official asset via HERO-8 — do not invent a replacement mark.
+
+The final UI will be designed in Figma and integrated only after user approval (HERO-23). Until then, build basic functional, accessible screens with temporary styling.

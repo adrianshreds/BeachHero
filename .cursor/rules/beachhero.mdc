@@ -1,16 +1,40 @@
 ---
-description: "BeachHero repo-wide product, privacy and design rules"
+description: "BeachHero repo-wide product, privacy, Linear and design rules"
 alwaysApply: true
 ---
 
 # BeachHero Cursor rules
 
-Read and follow `AGENTS.md`, `docs/PRODUCT.md`, `docs/DESIGN.md`, and `docs/WORKFLOW.md` before planning implementation.
+Read and follow `AGENTS.md`, `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/WORKFLOW.md`, and `docs/WEB_MVP_UX.md` before planning product work.
 
-- The official app name is **BeachHero**, singular. SurfHero = surfer title; BeachHero = photographer title.
-- Work from Linear project and issue acceptance criteria. Favor small PRs and verifiable tests.
-- Start with a real-device **one-beach geofence proof of concept** (HERO-31). Do not claim iOS/Android deliver constant location data after force termination.
-- Build a **functional, provisional** UI for the MVP. User's future **Figma** redesign must be approved before detailed layout or visual-polish work; Mobbin only offers UX references.
-- Never publish real-time user location or expose private media match candidates. Background tracking requires opt-in.
-- Prefer typed React Native/Expo and secure Supabase boundaries; preserve auditability and avoid duplicate scoring.
-- Don't commit secrets or real user/media/location data. Don't deploy or merge without asking.
+## Source of truth
+
+- Linear team **Beach Hero**: https://linear.app/achxvesprojects/project/beachhero-a4e0bfe8c8ce
+- Web-first roadmap: https://linear.app/achxvesprojects/document/start-here-beachhero-web-app-first-a60dd595a40e
+- Use current Linear issues only. Ignore deleted-team IDs in chat history or old PR titles.
+- GitHub: https://github.com/adrianshreds/BeachHero — HERO-1 / HERO-2 web foundation is on `main`.
+
+## Priority
+
+- **Now:** Next.js web MVP (HERO-4 → HERO-5 → HERO-6 → HERO-7 …).
+- **Deferred:** HERO-3 and HERO-11 native Expo geofencing until real devices exist. Do not build `apps/mobile` yet.
+- Web surf logging is **manual / self-reported**, never presented as GPS-verified.
+
+## Product naming
+
+- **BeachHero** = product + photographer title/ranking.
+- **SurfHero** = surfer title/ranking.
+
+## Auth & onboarding (confirmed)
+
+- Default auth: email + one-time code (no password on signup). Implement in HERO-6.
+- Optional password only via dismissible role-neutral `/settings/security` (not under `/app` only).
+- Photographer-referral / find-footage UX is specified in HERO-4; end-to-end build is HERO-24.
+
+## Engineering rules
+
+- Prefer typed Next.js / Supabase boundaries; small PRs; verifiable tests.
+- Functional provisional UI only; Figma is HERO-23. Do not invent an alternate logo (HERO-8).
+- Never publish live user location, private visit evidence, or private media match candidates.
+- Keep secrets out of Git and client bundles. Do not deploy or merge without asking.
+- Omarchy/Linux first for web development.
