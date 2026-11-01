@@ -31,9 +31,15 @@ PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgre
 PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
   -v ON_ERROR_STOP=1 -f supabase/tests/rls_security_negatives.sql
 
+# Follow-up regressions (approved media lock + profile/ranking privacy)
+PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
+  -v ON_ERROR_STOP=1 -f supabase/tests/rls_followup_regressions.sql
+
 # Always available offline:
 node scripts/validate-supabase.mjs
 ```
+
+GitHub Actions (`.github/workflows/supabase.yml`) runs the offline validator **and** boots local Supabase to execute `db reset` plus all SQL RLS suites above.
 
 Local `psql` URLs above are the default Supabase CLI demo credentials for Docker-only development. They are not production secrets and must never be reused in a hosted project.
 
@@ -81,6 +87,10 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 - Footage candidate inserts are trusted-only; surfers cannot promote `pending_auth`.
 - Raw `beachhero_connection_ledger` limited to participants/moderators; public totals via `beachhero_public_rankings`.
 - Referral token rows are owner/moderator-only; clients resolve via `resolve_referral_token`.
+- Approved `media-public` Storage objects: moderator mutate/delete only (no photographer overwrite).
+- Approved `media_assets` provenance (`beach_id`, capture dates, storage path/bucket, drop, type, visibility) is immutable without trusted re-review.
+- Raw `profiles` are own/moderator-only; guests use `profiles_public` (no `matching_opt_in` / password UX flags).
+- `surfhero_public_rankings` uses `security_invoker=false` so eligible non-photographer surfers remain visible.
 
 ## Scoring rules encoded
 
@@ -104,6 +114,8 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 - [x] Runtime RLS role matrix (`supabase/tests/rls_access.sql`) against local Supabase (`db reset`)
 - [x] Security-definer helpers to avoid RLS recursion on media ↔ candidates / profiles
 - [x] Privilege-escalation negatives (`supabase/tests/rls_security_negatives.sql`)
+- [x] Follow-up regressions (`supabase/tests/rls_followup_regressions.sql`)
+- [x] CI executes local migrations + RLS SQL suites (not text-only)
 
 Migrations (repeatable via `supabase db reset`):
 
@@ -112,3 +124,4 @@ Migrations (repeatable via `supabase db reset`):
 3. `20261101172200_storage_buckets.sql` — `media-public` / `media-private` / `avatars`
 4. `20261101172300_fix_rls_recursion.sql` — break recursive policy joins
 5. `20261101172400_security_hardening.sql` — PR #4 security review fixes
+6. `20261101172500_followup_review_fixes.sql` — approved media locks, profile privacy, SurfHero visibility

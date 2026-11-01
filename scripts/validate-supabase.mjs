@@ -165,6 +165,67 @@ if (!existsSync(hardening)) {
   ok("security hardening migration present");
 }
 
+const followup = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101172500_followup_review_fixes.sql",
+);
+if (!existsSync(followup)) {
+  fail("follow-up review migration missing");
+} else {
+  const followSql = readFileSync(followup, "utf8");
+  for (const needle of [
+    "media_public_trusted_delete",
+    "approved media provenance fields are immutable",
+    "profiles_public",
+    "security_invoker = false",
+    "surfhero_public_rankings",
+  ]) {
+    if (!followSql.includes(needle)) {
+      fail(`follow-up review migration missing marker: ${needle}`);
+    }
+  }
+  ok("follow-up review migration present");
+}
+
+const followupTest = path.join(root, "supabase", "tests", "rls_followup_regressions.sql");
+if (!existsSync(followupTest)) {
+  fail("supabase/tests/rls_followup_regressions.sql missing");
+} else {
+  const followTestSql = readFileSync(followupTest, "utf8");
+  for (const needle of [
+    "must not overwrite approved media-public object",
+    "must not alter approved media provenance",
+    "must not read raw profiles rows",
+    "must see non-photographer SurfHero ranking rows",
+    "must not expose matching_opt_in",
+  ]) {
+    if (!followTestSql.includes(needle)) {
+      fail(`rls_followup_regressions.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_followup_regressions.sql covers follow-up review cases");
+}
+
+const workflow = path.join(root, ".github", "workflows", "supabase.yml");
+if (!existsSync(workflow)) {
+  fail(".github/workflows/supabase.yml missing");
+} else {
+  const wf = readFileSync(workflow, "utf8");
+  for (const needle of [
+    "supabase db reset",
+    "rls_access.sql",
+    "rls_security_negatives.sql",
+    "rls_followup_regressions.sql",
+  ]) {
+    if (!wf.includes(needle)) {
+      fail(`supabase workflow missing executable RLS step marker: ${needle}`);
+    }
+  }
+  ok("supabase workflow runs migrations and executable RLS tests");
+}
+
 if (process.exitCode) {
   console.error("Supabase validation failed");
   process.exit(process.exitCode);
