@@ -60,3 +60,28 @@ describe("public routes exist", () => {
     }
   });
 });
+
+describe("HERO-6 auth routes exist", () => {
+  it("keeps email-code sign-in, onboarding, and role-neutral security settings", () => {
+    const required = [
+      "src/app/sign-in/page.tsx",
+      "src/app/sign-in/verify/page.tsx",
+      "src/app/onboarding/role/page.tsx",
+      "src/app/onboarding/find-footage/page.tsx",
+      "src/app/settings/security/page.tsx",
+      "src/app/app/page.tsx",
+      "src/app/studio/page.tsx",
+      "src/middleware.ts",
+      "src/app/actions/auth.ts",
+      "src/lib/auth/password.ts",
+      "src/lib/auth/roles.ts",
+    ];
+
+    for (const relative of required) {
+      assert.ok(
+        existsSync(path.join(root, relative)),
+        `missing auth file: ${relative}`,
+      );
+    }
+  });
+});

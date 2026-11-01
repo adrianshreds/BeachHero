@@ -226,6 +226,28 @@ if (!existsSync(workflow)) {
   ok("supabase workflow runs migrations and executable RLS tests");
 }
 
+const displayNameMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101172600_display_name_opt_in.sql",
+);
+if (!existsSync(displayNameMigration)) {
+  fail("display name opt-in migration missing");
+} else {
+  const sql = readFileSync(displayNameMigration, "utf8");
+  for (const needle of [
+    "never publish email-local-part",
+    "BeachHero member",
+    "split_part(coalesce(u.email",
+  ]) {
+    if (!sql.includes(needle)) {
+      fail(`display name migration missing marker: ${needle}`);
+    }
+  }
+  ok("display name opt-in migration present");
+}
+
 if (process.exitCode) {
   console.error("Supabase validation failed");
   process.exit(process.exitCode);
