@@ -28,7 +28,7 @@ Read and follow `AGENTS.md`, `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/WORKFLOW
 ## Auth & onboarding (confirmed)
 
 - Default auth: email + one-time code (no password on signup). Implement in HERO-6.
-- Optional password only via dismissible Settings → Account & Security card.
+- Optional password only via dismissible role-neutral `/settings/security` (not under `/app` only).
 - Photographer-referral / find-footage UX is specified in HERO-4; end-to-end build is HERO-24.
 
 ## Engineering rules

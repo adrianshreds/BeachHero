@@ -10,7 +10,7 @@ Read this file, `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/WORKFLOW.md`, `docs/W
 | Linear project | https://linear.app/achxvesprojects/project/beachhero-a4e0bfe8c8ce |
 | Development order (web first) | https://linear.app/achxvesprojects/document/start-here-beachhero-web-app-first-a60dd595a40e |
 | Product requirements | https://linear.app/achxvesprojects/document/beachhero-mvp-requirements-web-first-1f66498fbeba |
-| Technical architecture | https://linear.app/achxvesprojects/document/beachhero-technical-architecture-and-privacy-fa07f8dd59ff |
+| Technical architecture | https://linear.app/achxvesprojects/document/beachhero-technical-architecture-web-first-fa07f8dd59ff |
 
 Use issues from this project only (**HERO-1 … HERO-24+**). Ignore deleted-team IDs in old PR titles. In the new team, **HERO-18** is photographer scoring — not the old web bootstrap (that was HERO-1/2).
 
