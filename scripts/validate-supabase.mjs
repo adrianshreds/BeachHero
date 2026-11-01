@@ -197,6 +197,7 @@ if (!existsSync(followupTest)) {
   for (const needle of [
     "must not overwrite approved media-public object",
     "must not alter approved media provenance",
+    "must not directly mark pending media ready",
     "must not read raw profiles rows",
     "must see non-photographer SurfHero ranking rows",
     "must not expose matching_opt_in",
@@ -244,12 +245,41 @@ if (!existsSync(mediaOwnershipTest)) {
     "other photographer must not update foreign media_assets",
     "other photographer must not delete foreign media-private object",
     "prepare-without-upload fixture must remain uploading",
+    "photographer must not insert media_assets with status ready",
+    "photographer must not update uploading media to ready without finalize RPC",
+    "photographer must not mutate prepared upload metadata",
+    "finalize_media_upload must fail when Storage object is missing",
+    "finalize_media_upload must mark media ready after Storage verification",
+    "photographer must not overwrite finalized media-private object",
   ]) {
     if (!mediaSql.includes(needle)) {
       fail(`rls_media_ownership.sql missing coverage marker: ${needle}`);
     }
   }
   ok("rls_media_ownership.sql covers cross-photographer private media denial");
+}
+
+const finalizeMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101172800_media_finalize_enforcement.sql",
+);
+if (!existsSync(finalizeMigration)) {
+  fail("media finalize enforcement migration missing");
+} else {
+  const finalizeSql = readFileSync(finalizeMigration, "utf8");
+  for (const needle of [
+    "finalize_media_upload",
+    "beachhero.finalizing_media_id",
+    "prepared upload metadata is immutable",
+    "storage object missing",
+  ]) {
+    if (!finalizeSql.includes(needle)) {
+      fail(`media finalize migration missing marker: ${needle}`);
+    }
+  }
+  ok("media finalize enforcement migration present");
 }
 
 

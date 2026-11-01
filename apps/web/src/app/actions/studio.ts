@@ -12,7 +12,6 @@ import {
   MEDIA_PRIVATE_BUCKET,
   assertOwnedStoragePath,
   buildPrivateMediaPath,
-  storageObjectMatchesReservation,
   validateMediaFile,
 } from "@/lib/media/upload-rules";
 import { createClient } from "@/lib/supabase/server";
@@ -261,61 +260,18 @@ export async function finalizeMediaUploadAction(input: {
   if (media.status !== "uploading") {
     return { ok: false, message: "Only uploading media can be finalized." };
   }
-  if (
-    !media.declared_byte_size ||
-    media.declared_byte_size <= 0 ||
-    !media.content_type
-  ) {
+
+  // Database RPC verifies storage.objects size/MIME and is the only authorized
+  // path for ordinary clients to transition uploading → ready.
+  const { data: finalized, error } = await supabase.rpc("finalize_media_upload", {
+    p_media_id: media.id,
+  });
+
+  if (error || !finalized) {
     return {
       ok: false,
-      message: "Upload reservation is missing declared size/type metadata.",
+      message: error?.message || "Could not finalize upload.",
     };
-  }
-
-  const { data: objectInfo, error: infoError } = await supabase.storage
-    .from(MEDIA_PRIVATE_BUCKET)
-    .info(media.storage_path);
-
-  const matched = storageObjectMatchesReservation(
-    objectInfo
-      ? {
-          size: objectInfo.size,
-          contentType: objectInfo.contentType,
-        }
-      : null,
-    {
-      declaredByteSize: media.declared_byte_size,
-      declaredContentType: media.content_type,
-    },
-  );
-
-  if (!matched.ok) {
-    // Leave row as uploading so a genuine retry can still finalize; no ready transition.
-    return {
-      ok: false,
-      message:
-        infoError?.message && !objectInfo
-          ? `${matched.message} (${infoError.message})`
-          : matched.message,
-    };
-  }
-
-  const { error } = await supabase
-    .from("media_assets")
-    .update({
-      status: "ready",
-      // Client-reported checksums are not treated as verified integrity.
-      checksum_sha256: null,
-      width_px: null,
-      height_px: null,
-      duration_seconds: null,
-    })
-    .eq("id", media.id)
-    .eq("photographer_id", userId)
-    .eq("status", "uploading");
-
-  if (error) {
-    return { ok: false, message: error.message || "Could not finalize upload." };
   }
 
   revalidatePath("/studio/drops");

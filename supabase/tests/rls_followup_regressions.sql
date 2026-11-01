@@ -225,16 +225,24 @@ begin
     raise exception 'REG: photographer must not alter approved media provenance';
   end if;
 
-  -- Pending private media can still update safe fields
-  update public.media_assets
-  set status = 'ready'
-  where id = pending_media;
+  -- Pending private media cannot self-promote to ready without finalize RPC
+  raised := false;
+  begin
+    update public.media_assets
+    set status = 'ready'
+    where id = pending_media;
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'REG: photographer must not directly mark pending media ready';
+  end if;
 
   select count(*) into cnt
   from public.media_assets
-  where id = pending_media and status = 'ready';
+  where id = pending_media and status = 'uploading';
   if cnt <> 1 then
-    raise exception 'REG: photographer should still update pending private media status';
+    raise exception 'REG: pending private media must remain uploading without finalize';
   end if;
 
   -- ========================================================================

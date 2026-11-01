@@ -1,5 +1,5 @@
 /**
- * Local Storage upload lifecycle checks (HERO-9 follow-up).
+ * Local Storage upload lifecycle + DB finalize enforcement (HERO-9).
  * Requires `npx supabase start` + `db reset` and apps/web env pointing at local.
  *
  *   npm run test:media-upload
@@ -11,7 +11,6 @@ import { createClient } from "@supabase/supabase-js";
 import {
   MEDIA_PRIVATE_BUCKET,
   buildPrivateMediaPath,
-  storageObjectMatchesReservation,
 } from "../src/lib/media/upload-rules.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "http://127.0.0.1:54321";
@@ -24,7 +23,7 @@ const service =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU";
 
 describe("media upload Storage lifecycle", () => {
-  it("rejects finalize-without-upload and accepts finalize after genuine bytes", async () => {
+  it("blocks ready bypasses and finalizes only after verified Storage bytes", async () => {
     const admin = createClient(url, service, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
@@ -63,6 +62,23 @@ describe("media upload Storage lifecycle", () => {
       mime,
     });
 
+    // Negative: cannot insert a ready row directly.
+    const readyInsert = await client.from("media_assets").insert({
+      id: randomUUID(),
+      photographer_id: userId,
+      beach_id: beach!.id,
+      media_type: "photo",
+      storage_bucket: MEDIA_PRIVATE_BUCKET,
+      storage_path: `${userId}/2026/ready-bypass-${randomUUID()}.jpg`,
+      visibility: "private",
+      moderation_status: "pending",
+      status: "ready",
+      capture_local_date: "2026-06-01",
+      declared_byte_size: bytes.length,
+      content_type: mime,
+    });
+    assert.ok(readyInsert.error, "insert status=ready must fail for clients");
+
     const insert = await client.from("media_assets").insert({
       id: mediaId,
       photographer_id: userId,
@@ -79,49 +95,62 @@ describe("media upload Storage lifecycle", () => {
     });
     assert.equal(insert.error, null, insert.error?.message);
 
-    // Negative: no Storage object yet → reservation must not match.
-    const before = await client.storage.from(MEDIA_PRIVATE_BUCKET).info(storagePath);
-    assert.ok(before.error || !before.data, "object must not exist before upload");
-    assert.equal(
-      storageObjectMatchesReservation(null, {
-        declaredByteSize: bytes.length,
-        declaredContentType: mime,
-      }).ok,
-      false,
-    );
+    // Negative: cannot escalate uploading → ready without Storage / RPC.
+    const directReady = await client
+      .from("media_assets")
+      .update({ status: "ready" })
+      .eq("id", mediaId)
+      .select("status");
+    assert.ok(directReady.error, "direct status=ready update must fail");
+    const stillUploading = await client
+      .from("media_assets")
+      .select("status")
+      .eq("id", mediaId)
+      .single();
+    assert.equal(stillUploading.data?.status, "uploading");
 
-    // Owner cannot mark ready without verifying Storage in app logic; emulate gate.
-    const premature = storageObjectMatchesReservation(
-      before.data
-        ? { size: before.data.size, contentType: before.data.contentType }
-        : null,
-      { declaredByteSize: bytes.length, declaredContentType: mime },
-    );
-    assert.equal(premature.ok, false);
+    // Negative: prepared metadata is immutable.
+    const mutateMeta = await client
+      .from("media_assets")
+      .update({
+        declared_byte_size: bytes.length + 99,
+        content_type: "image/png",
+        storage_path: `${userId}/2026/mutated-${randomUUID()}.jpg`,
+      })
+      .eq("id", mediaId);
+    assert.ok(mutateMeta.error, "prepared metadata mutation must fail");
+
+    // Negative: finalize RPC without Storage object.
+    const prematureRpc = await client.rpc("finalize_media_upload", {
+      p_media_id: mediaId,
+    });
+    assert.ok(prematureRpc.error, "finalize without Storage must fail");
 
     const uploaded = await client.storage
       .from(MEDIA_PRIVATE_BUCKET)
       .upload(storagePath, bytes, { contentType: mime, upsert: false });
     assert.equal(uploaded.error, null, uploaded.error?.message);
 
-    const after = await client.storage.from(MEDIA_PRIVATE_BUCKET).info(storagePath);
-    assert.equal(after.error, null, after.error?.message);
-    const matched = storageObjectMatchesReservation(
-      { size: after.data!.size, contentType: after.data!.contentType },
-      { declaredByteSize: bytes.length, declaredContentType: mime },
-    );
-    assert.equal(matched.ok, true, JSON.stringify(matched));
-
-    const finalize = await client
-      .from("media_assets")
-      .update({ status: "ready" })
-      .eq("id", mediaId)
-      .eq("photographer_id", userId)
-      .eq("status", "uploading")
-      .select("status")
-      .single();
+    // Positive: authorized finalize after genuine bytes.
+    const finalize = await client.rpc("finalize_media_upload", {
+      p_media_id: mediaId,
+    });
     assert.equal(finalize.error, null, finalize.error?.message);
-    assert.equal(finalize.data?.status, "ready");
+    const after = await client
+      .from("media_assets")
+      .select("status")
+      .eq("id", mediaId)
+      .single();
+    assert.equal(after.data?.status, "ready");
+
+    // Negative: cannot overwrite a finalized Storage object.
+    const overwrite = await client.storage
+      .from(MEDIA_PRIVATE_BUCKET)
+      .upload(storagePath, Buffer.from("overwrite-attempt"), {
+        contentType: mime,
+        upsert: true,
+      });
+    assert.ok(overwrite.error, "overwrite of finalized object must fail");
 
     // Other photographer cannot touch the private object.
     const otherEmail = `hero9-other-${Date.now()}@example.test`;
@@ -152,7 +181,6 @@ describe("media upload Storage lifecycle", () => {
     const stolenRemove = await otherClient.storage
       .from(MEDIA_PRIVATE_BUCKET)
       .remove([storagePath]);
-    // remove may return empty data under RLS rather than hard error
     const stillThere = await client.storage.from(MEDIA_PRIVATE_BUCKET).info(storagePath);
     assert.equal(stillThere.error, null, stillThere.error?.message);
     assert.ok(stillThere.data);

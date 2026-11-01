@@ -194,8 +194,7 @@ begin
     raise exception 'photographer must not write into another user storage folder';
   end if;
 
-  -- Lifecycle: uploading reservation without Storage object must not be treated as ready.
-  -- App finalize uses Storage.info; here assert no object exists for the uploading path.
+  -- Lifecycle: uploading reservation without Storage object must not become ready.
   reset role;
   select count(*) into cnt
   from storage.objects
@@ -209,6 +208,102 @@ begin
   where id = media_uploading and status = 'uploading';
   if cnt <> 1 then
     raise exception 'prepare-without-upload fixture must remain uploading';
+  end if;
+
+  -- Owner cannot INSERT ready media
+  perform set_config('request.jwt.claim.sub', photo_p::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  raised := false;
+  begin
+    insert into public.media_assets (
+      id, photographer_id, beach_id, media_type,
+      storage_bucket, storage_path, visibility, moderation_status, status,
+      capture_local_date, declared_byte_size, content_type
+    ) values (
+      'a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a931', photo_p, v_beach_id, 'photo',
+      'media-private', photo_p::text || '/2026/ready-insert.jpg',
+      'private', 'pending', 'ready', '2026-06-01', 100, 'image/jpeg'
+    );
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'photographer must not insert media_assets with status ready';
+  end if;
+
+  -- Owner cannot UPDATE uploading → ready directly
+  raised := false;
+  begin
+    update public.media_assets
+    set status = 'ready'
+    where id = media_uploading;
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'photographer must not update uploading media to ready without finalize RPC';
+  end if;
+
+  -- Owner cannot mutate prepared reservation metadata
+  raised := false;
+  begin
+    update public.media_assets
+    set declared_byte_size = 999999,
+        content_type = 'image/png',
+        storage_path = photo_p::text || '/2026/mutated.jpg'
+    where id = media_uploading;
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'photographer must not mutate prepared upload metadata';
+  end if;
+
+  -- finalize_media_upload without Storage object fails
+  raised := false;
+  begin
+    perform public.finalize_media_upload(media_uploading);
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'finalize_media_upload must fail when Storage object is missing';
+  end if;
+
+  -- Legitimate path: insert matching Storage metadata, then finalize succeeds
+  reset role;
+  insert into storage.objects (bucket_id, name, owner, owner_id, version, metadata)
+  values (
+    'media-private',
+    uploading_path,
+    photo_p,
+    photo_p::text,
+    'v1',
+    jsonb_build_object('size', 2048, 'mimetype', 'image/jpeg')
+  );
+
+  perform set_config('request.jwt.claim.sub', photo_p::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  perform public.finalize_media_upload(media_uploading);
+
+  select count(*) into cnt
+  from public.media_assets
+  where id = media_uploading and status = 'ready';
+  if cnt <> 1 then
+    raise exception 'finalize_media_upload must mark media ready after Storage verification';
+  end if;
+
+  -- Finalized Storage object cannot be overwritten by owner
+  update storage.objects
+  set metadata = '{"size":1,"mimetype":"image/jpeg","overwrite":true}'::jsonb
+  where bucket_id = 'media-private' and name = uploading_path;
+  get diagnostics cnt = row_count;
+  if cnt <> 0 then
+    raise exception 'photographer must not overwrite finalized media-private object';
   end if;
 
   reset role;

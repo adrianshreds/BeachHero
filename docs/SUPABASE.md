@@ -133,3 +133,4 @@ Migrations (repeatable via `supabase db reset`):
 6. `20261101172500_followup_review_fixes.sql` — approved media locks, profile privacy, SurfHero visibility
 7. `20261101172600_display_name_opt_in.sql` — no email-derived display names
 8. `20261101172700_media_upload_declared_size.sql` — declared size/type for finalize verification
+9. `20261101172800_media_finalize_enforcement.sql` — DB finalize RPC + block client ready bypasses
