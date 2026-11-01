@@ -1,0 +1,95 @@
+name: Supabase
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/**"
+      - "scripts/validate-supabase.mjs"
+      - "docs/SUPABASE.md"
+      - ".github/workflows/supabase.yml"
+  pull_request:
+    paths:
+      - "supabase/**"
+      - "scripts/validate-supabase.mjs"
+      - "docs/SUPABASE.md"
+      - ".github/workflows/supabase.yml"
+
+jobs:
+  validate:
+    name: Offline schema contract
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate migrations
+        run: node scripts/validate-supabase.mjs
+
+  rls:
+    name: Local Supabase migrations + RLS security tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Start local Supabase
+        run: supabase start
+
+      - name: Reset database (apply migrations + seed)
+        run: supabase db reset
+
+      - name: Schema contract SQL
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/rls_policy_contract.sql
+
+      - name: RLS access matrix
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/rls_access.sql
+
+      - name: RLS security negatives
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/rls_security_negatives.sql
+
+      - name: Follow-up security regressions
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/rls_followup_regressions.sql
+
+      - name: Offline validator (post-migration)
+        run: node scripts/validate-supabase.mjs
+
+      - name: Stop local Supabase
+        if: always()
+        run: supabase stop

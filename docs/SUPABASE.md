@@ -1,0 +1,127 @@
+# BeachHero Supabase backend (HERO-5)
+
+Secure shared PostgreSQL + Auth + Storage design for the **web-first** Next.js MVP. Types and policies are reusable later for Expo (`apps/mobile`) without redesigning trust boundaries.
+
+## What you must configure
+
+1. Create a Supabase project (staging first).
+2. Copy project URL + **publishable/anon** key into `apps/web/.env.local` as `NEXT_PUBLIC_SUPABASE_*`.
+3. Keep the **service role** key only in server environments (never `NEXT_PUBLIC_` / `EXPO_PUBLIC_`).
+4. In Auth settings, enable **Email OTP / magic link code** as the default sign-in. Do not require passwords at signup. Optional password enrollment is a Supabase Auth credential update from Settings (HERO-6 UI) — not a custom DB password column.
+5. Apply migrations: `supabase db push` or CI-linked migration workflow. Do not deploy production without review.
+
+This repository does **not** embed live secrets.
+
+## Local commands
+
+```bash
+# Optional: local stack (Docker required)
+npx supabase start
+npx supabase db reset   # applies migrations + seed.sql
+
+# Structural contract
+PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
+  -v ON_ERROR_STOP=1 -f supabase/tests/rls_policy_contract.sql
+
+# Role matrix: anon / surfer / photographer / moderator (incl. private media deny)
+PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
+  -v ON_ERROR_STOP=1 -f supabase/tests/rls_access.sql
+
+# Negative write/escalation tests (PR #4 security review)
+PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
+  -v ON_ERROR_STOP=1 -f supabase/tests/rls_security_negatives.sql
+
+# Follow-up regressions (approved media lock + profile/ranking privacy)
+PGPASSWORD=postgres psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
+  -v ON_ERROR_STOP=1 -f supabase/tests/rls_followup_regressions.sql
+
+# Always available offline:
+node scripts/validate-supabase.mjs
+```
+
+GitHub Actions (`.github/workflows/supabase.yml`) runs the offline validator **and** boots local Supabase to execute `db reset` plus all SQL RLS suites above.
+
+Local `psql` URLs above are the default Supabase CLI demo credentials for Docker-only development. They are not production secrets and must never be reused in a hosted project.
+
+## Design decisions
+
+| Decision | Choice |
+| --- | --- |
+| Identity | `auth.users` + `public.profiles` (trigger on signup) |
+| Roles | `user_roles` allows surfer **and** photographer; moderator separate |
+| Passwords | Supabase Auth only — no app password columns |
+| SurfHero hours | `surf_sessions` with `purpose = surf_hours`, `source = self_reported` (future `native_geofence`) |
+| Find footage | `footage_search_requests` with `purpose = media_discovery` — **not** ranking-eligible |
+| Capture vs upload | `capture_*` fields distinct from `uploaded_at` |
+| Referral links | `referral_tokens` stores **hash only**, expiry + revoke |
+| Private media | Bucket `media-private`; surfers get previews only via authorized candidates + **signed URLs** from trusted server |
+| Public media | Upload to `media-private` first; trusted publish to `media-public` only after moderation (`public=false` bucket + approved-object SELECT) |
+| BeachHero scoring | Ledger unique on `(surfer, photographer, beach, capture_local_date)` where active; raw ledger not world-readable |
+| Referral resolve | `resolve_referral_token(hash)` only — no authenticated SELECT of token hashes |
+| Session length | No hard 18h reject; `duration_anomaly` + auto `needs_review` for long submits; overlap exclusion remains |
+| Overlap abuse | Exclusion constraint on active/submitted surf session time ranges |
+| Live attendance | Not modeled; no public presence tables |
+
+## Table map
+
+- `profiles`, `user_roles`
+- `beaches`
+- `surf_sessions` — manual/native hours path
+- `footage_search_requests` — private discovery path
+- `referral_tokens`, `surf_drops`, `media_assets`
+- `footage_candidates`, `identity_claims`
+- `beachhero_connection_ledger`, `surfhero_monthly_standings`
+- `moderation_reports`, `moderation_actions`, `session_audit_events`
+
+## RLS summary (deny by default)
+
+- Guests: public beaches + approved public media/rankings views only.
+- Surfers: own sessions (draft/submitted/needs_review only), own discovery requests, authorized candidates, claim requests — **cannot** self-approve claims, mark sessions eligible, forge candidates, or set `native_geofence`.
+- Photographers: own drops/media/tokens; decide claims on **their** media; authorize candidates on own media; **cannot** read other users’ private session/discovery timestamps or self-approve moderation.
+- Moderators: review queues, publish media, takedown actions, eligibility decisions.
+- Service role: matching job inserts (`footage_candidates`), signed URL minting, moderated publish to `media-public`.
+
+### PR #4 hardening
+
+- Identity claim approvals restricted to media photographer / moderator; `photographer_id` must match `media_assets.photographer_id`.
+- Footage candidate inserts are trusted-only; surfers cannot promote `pending_auth`.
+- Raw `beachhero_connection_ledger` limited to participants/moderators; public totals via `beachhero_public_rankings`.
+- Referral token rows are owner/moderator-only; clients resolve via `resolve_referral_token`.
+- Approved `media-public` Storage objects: moderator mutate/delete only (no photographer overwrite).
+- Approved `media_assets` provenance (`beach_id`, capture dates, storage path/bucket, drop, type, visibility) is immutable without trusted re-review.
+- Raw `profiles` are own/moderator-only; guests use `profiles_public` (no `matching_opt_in` / password UX flags).
+- `surfhero_public_rankings` uses `security_invoker=false` so eligible non-photographer surfers remain visible.
+
+## Scoring rules encoded
+
+**SurfHero:** only `surf_sessions` in eligible/approved states contribute minutes to `surfhero_monthly_standings` (populated by trusted jobs in later issues). Discovery requests never write standings.
+
+**BeachHero:** on `identity_claims.status = approved`, trigger inserts one ledger point; partial unique index prevents duplicates for the same surfer×photographer×beach×capture day; reversals supported.
+
+## Security notes for later issues
+
+- HERO-6: OTP UI + optional password via Auth API.
+- HERO-16 matching: run with service role; insert `footage_candidates` with `pending_auth` / `visible_to_surfer` only when share rules allow; never return discovery `approx_*` times to photographers.
+- HERO-24: resolve referral by hashing presented token server-side; prefill only.
+
+## Acceptance (HERO-5)
+
+- [x] Idempotent SQL migrations for schema, RLS, storage
+- [x] Seed fixtures for public beaches
+- [x] Documented schema + env guidance
+- [x] Offline validation script
+- [x] SQL contract tests for constraints/RLS flags
+- [x] Runtime RLS role matrix (`supabase/tests/rls_access.sql`) against local Supabase (`db reset`)
+- [x] Security-definer helpers to avoid RLS recursion on media ↔ candidates / profiles
+- [x] Privilege-escalation negatives (`supabase/tests/rls_security_negatives.sql`)
+- [x] Follow-up regressions (`supabase/tests/rls_followup_regressions.sql`)
+- [x] CI executes local migrations + RLS SQL suites (not text-only)
+
+Migrations (repeatable via `supabase db reset`):
+
+1. `20261101172000_init_schema.sql` — tables, constraints, scoring trigger, gallery view
+2. `20261101172100_rls_policies.sql` — RLS + role helpers
+3. `20261101172200_storage_buckets.sql` — `media-public` / `media-private` / `avatars`
+4. `20261101172300_fix_rls_recursion.sql` — break recursive policy joins
+5. `20261101172400_security_hardening.sql` — PR #4 security review fixes
+6. `20261101172500_followup_review_fixes.sql` — approved media locks, profile privacy, SurfHero visibility
