@@ -8,6 +8,7 @@ const NAV_LINKS = [
   { href: "/", label: "Home" },
   { href: "/beaches", label: "Beaches" },
   { href: "/photographers", label: "Photographers" },
+  { href: "/sign-in", label: "Sign in" },
 ] as const;
 
 function linkClass(active: boolean) {
