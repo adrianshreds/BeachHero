@@ -87,7 +87,16 @@ jobs:
           -v ON_ERROR_STOP=1
           -f supabase/tests/rls_followup_regressions.sql
 
+      - name: Media ownership security (HERO-9)
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/rls_media_ownership.sql
+
       - name: Offline validator (post-migration)
+
         run: node scripts/validate-supabase.mjs
 
       - name: Stop local Supabase

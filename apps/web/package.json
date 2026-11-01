@@ -8,9 +8,10 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "smoke": "node --experimental-strip-types --test scripts/smoke.mts scripts/auth-security.test.mts scripts/auth-redirect.test.mts scripts/beach-time.test.mts scripts/route-access.test.mts",
+    "smoke": "node --experimental-strip-types --test scripts/smoke.mts scripts/auth-security.test.mts scripts/auth-redirect.test.mts scripts/beach-time.test.mts scripts/route-access.test.mts scripts/media-validate.test.mts scripts/studio-beaches.test.mts",
     "test:auth-otp": "node --experimental-strip-types --test scripts/auth-otp.integration.mts",
-    "test:route-access": "node --experimental-strip-types --test scripts/route-access.test.mts scripts/route-access.http.mts"
+    "test:route-access": "node --experimental-strip-types --test scripts/route-access.test.mts scripts/route-access.http.mts",
+    "test:media-upload": "node --experimental-strip-types --test scripts/media-upload.integration.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
