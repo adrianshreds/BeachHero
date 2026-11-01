@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -175,6 +176,29 @@ describe("HERO-7 route shells exist", () => {
         `${relative} must call requireRolesOrRedirect`,
       );
     }
+  });
+});
+
+describe("HERO-8 official BeachHero B mark", () => {
+  it("ships the approved PNG and wires header/favicon metadata", () => {
+    const brandPath = path.join(root, "public/brand/beachhero-b.png");
+    assert.ok(existsSync(brandPath), "missing official brand PNG");
+    const digest = createHash("sha256")
+      .update(readFileSync(brandPath))
+      .digest("hex");
+    assert.equal(
+      digest,
+      "48347d3062cd79f1997a79770e0d5a36c38df2e8105279da47db4cee2b7088fe",
+      "brand PNG must match the approved original bytes",
+    );
+    assert.ok(existsSync(path.join(root, "src/components/brand-mark.tsx")));
+    const header = readFileSync(
+      path.join(root, "src/components/site-header.tsx"),
+      "utf8",
+    );
+    assert.match(header, /BrandMark/);
+    const layout = readFileSync(path.join(root, "src/app/layout.tsx"), "utf8");
+    assert.match(layout, /\/brand\/beachhero-b\.png/);
   });
 });
 

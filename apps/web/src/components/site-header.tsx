@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useId, useState } from "react";
+import { BrandMark } from "@/components/brand-mark";
 
 const NAV_LINKS = [
   { href: "/", label: "Home", match: "/" },
@@ -42,11 +43,8 @@ export function SiteHeader() {
           className="flex items-center gap-2 text-zinc-900"
           onClick={() => setOpen(false)}
         >
-          <span
-            aria-hidden
-            className="flex h-8 w-8 items-center justify-center rounded-md bg-zinc-900 text-sm font-bold text-zinc-50"
-          >
-            B
+          <span aria-hidden className="inline-flex shrink-0">
+            <BrandMark size={32} priority />
           </span>
           <span className="text-base font-semibold tracking-tight">
             BeachHero

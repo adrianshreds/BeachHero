@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { BeachCard } from "@/components/beach-card";
+import { BrandMark } from "@/components/brand-mark";
 import { getActiveBeaches } from "@/data/beaches";
 
 export default function HomePage() {
@@ -9,9 +10,12 @@ export default function HomePage() {
     <main>
       <section className="border-b border-zinc-200 bg-white">
         <div className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-14 sm:px-6 sm:py-20">
-          <p className="text-sm font-semibold tracking-wide text-zinc-500">
-            BeachHero
-          </p>
+          <div className="flex items-center gap-3">
+            <BrandMark size={56} priority />
+            <p className="text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl">
+              BeachHero
+            </p>
+          </div>
           <h1 className="max-w-3xl text-4xl font-semibold tracking-tight text-zinc-900 sm:text-5xl">
             Find your surf media. Photographers keep the credit.
           </h1>
