@@ -5,8 +5,8 @@ type PrivateAreaNoticeProps = {
 };
 
 /**
- * Banner for provisional shells. Real private data requires sign-in (HERO-6);
- * these screens never fetch or render private data.
+ * Banner for provisional shells. Screens stay empty of private data until
+ * later waves wire account-backed feeds.
  */
 export function PrivateAreaNotice({ area }: PrivateAreaNoticeProps) {
   return (
@@ -16,17 +16,14 @@ export function PrivateAreaNotice({ area }: PrivateAreaNoticeProps) {
     >
       <p>
         <strong className="font-semibold">Provisional shell.</strong> The{" "}
-        {area} area will show private data only after sign-in ships (HERO-6).
-        Nothing here is loaded from your account.{" "}
+        {area} area is signed-in and role-gated, but these screens do not load
+        private account data yet.{" "}
         <Link
-          href="/sign-in"
+          href="/settings/security"
           className="font-medium underline underline-offset-2 hover:text-amber-950"
         >
-          Sign in
-        </Link>{" "}
-        <span className="text-amber-800">
-          (route becomes available once HERO-6 merges)
-        </span>
+          Account &amp; security
+        </Link>
       </p>
     </aside>
   );

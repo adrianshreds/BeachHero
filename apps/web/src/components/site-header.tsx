@@ -11,7 +11,6 @@ const NAV_LINKS = [
   { href: "/photographers", label: "Photographers", match: "/photographers" },
 ] as const;
 
-// HERO-6 owns /sign-in; the link is intentionally present before that route lands.
 const SIGN_IN_HREF = "/sign-in";
 
 function linkClass(active: boolean) {
@@ -92,7 +91,10 @@ export function SiteHeader() {
         hidden={!open}
         className="border-t border-zinc-200 md:hidden"
       >
-        <nav aria-label="Mobile primary" className="mx-auto flex max-w-5xl flex-col gap-1 px-4 py-3 sm:px-6">
+        <nav
+          aria-label="Mobile primary"
+          className="mx-auto flex max-w-5xl flex-col gap-1 px-4 py-3 sm:px-6"
+        >
           {NAV_LINKS.map((link) => (
             <Link
               key={link.href}

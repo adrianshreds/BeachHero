@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -60,6 +60,33 @@ describe("public routes exist", () => {
       assert.ok(
         existsSync(path.join(root, relative)),
         `missing route/component file: ${relative}`,
+      );
+    }
+  });
+});
+
+describe("HERO-6 auth routes exist", () => {
+  it("keeps email-code sign-in, onboarding, and role-neutral security settings", () => {
+    const required = [
+      "src/app/sign-in/page.tsx",
+      "src/app/sign-in/verify/page.tsx",
+      "src/app/onboarding/role/page.tsx",
+      "src/app/onboarding/find-footage/page.tsx",
+      "src/app/settings/security/page.tsx",
+      "src/app/app/page.tsx",
+      "src/app/studio/page.tsx",
+      "src/middleware.ts",
+      "src/app/actions/auth.ts",
+      "src/lib/auth/password.ts",
+      "src/lib/auth/roles.ts",
+      "src/lib/auth/guards.ts",
+    ];
+
+
+    for (const relative of required) {
+      assert.ok(
+        existsSync(path.join(root, relative)),
+        `missing auth file: ${relative}`,
       );
     }
   });
@@ -135,17 +162,17 @@ describe("HERO-7 route shells exist", () => {
     }
   });
 
-  it("does not implement HERO-6 auth routes in this branch", () => {
+  it("keeps server-side role guards on protected layouts", () => {
     for (const relative of [
-      "src/app/sign-in",
-      "src/app/onboarding",
-      "src/app/settings",
-      "src/lib/supabase",
-      "src/middleware.ts",
+      "src/app/app/layout.tsx",
+      "src/app/studio/layout.tsx",
+      "src/app/mod/layout.tsx",
     ]) {
-      assert.ok(
-        !existsSync(path.join(root, relative)),
-        `HERO-6 path should not exist on HERO-7 branch: ${relative}`,
+      const source = readFileSync(path.join(root, relative), "utf8");
+      assert.match(
+        source,
+        /requireRolesOrRedirect/,
+        `${relative} must call requireRolesOrRedirect`,
       );
     }
   });

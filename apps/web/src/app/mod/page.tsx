@@ -12,12 +12,12 @@ export default function ModHomePage() {
       <PageHeader
         eyebrow="Moderators"
         title="Moderation"
-        description="Restricted to moderator accounts. Role-based access control ships with HERO-6; moderation tooling ships with HERO-19."
+        description="Restricted to moderator accounts. Moderation tooling ships with HERO-19."
       />
       <StatePanel
         variant="empty"
-        title="Moderator access required"
-        description="This is a placeholder. No reports, claims, or media are loaded here, and the page grants no moderation powers."
+        title="No moderation queue yet"
+        description="This shell is role-gated. No reports, claims, or media are loaded here, and the page grants no moderation powers."
         action={
           <Link href="/" className={secondaryButtonClass}>
             Back to home

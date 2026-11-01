@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { primaryButtonClass } from "@/components/ui-links";
+import { fetchUserRoles } from "@/lib/auth/profile";
+import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = { title: "Studio" };
 
@@ -18,13 +20,19 @@ const SECTIONS = [
   },
 ] as const;
 
-export default function StudioHomePage() {
+export default async function StudioHomePage() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const roles = user ? await fetchUserRoles(supabase, user.id) : [];
+
   return (
     <div className="space-y-8">
       <PageHeader
         eyebrow="Photographer"
         title="BeachHero studio"
-        description="Upload and publish Surf Drops. Nothing on this page is loaded from an account yet."
+        description="Upload and publish Surf Drops. Account security (including optional password) lives under role-neutral settings."
         actions={
           <Link href="/studio/upload" className={primaryButtonClass}>
             Upload media
@@ -44,6 +52,20 @@ export default function StudioHomePage() {
             </p>
           </li>
         ))}
+      </ul>
+      <ul className="flex flex-col gap-2 text-sm text-zinc-600">
+        <li>
+          <Link className="font-medium underline underline-offset-2" href="/settings/security">
+            Account &amp; security
+          </Link>
+        </li>
+        {roles.includes("surfer") ? (
+          <li>
+            <Link className="font-medium underline underline-offset-2" href="/app">
+              Switch to surfer home
+            </Link>
+          </li>
+        ) : null}
       </ul>
       <p className="text-sm text-zinc-500">
         See the public{" "}
