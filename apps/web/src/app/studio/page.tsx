@@ -1,0 +1,57 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { PageHeader } from "@/components/page-header";
+import { primaryButtonClass } from "@/components/ui-links";
+
+export const metadata: Metadata = { title: "Studio" };
+
+const SECTIONS = [
+  {
+    href: "/studio/upload",
+    title: "Upload",
+    body: "Add photos and video for a Surf Drop (placeholder).",
+  },
+  {
+    href: "/studio/drops",
+    title: "Drops",
+    body: "Your Surf Drops by beach and session (placeholder).",
+  },
+] as const;
+
+export default function StudioHomePage() {
+  return (
+    <div className="space-y-8">
+      <PageHeader
+        eyebrow="Photographer"
+        title="BeachHero studio"
+        description="Upload and publish Surf Drops. Nothing on this page is loaded from an account yet."
+        actions={
+          <Link href="/studio/upload" className={primaryButtonClass}>
+            Upload media
+          </Link>
+        }
+      />
+      <ul className="grid gap-4 md:grid-cols-2">
+        {SECTIONS.map((section) => (
+          <li key={section.href} className="border border-zinc-200 bg-white p-5">
+            <h2 className="text-lg font-semibold text-zinc-900">
+              <Link href={section.href} className="hover:underline">
+                {section.title}
+              </Link>
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-zinc-600">
+              {section.body}
+            </p>
+          </li>
+        ))}
+      </ul>
+      <p className="text-sm text-zinc-500">
+        See the public{" "}
+        <Link href="/rankings/beachhero" className="underline underline-offset-2">
+          BeachHero rankings
+        </Link>
+        .
+      </p>
+    </div>
+  );
+}

@@ -8,6 +8,10 @@ import {
   getBeachBySlug,
   getBeachSlugs,
 } from "../src/data/beaches.ts";
+import {
+  getBeachHeroBoard,
+  getSurfHeroBoards,
+} from "../src/data/rankings.ts";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -56,6 +60,92 @@ describe("public routes exist", () => {
       assert.ok(
         existsSync(path.join(root, relative)),
         `missing route/component file: ${relative}`,
+      );
+    }
+  });
+});
+
+describe("HERO-7 ranking stub data", () => {
+  it("covers active beaches, labels fictional names, and stays aggregate-only", () => {
+    const boards = getSurfHeroBoards(getAllBeaches());
+    assert.ok(boards.length > 0);
+    assert.ok(
+      boards.some((board) => board.entries.length === 0),
+      "expected at least one empty board to exercise the empty state",
+    );
+    assert.ok(boards.some((board) => board.entries.length > 0));
+
+    const allEntries = [
+      ...boards.flatMap((board) => board.entries),
+      ...getBeachHeroBoard().entries,
+    ];
+    for (const entry of allEntries) {
+      assert.match(entry.displayName, /^Sample /);
+      for (const key of Object.keys(entry)) {
+        assert.ok(
+          !/time|start|end|lat|lng|location|visit/i.test(key),
+          `ranking entry exposes private-looking field: ${key}`,
+        );
+      }
+    }
+  });
+});
+
+describe("HERO-7 route shells exist", () => {
+  const withLoading = (dir: string) => [
+    `src/app/${dir}/page.tsx`,
+    `src/app/${dir}/loading.tsx`,
+  ];
+
+  it("has public rankings and privacy routes", () => {
+    const required = [
+      ...withLoading("rankings/surfhero").slice(0, 1),
+      ...withLoading("rankings/beachhero").slice(0, 1),
+      "src/app/rankings/layout.tsx",
+      "src/app/rankings/loading.tsx",
+      "src/app/privacy/page.tsx",
+    ];
+    for (const relative of required) {
+      assert.ok(existsSync(path.join(root, relative)), `missing: ${relative}`);
+    }
+  });
+
+  it("has surfer, photographer, and moderator shells with loading states", () => {
+    const required = [
+      "src/app/app/layout.tsx",
+      ...withLoading("app"),
+      ...withLoading("app/sessions"),
+      "src/app/app/sessions/new/page.tsx",
+      "src/app/app/sessions/new/loading.tsx",
+      ...withLoading("app/footage"),
+      ...withLoading("app/claims"),
+      "src/app/studio/layout.tsx",
+      ...withLoading("studio"),
+      ...withLoading("studio/upload"),
+      ...withLoading("studio/drops"),
+      "src/app/mod/layout.tsx",
+      ...withLoading("mod"),
+      "src/components/page-header.tsx",
+      "src/components/state-panel.tsx",
+      "src/components/app-nav.tsx",
+      "src/components/studio-nav.tsx",
+    ];
+    for (const relative of required) {
+      assert.ok(existsSync(path.join(root, relative)), `missing: ${relative}`);
+    }
+  });
+
+  it("does not implement HERO-6 auth routes in this branch", () => {
+    for (const relative of [
+      "src/app/sign-in",
+      "src/app/onboarding",
+      "src/app/settings",
+      "src/lib/supabase",
+      "src/middleware.ts",
+    ]) {
+      assert.ok(
+        !existsSync(path.join(root, relative)),
+        `HERO-6 path should not exist on HERO-7 branch: ${relative}`,
       );
     }
   });

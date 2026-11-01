@@ -11,8 +11,20 @@ export function SiteFooter() {
           <Link href="/beaches" className="hover:text-zinc-800">
             Beaches
           </Link>
+          <Link href="/rankings/surfhero" className="hover:text-zinc-800">
+            SurfHero rankings
+          </Link>
+          <Link href="/rankings/beachhero" className="hover:text-zinc-800">
+            BeachHero rankings
+          </Link>
           <Link href="/photographers" className="hover:text-zinc-800">
             Photographers
+          </Link>
+          <Link href="/privacy" className="hover:text-zinc-800">
+            Privacy
+          </Link>
+          <Link href="/sign-in" className="hover:text-zinc-800">
+            Sign in
           </Link>
         </p>
       </div>

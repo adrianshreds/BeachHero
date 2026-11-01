@@ -5,14 +5,18 @@ import { usePathname } from "next/navigation";
 import { useId, useState } from "react";
 
 const NAV_LINKS = [
-  { href: "/", label: "Home" },
-  { href: "/beaches", label: "Beaches" },
-  { href: "/photographers", label: "Photographers" },
+  { href: "/", label: "Home", match: "/" },
+  { href: "/beaches", label: "Beaches", match: "/beaches" },
+  { href: "/rankings/surfhero", label: "Rankings", match: "/rankings" },
+  { href: "/photographers", label: "Photographers", match: "/photographers" },
 ] as const;
+
+// HERO-6 owns /sign-in; the link is intentionally present before that route lands.
+const SIGN_IN_HREF = "/sign-in";
 
 function linkClass(active: boolean) {
   return [
-    "rounded-md px-3 py-2 text-sm font-medium transition-colors",
+    "rounded-md px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900",
     active
       ? "bg-zinc-900 text-zinc-50"
       : "text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900",
@@ -58,12 +62,18 @@ export function SiteHeader() {
             <Link
               key={link.href}
               href={link.href}
-              className={linkClass(isActive(link.href))}
-              aria-current={isActive(link.href) ? "page" : undefined}
+              className={linkClass(isActive(link.match))}
+              aria-current={isActive(link.match) ? "page" : undefined}
             >
               {link.label}
             </Link>
           ))}
+          <Link
+            href={SIGN_IN_HREF}
+            className="ml-2 rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+          >
+            Sign in
+          </Link>
         </nav>
 
         <button
@@ -87,13 +97,20 @@ export function SiteHeader() {
             <Link
               key={link.href}
               href={link.href}
-              className={linkClass(isActive(link.href))}
-              aria-current={isActive(link.href) ? "page" : undefined}
+              className={linkClass(isActive(link.match))}
+              aria-current={isActive(link.match) ? "page" : undefined}
               onClick={() => setOpen(false)}
             >
               {link.label}
             </Link>
           ))}
+          <Link
+            href={SIGN_IN_HREF}
+            className={linkClass(false)}
+            onClick={() => setOpen(false)}
+          >
+            Sign in
+          </Link>
         </nav>
       </div>
     </header>
