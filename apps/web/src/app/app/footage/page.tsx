@@ -1,21 +1,20 @@
 import type { Metadata } from "next";
+import { FootageInboxList } from "@/components/footage-inbox";
 import { PageHeader } from "@/components/page-header";
-import { StatePanel } from "@/components/state-panel";
+import { listFootageInbox } from "@/lib/media/footage-inbox";
 
 export const metadata: Metadata = { title: "Your Footage" };
 
-export default function FootagePage() {
+export default async function FootagePage() {
+  const result = await listFootageInbox();
+
   return (
     <div className="space-y-8">
       <PageHeader
         title="Your Footage"
-        description="Footage inbox placeholder. Private match candidates are only shown to you after you opt in and sign in."
+        description="Private candidates authorized for you. Public beach galleries stay separate, and beach/time overlap alone never grants access."
       />
-      <StatePanel
-        variant="empty"
-        title="No footage to review"
-        description="Matching is opt-in and not enabled in this shell. No private media is loaded here."
-      />
+      <FootageInboxList result={result} />
     </div>
   );
 }

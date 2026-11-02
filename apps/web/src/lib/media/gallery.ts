@@ -1,0 +1,109 @@
+import { createClient } from "@/lib/supabase/server";
+import { mediaContentUrl } from "@/lib/media/delivery";
+
+export type PublicGalleryItem = {
+  id: string;
+  beachSlug: string;
+  beachName: string;
+  mediaType: "photo" | "video";
+  photographerDisplayName: string;
+  captureLocalDate: string;
+  widthPx: number | null;
+  heightPx: number | null;
+  durationSeconds: number | null;
+  /** App proxy URL — re-checks approval on every request; never a Storage signed URL. */
+  publicUrl: string;
+};
+
+export type PublicGalleryResult =
+  | { ok: true; items: PublicGalleryItem[] }
+  | { ok: false; items: []; message: string };
+
+const GALLERY_SELECT =
+  "id, beach_slug, beach_name, media_type, photographer_display_name, capture_local_date, width_px, height_px, duration_seconds";
+
+function mapRow(row: {
+  id: string;
+  beach_slug: string;
+  beach_name: string;
+  media_type: string;
+  photographer_display_name: string;
+  capture_local_date: string;
+  width_px: number | null;
+  height_px: number | null;
+  duration_seconds: number | null;
+}): PublicGalleryItem {
+  return {
+    id: row.id,
+    beachSlug: row.beach_slug,
+    beachName: row.beach_name,
+    mediaType: row.media_type === "video" ? "video" : "photo",
+    photographerDisplayName: row.photographer_display_name,
+    captureLocalDate: row.capture_local_date,
+    widthPx: row.width_px,
+    heightPx: row.height_px,
+    durationSeconds: row.duration_seconds,
+    publicUrl: mediaContentUrl(row.id),
+  };
+}
+
+export async function listPublicGalleryForBeach(
+  beachSlug: string,
+  options?: { limit?: number; offset?: number },
+): Promise<PublicGalleryResult> {
+  const limit = Math.min(Math.max(options?.limit ?? 48, 1), 96);
+  const offset = Math.max(options?.offset ?? 0, 0);
+
+  try {
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("media_public_gallery")
+      .select(GALLERY_SELECT)
+      .eq("beach_slug", beachSlug)
+      .order("capture_local_date", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) {
+      return {
+        ok: false,
+        items: [],
+        message: "Public gallery could not be loaded.",
+      };
+    }
+
+    return { ok: true, items: (data ?? []).map(mapRow) };
+  } catch {
+    return {
+      ok: false,
+      items: [],
+      message: "Public gallery could not be loaded.",
+    };
+  }
+}
+
+export async function getPublicGalleryItem(
+  mediaId: string,
+): Promise<
+  | { ok: true; item: PublicGalleryItem }
+  | { ok: false; message: string }
+> {
+  try {
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("media_public_gallery")
+      .select(GALLERY_SELECT)
+      .eq("id", mediaId)
+      .maybeSingle();
+
+    if (error) {
+      return { ok: false, message: "Media could not be loaded." };
+    }
+    if (!data) {
+      return { ok: false, message: "This media is not publicly available." };
+    }
+
+    return { ok: true, item: mapRow(data) };
+  } catch {
+    return { ok: false, message: "Media could not be loaded." };
+  }
+}

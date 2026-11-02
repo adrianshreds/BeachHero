@@ -109,6 +109,54 @@ describe("public routes exist", () => {
   });
 });
 
+describe("HERO-15 gallery and footage inbox surfaces", () => {
+  it("keeps public gallery detail, private inbox, signed access, and report helpers", () => {
+    const required = [
+      "src/components/public-gallery.tsx",
+      "src/components/footage-inbox.tsx",
+      "src/app/beaches/[slug]/media/[id]/page.tsx",
+      "src/app/app/footage/page.tsx",
+      "src/app/app/footage/[candidateId]/page.tsx",
+      "src/app/api/media/[id]/access/route.ts",
+      "src/app/api/media/[id]/content/route.ts",
+      "src/app/api/footage/[candidateId]/content/route.ts",
+      "src/app/actions/media-report.ts",
+      "src/lib/media/gallery.ts",
+      "src/lib/media/footage-inbox.ts",
+      "src/lib/media/delivery.ts",
+      "src/lib/supabase/admin.ts",
+    ];
+    for (const relative of required) {
+      assert.ok(
+        existsSync(path.join(root, relative)),
+        `missing HERO-15 file: ${relative}`,
+      );
+    }
+
+    const beachPage = readFileSync(
+      path.join(root, "src/app/beaches/[slug]/page.tsx"),
+      "utf8",
+    );
+    assert.ok(
+      beachPage.includes("PublicGallery"),
+      "beach detail must render PublicGallery",
+    );
+    assert.ok(
+      !beachPage.includes("MediaGalleryPlaceholder"),
+      "placeholder gallery must be replaced",
+    );
+
+    const footagePage = readFileSync(
+      path.join(root, "src/app/app/footage/page.tsx"),
+      "utf8",
+    );
+    assert.ok(
+      footagePage.includes("listFootageInbox"),
+      "Your Footage must load live inbox data",
+    );
+  });
+});
+
 describe("HERO-6 auth routes exist", () => {
   it("keeps email-code sign-in, onboarding, and role-neutral security settings", () => {
     const required = [

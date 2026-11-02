@@ -16,6 +16,7 @@
     "test:surf-sessions": "node --experimental-strip-types --test scripts/surf-session-manual.integration.mts",
     "test:surf-confirmation": "node --experimental-strip-types --test scripts/surf-session-confirmation.integration.mts",
     "test:surfhero-rankings": "node --experimental-strip-types --test scripts/surfhero-rankings.integration.mts",
+    "test:media-galleries": "node --experimental-strip-types --test scripts/media-galleries.integration.mts",
     "test:public-routes": "node --experimental-strip-types --test scripts/public-routes.http.mts",
     "test:helpers": "node --experimental-strip-types --test scripts/supabase-test-helpers.test.mts",
     "test:moderation-reports": "node --experimental-strip-types --test scripts/moderation-reports.integration.mts"

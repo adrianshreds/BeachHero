@@ -223,8 +223,10 @@ if (!existsSync(workflow)) {
     "rls_surf_drop_capture_lock.sql",
     "rls_surf_session_manual.sql",
     "surfhero_monthly_rankings.sql",
+    "media_galleries_and_footage_inbox.sql",
     "rls_moderation_reports.sql",
     "test:surfhero-rankings",
+    "test:media-galleries",
     "test:moderation-reports",
   ]) {
     if (!wf.includes(needle)) {
@@ -780,6 +782,116 @@ if (!existsSync(surfheroHardeningMigration)) {
     }
   }
   ok("SurfHero rankings security hardening migration present");
+}
+
+const mediaGalleriesMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102124000_media_galleries_and_footage_inbox.sql",
+);
+if (!existsSync(mediaGalleriesMigration)) {
+  fail("HERO-15 media galleries migration missing");
+} else {
+  const gallerySql = readFileSync(mediaGalleriesMigration, "utf8");
+  for (const needle of [
+    "media_public_gallery",
+    "footage_inbox",
+    "submit_media_report",
+    "visible_to_surfer",
+    "security_invoker = false",
+  ]) {
+    if (!gallerySql.includes(needle)) {
+      fail(`HERO-15 galleries migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-15 media galleries + footage inbox migration present");
+}
+
+const mediaGalleriesPrivacyMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102143000_hero15_gallery_privacy_revocation.sql",
+);
+if (!existsSync(mediaGalleriesPrivacyMigration)) {
+  fail("HERO-15 gallery privacy/revocation migration missing");
+} else {
+  const privacySql = readFileSync(mediaGalleriesPrivacyMigration, "utf8");
+  for (const needle of [
+    "resolve_footage_preview_media",
+    "media_assets_public_takedown",
+    "No photographer IDs, Storage paths",
+    ".revoked-",
+  ]) {
+    if (!privacySql.includes(needle)) {
+      fail(`HERO-15 privacy/revocation migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-15 gallery privacy + revocation migration present");
+}
+
+const mediaGalleriesServerOnlyMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102160000_hero15_server_only_storage_resolvers.sql",
+);
+if (!existsSync(mediaGalleriesServerOnlyMigration)) {
+  fail("HERO-15 server-only storage resolver migration missing");
+} else {
+  const serverSql = readFileSync(mediaGalleriesServerOnlyMigration, "utf8");
+  for (const needle of [
+    "revoke all on function public.resolve_public_gallery_storage",
+    "revoke all on function public.resolve_footage_preview_media",
+    "grant execute on function public.resolve_public_gallery_storage(uuid) to service_role",
+    "grant execute on function public.resolve_footage_preview_media(uuid) to service_role",
+    "media_assets_public_reapproval_guard",
+    "cannot approve public gallery media without an existing Storage object",
+  ]) {
+    if (!serverSql.includes(needle)) {
+      fail(`HERO-15 server-only storage migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-15 server-only storage resolver + reapproval migration present");
+}
+
+const mediaGalleriesTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "media_galleries_and_footage_inbox.sql",
+);
+if (!existsSync(mediaGalleriesTest)) {
+  fail("media_galleries_and_footage_inbox.sql missing");
+} else {
+  const galleryTest = readFileSync(mediaGalleriesTest, "utf8");
+  for (const needle of [
+    "anon must see approved public gallery media",
+    "anon must not see private media in gallery",
+    "media_public_gallery must not expose photographer_id/storage paths/uploaded_at",
+    "footage_inbox must not expose internal linkage or storage fields",
+    "pending_auth must not advertise preview_available",
+    "visible_to_surfer must set preview_available",
+    "authenticated must not execute resolve_footage_preview_media",
+    "authenticated must not execute resolve_public_gallery_storage",
+    "anon must not execute resolve_public_gallery_storage",
+    "cross-surfer must not see another surfer inbox candidate",
+    "withdrawn candidate must not advertise preview_available",
+    "takedown must rename away the media-public Storage object path",
+    "surfer A must not see surfer B candidates",
+    "unauthorized report must fail",
+    "removed media must leave public gallery",
+    "reapproval without Storage object must fail",
+    "reapproval with replacement Storage object must succeed",
+  ]) {
+    if (!galleryTest.includes(needle)) {
+      fail(
+        `media_galleries_and_footage_inbox.sql missing coverage marker: ${needle}`,
+      );
+    }
+  }
+  ok("media_galleries_and_footage_inbox.sql covers gallery + inbox privacy");
 }
 
 const moderationReportsTest = path.join(
