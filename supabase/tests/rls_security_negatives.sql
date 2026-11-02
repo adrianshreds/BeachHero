@@ -23,13 +23,27 @@ declare
   v_candidate_id uuid := '88888888-8888-8888-8888-888888888801';
   forged_candidate uuid := '88888888-8888-8888-8888-888888888802';
   long_session uuid := 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee9';
+  beach_tz text;
+  session_start timestamptz;
+  session_end timestamptz;
+  session_local_date date;
+  long_start timestamptz;
+  long_end timestamptz;
+  long_local_date date;
   cnt integer;
   raised boolean;
 begin
-  select id into beach_id from public.beaches where slug = 'rincon';
+  select id, timezone into beach_id, beach_tz from public.beaches where slug = 'rincon';
   if beach_id is null then
     raise exception 'seed beach rincon missing — run seed.sql first';
   end if;
+
+  session_start := now() - interval '2 hours';
+  session_end := now() - interval '1 hour';
+  session_local_date := (session_start at time zone beach_tz)::date;
+  long_start := now() - interval '48 hours';
+  long_end := now() - interval '28 hours';
+  long_local_date := (long_start at time zone beach_tz)::date;
 
   -- Ensure fixture users/roles/media exist (idempotent with rls_access.sql)
   delete from auth.users where id in (surfer_a, surfer_b, photo_p, photo_q, mod_m);
@@ -67,8 +81,8 @@ begin
   insert into public.surf_sessions (
     id, surfer_id, beach_id, source, purpose, local_surf_date, start_at, end_at, status
   ) values (
-    session_a, surfer_a, beach_id, 'self_reported', 'surf_hours', current_date,
-    now() - interval '2 hours', now() - interval '1 hour', 'submitted'
+    session_a, surfer_a, beach_id, 'self_reported', 'surf_hours', session_local_date,
+    session_start, session_end, 'submitted'
   )
   on conflict (id) do nothing;
 
@@ -277,7 +291,8 @@ begin
     insert into public.surf_sessions (
       surfer_id, beach_id, source, purpose, local_surf_date, start_at, end_at, status
     ) values (
-      surfer_a, beach_id, 'native_geofence', 'surf_hours', current_date,
+      surfer_a, beach_id, 'native_geofence', 'surf_hours',
+      ((now() - interval '5 hours') at time zone beach_tz)::date,
       now() - interval '5 hours', now() - interval '4 hours', 'submitted'
     );
   exception when others then
@@ -289,12 +304,12 @@ begin
 
   -- Long session accepted but forced to needs_review (no 18h hard reject).
   -- Use a non-overlapping window vs session_a.
+  delete from public.surf_sessions where id = long_session;
   insert into public.surf_sessions (
     id, surfer_id, beach_id, source, purpose, local_surf_date, start_at, end_at, status
   ) values (
     long_session, surfer_a, beach_id, 'self_reported', 'surf_hours',
-    ((now() - interval '2 days') at time zone 'UTC')::date,
-    now() - interval '48 hours', now() - interval '28 hours', 'submitted'
+    long_local_date, long_start, long_end, 'submitted'
   );
 
   select count(*) into cnt

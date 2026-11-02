@@ -137,3 +137,6 @@ Migrations (repeatable via `supabase db reset`):
 10. `20261101172900_surf_drop_capture_lock.sql` — lock Surf Drop capture provenance when linked media is public/approved
 11. `20261101173000_media_ready_provenance_lock.sql` — freeze ready/public media capture linkage; uploading-only owner deletes
 12. `20261101173100_surf_drop_capture_lock_sticky.sql` — sticky `capture_locked_at` so public→private cannot unlock capture windows
+13. `20261101173200_surf_session_manual_logging.sql` — beach-local date guard, session audit trail, discovery→hours link RPC
+14. `20261101173300_discovery_surf_session_link_integrity.sql` — same-surfer/beach/date link guard, concurrent-safe attach/link RPCs
+15. `20261101173400_discovery_link_lifetime_integrity.sql` — post-link beach/date consistency, draft-delete clear, transactional discovery create/correct

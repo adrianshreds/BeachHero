@@ -103,6 +103,14 @@ jobs:
           -v ON_ERROR_STOP=1
           -f supabase/tests/rls_surf_drop_capture_lock.sql
 
+      - name: Manual surf session logging (HERO-13)
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/rls_surf_session_manual.sql
+
       - name: Offline validator (post-migration)
 
         run: node scripts/validate-supabase.mjs

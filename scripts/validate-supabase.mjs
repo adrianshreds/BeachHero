@@ -221,6 +221,7 @@ if (!existsSync(workflow)) {
     "rls_followup_regressions.sql",
     "rls_media_ownership.sql",
     "rls_surf_drop_capture_lock.sql",
+    "rls_surf_session_manual.sql",
   ]) {
     if (!wf.includes(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
@@ -379,6 +380,106 @@ if (!existsSync(readyProvenanceMigration)) {
     }
   }
   ok("media ready provenance lock migration present");
+}
+
+const sessionManualMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173200_surf_session_manual_logging.sql",
+);
+if (!existsSync(sessionManualMigration)) {
+  fail("surf session manual logging migration missing");
+} else {
+  const sessionSql = readFileSync(sessionManualMigration, "utf8");
+  for (const needle of [
+    "surf_sessions_beach_local_date_guard",
+    "surf_sessions_write_audit",
+    "link_discovery_to_surf_session",
+  ]) {
+    if (!sessionSql.includes(needle)) {
+      fail(`surf session manual logging migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf session manual logging migration present");
+}
+
+const discoveryLinkMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173300_discovery_surf_session_link_integrity.sql",
+);
+if (!existsSync(discoveryLinkMigration)) {
+  fail("discovery surf session link integrity migration missing");
+} else {
+  const linkSql = readFileSync(discoveryLinkMigration, "utf8");
+  for (const needle of [
+    "footage_search_surf_session_link_guard",
+    "attach_surf_session_to_discovery",
+    "for update",
+    "cannot rebind or clear",
+  ]) {
+    if (!linkSql.toLowerCase().includes(needle.toLowerCase())) {
+      fail(`discovery link integrity migration missing marker: ${needle}`);
+    }
+  }
+  ok("discovery surf session link integrity migration present");
+}
+
+const discoveryLifetimeMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173400_discovery_link_lifetime_integrity.sql",
+);
+if (!existsSync(discoveryLifetimeMigration)) {
+  fail("discovery link lifetime integrity migration missing");
+} else {
+  const lifeSql = readFileSync(discoveryLifetimeMigration, "utf8");
+  for (const needle of [
+    "surf_sessions_discovery_link_guard",
+    "surf_sessions_clear_discovery_links_on_delete",
+    "correct_linked_discovery_session",
+    "create_surf_session_from_discovery",
+    "while linked to a discovery request",
+  ]) {
+    if (!lifeSql.includes(needle)) {
+      fail(`discovery lifetime integrity migration missing marker: ${needle}`);
+    }
+  }
+  ok("discovery link lifetime integrity migration present");
+}
+
+const sessionManualTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_surf_session_manual.sql",
+);
+if (!existsSync(sessionManualTest)) {
+  fail("rls_surf_session_manual.sql missing");
+} else {
+  const sessionTestSql = readFileSync(sessionManualTest, "utf8");
+  for (const needle of [
+    "creating a draft must write draft_created audit event",
+    "surfer must not self-mark session eligible",
+    "overlapping submitted sessions must be rejected",
+    "other surfer must not read private sessions",
+    "link_discovery_to_surf_session should create a draft session",
+    "owner must not rebind an already-linked discovery request",
+    "attach must reject mismatched beach/date between discovery and session",
+    "other surfer must not link a foreign discovery request",
+    "linked discovery beach/date drift must be rejected",
+    "linked surf session beach/date drift must be rejected",
+    "deleting linked draft must clear discovery surf_session_id",
+    "correct_linked_discovery_session must keep beach/date aligned",
+  ]) {
+    if (!sessionTestSql.includes(needle)) {
+      fail(`rls_surf_session_manual.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_surf_session_manual.sql covers manual session logging");
 }
 
 const displayNameMigration = path.join(

@@ -194,3 +194,63 @@ export function beachLocalRangeToUtc(input: {
 
   return { startUtc, endUtc };
 }
+
+/** Add one calendar day to a `YYYY-MM-DD` string (UTC calendar arithmetic). */
+export function addCalendarDay(isoDate: string, days = 1): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!match) {
+    throw new BeachTimeError("Enter the surf date as YYYY-MM-DD.");
+  }
+  const utc = Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]) + days,
+  );
+  return new Date(utc).toISOString().slice(0, 10);
+}
+
+/**
+ * Build a beach-local start/end range from HTML date + time inputs.
+ * If end is not after start on the same local date, treat end as the next
+ * beach-local calendar day (overnight sessions).
+ */
+export function beachLocalDateAndTimesToUtc(input: {
+  localSurfDate: string;
+  startTime: string;
+  endTime: string;
+  timeZone: string;
+}): BeachLocalRange {
+  const startLocal = input.startTime.includes("T")
+    ? input.startTime
+    : `${input.localSurfDate}T${input.startTime}`;
+  let endLocal = input.endTime.includes("T")
+    ? input.endTime
+    : `${input.localSurfDate}T${input.endTime}`;
+
+  try {
+    return beachLocalRangeToUtc({
+      approxStartLocal: startLocal,
+      approxEndLocal: endLocal,
+      localSurfDate: input.localSurfDate,
+      timeZone: input.timeZone,
+    });
+  } catch (error) {
+    if (
+      !(error instanceof BeachTimeError) ||
+      error.message !== "End time must be after start time."
+    ) {
+      throw error;
+    }
+  }
+
+  endLocal = `${addCalendarDay(input.localSurfDate, 1)}T${
+    input.endTime.includes("T") ? input.endTime.slice(11, 16) : input.endTime
+  }`;
+
+  return beachLocalRangeToUtc({
+    approxStartLocal: startLocal,
+    approxEndLocal: endLocal,
+    localSurfDate: input.localSurfDate,
+    timeZone: input.timeZone,
+  });
+}
