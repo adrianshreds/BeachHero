@@ -427,6 +427,30 @@ if (!existsSync(discoveryLinkMigration)) {
   ok("discovery surf session link integrity migration present");
 }
 
+const discoveryLifetimeMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173400_discovery_link_lifetime_integrity.sql",
+);
+if (!existsSync(discoveryLifetimeMigration)) {
+  fail("discovery link lifetime integrity migration missing");
+} else {
+  const lifeSql = readFileSync(discoveryLifetimeMigration, "utf8");
+  for (const needle of [
+    "surf_sessions_discovery_link_guard",
+    "surf_sessions_clear_discovery_links_on_delete",
+    "correct_linked_discovery_session",
+    "create_surf_session_from_discovery",
+    "while linked to a discovery request",
+  ]) {
+    if (!lifeSql.includes(needle)) {
+      fail(`discovery lifetime integrity migration missing marker: ${needle}`);
+    }
+  }
+  ok("discovery link lifetime integrity migration present");
+}
+
 const sessionManualTest = path.join(
   root,
   "supabase",
@@ -446,6 +470,10 @@ if (!existsSync(sessionManualTest)) {
     "owner must not rebind an already-linked discovery request",
     "attach must reject mismatched beach/date between discovery and session",
     "other surfer must not link a foreign discovery request",
+    "linked discovery beach/date drift must be rejected",
+    "linked surf session beach/date drift must be rejected",
+    "deleting linked draft must clear discovery surf_session_id",
+    "correct_linked_discovery_session must keep beach/date aligned",
   ]) {
     if (!sessionTestSql.includes(needle)) {
       fail(`rls_surf_session_manual.sql missing coverage marker: ${needle}`);

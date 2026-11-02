@@ -299,6 +299,102 @@ begin
   end if;
 
   reset role;
+  perform set_config('request.jwt.claim.sub', surfer_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  -- Lifetime consistency: linked discovery beach/date cannot drift alone.
+  raised := false;
+  begin
+    update public.footage_search_requests
+    set local_surf_date = local_date + 1
+    where id = discovery_id;
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'linked discovery beach/date drift must be rejected';
+  end if;
+
+  raised := false;
+  begin
+    update public.surf_sessions
+    set local_surf_date = local_date + 1
+    where id = linked_id;
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'linked surf session beach/date drift must be rejected';
+  end if;
+
+  -- Times-only correction on linked session remains allowed.
+  update public.surf_sessions
+  set
+    start_at = start_ts + interval '3 days 30 minutes',
+    end_at = end_ts + interval '3 days 30 minutes',
+    surfer_notes = 'time-only tweak'
+  where id = linked_id;
+  get diagnostics cnt = row_count;
+  if cnt <> 1 then
+    raise exception 'linked session time-only edits should remain allowed';
+  end if;
+
+  -- Atomic linked correction keeps both records aligned.
+  perform public.correct_linked_discovery_session(
+    linked_id,
+    v_beach_id,
+    local_date + 4,
+    start_ts + interval '4 days',
+    end_ts + interval '4 days',
+    'atomic linked correction',
+    false
+  );
+
+  select count(*) into cnt
+  from public.surf_sessions s
+  join public.footage_search_requests f on f.surf_session_id = s.id
+  where s.id = linked_id
+    and s.local_surf_date = local_date + 4
+    and f.local_surf_date = local_date + 4
+    and f.beach_id = s.beach_id;
+  if cnt <> 1 then
+    raise exception 'correct_linked_discovery_session must keep beach/date aligned';
+  end if;
+
+  -- Deleting a linked draft clears the discovery link without leaving a dangling FK.
+  delete from public.surf_sessions where id = linked_id;
+  get diagnostics cnt = row_count;
+  if cnt <> 1 then
+    raise exception 'owner should delete linked draft sessions';
+  end if;
+
+  select count(*) into cnt
+  from public.footage_search_requests
+  where id = discovery_id and surf_session_id is null;
+  if cnt <> 1 then
+    raise exception 'deleting linked draft must clear discovery surf_session_id';
+  end if;
+
+  -- Unlinked draft edits remain allowed for the other surfer.
+  reset role;
+  perform set_config('request.jwt.claim.sub', surfer_b::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  update public.surf_sessions
+  set
+    local_surf_date = ((start_ts + interval '5 hours') at time zone beach_tz)::date,
+    start_at = start_ts + interval '5 hours',
+    end_at = end_ts + interval '5 hours',
+    surfer_notes = 'unlinked draft ok'
+  where id = session_other;
+  get diagnostics cnt = row_count;
+  if cnt <> 1 then
+    raise exception 'unlinked draft edits must still work';
+  end if;
+
+  reset role;
   raise notice 'HERO-13 manual surf session checks passed';
 end;
 $$;

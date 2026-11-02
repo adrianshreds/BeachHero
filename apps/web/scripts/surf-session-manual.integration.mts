@@ -380,4 +380,217 @@ describe("manual surf session logging via authenticated API", () => {
       "concurrent discovery linking must not leave orphan SurfHero sessions",
     );
   });
+
+  it("keeps linked beach/date consistent, supports draft delete, and transactional create", async () => {
+    const owner = await signInAsNewSurfer("lifetime");
+    const { data: beaches } = await owner.client
+      .from("beaches")
+      .select("id, slug")
+      .in("slug", ["rincon", "trestles"]);
+    const rincon = beaches?.find((b) => b.slug === "rincon");
+    const trestles = beaches?.find((b) => b.slug === "trestles");
+    assert.ok(rincon?.id);
+    assert.ok(trestles?.id);
+
+    const discovery = await owner.client
+      .from("footage_search_requests")
+      .insert({
+        surfer_id: owner.userId,
+        beach_id: rincon!.id,
+        source: "self_reported",
+        purpose: "media_discovery",
+        local_surf_date: "2026-10-25",
+        approx_start_at: "2026-10-25T15:00:00Z",
+        approx_end_at: "2026-10-25T17:00:00Z",
+        consent_at: new Date().toISOString(),
+        status: "submitted",
+      })
+      .select("id")
+      .single();
+    assert.equal(discovery.error, null, discovery.error?.message);
+
+    const created = await owner.client.rpc("create_surf_session_from_discovery", {
+      p_footage_search_id: discovery.data!.id,
+      p_beach_id: rincon!.id,
+      p_local_surf_date: "2026-10-25",
+      p_start_at: "2026-10-25T15:00:00Z",
+      p_end_at: "2026-10-25T17:00:00Z",
+      p_notes: "transactional create",
+      p_submit: false,
+    });
+    assert.equal(created.error, null, created.error?.message);
+    assert.ok(created.data);
+
+    const linked = await owner.client
+      .from("footage_search_requests")
+      .select("surf_session_id")
+      .eq("id", discovery.data!.id)
+      .single();
+    assert.equal(linked.data?.surf_session_id, created.data);
+
+    // Post-link discovery beach/date drift rejected.
+    const driftDiscovery = await owner.client
+      .from("footage_search_requests")
+      .update({ local_surf_date: "2026-10-26" })
+      .eq("id", discovery.data!.id)
+      .select("id");
+    assert.ok(
+      driftDiscovery.error || (driftDiscovery.data ?? []).length === 0,
+      "linked discovery date drift must fail",
+    );
+
+    // Post-link session beach/date drift rejected.
+    const driftSession = await owner.client
+      .from("surf_sessions")
+      .update({
+        beach_id: trestles!.id,
+        local_surf_date: "2026-10-26",
+      })
+      .eq("id", created.data)
+      .select("id");
+    assert.ok(
+      driftSession.error || (driftSession.data ?? []).length === 0,
+      "linked session beach/date drift must fail",
+    );
+
+    // Time-only edit still works.
+    const timeOnly = await owner.client
+      .from("surf_sessions")
+      .update({
+        start_at: "2026-10-25T15:30:00Z",
+        end_at: "2026-10-25T17:30:00Z",
+      })
+      .eq("id", created.data)
+      .select("id")
+      .single();
+    assert.equal(timeOnly.error, null, timeOnly.error?.message);
+
+    // Atomic linked correction keeps both aligned.
+    const corrected = await owner.client.rpc("correct_linked_discovery_session", {
+      p_session_id: created.data,
+      p_beach_id: trestles!.id,
+      p_local_surf_date: "2026-10-27",
+      p_start_at: "2026-10-27T16:00:00Z",
+      p_end_at: "2026-10-27T18:00:00Z",
+      p_notes: "moved beach together",
+      p_submit: false,
+    });
+    assert.equal(corrected.error, null, corrected.error?.message);
+
+    const after = await owner.client
+      .from("surf_sessions")
+      .select("beach_id, local_surf_date")
+      .eq("id", created.data)
+      .single();
+    const afterDiscovery = await owner.client
+      .from("footage_search_requests")
+      .select("beach_id, local_surf_date, surf_session_id")
+      .eq("id", discovery.data!.id)
+      .single();
+    assert.equal(after.data?.beach_id, trestles!.id);
+    assert.equal(after.data?.local_surf_date, "2026-10-27");
+    assert.equal(afterDiscovery.data?.beach_id, trestles!.id);
+    assert.equal(afterDiscovery.data?.local_surf_date, "2026-10-27");
+    assert.equal(afterDiscovery.data?.surf_session_id, created.data);
+
+    // Linked draft delete clears discovery link.
+    const deleted = await owner.client
+      .from("surf_sessions")
+      .delete()
+      .eq("id", created.data)
+      .eq("status", "draft")
+      .select("id");
+    assert.equal(deleted.error, null, deleted.error?.message);
+    assert.equal((deleted.data ?? []).length, 1);
+
+    const cleared = await owner.client
+      .from("footage_search_requests")
+      .select("surf_session_id")
+      .eq("id", discovery.data!.id)
+      .single();
+    assert.equal(cleared.data?.surf_session_id, null);
+
+    // Failed transactional create (mismatch) leaves no orphan session.
+    const beforeCount = await owner.client
+      .from("surf_sessions")
+      .select("id", { count: "exact", head: true })
+      .eq("surfer_id", owner.userId);
+
+    const failedCreate = await owner.client.rpc(
+      "create_surf_session_from_discovery",
+      {
+        p_footage_search_id: discovery.data!.id,
+        p_beach_id: rincon!.id,
+        p_local_surf_date: "2026-10-25",
+        p_start_at: "2026-10-25T15:00:00Z",
+        p_end_at: "2026-10-25T17:00:00Z",
+        p_notes: "should fail after correction moved discovery",
+        p_submit: true,
+      },
+    );
+    assert.ok(
+      failedCreate.error,
+      "create with mismatched beach/date against discovery must fail",
+    );
+
+    const afterCount = await owner.client
+      .from("surf_sessions")
+      .select("id", { count: "exact", head: true })
+      .eq("surfer_id", owner.userId);
+    assert.equal(
+      afterCount.count ?? 0,
+      beforeCount.count ?? 0,
+      "failed discovery create must not leave orphan sessions",
+    );
+
+    // Concurrent transactional creates reuse one session.
+    const freshDiscovery = await owner.client
+      .from("footage_search_requests")
+      .insert({
+        surfer_id: owner.userId,
+        beach_id: rincon!.id,
+        source: "self_reported",
+        purpose: "media_discovery",
+        local_surf_date: "2026-10-28",
+        approx_start_at: "2026-10-28T15:00:00Z",
+        approx_end_at: "2026-10-28T17:00:00Z",
+        consent_at: new Date().toISOString(),
+        status: "submitted",
+      })
+      .select("id")
+      .single();
+    assert.equal(freshDiscovery.error, null, freshDiscovery.error?.message);
+
+    const [a, b] = await Promise.all([
+      owner.client.rpc("create_surf_session_from_discovery", {
+        p_footage_search_id: freshDiscovery.data!.id,
+        p_beach_id: rincon!.id,
+        p_local_surf_date: "2026-10-28",
+        p_start_at: "2026-10-28T15:00:00Z",
+        p_end_at: "2026-10-28T17:00:00Z",
+        p_notes: null,
+        p_submit: false,
+      }),
+      owner.client.rpc("create_surf_session_from_discovery", {
+        p_footage_search_id: freshDiscovery.data!.id,
+        p_beach_id: rincon!.id,
+        p_local_surf_date: "2026-10-28",
+        p_start_at: "2026-10-28T15:00:00Z",
+        p_end_at: "2026-10-28T17:00:00Z",
+        p_notes: null,
+        p_submit: true,
+      }),
+    ]);
+    assert.equal(a.error, null, a.error?.message);
+    assert.equal(b.error, null, b.error?.message);
+    assert.equal(a.data, b.data);
+
+    const sessionsOnDay = await owner.client
+      .from("surf_sessions")
+      .select("id")
+      .eq("surfer_id", owner.userId)
+      .eq("local_surf_date", "2026-10-28")
+      .eq("beach_id", rincon!.id);
+    assert.equal((sessionsOnDay.data ?? []).length, 1);
+  });
 });
