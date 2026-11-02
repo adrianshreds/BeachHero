@@ -29,10 +29,18 @@ export default function ModHomePage() {
           </Link>
         </li>
         <li className="border border-zinc-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-zinc-900">Reports & disputes</h2>
+          <h2 className="text-lg font-semibold text-zinc-900">
+            <Link href="/mod/reports" className="hover:underline">
+              Reports
+            </Link>
+          </h2>
           <p className="mt-2 text-sm leading-6 text-zinc-600">
-            Abuse reports, claim disputes, and media takedowns ship with HERO-19.
+            Triage authenticated abuse reports. Media takedown, appeals, and
+            retention policy work continue in the rest of HERO-19.
           </p>
+          <Link href="/mod/reports" className={`${secondaryButtonClass} mt-4 inline-flex`}>
+            Open reports
+          </Link>
         </li>
       </ul>
     </>

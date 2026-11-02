@@ -315,6 +315,28 @@ describe("HERO-13 manual surf session logging", () => {
   });
 });
 
+describe("HERO-19 moderation report queue groundwork", () => {
+  it("keeps moderator report list, detail, triage action, and RLS test", () => {
+    for (const relative of [
+      "src/app/mod/reports/page.tsx",
+      "src/app/mod/reports/[id]/page.tsx",
+      "src/app/actions/moderation-reports.ts",
+      "src/components/mod/report-triage-form.tsx",
+    ]) {
+      assert.ok(
+        existsSync(path.join(root, relative)),
+        `missing HERO-19 groundwork file: ${relative}`,
+      );
+    }
+    assert.ok(
+      existsSync(
+        path.join(root, "../../supabase/tests/rls_moderation_reports.sql"),
+      ),
+      "missing rls_moderation_reports.sql",
+    );
+  });
+});
+
 describe("HERO-12 confirmation and eligibility", () => {
   it("keeps Did you surf? confirmation, mod review queue, and eligibility RPCs", () => {
     const required = [

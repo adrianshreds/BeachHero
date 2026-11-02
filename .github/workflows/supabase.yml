@@ -127,6 +127,14 @@ jobs:
           -v ON_ERROR_STOP=1
           -f supabase/tests/surfhero_monthly_rankings.sql
 
+      - name: Moderation reports RLS (HERO-19 groundwork)
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/rls_moderation_reports.sql
+
       - name: Display name privacy
         env:
           PGPASSWORD: postgres

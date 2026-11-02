@@ -223,6 +223,7 @@ if (!existsSync(workflow)) {
     "rls_surf_drop_capture_lock.sql",
     "rls_surf_session_manual.sql",
     "surfhero_monthly_rankings.sql",
+    "rls_moderation_reports.sql",
     "test:surfhero-rankings",
   ]) {
     if (!wf.includes(needle)) {
@@ -778,6 +779,31 @@ if (!existsSync(surfheroHardeningMigration)) {
     }
   }
   ok("SurfHero rankings security hardening migration present");
+}
+
+const moderationReportsTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_moderation_reports.sql",
+);
+if (!existsSync(moderationReportsTest)) {
+  fail("rls_moderation_reports.sql missing");
+} else {
+  const modSql = readFileSync(moderationReportsTest, "utf8");
+  for (const needle of [
+    "reporter should read own report",
+    "other user must not read foreign reports",
+    "non-moderator must not update report status",
+    "anon must not read moderation_reports",
+    "moderator should update report status",
+    "non-moderator must not insert moderation_actions",
+  ]) {
+    if (!modSql.includes(needle)) {
+      fail(`rls_moderation_reports.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_moderation_reports.sql covers report privacy + triage");
 }
 
 if (process.exitCode) {

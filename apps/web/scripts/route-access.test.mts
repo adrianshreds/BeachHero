@@ -17,6 +17,7 @@ const NESTED_ROUTES = [
   "/studio/upload",
   "/studio/drops",
   "/mod",
+  "/mod/reports",
 ] as const;
 
 function redirectOf(
