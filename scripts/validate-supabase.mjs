@@ -223,6 +223,7 @@ if (!existsSync(workflow)) {
     "rls_surf_drop_capture_lock.sql",
     "rls_surf_session_manual.sql",
     "surfhero_monthly_rankings.sql",
+    "test:surfhero-rankings",
   ]) {
     if (!wf.includes(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
@@ -743,12 +744,40 @@ if (!existsSync(surfheroRankingsTest)) {
     "cannot archive a beach-local month before it has ended",
     "overlapping ranking sessions must be rejected",
     "public SurfHero views must not expose private identifiers",
+    "anon must not read surfhero_month_closures.closed_by/notes",
+    "ordinary authenticated users must not read closure closed_by/notes",
+    "ordinary clients must not execute surfhero_session_month_minutes",
   ]) {
     if (!rankTest.includes(needle)) {
       fail(`surfhero_monthly_rankings.sql missing coverage marker: ${needle}`);
     }
   }
   ok("surfhero_monthly_rankings.sql covers ranking calculation + archives");
+}
+
+const surfheroHardeningMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101215500_surfhero_rankings_security_hardening.sql",
+);
+if (!existsSync(surfheroHardeningMigration)) {
+  fail("SurfHero rankings security hardening migration missing");
+} else {
+  const hardSql = readFileSync(surfheroHardeningMigration, "utf8");
+  for (const needle of [
+    "surfhero_public_month_closures",
+    "grant select (beach_id, month_start, closed_at)",
+    "pg_advisory_xact_lock",
+    "refresh_surfhero_standings_months",
+    "sort_key",
+    "revoke all on function public.surfhero_session_month_minutes",
+  ]) {
+    if (!hardSql.includes(needle)) {
+      fail(`SurfHero hardening migration missing marker: ${needle}`);
+    }
+  }
+  ok("SurfHero rankings security hardening migration present");
 }
 
 if (process.exitCode) {

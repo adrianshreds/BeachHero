@@ -63,8 +63,8 @@ export function SurfHeroLeaderboardTable({
           </tr>
         </thead>
         <tbody className="divide-y divide-zinc-100">
-          {entries.map((entry, index) => (
-            <tr key={`${entry.rank}-${entry.displayName}-${index}`}>
+          {entries.map((entry) => (
+            <tr key={`${entry.sortKey}-${entry.displayName}`}>
               <td className={tdClass}>
                 <span className="tabular-nums">{entry.rank}</span>
                 {entry.tiedWithPrevious ? (
@@ -122,8 +122,8 @@ export function SurfHeroWinnersArchive({
           </tr>
         </thead>
         <tbody className="divide-y divide-zinc-100">
-          {winners.map((winner, index) => (
-            <tr key={`${winner.monthStart}-${winner.displayName}-${index}`}>
+          {winners.map((winner) => (
+            <tr key={`${winner.monthStart}-${winner.sortKey}-${winner.displayName}`}>
               <td className={tdClass}>{winner.monthStart.slice(0, 7)}</td>
               <td className={tdClass}>
                 {winner.displayName}

@@ -9,6 +9,7 @@ export type SurfHeroRankingEntry = {
   displayName: string;
   eligibleMinutes: number;
   tiedWithPrevious: boolean;
+  sortKey: number;
 };
 
 export type SurfHeroWinner = {
@@ -17,6 +18,7 @@ export type SurfHeroWinner = {
   eligibleMinutes: number;
   tiedWithPrevious: boolean;
   closedAt: string;
+  sortKey: number;
 };
 
 export type SurfHeroBeachOption = {
@@ -49,6 +51,51 @@ export {
   parseMonthParam,
   shiftMonth,
 } from "@/lib/surfhero/format";
+
+function mapEntries(
+  rows: Array<{
+    rank: number;
+    display_name: string;
+    eligible_minutes: number;
+    tied_with_previous: boolean | null;
+    sort_key: number;
+  }>,
+): SurfHeroRankingEntry[] {
+  return [...rows]
+    .sort((a, b) => a.sort_key - b.sort_key)
+    .map((row) => ({
+      rank: row.rank,
+      displayName: row.display_name,
+      eligibleMinutes: row.eligible_minutes,
+      tiedWithPrevious: Boolean(row.tied_with_previous),
+      sortKey: row.sort_key,
+    }));
+}
+
+function mapWinners(
+  rows: Array<{
+    month_start: string;
+    display_name: string;
+    eligible_minutes: number;
+    tied_with_previous: boolean | null;
+    closed_at: string;
+    sort_key: number;
+  }>,
+): SurfHeroWinner[] {
+  return [...rows]
+    .sort((a, b) => {
+      if (a.month_start === b.month_start) return a.sort_key - b.sort_key;
+      return a.month_start < b.month_start ? 1 : -1;
+    })
+    .map((row) => ({
+      monthStart: row.month_start,
+      displayName: row.display_name,
+      eligibleMinutes: row.eligible_minutes,
+      tiedWithPrevious: Boolean(row.tied_with_previous),
+      closedAt: row.closed_at,
+      sortKey: row.sort_key,
+    }));
+}
 
 export async function listPublicRankingBeaches(): Promise<
   | { ok: true; beaches: SurfHeroBeachOption[] }
@@ -111,24 +158,41 @@ export async function getSurfHeroBoard(options: {
     const supabase = await createClient();
 
     const closure = await supabase
-      .from("surfhero_month_closures")
+      .from("surfhero_public_month_closures")
       .select("closed_at")
       .eq("beach_id", beach.id)
       .eq("month_start", monthStart)
       .maybeSingle();
 
+    if (closure.error) {
+      return {
+        ok: false,
+        message: "Month archive status could not be loaded.",
+        beaches,
+      };
+    }
+
     const archived = Boolean(closure.data?.closed_at);
+
+    const winnersQuery = supabase
+      .from("surfhero_public_winners")
+      .select(
+        "month_start, display_name, eligible_minutes, tied_with_previous, closed_at, sort_key",
+      )
+      .eq("beach_slug", beach.slug)
+      .order("month_start", { ascending: false })
+      .order("sort_key", { ascending: true })
+      .limit(24);
 
     if (archived) {
       const archive = await supabase
         .from("surfhero_public_archives")
         .select(
-          "rank, display_name, eligible_minutes, tied_with_previous, closed_at",
+          "rank, display_name, eligible_minutes, tied_with_previous, closed_at, sort_key",
         )
         .eq("beach_slug", beach.slug)
         .eq("month_start", monthStart)
-        .order("rank", { ascending: true })
-        .order("display_name", { ascending: true });
+        .order("sort_key", { ascending: true });
 
       if (archive.error) {
         return {
@@ -138,14 +202,14 @@ export async function getSurfHeroBoard(options: {
         };
       }
 
-      const winners = await supabase
-        .from("surfhero_public_winners")
-        .select(
-          "month_start, display_name, eligible_minutes, tied_with_previous, closed_at",
-        )
-        .eq("beach_slug", beach.slug)
-        .order("month_start", { ascending: false })
-        .limit(24);
+      const winners = await winnersQuery;
+      if (winners.error) {
+        return {
+          ok: false,
+          message: "Previous winners could not be loaded.",
+          beaches,
+        };
+      }
 
       return {
         ok: true,
@@ -154,31 +218,19 @@ export async function getSurfHeroBoard(options: {
         periodLabel: formatMonthLabel(monthStart, beach.timezone),
         archived: true,
         source: "archive",
-        entries: (archive.data ?? []).map((row) => ({
-          rank: row.rank,
-          displayName: row.display_name,
-          eligibleMinutes: row.eligible_minutes,
-          tiedWithPrevious: row.tied_with_previous,
-        })),
-        winners: (winners.data ?? []).map((row) => ({
-          monthStart: row.month_start,
-          displayName: row.display_name,
-          eligibleMinutes: row.eligible_minutes,
-          tiedWithPrevious: row.tied_with_previous,
-          closedAt: row.closed_at,
-        })),
+        entries: mapEntries(archive.data ?? []),
+        winners: mapWinners(winners.data ?? []),
       };
     }
 
     const live = await supabase
       .from("surfhero_public_rankings")
       .select(
-        "rank, display_name, eligible_minutes, tied_with_previous, month_archived",
+        "rank, display_name, eligible_minutes, tied_with_previous, month_archived, sort_key",
       )
       .eq("beach_slug", beach.slug)
       .eq("month_start", monthStart)
-      .order("rank", { ascending: true })
-      .order("display_name", { ascending: true });
+      .order("sort_key", { ascending: true });
 
     if (live.error) {
       return {
@@ -188,14 +240,14 @@ export async function getSurfHeroBoard(options: {
       };
     }
 
-    const winners = await supabase
-      .from("surfhero_public_winners")
-      .select(
-        "month_start, display_name, eligible_minutes, tied_with_previous, closed_at",
-      )
-      .eq("beach_slug", beach.slug)
-      .order("month_start", { ascending: false })
-      .limit(24);
+    const winners = await winnersQuery;
+    if (winners.error) {
+      return {
+        ok: false,
+        message: "Previous winners could not be loaded.",
+        beaches,
+      };
+    }
 
     return {
       ok: true,
@@ -204,19 +256,8 @@ export async function getSurfHeroBoard(options: {
       periodLabel: formatMonthLabel(monthStart, beach.timezone),
       archived: false,
       source: "live",
-      entries: (live.data ?? []).map((row) => ({
-        rank: row.rank,
-        displayName: row.display_name,
-        eligibleMinutes: row.eligible_minutes,
-        tiedWithPrevious: row.tied_with_previous,
-      })),
-      winners: (winners.data ?? []).map((row) => ({
-        monthStart: row.month_start,
-        displayName: row.display_name,
-        eligibleMinutes: row.eligible_minutes,
-        tiedWithPrevious: row.tied_with_previous,
-        closedAt: row.closed_at,
-      })),
+      entries: mapEntries(live.data ?? []),
+      winners: mapWinners(winners.data ?? []),
     };
   } catch {
     return {

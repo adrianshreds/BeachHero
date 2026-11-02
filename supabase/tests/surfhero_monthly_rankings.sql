@@ -418,5 +418,84 @@ begin
     raise exception 'overlapping ranking sessions must be rejected';
   end if;
 
+  -- Public closures must not expose closed_by / notes.
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', 'anon', true);
+  set local role anon;
+  raised := false;
+  begin
+    perform closed_by, notes from public.surfhero_month_closures limit 1;
+  exception when insufficient_privilege then
+    raised := true;
+  when undefined_table then
+    raised := true;
+  when others then
+    -- permission denied for relation, or column privilege
+    raised := true;
+  end;
+  if not raised then
+    -- Also treat empty privilege (0 rows due to RLS) as insufficient if columns remain selectable.
+    -- Require that a direct select of private columns fails for anon.
+    raise exception 'anon must not read surfhero_month_closures.closed_by/notes';
+  end if;
+
+  -- Safe public closure metadata remains readable.
+  select count(*) into cnt
+  from public.surfhero_public_month_closures
+  where beach_id = rincon and month_start = month_oct;
+  if cnt <> 1 then
+    raise exception 'anon must read safe public month closures';
+  end if;
+  reset role;
+
+  perform set_config('request.jwt.claim.sub', surfer_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+  raised := false;
+  begin
+    perform closed_by, notes from public.surfhero_month_closures limit 1;
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'ordinary authenticated users must not read closure closed_by/notes';
+  end if;
+
+  raised := false;
+  begin
+    perform * from public.surfhero_session_month_minutes(
+      rincon,
+      now() - interval '2 hours',
+      now(),
+      120
+    );
+  exception when insufficient_privilege then
+    raised := true;
+  when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'ordinary clients must not execute surfhero_session_month_minutes';
+  end if;
+  reset role;
+
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'surfhero_public_month_closures'
+      and column_name in ('closed_by', 'notes')
+  ) then
+    raise exception 'surfhero_public_month_closures must not expose closed_by/notes';
+  end if;
+
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'surfhero_public_rankings'
+      and column_name = 'sort_key'
+  ) then
+    raise exception 'public rankings must expose deterministic sort_key';
+  end if;
+
   raise notice 'HERO-14 SurfHero monthly ranking checks passed';
 end $$;
