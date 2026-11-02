@@ -109,7 +109,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 
 - HERO-6: OTP UI + optional password via Auth API.
 - HERO-9: photographer uploads go to `media-private` first; capture times are beach-local form input (not EXIF proof); public gallery requires moderator approval.
-- HERO-16 matching: run with service role; insert `footage_candidates` with `pending_auth` / `visible_to_surfer` only when share rules allow; never return discovery `approx_*` times to photographers.
+- HERO-16 matching: `match_footage_search_request` is **service_role only**. It matches consented `media_discovery` requests (`matching_opt_in`, `consent_at`, status submitted/searching) to ready Surf Drop capture windows with half-open UTC overlap, and inserts only `pending_auth` / `beach_time_overlap` candidates. Never auto-authorize, never scan SurfHero hours alone, never return discovery `approx_*` times to photographers. Cancellation / opt-out / media removal / drop removal withdraw related candidates.
 - HERO-24: resolve referral by hashing presented token server-side; prefill only.
 
 ## Acceptance (HERO-5)
@@ -152,3 +152,4 @@ Migrations (repeatable via `supabase db reset`):
 23. `20261102143000_hero15_gallery_privacy_revocation.sql` — minimize public/inbox projections, preview resolver, public Storage takedown rename
 24. `20261102150000_moderation_report_atomic_triage.sql` — atomic audited report triage (HERO-19)
 25. `20261102160000_hero15_server_only_storage_resolvers.sql` — revoke client EXECUTE on path resolvers; block reapproval without live Storage object
+26. `20261102170000_hero16_privacy_safe_historical_matching.sql` — consented beach/time matcher + withdrawal reconciliation (service_role only)

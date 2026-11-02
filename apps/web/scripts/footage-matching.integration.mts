@@ -1,0 +1,345 @@
+/**
+ * Authenticated API tests for HERO-16 privacy-safe historical matching.
+ *
+ *   npm run test:footage-matching
+ */
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { describe, it } from "node:test";
+import {
+  createAnonClient,
+  createSignedInTestUser,
+  createServiceClient,
+  getBeachBySlug,
+} from "./lib/supabase-test.ts";
+
+function assertRpcDenied(
+  result: { error: { message?: string; code?: string } | null; data: unknown },
+  label: string,
+) {
+  assert.ok(
+    result.error,
+    `${label}: expected RPC denial, got data=${JSON.stringify(result.data)}`,
+  );
+}
+
+describe("HERO-16 privacy-safe historical footage matching", () => {
+  it("matches consented overlaps as pending_auth and denies leakage / scoring side effects", async () => {
+    const photo = await createSignedInTestUser({
+      label: "hero16-photo",
+      roles: ["photographer"],
+      displayName: "Hero16 Photographer",
+    });
+    const surfer = await createSignedInTestUser({
+      label: "hero16-surfer",
+      roles: ["surfer"],
+      displayName: "Hero16 Surfer",
+    });
+    const other = await createSignedInTestUser({
+      label: "hero16-other",
+      roles: ["surfer"],
+      displayName: "Hero16 Other",
+    });
+    const admin = createServiceClient();
+    const beach = await getBeachBySlug(admin, "rincon");
+    const otherBeach = await getBeachBySlug(admin, "trestles");
+
+    assert.equal(
+      (
+        await admin
+          .from("profiles")
+          .update({ matching_opt_in: true })
+          .eq("id", surfer.userId)
+      ).error,
+      null,
+    );
+    assert.equal(
+      (
+        await admin
+          .from("profiles")
+          .update({ matching_opt_in: true })
+          .eq("id", other.userId)
+      ).error,
+      null,
+    );
+
+    const dropId = randomUUID();
+    const adjacentDropId = randomUUID();
+    const wrongBeachDropId = randomUUID();
+    const mediaId = randomUUID();
+    const adjacentMediaId = randomUUID();
+    const wrongBeachMediaId = randomUUID();
+    const start = "2026-08-01T15:00:00.000Z";
+    const end = "2026-08-01T17:00:00.000Z";
+    const adjStart = "2026-08-01T17:00:00.000Z";
+    const adjEnd = "2026-08-01T18:00:00.000Z";
+    const bytes = Buffer.from("hero16-match-bytes");
+
+    assert.equal(
+      (
+        await admin.from("surf_drops").insert({
+          id: dropId,
+          photographer_id: photo.userId,
+          beach_id: beach.id,
+          title: "Hero16 Overlap",
+          capture_start_at: start,
+          capture_end_at: end,
+          capture_local_date: "2026-08-01",
+          status: "ready",
+        })
+      ).error,
+      null,
+    );
+    assert.equal(
+      (
+        await admin.from("surf_drops").insert({
+          id: adjacentDropId,
+          photographer_id: photo.userId,
+          beach_id: beach.id,
+          title: "Hero16 Adjacent",
+          capture_start_at: adjStart,
+          capture_end_at: adjEnd,
+          capture_local_date: "2026-08-01",
+          status: "ready",
+        })
+      ).error,
+      null,
+    );
+    assert.equal(
+      (
+        await admin.from("surf_drops").insert({
+          id: wrongBeachDropId,
+          photographer_id: photo.userId,
+          beach_id: otherBeach.id,
+          title: "Hero16 Wrong Beach",
+          capture_start_at: start,
+          capture_end_at: end,
+          capture_local_date: "2026-08-01",
+          status: "ready",
+        })
+      ).error,
+      null,
+    );
+
+    for (const [id, path, drop, beachId] of [
+      [mediaId, `${photo.userId}/2026/${mediaId}.jpg`, dropId, beach.id],
+      [
+        adjacentMediaId,
+        `${photo.userId}/2026/${adjacentMediaId}.jpg`,
+        adjacentDropId,
+        beach.id,
+      ],
+      [
+        wrongBeachMediaId,
+        `${photo.userId}/2026/${wrongBeachMediaId}.jpg`,
+        wrongBeachDropId,
+        otherBeach.id,
+      ],
+    ] as const) {
+      assert.equal(
+        (
+          await admin.storage
+            .from("media-private")
+            .upload(path, bytes, { contentType: "image/jpeg", upsert: false })
+        ).error,
+        null,
+      );
+      assert.equal(
+        (
+          await admin.from("media_assets").insert({
+            id,
+            photographer_id: photo.userId,
+            beach_id: beachId,
+            surf_drop_id: drop,
+            media_type: "photo",
+            storage_bucket: "media-private",
+            storage_path: path,
+            visibility: "private",
+            moderation_status: "pending",
+            status: "ready",
+            capture_local_date: "2026-08-01",
+            declared_byte_size: bytes.length,
+            content_type: "image/jpeg",
+          })
+        ).error,
+        null,
+      );
+    }
+
+    const search = await admin
+      .from("footage_search_requests")
+      .insert({
+        surfer_id: surfer.userId,
+        beach_id: beach.id,
+        source: "self_reported",
+        purpose: "media_discovery",
+        local_surf_date: "2026-08-01",
+        approx_start_at: start,
+        approx_end_at: end,
+        consent_at: new Date().toISOString(),
+        status: "submitted",
+      })
+      .select("id")
+      .single();
+    assert.equal(search.error, null, search.error?.message);
+    const searchId = search.data!.id;
+
+    const guest = createAnonClient();
+    assertRpcDenied(
+      await guest.rpc("match_footage_search_request", {
+        p_search_request_id: searchId,
+        p_limit: 25,
+      }),
+      "anon match_footage_search_request",
+    );
+    assertRpcDenied(
+      await surfer.client.rpc("match_footage_search_request", {
+        p_search_request_id: searchId,
+        p_limit: 25,
+      }),
+      "authenticated match_footage_search_request",
+    );
+
+    const standingsBefore = await admin
+      .from("surfhero_monthly_standings")
+      .select("surfer_id", { count: "exact", head: true });
+    const claimsBefore = await admin
+      .from("identity_claims")
+      .select("id", { count: "exact", head: true });
+    const ledgerBefore = await admin
+      .from("beachhero_connection_ledger")
+      .select("id", { count: "exact", head: true });
+
+    const matched = await admin.rpc("match_footage_search_request", {
+      p_search_request_id: searchId,
+      p_limit: 25,
+    });
+    assert.equal(matched.error, null, matched.error?.message);
+    assert.equal(matched.data?.ok, true, JSON.stringify(matched.data));
+    assert.equal(matched.data?.inserted, 1, JSON.stringify(matched.data));
+
+    const candidates = await admin
+      .from("footage_candidates")
+      .select("id, authorization_status, match_basis, media_asset_id, surfer_id")
+      .eq("search_request_id", searchId);
+    assert.equal(candidates.error, null, candidates.error?.message);
+    assert.equal(candidates.data?.length, 1);
+    assert.equal(candidates.data![0].authorization_status, "pending_auth");
+    assert.equal(candidates.data![0].match_basis, "beach_time_overlap");
+    assert.equal(candidates.data![0].media_asset_id, mediaId);
+    assert.equal(candidates.data![0].surfer_id, surfer.userId);
+
+    const rerun = await admin.rpc("match_footage_search_request", {
+      p_search_request_id: searchId,
+      p_limit: 25,
+    });
+    assert.equal(rerun.data?.inserted, 0, "rerun must be idempotent");
+    assert.equal(
+      (
+        await admin
+          .from("footage_candidates")
+          .select("id")
+          .eq("search_request_id", searchId)
+      ).data?.length,
+      1,
+    );
+
+    // Pending auth: inbox shows no preview; content gate stays closed.
+    const inbox = await surfer.client
+      .from("footage_inbox")
+      .select("candidate_id, preview_available, authorization_status")
+      .eq("candidate_id", candidates.data![0].id)
+      .maybeSingle();
+    assert.equal(inbox.error, null, inbox.error?.message);
+    assert.equal(inbox.data?.authorization_status, "pending_auth");
+    assert.equal(inbox.data?.preview_available, false);
+
+    const otherInbox = await other.client
+      .from("footage_inbox")
+      .select("candidate_id")
+      .eq("candidate_id", candidates.data![0].id);
+    assert.equal(otherInbox.data?.length ?? 0, 0);
+
+    const photoDiscovery = await photo.client
+      .from("footage_search_requests")
+      .select("id, approx_start_at, approx_end_at")
+      .eq("id", searchId);
+    assert.equal(
+      photoDiscovery.data?.length ?? 0,
+      0,
+      "photographer must not read discovery times",
+    );
+
+    const guestCandidates = await guest.from("footage_candidates").select("id");
+    assert.ok(
+      guestCandidates.error || (guestCandidates.data?.length ?? 0) === 0,
+      "anon must not enumerate candidates",
+    );
+
+    // Photographer authorization unlocks scoped preview flag only for owner.
+    assert.equal(
+      (
+        await photo.client
+          .from("footage_candidates")
+          .update({ authorization_status: "visible_to_surfer" })
+          .eq("id", candidates.data![0].id)
+      ).error,
+      null,
+    );
+    const visibleInbox = await surfer.client
+      .from("footage_inbox")
+      .select("preview_available")
+      .eq("candidate_id", candidates.data![0].id)
+      .maybeSingle();
+    assert.equal(visibleInbox.data?.preview_available, true);
+
+    // Opt-out withdraws immediately (including authorized previews).
+    assert.equal(
+      (
+        await admin
+          .from("profiles")
+          .update({ matching_opt_in: false })
+          .eq("id", surfer.userId)
+      ).error,
+      null,
+    );
+    const withdrawn = await admin
+      .from("footage_candidates")
+      .select("authorization_status")
+      .eq("id", candidates.data![0].id)
+      .maybeSingle();
+    assert.equal(withdrawn.data?.authorization_status, "withdrawn");
+
+    const afterOptOutInbox = await surfer.client
+      .from("footage_inbox")
+      .select("preview_available")
+      .eq("candidate_id", candidates.data![0].id)
+      .maybeSingle();
+    assert.equal(afterOptOutInbox.data?.preview_available, false);
+
+    // Adjacent / wrong-beach never created candidates beyond the overlap media.
+    assert.equal(
+      (
+        await admin
+          .from("footage_candidates")
+          .select("id")
+          .eq("surfer_id", surfer.userId)
+          .in("media_asset_id", [adjacentMediaId, wrongBeachMediaId])
+      ).data?.length ?? 0,
+      0,
+    );
+
+    const standingsAfter = await admin
+      .from("surfhero_monthly_standings")
+      .select("surfer_id", { count: "exact", head: true });
+    const claimsAfter = await admin
+      .from("identity_claims")
+      .select("id", { count: "exact", head: true });
+    const ledgerAfter = await admin
+      .from("beachhero_connection_ledger")
+      .select("id", { count: "exact", head: true });
+    assert.equal(standingsAfter.count, standingsBefore.count);
+    assert.equal(claimsAfter.count, claimsBefore.count);
+    assert.equal(ledgerAfter.count, ledgerBefore.count);
+  });
+});
