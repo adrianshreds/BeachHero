@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
 
 export const metadata: Metadata = {
   title: "Photographers",
   description:
-    "Entry point for the future BeachHero photographer dashboard and Surf Drop uploads.",
+    "BeachHero photographer Studio entry for Surf Drops, uploads, and attribution.",
 };
 
 export default function PhotographersPage() {
@@ -15,55 +16,47 @@ export default function PhotographersPage() {
           BeachHero photographers
         </p>
         <h1 className="text-3xl font-semibold tracking-tight text-zinc-900 sm:text-4xl">
-          Dashboard entry
+          Studio entry
         </h1>
         <p className="text-base leading-7 text-zinc-600">
-          This is the public doorway to the future photographer workspace:
-          sign-in, Surf Drop uploads, and publish controls. Authentication and
-          upload pipelines are intentionally not implemented yet.
+          Photographers sign in with an email one-time code, then manage Surf
+          Drops and uploads in Studio. Media starts private; public galleries
+          only show moderated, approved publishes. This product is still in
+          development — not a public production launch.
         </p>
       </div>
 
       <section className="mt-10 grid gap-4 md:grid-cols-2">
         <article className="border border-zinc-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-zinc-900">Coming next</h2>
+          <h2 className="text-lg font-semibold text-zinc-900">Available now</h2>
           <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-zinc-600">
-            <li>Secure sign-in for photographers</li>
-            <li>Single and bulk Surf Drop uploads</li>
-            <li>Publish public galleries per beach</li>
+            <li>Email-code sign-in and photographer role onboarding</li>
+            <li>Surf Drop create/edit and private media uploads</li>
+            <li>Bulk upload queue for larger capture sets</li>
           </ul>
         </article>
         <article className="border border-zinc-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-zinc-900">Not on web</h2>
+          <h2 className="text-lg font-semibold text-zinc-900">Not on web yet</h2>
           <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-zinc-600">
-            <li>Background GPS / geofencing (native app only)</li>
-            <li>Private match candidates or unpublished media</li>
+            <li>Background GPS / beach geofencing (deferred native work)</li>
+            <li>Automatic footage matching engine</li>
             <li>Payments and claim checkout</li>
           </ul>
         </article>
       </section>
 
       <div className="mt-10 flex flex-col gap-3 sm:flex-row sm:items-center">
-        <button
-          type="button"
-          disabled
-          className="inline-flex cursor-not-allowed items-center justify-center rounded-md bg-zinc-300 px-5 py-3 text-sm font-medium text-zinc-600"
-          aria-disabled="true"
-          title="Authentication arrives in a later issue"
-        >
-          Sign in (coming soon)
-        </button>
-        <Link
-          href="/beaches"
-          className="inline-flex items-center justify-center rounded-md border border-zinc-300 bg-white px-5 py-3 text-sm font-medium text-zinc-900 hover:bg-zinc-100"
-        >
-          Browse beaches meanwhile
+        <Link href="/sign-in?next=/studio" className={primaryButtonClass}>
+          Sign in to Studio
+        </Link>
+        <Link href="/beaches" className={secondaryButtonClass}>
+          Browse beaches
         </Link>
       </div>
 
       <p className="mt-6 max-w-2xl text-sm leading-6 text-zinc-500">
-        Route reserved: <code className="font-mono text-zinc-700">/photographers</code>.
-        Wire auth and dashboard UI here without changing public beach routes.
+        Private media never becomes public from beach/time overlap alone.
+        Surfers only see authorized Your Footage candidates after you share.
       </p>
     </main>
   );

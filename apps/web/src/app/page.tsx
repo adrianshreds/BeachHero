@@ -20,10 +20,11 @@ export default function HomePage() {
             Find your surf media. Photographers keep the credit.
           </h1>
           <p className="max-w-2xl text-base leading-7 text-zinc-600 sm:text-lg">
-            BeachHero connects local surfers and surf photographers. Surfers
-            earn SurfHero hours with opt-in native tracking. Photographers
-            publish Surf Drops so riders can discover and claim photos of their
-            sessions — without exposing private location streams on the web.
+            BeachHero connects local surfers and surf photographers. On the web
+            MVP, surfers log sessions manually — self-reported, not
+            GPS-verified. Photographers manage Surf Drops and uploads; private
+            footage stays private until explicitly authorized. Native geofencing
+            is a future option, not available here.
           </p>
           <div className="flex flex-col gap-3 sm:flex-row">
             <Link
@@ -33,10 +34,10 @@ export default function HomePage() {
               Browse beaches
             </Link>
             <Link
-              href="/photographers"
+              href="/sign-in"
               className="inline-flex items-center justify-center rounded-md border border-zinc-300 bg-white px-5 py-3 text-sm font-medium text-zinc-900 hover:bg-zinc-100"
             >
-              Photographer entry
+              Sign in
             </Link>
           </div>
         </div>
@@ -46,9 +47,10 @@ export default function HomePage() {
         <div className="space-y-3">
           <h2 className="text-xl font-semibold text-zinc-900">For surfers</h2>
           <p className="text-sm leading-6 text-zinc-600">
-            Opt into beach geofencing in the BeachHero mobile app to log SurfHero
-            hours. Later, matched public media from photographers shows up for
-            the spots you rode — never as a live map of where you are now.
+            Log self-reported surf sessions in the browser, then confirm whether
+            you surfed. SurfHero hours only count after moderator eligibility
+            review — never from a find-footage request alone. Private Your
+            Footage candidates appear only after photographer authorization.
           </p>
         </div>
         <div className="space-y-3">
@@ -56,10 +58,10 @@ export default function HomePage() {
             For photographers
           </h2>
           <p className="text-sm leading-6 text-zinc-600">
-            Publish Surf Drops tied to a beach and capture window. Surfers find
-            and claim relevant frames while you keep attribution. Uploads and
-            auth ship in later milestones; this web shell is the public front
-            door.
+            Sign in to Studio to create Surf Drops, upload media to private
+            storage, and wait for moderation before anything becomes public.
+            Beach/time overlap never auto-publishes private media or verifies
+            identity.
           </p>
         </div>
       </section>
@@ -72,7 +74,8 @@ export default function HomePage() {
                 Supported sample beaches
               </h2>
               <p className="mt-1 text-sm text-zinc-500">
-                Temporary catalog for development. No real user data.
+                Development sample catalog for layout and routing. Not a live
+                production directory.
               </p>
             </div>
             <Link
