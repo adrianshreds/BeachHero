@@ -100,7 +100,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 
 ## Scoring rules encoded
 
-**SurfHero:** only `surf_sessions` in eligible/approved states contribute minutes to `surfhero_monthly_standings` (populated by trusted jobs in later issues). Discovery requests never write standings.
+**SurfHero (HERO-14):** only `surf_sessions` with `status = eligible`, `purpose = surf_hours`, and server `eligible_minutes > 0` contribute to `surfhero_monthly_standings`. Triggers refresh standings on eligibility/evidence changes under transaction advisory locks per beach+month (sorted lock order). Minutes are split across beach-local calendar months by interval overlap (DST/midnight-safe). Competition rank uses `eligible_minutes` only (ties share a place); public `sort_key` preserves `earliest_reviewed_at ASC`, then `surfer_id ASC` order without exposing those fields. Public clients read `surfhero_public_rankings` / `_archives` / `_winners` / `_month_closures` only (no `surfer_id`, `closed_by`, notes, session times, or review timestamps). Manual `close_surfhero_month` freezes an ended beach-local month into an immutable archive; late corrections update live standings only. Discovery requests never write standings.
 
 **BeachHero:** on `identity_claims.status = approved`, trigger inserts one ledger point; partial unique index prevents duplicates for the same surfer×photographer×beach×capture day; reversals supported.
 
@@ -145,3 +145,5 @@ Migrations (repeatable via `supabase db reset`):
 17. `20261101173600_surf_session_confirmation_freshness_review_gate.sql` — invalidate stale Yes on evidence edits; eligibility only via review RPC; eligible minutes must match duration
 18. `20261101173700_surf_session_reconfirm_after_mod_correct.sql` — moderator corrections clear Yes; eligible cannot change times; dual-role owners can confirm
 19. `20261101173800_surf_session_no_self_review.sql` — moderators cannot review their own surf sessions
+20. `20261101173900_surfhero_monthly_rankings.sql` — beach-local month aggregation, archives, public ranking views
+21. `20261101215500_surfhero_rankings_security_hardening.sql` — closure privacy view, advisory-locked refresh, revoke internal RPCs, public sort_key
