@@ -40,6 +40,11 @@ declare
   t1 timestamptz := timestamptz '2028-03-15 12:00:00+00';
   t_adj_start timestamptz := timestamptz '2028-03-15 12:00:00+00';
   t_adj_end timestamptz := timestamptz '2028-03-15 13:00:00+00';
+  req_auth uuid := gen_random_uuid();
+  drop_auth uuid := gen_random_uuid();
+  media_auth uuid := gen_random_uuid();
+  candidate_auth uuid;
+  auth_json jsonb;
 begin
   select id into beach_id from public.beaches where slug = 'rincon' limit 1;
   select id into other_beach from public.beaches where slug = 'trestles' limit 1;
@@ -263,14 +268,33 @@ begin
 
   perform set_config('request.jwt.claim.sub', photo_a::text, true);
   select count(*) into candidate_count from public.footage_candidates;
-  -- photographers may see candidates for their media via update policy select?
-  -- surfer_select is surfer-scoped; photographer update policy uses using() for UPDATE not SELECT.
-  -- Ensure photographer cannot read discovery approx times for other surfers:
+  if candidate_count <> 0 then
+    raise exception 'photographer must not SELECT raw footage_candidates rows';
+  end if;
+
   select count(*) into candidate_count
   from public.footage_search_requests
   where surfer_id in (surfer_a, surfer_b);
   if candidate_count <> 0 then
     raise exception 'photographer must not read discovery request rows';
+  end if;
+
+  -- Privacy-safe share queue exposes opaque ids only (no join back to raw candidate rows).
+  select count(*) into candidate_count
+  from public.footage_share_queue
+  where media_asset_id = media_overlap
+    and authorization_status = 'pending_auth';
+  if candidate_count < 1 then
+    raise exception 'photographer share queue should list pending owned-media candidates';
+  end if;
+  if exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'footage_share_queue'
+      and column_name in ('surfer_id', 'search_request_id', 'match_basis', 'created_at')
+  ) then
+    raise exception 'footage_share_queue must not expose surfer_id/search_request_id/match_basis/created_at';
   end if;
 
   set local role anon;
@@ -354,6 +378,124 @@ begin
   where media_asset_id = media_adjacent and surfer_id = surfer_a;
   if auth_status <> 'withdrawn' then
     raise exception 'cancelled discovery must withdraw its candidates';
+  end if;
+
+  -- authorize → cancel → reauth denied; provenance edits withdraw authorized previews
+  insert into public.surf_drops (
+    id, photographer_id, beach_id, title,
+    capture_start_at, capture_end_at, capture_local_date, status
+  ) values (
+    drop_auth, photo_a, beach_id, 'Auth Drop', t0, t1, surf_day, 'ready'
+  );
+  insert into storage.objects (bucket_id, name, owner, owner_id, version)
+  values ('media-private', photo_a::text || '/2026/h16-auth.jpg', photo_a, photo_a::text, 'v1');
+  insert into public.media_assets (
+    id, photographer_id, beach_id, surf_drop_id, media_type,
+    storage_bucket, storage_path, visibility, moderation_status, status,
+    capture_local_date, declared_byte_size, content_type
+  ) values (
+    media_auth, photo_a, beach_id, drop_auth, 'photo',
+    'media-private', photo_a::text || '/2026/h16-auth.jpg',
+    'private', 'pending', 'ready', surf_day, 64, 'image/jpeg'
+  );
+  insert into public.footage_search_requests (
+    id, surfer_id, beach_id, source, purpose, local_surf_date,
+    approx_start_at, approx_end_at, consent_at, status
+  ) values (
+    req_auth, surfer_a, beach_id, 'self_reported', 'media_discovery', surf_day,
+    t0, t1, now(), 'submitted'
+  );
+  update public.profiles set matching_opt_in = true where id = surfer_a;
+
+  insert into public.footage_candidates (
+    surfer_id, media_asset_id, search_request_id, authorization_status, match_basis
+  ) values (
+    surfer_a, media_auth, req_auth, 'pending_auth', 'beach_time_overlap'
+  )
+  returning id into candidate_auth;
+
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', photo_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  auth_json := public.authorize_footage_candidate(candidate_auth);
+  if coalesce((auth_json->>'ok')::boolean, false) is not true then
+    raise exception 'photographer authorize RPC should succeed, got %', auth_json;
+  end if;
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+  update public.footage_search_requests set status = 'cancelled' where id = req_auth;
+
+  select authorization_status::text into auth_status
+  from public.footage_candidates where id = candidate_auth;
+  if auth_status <> 'withdrawn' then
+    raise exception 'cancellation must withdraw previously authorized candidates';
+  end if;
+
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', photo_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  raised := false;
+  begin
+    perform public.authorize_footage_candidate(candidate_auth);
+  exception
+    when others then
+      raised := true;
+      if position('withdrawn candidates cannot be reauthorized' in sqlerrm) = 0
+         and position('live matching consent' in sqlerrm) = 0 then
+        raise exception 'reauth after cancel should mention withdrawn/consent, got: %', sqlerrm;
+      end if;
+  end;
+  if not raised then
+    raise exception 'photographer must not reauthorize after consent cancellation';
+  end if;
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  req_auth := gen_random_uuid();
+  insert into public.footage_search_requests (
+    id, surfer_id, beach_id, source, purpose, local_surf_date,
+    approx_start_at, approx_end_at, consent_at, status
+  ) values (
+    req_auth, surfer_b, beach_id, 'self_reported', 'media_discovery', surf_day,
+    t0, t1, now(), 'submitted'
+  );
+
+  insert into public.footage_candidates (
+    surfer_id, media_asset_id, search_request_id, authorization_status, match_basis, authorized_at
+  ) values (
+    surfer_b, media_auth, req_auth, 'visible_to_surfer', 'beach_time_overlap', now()
+  )
+  returning id into candidate_auth;
+
+  update public.surf_drops
+  set capture_end_at = capture_end_at + interval '1 hour'
+  where id = drop_auth;
+
+  select authorization_status::text into auth_status
+  from public.footage_candidates where id = candidate_auth;
+  if auth_status <> 'withdrawn' then
+    raise exception 'capture window edit must withdraw previously authorized candidates';
+  end if;
+
+  insert into public.footage_candidates (
+    surfer_id, media_asset_id, search_request_id, authorization_status, match_basis, authorized_at
+  ) values (
+    surfer_b, media_adjacent, req_auth, 'visible_to_surfer', 'beach_time_overlap', now()
+  )
+  returning id into candidate_auth;
+
+  update public.footage_search_requests
+  set approx_end_at = approx_end_at + interval '30 minutes'
+  where id = req_auth;
+
+  select authorization_status::text into auth_status
+  from public.footage_candidates where id = candidate_auth;
+  if auth_status <> 'withdrawn' then
+    raise exception 'discovery time edit must withdraw previously authorized candidates';
   end if;
 
   select count(*) into standings_after from public.surfhero_monthly_standings;

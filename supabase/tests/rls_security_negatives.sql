@@ -78,6 +78,8 @@ begin
     (mod_m, 'moderator')
   on conflict do nothing;
 
+  update public.profiles set matching_opt_in = true where id = surfer_a;
+
   insert into public.surf_sessions (
     id, surfer_id, beach_id, source, purpose, local_surf_date, start_at, end_at, status
   ) values (
@@ -228,17 +230,15 @@ begin
     raise exception 'NEG: surfer must not self-authorize pending candidates';
   end if;
 
-  -- Photographer may authorize
+  -- Photographer may authorize via opaque RPC
   reset role;
   perform set_config('request.jwt.claim.sub', photo_p::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
   set local role authenticated;
 
-  update public.footage_candidates
-  set authorization_status = 'visible_to_surfer', authorized_at = now()
-  where id = v_candidate_id;
+  perform public.authorize_footage_candidate(v_candidate_id);
 
-  -- Other photographer cannot authorize
+  -- Other photographer cannot authorize/revoke
   reset role;
   perform set_config('request.jwt.claim.sub', photo_q::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
@@ -246,19 +246,13 @@ begin
 
   raised := false;
   begin
-    update public.footage_candidates
-    set authorization_status = 'withdrawn'
-    where id = v_candidate_id;
+    perform public.revoke_footage_candidate_share(v_candidate_id);
   exception when others then
     raised := true;
   end;
-  if not raised and found then
-    null; -- update may affect 0 rows under RLS
+  if not raised then
+    raise exception 'NEG: non-owner photographer must not change candidate authorization';
   end if;
-  select count(*) into cnt
-  from public.footage_candidates
-  where id = v_candidate_id and authorization_status = 'withdrawn';
-  -- photo_q cannot see/update; count under their role should be 0 withdrawn by them
   reset role;
   select count(*) into cnt
   from public.footage_candidates

@@ -998,9 +998,15 @@ if (!existsSync(footageMatchingTest)) {
     "rerun must not revive withdrawn candidates",
     "surfer A must not read surfer B candidates",
     "photographer must not read discovery request rows",
+    "photographer must not SELECT raw footage_candidates rows",
+    "footage_share_queue must not expose surfer_id/search_request_id/match_basis/created_at",
     "anon must not enumerate footage_candidates",
     "media removal must withdraw authorized candidates",
     "removed Surf Drop must withdraw linked candidates",
+    "cancellation must withdraw previously authorized candidates",
+    "photographer must not reauthorize after consent cancellation",
+    "capture window edit must withdraw previously authorized candidates",
+    "discovery time edit must withdraw previously authorized candidates",
     "matching must not write surfhero_monthly_standings",
     "SurfHero-only sessions must not produce footage candidates",
   ]) {
@@ -1009,6 +1015,32 @@ if (!existsSync(footageMatchingTest)) {
     }
   }
   ok("rls_footage_matching.sql covers privacy-safe matching");
+}
+
+const footageMatchingPrivacyMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102180000_hero16_candidate_privacy_reconcile.sql",
+);
+if (!existsSync(footageMatchingPrivacyMigration)) {
+  fail("HERO-16 candidate privacy/reconcile migration missing");
+} else {
+  const privacySql = readFileSync(footageMatchingPrivacyMigration, "utf8");
+  for (const needle of [
+    "withdrawn candidates cannot be reauthorized",
+    "cannot authorize candidate without live matching consent",
+    "footage_share_queue",
+    "authorize_footage_candidate",
+    "footage_candidate_share_allowed",
+    "approx_start_at",
+    "capture_start_at",
+  ]) {
+    if (!privacySql.includes(needle)) {
+      fail(`HERO-16 privacy/reconcile migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-16 candidate privacy + provenance reconcile migration present");
 }
 
 if (process.exitCode) {

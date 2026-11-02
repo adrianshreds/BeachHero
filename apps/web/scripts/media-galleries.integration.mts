@@ -49,6 +49,15 @@ describe("HERO-15 media galleries + footage inbox API", () => {
     });
     const admin = createServiceClient();
     const beach = await getBeachBySlug(admin, "rincon");
+    assert.equal(
+      (
+        await admin
+          .from("profiles")
+          .update({ matching_opt_in: true })
+          .eq("id", surfer.userId)
+      ).error,
+      null,
+    );
 
     const publicId = randomUUID();
     const privateId = randomUUID();
@@ -243,13 +252,11 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       );
     }
 
-    const authorize = await photo.client
-      .from("footage_candidates")
-      .update({ authorization_status: "visible_to_surfer" })
-      .eq("id", candidateId)
-      .select("id")
-      .single();
+    const authorize = await photo.client.rpc("authorize_footage_candidate", {
+      p_candidate_id: candidateId,
+    });
     assert.equal(authorize.error, null, authorize.error?.message);
+    assert.equal(authorize.data?.ok, true);
 
     const visibleInbox = await surfer.client
       .from("footage_inbox")
@@ -306,10 +313,9 @@ describe("HERO-15 media galleries + footage inbox API", () => {
     // Withdrawal stops preview_available immediately (proxy re-checks every request).
     assert.equal(
       (
-        await photo.client
-          .from("footage_candidates")
-          .update({ authorization_status: "withdrawn" })
-          .eq("id", candidateId)
+        await photo.client.rpc("revoke_footage_candidate_share", {
+          p_candidate_id: candidateId,
+        })
       ).error,
       null,
     );

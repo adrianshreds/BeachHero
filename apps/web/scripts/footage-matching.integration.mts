@@ -278,16 +278,40 @@ describe("HERO-16 privacy-safe historical footage matching", () => {
       "anon must not enumerate candidates",
     );
 
-    // Photographer authorization unlocks scoped preview flag only for owner.
+    // Photographer cannot read raw candidate identities / search linkage.
+    const photoRaw = await photo.client
+      .from("footage_candidates")
+      .select("id, surfer_id, search_request_id, match_basis")
+      .eq("id", candidates.data![0].id);
     assert.equal(
-      (
-        await photo.client
-          .from("footage_candidates")
-          .update({ authorization_status: "visible_to_surfer" })
-          .eq("id", candidates.data![0].id)
-      ).error,
-      null,
+      photoRaw.data?.length ?? 0,
+      0,
+      "photographer must not SELECT raw footage_candidates rows",
     );
+
+    const shareQueue = await photo.client
+      .from("footage_share_queue")
+      .select("*")
+      .eq("candidate_id", candidates.data![0].id)
+      .maybeSingle();
+    assert.equal(shareQueue.error, null, shareQueue.error?.message);
+    assert.equal(shareQueue.data?.media_asset_id, mediaId);
+    assert.equal(shareQueue.data?.authorization_status, "pending_auth");
+    for (const banned of ["surfer_id", "search_request_id", "match_basis", "created_at"]) {
+      assert.equal(
+        banned in (shareQueue.data as Record<string, unknown>),
+        false,
+        `share queue must not expose ${banned}`,
+      );
+    }
+
+    // Opaque authorize RPC unlocks scoped preview for the surfer only.
+    const authorized = await photo.client.rpc("authorize_footage_candidate", {
+      p_candidate_id: candidates.data![0].id,
+    });
+    assert.equal(authorized.error, null, authorized.error?.message);
+    assert.equal(authorized.data?.ok, true);
+
     const visibleInbox = await surfer.client
       .from("footage_inbox")
       .select("preview_available")
@@ -318,6 +342,39 @@ describe("HERO-16 privacy-safe historical footage matching", () => {
       .eq("candidate_id", candidates.data![0].id)
       .maybeSingle();
     assert.equal(afterOptOutInbox.data?.preview_available, false);
+
+    // Photographer cannot reauthorize after opt-out / withdrawal.
+    const reauth = await photo.client.rpc("authorize_footage_candidate", {
+      p_candidate_id: candidates.data![0].id,
+    });
+    assert.ok(reauth.error, "reauthorization after opt-out must fail");
+
+    // Restore opt-in and prove a rematch stays pending (withdrawn not revived).
+    assert.equal(
+      (
+        await admin
+          .from("profiles")
+          .update({ matching_opt_in: true })
+          .eq("id", surfer.userId)
+      ).error,
+      null,
+    );
+    const rematch = await admin.rpc("match_footage_search_request", {
+      p_search_request_id: searchId,
+      p_limit: 25,
+    });
+    assert.equal(rematch.error, null, rematch.error?.message);
+    assert.equal(rematch.data?.inserted, 0);
+    assert.equal(
+      (
+        await admin
+          .from("footage_candidates")
+          .select("authorization_status")
+          .eq("id", candidates.data![0].id)
+          .maybeSingle()
+      ).data?.authorization_status,
+      "withdrawn",
+    );
 
     // Adjacent / wrong-beach never created candidates beyond the overlap media.
     assert.equal(

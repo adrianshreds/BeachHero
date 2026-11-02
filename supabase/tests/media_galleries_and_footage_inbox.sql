@@ -52,8 +52,12 @@ begin
 
   update public.profiles set display_name = 'Hero15 Photographer A' where id = photo_a;
   update public.profiles set display_name = 'Hero15 Photographer B' where id = photo_b;
-  update public.profiles set display_name = 'Hero15 Surfer A' where id = surfer_a;
-  update public.profiles set display_name = 'Hero15 Surfer B' where id = surfer_b;
+  update public.profiles
+  set display_name = 'Hero15 Surfer A', matching_opt_in = true
+  where id = surfer_a;
+  update public.profiles
+  set display_name = 'Hero15 Surfer B', matching_opt_in = true
+  where id = surfer_b;
 
   insert into public.user_roles (user_id, role) values
     (photo_a, 'photographer'),

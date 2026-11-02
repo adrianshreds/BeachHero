@@ -62,6 +62,8 @@ begin
     (mod_m, 'moderator')
   on conflict do nothing;
 
+  update public.profiles set matching_opt_in = true where id = surfer_a;
+
   insert into public.surf_sessions (
     id, surfer_id, beach_id, source, purpose, local_surf_date, start_at, end_at, status
   ) values (
@@ -144,15 +146,13 @@ begin
     raise exception 'surfer A must not read private media without visible_to_surfer authorization';
   end if;
 
-  -- Photographer authorizes candidate; then private media metadata becomes visible
+  -- Photographer authorizes candidate via opaque RPC; then private media metadata becomes visible
   reset role;
   perform set_config('request.jwt.claim.sub', photo_p::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
   set local role authenticated;
 
-  update public.footage_candidates
-  set authorization_status = 'visible_to_surfer', authorized_at = now()
-  where id = candidate_id;
+  perform public.authorize_footage_candidate(candidate_id);
 
   reset role;
   perform set_config('request.jwt.claim.sub', surfer_a::text, true);
