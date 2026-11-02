@@ -15,7 +15,8 @@
     "test:surf-drop-lock": "node --experimental-strip-types --test scripts/surf-drop-capture-lock.integration.mts",
     "test:surf-sessions": "node --experimental-strip-types --test scripts/surf-session-manual.integration.mts",
     "test:surf-confirmation": "node --experimental-strip-types --test scripts/surf-session-confirmation.integration.mts",
-    "test:surfhero-rankings": "node --experimental-strip-types --test scripts/surfhero-rankings.integration.mts"
+    "test:surfhero-rankings": "node --experimental-strip-types --test scripts/surfhero-rankings.integration.mts",
+    "test:media-galleries": "node --experimental-strip-types --test scripts/media-galleries.integration.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

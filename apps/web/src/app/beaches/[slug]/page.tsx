@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { MediaGalleryPlaceholder } from "@/components/media-gallery-placeholder";
+import { PublicGallery } from "@/components/public-gallery";
 import { getBeachBySlug, getBeachSlugs } from "@/data/beaches";
+import { listPublicGalleryForBeach } from "@/lib/media/gallery";
 
 type BeachPageProps = {
   params: Promise<{ slug: string }>;
@@ -35,6 +36,8 @@ export default async function BeachDetailPage({ params }: BeachPageProps) {
   if (!beach) {
     notFound();
   }
+
+  const gallery = await listPublicGalleryForBeach(slug);
 
   return (
     <main className="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6 sm:py-14">
@@ -80,10 +83,22 @@ export default async function BeachDetailPage({ params }: BeachPageProps) {
             </li>
           ))}
         </ul>
+        <p>
+          <Link
+            href={`/rankings/surfhero?beach=${encodeURIComponent(slug)}`}
+            className="text-sm font-medium text-zinc-900 underline-offset-4 hover:underline"
+          >
+            SurfHero rankings for this beach
+          </Link>
+        </p>
       </header>
 
       <div className="mt-10 space-y-10">
-        <MediaGalleryPlaceholder beachName={beach.name} />
+        <PublicGallery
+          beachName={beach.name}
+          beachSlug={slug}
+          result={gallery}
+        />
 
         <section
           aria-labelledby="privacy-heading"
@@ -96,9 +111,11 @@ export default async function BeachDetailPage({ params }: BeachPageProps) {
             Privacy on this page
           </h2>
           <p className="mt-2 text-sm leading-6 text-zinc-600">
-            Spot pages show public beach context and published media only. They
-            do not show live user location, private visit evidence, exact session
-            times, or unpublished photographer uploads.
+            Spot pages show public beach context and moderated public media only.
+            They do not show live user location, private visit evidence, exact
+            session times, unpublished photographer uploads, or private Your
+            Footage candidates. Beach/time overlap alone never makes private
+            media public.
           </p>
         </section>
 

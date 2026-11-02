@@ -16,7 +16,7 @@ const SECTIONS = [
   {
     href: "/app/footage",
     title: "Your Footage",
-    body: "Footage that may match you, once matching is enabled.",
+    body: "Authorized private candidates only. Matching is not automatic yet.",
   },
   {
     href: "/app/claims",

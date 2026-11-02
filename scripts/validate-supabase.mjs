@@ -223,7 +223,9 @@ if (!existsSync(workflow)) {
     "rls_surf_drop_capture_lock.sql",
     "rls_surf_session_manual.sql",
     "surfhero_monthly_rankings.sql",
+    "media_galleries_and_footage_inbox.sql",
     "test:surfhero-rankings",
+    "test:media-galleries",
   ]) {
     if (!wf.includes(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
@@ -778,6 +780,59 @@ if (!existsSync(surfheroHardeningMigration)) {
     }
   }
   ok("SurfHero rankings security hardening migration present");
+}
+
+const mediaGalleriesMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102124000_media_galleries_and_footage_inbox.sql",
+);
+if (!existsSync(mediaGalleriesMigration)) {
+  fail("HERO-15 media galleries migration missing");
+} else {
+  const gallerySql = readFileSync(mediaGalleriesMigration, "utf8");
+  for (const needle of [
+    "media_public_gallery",
+    "footage_inbox",
+    "submit_media_report",
+    "visible_to_surfer",
+    "preview_storage_path",
+    "security_invoker = false",
+  ]) {
+    if (!gallerySql.includes(needle)) {
+      fail(`HERO-15 galleries migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-15 media galleries + footage inbox migration present");
+}
+
+const mediaGalleriesTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "media_galleries_and_footage_inbox.sql",
+);
+if (!existsSync(mediaGalleriesTest)) {
+  fail("media_galleries_and_footage_inbox.sql missing");
+} else {
+  const galleryTest = readFileSync(mediaGalleriesTest, "utf8");
+  for (const needle of [
+    "anon must see approved public gallery media",
+    "anon must not see private media in gallery",
+    "pending_auth must not expose storage path",
+    "visible_to_surfer must expose preview path metadata",
+    "surfer A must not see surfer B candidates",
+    "unauthorized report must fail",
+    "removed media must leave public gallery",
+  ]) {
+    if (!galleryTest.includes(needle)) {
+      fail(
+        `media_galleries_and_footage_inbox.sql missing coverage marker: ${needle}`,
+      );
+    }
+  }
+  ok("media_galleries_and_footage_inbox.sql covers gallery + inbox privacy");
 }
 
 if (process.exitCode) {
