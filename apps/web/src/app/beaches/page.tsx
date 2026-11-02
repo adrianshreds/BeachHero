@@ -19,10 +19,9 @@ export default function BeachesPage() {
           Surf beach directory
         </h1>
         <p className="text-base leading-7 text-zinc-600">
-          Supported spots for the BeachHero MVP. This list is static sample data
-          for layout and routing. Live catalogs will come from secure public
-          Supabase views after RLS decisions — never private visits or real-time
-          attendance.
+          Supported spots for BeachHero development. This list is static sample
+          data for layout and routing — not a live production directory. It never
+          includes private visits, GPS trails, or real-time attendance.
         </p>
       </div>
 
