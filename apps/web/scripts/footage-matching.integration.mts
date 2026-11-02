@@ -69,10 +69,12 @@ describe("HERO-16 privacy-safe historical footage matching", () => {
     const mediaId = randomUUID();
     const adjacentMediaId = randomUUID();
     const wrongBeachMediaId = randomUUID();
-    const start = "2026-08-01T15:00:00.000Z";
-    const end = "2026-08-01T17:00:00.000Z";
-    const adjStart = "2026-08-01T17:00:00.000Z";
-    const adjEnd = "2026-08-01T18:00:00.000Z";
+    // Unique window avoids collisions with other suite fixtures on shared local DB.
+    const start = "2028-04-20T10:00:00.000Z";
+    const end = "2028-04-20T12:00:00.000Z";
+    const adjStart = "2028-04-20T12:00:00.000Z";
+    const adjEnd = "2028-04-20T13:00:00.000Z";
+    const localDate = "2028-04-20";
     const bytes = Buffer.from("hero16-match-bytes");
 
     assert.equal(
@@ -84,7 +86,7 @@ describe("HERO-16 privacy-safe historical footage matching", () => {
           title: "Hero16 Overlap",
           capture_start_at: start,
           capture_end_at: end,
-          capture_local_date: "2026-08-01",
+          capture_local_date: localDate,
           status: "ready",
         })
       ).error,
@@ -99,7 +101,7 @@ describe("HERO-16 privacy-safe historical footage matching", () => {
           title: "Hero16 Adjacent",
           capture_start_at: adjStart,
           capture_end_at: adjEnd,
-          capture_local_date: "2026-08-01",
+          capture_local_date: localDate,
           status: "ready",
         })
       ).error,
@@ -114,7 +116,7 @@ describe("HERO-16 privacy-safe historical footage matching", () => {
           title: "Hero16 Wrong Beach",
           capture_start_at: start,
           capture_end_at: end,
-          capture_local_date: "2026-08-01",
+          capture_local_date: localDate,
           status: "ready",
         })
       ).error,
@@ -157,7 +159,7 @@ describe("HERO-16 privacy-safe historical footage matching", () => {
             visibility: "private",
             moderation_status: "pending",
             status: "ready",
-            capture_local_date: "2026-08-01",
+            capture_local_date: localDate,
             declared_byte_size: bytes.length,
             content_type: "image/jpeg",
           })
@@ -173,7 +175,7 @@ describe("HERO-16 privacy-safe historical footage matching", () => {
         beach_id: beach.id,
         source: "self_reported",
         purpose: "media_discovery",
-        local_surf_date: "2026-08-01",
+        local_surf_date: localDate,
         approx_start_at: start,
         approx_end_at: end,
         consent_at: new Date().toISOString(),

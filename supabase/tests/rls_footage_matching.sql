@@ -34,10 +34,12 @@ declare
   claims_after integer;
   ledger_before integer;
   ledger_after integer;
-  t0 timestamptz := timestamptz '2026-07-01 15:00:00+00';
-  t1 timestamptz := timestamptz '2026-07-01 17:00:00+00';
-  t_adj_start timestamptz := timestamptz '2026-07-01 17:00:00+00';
-  t_adj_end timestamptz := timestamptz '2026-07-01 18:00:00+00';
+  -- Unique window so earlier CI SQL suites' leftover rincon media cannot collide.
+  surf_day date := date '2028-03-15';
+  t0 timestamptz := timestamptz '2028-03-15 10:00:00+00';
+  t1 timestamptz := timestamptz '2028-03-15 12:00:00+00';
+  t_adj_start timestamptz := timestamptz '2028-03-15 12:00:00+00';
+  t_adj_end timestamptz := timestamptz '2028-03-15 13:00:00+00';
 begin
   select id into beach_id from public.beaches where slug = 'rincon' limit 1;
   select id into other_beach from public.beaches where slug = 'trestles' limit 1;
@@ -86,13 +88,13 @@ begin
     id, photographer_id, beach_id, title,
     capture_start_at, capture_end_at, capture_local_date, status
   ) values
-    (drop_overlap, photo_a, beach_id, 'Overlap Drop', t0, t1, date '2026-07-01', 'ready'),
-    (drop_adjacent, photo_a, beach_id, 'Adjacent Drop', t_adj_start, t_adj_end, date '2026-07-01', 'ready'),
-    (drop_wrong_beach, photo_a, other_beach, 'Wrong Beach Drop', t0, t1, date '2026-07-01', 'ready'),
+    (drop_overlap, photo_a, beach_id, 'Overlap Drop', t0, t1, surf_day, 'ready'),
+    (drop_adjacent, photo_a, beach_id, 'Adjacent Drop', t_adj_start, t_adj_end, surf_day, 'ready'),
+    (drop_wrong_beach, photo_a, other_beach, 'Wrong Beach Drop', t0, t1, surf_day, 'ready'),
     -- Non-overlapping window: used only for drop-removal withdrawal coverage.
     (drop_removed, photo_a, beach_id, 'Removed Drop',
-     timestamptz '2026-07-02 15:00:00+00', timestamptz '2026-07-02 17:00:00+00',
-     date '2026-07-02', 'ready');
+     timestamptz '2028-03-16 10:00:00+00', timestamptz '2028-03-16 12:00:00+00',
+     date '2028-03-16', 'ready');
 
   -- Positive path: only one eligible media exists at first match.
   insert into storage.objects (bucket_id, name, owner, owner_id, version) values
@@ -105,19 +107,19 @@ begin
   ) values
     (media_overlap, photo_a, beach_id, drop_overlap, 'photo',
      'media-private', photo_a::text || '/2026/h16-overlap.jpg',
-     'private', 'pending', 'ready', date '2026-07-01', 64, 'image/jpeg');
+     'private', 'pending', 'ready', surf_day, 64, 'image/jpeg');
 
   insert into public.footage_search_requests (
     id, surfer_id, beach_id, source, purpose, local_surf_date,
     approx_start_at, approx_end_at, consent_at, status
   ) values
-    (req_ok, surfer_a, beach_id, 'self_reported', 'media_discovery', date '2026-07-01',
+    (req_ok, surfer_a, beach_id, 'self_reported', 'media_discovery', surf_day,
      t0, t1, now(), 'submitted'),
-    (req_no_consent_profile, surfer_a, beach_id, 'self_reported', 'media_discovery', date '2026-07-01',
+    (req_no_consent_profile, surfer_a, beach_id, 'self_reported', 'media_discovery', surf_day,
      t0, t1, now(), 'submitted'),
-    (req_cancelled, surfer_a, beach_id, 'self_reported', 'media_discovery', date '2026-07-01',
+    (req_cancelled, surfer_a, beach_id, 'self_reported', 'media_discovery', surf_day,
      t0, t1, now(), 'cancelled'),
-    (req_other_surfer, surfer_b, beach_id, 'self_reported', 'media_discovery', date '2026-07-01',
+    (req_other_surfer, surfer_b, beach_id, 'self_reported', 'media_discovery', surf_day,
      t0, t1, now(), 'submitted');
 
   -- SurfHero-only session must never create footage candidates by itself.
@@ -125,7 +127,7 @@ begin
     id, surfer_id, beach_id, source, purpose, local_surf_date,
     start_at, end_at, status
   ) values (
-    surf_hours_session, surfer_a, beach_id, 'self_reported', 'surf_hours', date '2026-07-01',
+    surf_hours_session, surfer_a, beach_id, 'self_reported', 'surf_hours', surf_day,
     t0, t1, 'submitted'
   );
 
@@ -166,19 +168,19 @@ begin
   ) values
     (media_adjacent, photo_a, beach_id, drop_adjacent, 'photo',
      'media-private', photo_a::text || '/2026/h16-adjacent.jpg',
-     'private', 'pending', 'ready', date '2026-07-01', 64, 'image/jpeg'),
+     'private', 'pending', 'ready', surf_day, 64, 'image/jpeg'),
     (media_wrong_beach, photo_a, other_beach, drop_wrong_beach, 'photo',
      'media-private', photo_a::text || '/2026/h16-wrong.jpg',
-     'private', 'pending', 'ready', date '2026-07-01', 64, 'image/jpeg'),
+     'private', 'pending', 'ready', surf_day, 64, 'image/jpeg'),
     (media_not_ready, photo_a, beach_id, drop_overlap, 'photo',
      'media-private', photo_a::text || '/2026/h16-uploading.jpg',
-     'private', 'pending', 'uploading', date '2026-07-01', 64, 'image/jpeg'),
+     'private', 'pending', 'uploading', surf_day, 64, 'image/jpeg'),
     (media_removed_drop, photo_a, beach_id, drop_removed, 'photo',
      'media-private', photo_a::text || '/2026/h16-removed-drop.jpg',
-     'private', 'pending', 'ready', date '2026-07-02', 64, 'image/jpeg'),
+     'private', 'pending', 'ready', date '2028-03-16', 64, 'image/jpeg'),
     (media_removed_mod, photo_a, beach_id, drop_overlap, 'photo',
      'media-private', photo_a::text || '/2026/h16-removed-mod.jpg',
-     'private', 'removed', 'ready', date '2026-07-01', 64, 'image/jpeg');
+     'private', 'removed', 'ready', surf_day, 64, 'image/jpeg');
 
   match_result := public.match_footage_search_request(req_ok, 25);
   if exists (
