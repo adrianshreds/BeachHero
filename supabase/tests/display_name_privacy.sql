@@ -43,7 +43,9 @@ begin
 
   select display_name into published
   from public.surfhero_public_rankings
-  where surfer_id = uid
+  where beach_slug = 'rincon'
+    and month_start = date_trunc('month', current_date)::date
+    and eligible_minutes = 60
   limit 1;
 
   if published is null or lower(published) = 'secretuser' then

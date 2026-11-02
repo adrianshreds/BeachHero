@@ -119,6 +119,22 @@ jobs:
           -v ON_ERROR_STOP=1
           -f supabase/tests/rls_surf_session_confirmation.sql
 
+      - name: SurfHero monthly rankings (HERO-14)
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/surfhero_monthly_rankings.sql
+
+      - name: Display name privacy
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/display_name_privacy.sql
+
       - name: Offline validator (post-migration)
 
         run: node scripts/validate-supabase.mjs

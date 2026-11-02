@@ -222,6 +222,7 @@ if (!existsSync(workflow)) {
     "rls_media_ownership.sql",
     "rls_surf_drop_capture_lock.sql",
     "rls_surf_session_manual.sql",
+    "surfhero_monthly_rankings.sql",
   ]) {
     if (!wf.includes(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
@@ -692,6 +693,62 @@ if (!existsSync(displayNameMigration)) {
     }
   }
   ok("display name opt-in migration present");
+}
+
+const surfheroRankingsMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173900_surfhero_monthly_rankings.sql",
+);
+if (!existsSync(surfheroRankingsMigration)) {
+  fail("SurfHero monthly rankings migration missing");
+} else {
+  const rankSql = readFileSync(surfheroRankingsMigration, "utf8");
+  for (const needle of [
+    "surfhero_session_month_minutes",
+    "refresh_surfhero_standings_for_beach_month",
+    "close_surfhero_month",
+    "surfhero_public_rankings",
+    "surfhero_public_archives",
+    "surfhero_public_winners",
+    "earliest_reviewed_at",
+    "tied_with_previous",
+    "Late corrections update live standings only",
+  ]) {
+    if (!rankSql.includes(needle)) {
+      fail(`SurfHero rankings migration missing marker: ${needle}`);
+    }
+  }
+  ok("SurfHero monthly rankings migration present");
+}
+
+const surfheroRankingsTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "surfhero_monthly_rankings.sql",
+);
+if (!existsSync(surfheroRankingsTest)) {
+  fail("surfhero_monthly_rankings.sql missing");
+} else {
+  const rankTest = readFileSync(surfheroRankingsTest, "utf8");
+  for (const needle of [
+    "DST-safe month split must preserve eligible minutes",
+    "January slice of cross-month session expected 120",
+    "empty leaderboards must stay empty",
+    "C should be tied at rank 2",
+    "ordinary users must not insert standings",
+    "archived winners must stay frozen after late corrections",
+    "cannot archive a beach-local month before it has ended",
+    "overlapping ranking sessions must be rejected",
+    "public SurfHero views must not expose private identifiers",
+  ]) {
+    if (!rankTest.includes(needle)) {
+      fail(`surfhero_monthly_rankings.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("surfhero_monthly_rankings.sql covers ranking calculation + archives");
 }
 
 if (process.exitCode) {

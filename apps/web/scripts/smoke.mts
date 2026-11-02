@@ -9,10 +9,12 @@ import {
   getBeachBySlug,
   getBeachSlugs,
 } from "../src/data/beaches.ts";
+import { getBeachHeroBoard } from "../src/data/rankings.ts";
 import {
-  getBeachHeroBoard,
-  getSurfHeroBoards,
-} from "../src/data/rankings.ts";
+  formatApprovedHours,
+  parseMonthParam,
+  shiftMonth,
+} from "../src/lib/surfhero/format.ts";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -93,21 +95,11 @@ describe("HERO-6 auth routes exist", () => {
   });
 });
 
-describe("HERO-7 ranking stub data", () => {
-  it("covers active beaches, labels fictional names, and stays aggregate-only", () => {
-    const boards = getSurfHeroBoards(getAllBeaches());
-    assert.ok(boards.length > 0);
-    assert.ok(
-      boards.some((board) => board.entries.length === 0),
-      "expected at least one empty board to exercise the empty state",
-    );
-    assert.ok(boards.some((board) => board.entries.length > 0));
-
-    const allEntries = [
-      ...boards.flatMap((board) => board.entries),
-      ...getBeachHeroBoard().entries,
-    ];
-    for (const entry of allEntries) {
+describe("HERO-7 / HERO-14 ranking surfaces", () => {
+  it("keeps BeachHero sample stubs aggregate-only until HERO-18", () => {
+    const entries = getBeachHeroBoard().entries;
+    assert.ok(entries.length > 0);
+    for (const entry of entries) {
       assert.match(entry.displayName, /^Sample /);
       for (const key of Object.keys(entry)) {
         assert.ok(
@@ -116,6 +108,30 @@ describe("HERO-7 ranking stub data", () => {
         );
       }
     }
+  });
+
+  it("keeps live SurfHero ranking helpers and removes sample SurfHero boards from the page", () => {
+    assert.ok(
+      existsSync(path.join(root, "src/lib/surfhero/rankings.ts")),
+      "missing SurfHero rankings data helper",
+    );
+    const page = readFileSync(
+      path.join(root, "src/app/rankings/surfhero/page.tsx"),
+      "utf8",
+    );
+    assert.match(page, /getSurfHeroBoard/);
+    assert.doesNotMatch(page, /getSurfHeroBoards|RANKINGS_SAMPLE_NOTICE|SampleBadge/);
+    assert.match(page, /Previous winners/);
+    assert.match(page, /name="beach"/);
+    assert.match(page, /name="month"/);
+  });
+
+  it("formats SurfHero month helpers deterministically", () => {
+    assert.equal(formatApprovedHours(120), "2");
+    assert.equal(formatApprovedHours(90), "1.5");
+    assert.equal(parseMonthParam("2026-10", "America/Los_Angeles"), "2026-10-01");
+    assert.equal(shiftMonth("2026-01-01", -1), "2025-12-01");
+    assert.equal(shiftMonth("2026-12-01", 1), "2027-01-01");
   });
 });
 

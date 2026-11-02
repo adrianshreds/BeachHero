@@ -288,9 +288,20 @@ begin
 
   select count(*) into cnt
   from public.surfhero_public_rankings
-  where surfer_id = surfer_b and eligible_minutes = 120;
+  where display_name = 'Surfer B Ranked' and eligible_minutes = 120;
   if cnt <> 1 then
     raise exception 'REG: anon must see non-photographer SurfHero ranking rows';
+  end if;
+
+  -- Public rankings must not expose surfer_id (private identifier).
+  if exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'surfhero_public_rankings'
+      and column_name = 'surfer_id'
+  ) then
+    raise exception 'REG: surfhero_public_rankings must not expose surfer_id';
   end if;
 
   -- Authenticated stranger still cannot read private profile flags

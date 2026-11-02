@@ -1,5 +1,10 @@
 import { StatePanel } from "@/components/state-panel";
-import type { BeachHeroBoard, SurfHeroBoard } from "@/data/rankings";
+import type { BeachHeroBoard } from "@/data/rankings";
+import { formatApprovedHours } from "@/lib/surfhero/format";
+import type {
+  SurfHeroRankingEntry,
+  SurfHeroWinner,
+} from "@/lib/surfhero/rankings";
 
 const thClass =
   "px-4 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500";
@@ -13,55 +18,129 @@ export function SampleBadge() {
   );
 }
 
-export function SurfHeroBoardSection({ board }: { board: SurfHeroBoard }) {
-  const headingId = `surfhero-${board.beachSlug}`;
+export function SurfHeroLeaderboardTable({
+  beachName,
+  periodLabel,
+  entries,
+  source,
+}: {
+  beachName: string;
+  periodLabel: string;
+  entries: readonly SurfHeroRankingEntry[];
+  source: "live" | "archive";
+}) {
+  if (entries.length === 0) {
+    return (
+      <StatePanel
+        variant="empty"
+        title={`No ranked surfers at ${beachName} yet`}
+        description={
+          source === "archive"
+            ? "This archived month has no eligible SurfHero hours."
+            : "Rankings appear once moderator-approved eligible hours exist for this beach and month."
+        }
+      />
+    );
+  }
 
   return (
-    <section aria-labelledby={headingId} className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id={headingId} className="text-lg font-semibold text-zinc-900">
-          {board.beachName}
-        </h2>
-        <p className="text-sm text-zinc-500">{board.periodLabel}</p>
-      </div>
-      {board.entries.length === 0 ? (
-        <StatePanel
-          variant="empty"
-          title={`No ranked surfers at ${board.beachName} yet`}
-          description="Rankings appear once approved hours exist for this beach and month."
-        />
-      ) : (
-        <div className="overflow-x-auto border border-zinc-200 bg-white">
-          <table className="min-w-full divide-y divide-zinc-200">
-            <caption className="sr-only">
-              Sample SurfHero ranking for {board.beachName}, {board.periodLabel}
-            </caption>
-            <thead className="bg-zinc-50">
-              <tr>
-                <th scope="col" className={thClass}>
-                  Rank
-                </th>
-                <th scope="col" className={thClass}>
-                  Surfer
-                </th>
-                <th scope="col" className={thClass}>
-                  Approved hours (sample)
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-100">
-              {board.entries.map((entry) => (
-                <tr key={entry.rank}>
-                  <td className={tdClass}>{entry.rank}</td>
-                  <td className={tdClass}>{entry.displayName}</td>
-                  <td className={tdClass}>{entry.approvedHours}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
+    <div className="overflow-x-auto border border-zinc-200 bg-white">
+      <table className="min-w-full divide-y divide-zinc-200">
+        <caption className="sr-only">
+          SurfHero ranking for {beachName}, {periodLabel}
+        </caption>
+        <thead className="bg-zinc-50">
+          <tr>
+            <th scope="col" className={thClass}>
+              Rank
+            </th>
+            <th scope="col" className={thClass}>
+              Surfer
+            </th>
+            <th scope="col" className={thClass}>
+              Approved hours
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-zinc-100">
+          {entries.map((entry, index) => (
+            <tr key={`${entry.rank}-${entry.displayName}-${index}`}>
+              <td className={tdClass}>
+                <span className="tabular-nums">{entry.rank}</span>
+                {entry.tiedWithPrevious ? (
+                  <span className="ml-2 text-xs font-medium uppercase tracking-wide text-zinc-500">
+                    Tie
+                  </span>
+                ) : null}
+              </td>
+              <td className={tdClass}>{entry.displayName}</td>
+              <td className={`${tdClass} tabular-nums`}>
+                {formatApprovedHours(entry.eligibleMinutes)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function SurfHeroWinnersArchive({
+  beachName,
+  winners,
+}: {
+  beachName: string;
+  winners: readonly SurfHeroWinner[];
+}) {
+  if (winners.length === 0) {
+    return (
+      <StatePanel
+        variant="empty"
+        title={`No archived winners for ${beachName}`}
+        description="Previous monthly winners appear after a moderator closes that beach-local month."
+      />
+    );
+  }
+
+  return (
+    <div className="overflow-x-auto border border-zinc-200 bg-white">
+      <table className="min-w-full divide-y divide-zinc-200">
+        <caption className="sr-only">
+          Archived SurfHero monthly winners for {beachName}
+        </caption>
+        <thead className="bg-zinc-50">
+          <tr>
+            <th scope="col" className={thClass}>
+              Month
+            </th>
+            <th scope="col" className={thClass}>
+              Winner
+            </th>
+            <th scope="col" className={thClass}>
+              Approved hours
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-zinc-100">
+          {winners.map((winner, index) => (
+            <tr key={`${winner.monthStart}-${winner.displayName}-${index}`}>
+              <td className={tdClass}>{winner.monthStart.slice(0, 7)}</td>
+              <td className={tdClass}>
+                {winner.displayName}
+                {winner.tiedWithPrevious ? (
+                  <span className="ml-2 text-xs font-medium uppercase tracking-wide text-zinc-500">
+                    Co-winner
+                  </span>
+                ) : null}
+              </td>
+              <td className={`${tdClass} tabular-nums`}>
+                {formatApprovedHours(winner.eligibleMinutes)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

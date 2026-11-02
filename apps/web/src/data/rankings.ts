@@ -1,28 +1,11 @@
 /**
- * Provisional SAMPLE ranking data for HERO-7 shells.
- * Replace with public-safe Supabase views in HERO-14 (SurfHero) / HERO-18
- * (BeachHero). All names are fictional. Only aggregate public fields exist
- * here: no session times, locations, or private visit evidence.
+ * Provisional SAMPLE BeachHero ranking data until HERO-18.
+ * SurfHero live standings use `@/lib/surfhero/rankings` + public Supabase views.
+ * Names are fictional. Only aggregate public fields exist here.
  */
-
-import type { Beach } from "@/data/beaches";
 
 export const RANKINGS_SAMPLE_NOTICE =
   "Sample data for layout only. Names are fictional and nothing here reflects real surfers, photographers, or sessions.";
-
-export type SurfHeroEntry = {
-  rank: number;
-  displayName: string;
-  /** Aggregate approved hours for the month (sample value). */
-  approvedHours: number;
-};
-
-export type SurfHeroBoard = {
-  beachSlug: string;
-  beachName: string;
-  periodLabel: string;
-  entries: readonly SurfHeroEntry[];
-};
 
 export type BeachHeroEntry = {
   rank: number;
@@ -38,30 +21,6 @@ export type BeachHeroBoard = {
 };
 
 const SAMPLE_PERIOD = "Sample month";
-
-const SURFHERO_ENTRIES: Record<string, readonly SurfHeroEntry[]> = {
-  rincon: [
-    { rank: 1, displayName: "Sample Surfer A", approvedHours: 18 },
-    { rank: 2, displayName: "Sample Surfer B", approvedHours: 14 },
-    { rank: 3, displayName: "Sample Surfer C", approvedHours: 11 },
-  ],
-  trestles: [
-    { rank: 1, displayName: "Sample Surfer D", approvedHours: 16 },
-    { rank: 2, displayName: "Sample Surfer E", approvedHours: 9 },
-  ],
-};
-
-/** Beaches are injected so this module stays dependency-free for smoke tests. */
-export function getSurfHeroBoards(beaches: readonly Beach[]): SurfHeroBoard[] {
-  return beaches
-    .filter((beach) => beach.status === "active")
-    .map((beach) => ({
-      beachSlug: beach.slug,
-      beachName: beach.name,
-      periodLabel: SAMPLE_PERIOD,
-      entries: SURFHERO_ENTRIES[beach.slug] ?? [],
-    }));
-}
 
 export function getBeachHeroBoard(): BeachHeroBoard {
   return {
