@@ -18,6 +18,23 @@ import {
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+describe("testing docs and helpers", () => {
+  it("keeps the testing guide and shared Supabase test helper", () => {
+    assert.ok(
+      existsSync(path.join(root, "../../docs/TESTING.md")),
+      "docs/TESTING.md missing",
+    );
+    assert.ok(
+      existsSync(path.join(root, "scripts/lib/supabase-test.ts")),
+      "scripts/lib/supabase-test.ts missing",
+    );
+    assert.ok(
+      existsSync(path.join(root, "scripts/public-routes.http.mts")),
+      "scripts/public-routes.http.mts missing",
+    );
+  });
+});
+
 describe("beach sample data", () => {
   it("exposes unique slugs and stable ids", () => {
     const beaches = getAllBeaches();
