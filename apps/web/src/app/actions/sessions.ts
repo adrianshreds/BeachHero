@@ -256,7 +256,7 @@ export async function updateSurfSessionAction(
 
   const { data: existing, error: loadError } = await supabase
     .from("surf_sessions")
-    .select("id, surfer_id, status, source, beach_id, local_surf_date")
+    .select("id, surfer_id, status, source, beach_id, local_surf_date, confirmation")
     .eq("id", sessionId)
     .maybeSingle();
 
@@ -369,8 +369,27 @@ export async function updateSurfSessionAction(
     return { ok: false, message: mapSessionWriteError(error) };
   }
 
+  const { data: afterSave } = await supabase
+    .from("surf_sessions")
+    .select("id, status, confirmation")
+    .eq("id", sessionId)
+    .maybeSingle();
+
   revalidatePath("/app/sessions");
   revalidatePath(`/app/sessions/${sessionId}`);
+
+  if (
+    existing.confirmation === "yes"
+    && afterSave?.confirmation === "pending"
+    && afterSave.status === "draft"
+  ) {
+    return {
+      ok: true,
+      sessionId: data.id,
+      message:
+        "Correction saved. Previous Did you surf? confirmation was cleared — confirm again before eligibility review.",
+    };
+  }
 
   return {
     ok: true,

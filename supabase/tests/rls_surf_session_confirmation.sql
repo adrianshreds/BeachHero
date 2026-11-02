@@ -141,6 +141,57 @@ begin
     raise exception 'surfer must not self-approve eligibility or set eligible minutes';
   end if;
 
+  -- Confirmed Yes becomes stale if evidence is edited outside confirm RPC.
+  update public.surf_sessions
+  set end_at = end_ts + interval '45 minutes'
+  where id = session_yes;
+  select status::text, confirmation::text, eligible_minutes
+    into row_status, row_confirm, row_eligible
+  from public.surf_sessions where id = session_yes;
+  if row_status <> 'draft' or row_confirm <> 'pending' or row_eligible <> 0 then
+    raise exception 'evidence edits after Yes must invalidate confirmation back to draft/pending';
+  end if;
+
+  select count(*) into audit_cnt
+  from public.session_audit_events
+  where surf_session_id = session_yes and event_type = 'confirmation_invalidated';
+  if audit_cnt < 1 then
+    raise exception 'invalidating stale confirmation must audit confirmation_invalidated';
+  end if;
+
+  -- Moderator must not approve a draft with stale/cleared confirmation.
+  reset role;
+  perform set_config('request.jwt.claim.sub', mod_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  raised := false;
+  begin
+    perform public.review_surf_session_eligibility(
+      session_yes, 'eligible', 'stale draft should fail'
+    );
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'moderator must not approve draft/stale confirmation sessions';
+  end if;
+
+  -- Surfer reconfirms corrected hours; then eligibility may proceed.
+  reset role;
+  perform set_config('request.jwt.claim.sub', surfer_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  perform public.confirm_surf_session(
+    session_yes, 'yes', start_ts, end_ts + interval '45 minutes', 'reconfirmed'
+  );
+  select status::text, confirmation::text into row_status, row_confirm
+  from public.surf_sessions where id = session_yes;
+  if row_status <> 'submitted' or row_confirm <> 'yes' then
+    raise exception 'reconfirmation after correction must restore submitted Yes';
+  end if;
+
   -- No confirmation denies without awarding hours.
   perform public.confirm_surf_session(session_no, 'no');
   select status::text, confirmation::text, eligible_minutes
@@ -234,9 +285,27 @@ begin
   );
   select status::text, eligible_minutes into row_status, row_eligible
   from public.surf_sessions where id = session_yes;
-  minutes := public.reported_surf_minutes(start_ts, end_ts);
+  minutes := public.reported_surf_minutes(start_ts, end_ts + interval '45 minutes');
   if row_status <> 'eligible' or row_eligible <> minutes then
     raise exception 'moderator approve must freeze reported minutes as eligible (%)', minutes;
+  end if;
+
+  -- Moderator cannot bypass the review RPC with a direct eligible_minutes write.
+  raised := false;
+  begin
+    update public.surf_sessions
+    set status = 'eligible', eligible_minutes = 999999
+    where id = session_skip;
+  exception when others then
+    raised := true;
+  end;
+  select status::text, eligible_minutes into row_status, row_eligible
+  from public.surf_sessions where id = session_skip;
+  if not raised and (row_status = 'eligible' or row_eligible = 999999) then
+    raise exception 'moderator must not directly set eligible status or eligible minutes';
+  end if;
+  if row_status = 'eligible' or row_eligible <> 0 then
+    raise exception 'moderator must not directly set eligible status or eligible minutes';
   end if;
 
   select count(*) into audit_cnt

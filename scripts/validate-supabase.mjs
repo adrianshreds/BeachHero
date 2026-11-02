@@ -537,6 +537,52 @@ if (!existsSync(confirmationTest)) {
   ok("rls_surf_session_confirmation.sql covers confirmation + eligibility");
 }
 
+const confirmationFreshnessMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173600_surf_session_confirmation_freshness_review_gate.sql",
+);
+if (!existsSync(confirmationFreshnessMigration)) {
+  fail("surf session confirmation freshness / review gate migration missing");
+} else {
+  const freshSql = readFileSync(confirmationFreshnessMigration, "utf8");
+  for (const needle of [
+    "confirmed_start_at",
+    "confirmation_invalidated",
+    "moderators must use review_surf_session_eligibility",
+    "session evidence no longer matches the surfer confirmation",
+    "surf_sessions_eligible_minutes_match",
+    "only submitted, needs_review, or corrected confirmed sessions may be marked eligible",
+  ]) {
+    if (!freshSql.includes(needle)) {
+      fail(`confirmation freshness migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf session confirmation freshness / review gate migration present");
+}
+
+const confirmationTestFresh = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_surf_session_confirmation.sql",
+);
+if (existsSync(confirmationTestFresh)) {
+  const confTestSql = readFileSync(confirmationTestFresh, "utf8");
+  for (const needle of [
+    "evidence edits after Yes must invalidate confirmation back to draft/pending",
+    "moderator must not approve draft/stale confirmation sessions",
+    "moderator must not directly set eligible status or eligible minutes",
+    "reconfirmation after correction must restore submitted Yes",
+  ]) {
+    if (!confTestSql.includes(needle)) {
+      fail(`rls_surf_session_confirmation.sql missing freshness marker: ${needle}`);
+    }
+  }
+  ok("rls_surf_session_confirmation.sql covers confirmation freshness + review gate");
+}
+
 const displayNameMigration = path.join(
   root,
   "supabase",

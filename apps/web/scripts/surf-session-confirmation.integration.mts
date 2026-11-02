@@ -241,6 +241,143 @@ describe("surf session confirmation + eligibility via authenticated API", () => 
     assert.ok(foreignConfirm.error, "cannot confirm another surfer session");
   });
 
+  it("invalidates stale Yes on evidence edits and blocks draft approval", async () => {
+    const surfer = await signInAs("stale-owner", ["surfer"]);
+    const moderator = await signInAs("stale-mod", ["moderator"]);
+    const beach = await beachId(surfer.client);
+
+    const draft = await surfer.client
+      .from("surf_sessions")
+      .insert({
+        surfer_id: surfer.userId,
+        beach_id: beach.id,
+        source: "self_reported",
+        purpose: "surf_hours",
+        local_surf_date: "2026-10-28",
+        start_at: "2026-10-28T14:00:00Z",
+        end_at: "2026-10-28T16:00:00Z",
+        status: "draft",
+      })
+      .select("id")
+      .single();
+    assert.equal(draft.error, null, draft.error?.message);
+
+    const yes = await surfer.client.rpc("confirm_surf_session", {
+      p_session_id: draft.data!.id,
+      p_response: "yes",
+    });
+    assert.equal(yes.error, null, yes.error?.message);
+    assert.equal(yes.data?.confirmation, "yes");
+
+    const drifted = await surfer.client
+      .from("surf_sessions")
+      .update({ end_at: "2026-10-28T20:00:00Z" })
+      .eq("id", draft.data!.id)
+      .select("id, status, confirmation, eligible_minutes")
+      .single();
+    assert.equal(drifted.error, null, drifted.error?.message);
+    assert.equal(drifted.data?.status, "draft");
+    assert.equal(drifted.data?.confirmation, "pending");
+    assert.equal(drifted.data?.eligible_minutes, 0);
+
+    const approveStale = await moderator.client.rpc(
+      "review_surf_session_eligibility",
+      {
+        p_session_id: draft.data!.id,
+        p_decision: "eligible",
+        p_review_notes: "stale",
+      },
+    );
+    assert.ok(approveStale.error, "draft/stale confirmation must not be approved");
+
+    const reconfirm = await surfer.client.rpc("confirm_surf_session", {
+      p_session_id: draft.data!.id,
+      p_response: "yes",
+      p_start_at: "2026-10-28T14:00:00Z",
+      p_end_at: "2026-10-28T20:00:00Z",
+    });
+    assert.equal(reconfirm.error, null, reconfirm.error?.message);
+    assert.equal(reconfirm.data?.status, "submitted");
+    assert.equal(reconfirm.data?.confirmation, "yes");
+
+    const approved = await moderator.client.rpc(
+      "review_surf_session_eligibility",
+      {
+        p_session_id: draft.data!.id,
+        p_decision: "eligible",
+        p_review_notes: "reconfirmed hours",
+      },
+    );
+    assert.equal(approved.error, null, approved.error?.message);
+    assert.equal(approved.data?.status, "eligible");
+    assert.equal(approved.data?.eligible_minutes, 360);
+  });
+
+  it("blocks moderator direct eligible_minutes bypass; RPC computes hours", async () => {
+    const surfer = await signInAs("bypass-owner", ["surfer"]);
+    const moderator = await signInAs("bypass-mod", ["moderator"]);
+    const beach = await beachId(surfer.client);
+
+    const draft = await surfer.client
+      .from("surf_sessions")
+      .insert({
+        surfer_id: surfer.userId,
+        beach_id: beach.id,
+        source: "self_reported",
+        purpose: "surf_hours",
+        local_surf_date: "2026-10-29",
+        start_at: "2026-10-29T15:00:00Z",
+        end_at: "2026-10-29T17:00:00Z",
+        status: "draft",
+      })
+      .select("id, duration_minutes")
+      .single();
+    assert.equal(draft.error, null, draft.error?.message);
+
+    const yes = await surfer.client.rpc("confirm_surf_session", {
+      p_session_id: draft.data!.id,
+      p_response: "yes",
+    });
+    assert.equal(yes.error, null, yes.error?.message);
+
+    const direct = await moderator.client
+      .from("surf_sessions")
+      .update({
+        status: "eligible",
+        eligible_minutes: 999999,
+        review_notes: "direct bypass",
+      })
+      .eq("id", draft.data!.id)
+      .select("id, status, eligible_minutes");
+    assert.ok(
+      direct.error || (direct.data ?? []).length === 0,
+      "moderator direct eligible update must fail",
+    );
+
+    const still = await moderator.client
+      .from("surf_sessions")
+      .select("status, eligible_minutes")
+      .eq("id", draft.data!.id)
+      .single();
+    assert.notEqual(still.data?.status, "eligible");
+    assert.equal(still.data?.eligible_minutes, 0);
+
+    const viaRpc = await moderator.client.rpc(
+      "review_surf_session_eligibility",
+      {
+        p_session_id: draft.data!.id,
+        p_decision: "eligible",
+        p_review_notes: "rpc path",
+      },
+    );
+    assert.equal(viaRpc.error, null, viaRpc.error?.message);
+    assert.equal(viaRpc.data?.status, "eligible");
+    assert.equal(
+      viaRpc.data?.eligible_minutes,
+      draft.data!.duration_minutes,
+    );
+  });
+
   it("blocks eligible approval for denied sessions and requires notes for anomalies", async () => {
     const surfer = await signInAs("anomaly-owner", ["surfer"]);
     const moderator = await signInAs("anomaly-mod", ["moderator"]);
