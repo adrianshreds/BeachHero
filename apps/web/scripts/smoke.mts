@@ -18,6 +18,23 @@ import {
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+describe("testing docs and helpers", () => {
+  it("keeps the testing guide and shared Supabase test helper", () => {
+    assert.ok(
+      existsSync(path.join(root, "../../docs/TESTING.md")),
+      "docs/TESTING.md missing",
+    );
+    assert.ok(
+      existsSync(path.join(root, "scripts/lib/supabase-test.ts")),
+      "scripts/lib/supabase-test.ts missing",
+    );
+    assert.ok(
+      existsSync(path.join(root, "scripts/public-routes.http.mts")),
+      "scripts/public-routes.http.mts missing",
+    );
+  });
+});
+
 describe("beach sample data", () => {
   it("exposes unique slugs and stable ids", () => {
     const beaches = getAllBeaches();
@@ -66,6 +83,30 @@ describe("public routes exist", () => {
       );
     }
   });
+
+  it("keeps homepage copy accurate for the web MVP", () => {
+    const home = readFileSync(path.join(root, "src/app/page.tsx"), "utf8");
+    assert.ok(
+      /self-reported|manually/i.test(home),
+      "home must describe manual/self-reported sessions",
+    );
+    assert.ok(
+      !/earn SurfHero hours with opt-in native tracking/i.test(home),
+      "home must not claim native GPS tracking awards hours on web",
+    );
+    assert.ok(
+      !/Opt into beach geofencing/i.test(home),
+      "home must not instruct users to use unavailable geofencing",
+    );
+    assert.ok(
+      existsSync(path.join(root, "src/proxy.ts")),
+      "Next.js proxy convention should replace deprecated middleware.ts",
+    );
+    assert.ok(
+      !existsSync(path.join(root, "src/middleware.ts")),
+      "deprecated middleware.ts should be removed after proxy migration",
+    );
+  });
 });
 
 describe("HERO-6 auth routes exist", () => {
@@ -78,7 +119,7 @@ describe("HERO-6 auth routes exist", () => {
       "src/app/settings/security/page.tsx",
       "src/app/app/page.tsx",
       "src/app/studio/page.tsx",
-      "src/middleware.ts",
+      "src/proxy.ts",
       "src/app/actions/auth.ts",
       "src/lib/auth/password.ts",
       "src/lib/auth/roles.ts",
