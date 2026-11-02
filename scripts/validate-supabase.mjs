@@ -221,6 +221,7 @@ if (!existsSync(workflow)) {
     "rls_followup_regressions.sql",
     "rls_media_ownership.sql",
     "rls_surf_drop_capture_lock.sql",
+    "rls_surf_session_manual.sql",
   ]) {
     if (!wf.includes(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
@@ -379,6 +380,52 @@ if (!existsSync(readyProvenanceMigration)) {
     }
   }
   ok("media ready provenance lock migration present");
+}
+
+const sessionManualMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173200_surf_session_manual_logging.sql",
+);
+if (!existsSync(sessionManualMigration)) {
+  fail("surf session manual logging migration missing");
+} else {
+  const sessionSql = readFileSync(sessionManualMigration, "utf8");
+  for (const needle of [
+    "surf_sessions_beach_local_date_guard",
+    "surf_sessions_write_audit",
+    "link_discovery_to_surf_session",
+  ]) {
+    if (!sessionSql.includes(needle)) {
+      fail(`surf session manual logging migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf session manual logging migration present");
+}
+
+const sessionManualTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_surf_session_manual.sql",
+);
+if (!existsSync(sessionManualTest)) {
+  fail("rls_surf_session_manual.sql missing");
+} else {
+  const sessionTestSql = readFileSync(sessionManualTest, "utf8");
+  for (const needle of [
+    "creating a draft must write draft_created audit event",
+    "surfer must not self-mark session eligible",
+    "overlapping submitted sessions must be rejected",
+    "other surfer must not read private sessions",
+    "link_discovery_to_surf_session should create a draft session",
+  ]) {
+    if (!sessionTestSql.includes(needle)) {
+      fail(`rls_surf_session_manual.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_surf_session_manual.sql covers manual session logging");
 }
 
 const displayNameMigration = path.join(

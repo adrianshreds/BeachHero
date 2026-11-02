@@ -13,17 +13,25 @@ declare
   photo_p uuid := 'cccccccc-cccc-cccc-cccc-ccccccccccc3';
   mod_m uuid := 'dddddddd-dddd-dddd-dddd-ddddddddddd4';
   beach_id uuid;
+  beach_tz text;
   session_a uuid;
   search_a uuid;
   private_media uuid;
   public_media uuid;
   candidate_id uuid;
+  session_start timestamptz;
+  session_end timestamptz;
+  session_local_date date;
   cnt integer;
 begin
-  select id into beach_id from public.beaches where slug = 'rincon';
+  select id, timezone into beach_id, beach_tz from public.beaches where slug = 'rincon';
   if beach_id is null then
     raise exception 'seed beach rincon missing — run seed.sql first';
   end if;
+
+  session_start := now() - interval '2 hours';
+  session_end := now() - interval '1 hour';
+  session_local_date := (session_start at time zone beach_tz)::date;
 
   -- Clean prior fixture runs
   delete from auth.users where id in (surfer_a, surfer_b, photo_p, mod_m);
@@ -58,8 +66,8 @@ begin
     id, surfer_id, beach_id, source, purpose, local_surf_date, start_at, end_at, status
   ) values (
     'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee1',
-    surfer_a, beach_id, 'self_reported', 'surf_hours', current_date,
-    now() - interval '2 hours', now() - interval '1 hour', 'submitted'
+    surfer_a, beach_id, 'self_reported', 'surf_hours', session_local_date,
+    session_start, session_end, 'submitted'
   )
   returning id into session_a;
 

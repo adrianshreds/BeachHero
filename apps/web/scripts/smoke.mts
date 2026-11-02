@@ -145,6 +145,8 @@ describe("HERO-7 route shells exist", () => {
       ...withLoading("app/sessions"),
       "src/app/app/sessions/new/page.tsx",
       "src/app/app/sessions/new/loading.tsx",
+      "src/app/app/sessions/[id]/page.tsx",
+      "src/app/app/sessions/[id]/loading.tsx",
       ...withLoading("app/footage"),
       ...withLoading("app/claims"),
       "src/app/studio/layout.tsx",
@@ -226,6 +228,53 @@ describe("HERO-9 photographer upload surfaces", () => {
     assert.match(actions, /requestMediaPublicationAction/);
     assert.match(actions, /finalize_media_upload/);
     assert.match(actions, /declared_byte_size/);
+  });
+});
+
+describe("HERO-13 manual surf session logging", () => {
+  it("keeps session list, create/edit forms, and self-reported labeling", () => {
+    const required = [
+      "src/app/actions/sessions.ts",
+      "src/components/sessions/session-form.tsx",
+      "src/components/sessions/session-status-badge.tsx",
+      "src/lib/sessions/status.ts",
+      "src/app/app/sessions/page.tsx",
+      "src/app/app/sessions/new/page.tsx",
+      "src/app/app/sessions/[id]/page.tsx",
+    ];
+    for (const relative of required) {
+      assert.ok(existsSync(path.join(root, relative)), `missing: ${relative}`);
+    }
+    const actions = readFileSync(
+      path.join(root, "src/app/actions/sessions.ts"),
+      "utf8",
+    );
+    assert.match(actions, /createSurfSessionAction/);
+    assert.match(actions, /updateSurfSessionAction/);
+    assert.match(actions, /self_reported/);
+    assert.match(actions, /surf_hours/);
+    assert.match(actions, /beachLocalDateAndTimesToUtc/);
+    assert.match(actions, /link_discovery_to_surf_session/);
+    const list = readFileSync(
+      path.join(root, "src/app/app/sessions/page.tsx"),
+      "utf8",
+    );
+    assert.match(list, /SELF_REPORTED_NOTICE/);
+    assert.match(list, /Media discovery/);
+    const statusCopy = readFileSync(
+      path.join(root, "src/lib/sessions/status.ts"),
+      "utf8",
+    );
+    assert.match(statusCopy, /Self-reported — not GPS verified/);
+    assert.ok(
+      existsSync(
+        path.join(
+          root,
+          "../../supabase/migrations/20261101173200_surf_session_manual_logging.sql",
+        ),
+      ),
+      "missing HERO-13 session logging migration",
+    );
   });
 });
 
