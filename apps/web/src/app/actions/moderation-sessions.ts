@@ -37,6 +37,9 @@ function mapReviewError(error: { message?: string } | null): string {
   if (message.includes("only moderators")) {
     return "Only moderators can review SurfHero eligibility.";
   }
+  if (message.includes("cannot review their own")) {
+    return "You cannot review your own surf session. Another moderator must decide eligibility.";
+  }
   if (message.includes("surfer denied") || message.includes("confirmation")) {
     return message;
   }

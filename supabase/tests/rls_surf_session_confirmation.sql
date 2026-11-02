@@ -577,6 +577,56 @@ begin
     raise exception 'dual-role owner must not directly forge eligible minutes';
   end if;
 
+  -- Dual-role owner cannot self-review via the eligibility RPC.
+  raised := false;
+  begin
+    perform public.review_surf_session_eligibility(
+      session_dual, 'eligible', 'self-review must fail'
+    );
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'dual-role owner must not self-review eligibility';
+  end if;
+
+  raised := false;
+  begin
+    perform public.review_surf_session_eligibility(
+      session_dual, 'rejected', 'self-reject must fail'
+    );
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'dual-role owner must not self-review rejection';
+  end if;
+
+  select status::text, eligible_minutes into row_status, row_eligible
+  from public.surf_sessions where id = session_dual;
+  if row_status <> 'submitted' or row_eligible <> 0 then
+    raise exception 'failed self-review must leave session submitted with zero eligible minutes';
+  end if;
+
+  -- A different moderator can approve after Yes.
+  reset role;
+  perform set_config('request.jwt.claim.sub', mod_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  perform public.review_surf_session_eligibility(
+    session_dual, 'eligible', 'independent moderator approval'
+  );
+  select status::text, eligible_minutes into row_status, row_eligible
+  from public.surf_sessions where id = session_dual;
+  minutes := public.reported_surf_minutes(
+    start_ts + interval '4 days',
+    end_ts + interval '4 days'
+  );
+  if row_status <> 'eligible' or row_eligible <> minutes then
+    raise exception 'different moderator must be able to approve dual-role owner sessions';
+  end if;
+
   raise notice 'rls_surf_session_confirmation passed';
 end;
 $$;

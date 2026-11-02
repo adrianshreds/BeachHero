@@ -484,8 +484,9 @@ describe("surf session confirmation + eligibility via authenticated API", () => 
     assert.equal(approved.data?.eligible_minutes, 90);
   });
 
-  it("lets dual-role owners confirm their own sessions but not forge eligibility", async () => {
+  it("lets dual-role owners confirm but blocks self-review; other moderator can approve", async () => {
     const dual = await signInAs("dual-role", ["surfer", "moderator"]);
+    const otherMod = await signInAs("other-mod", ["moderator"]);
     const beach = await beachId(dual.client);
 
     const draft = await dual.client
@@ -526,15 +527,58 @@ describe("surf session confirmation + eligibility via authenticated API", () => 
       "dual-role must not directly forge eligibility",
     );
 
-    const viaRpc = await dual.client.rpc("review_surf_session_eligibility", {
-      p_session_id: draft.data!.id,
-      p_decision: "eligible",
-      p_review_notes: "self-review via RPC is allowed for dual-role moderators",
-    });
-    assert.equal(viaRpc.error, null, viaRpc.error?.message);
-    assert.equal(viaRpc.data?.status, "eligible");
+    const selfEligible = await dual.client.rpc(
+      "review_surf_session_eligibility",
+      {
+        p_session_id: draft.data!.id,
+        p_decision: "eligible",
+        p_review_notes: "self-review must fail",
+      },
+    );
+    assert.ok(selfEligible.error, "dual-role owner must not self-approve");
+
+    const selfReject = await dual.client.rpc(
+      "review_surf_session_eligibility",
+      {
+        p_session_id: draft.data!.id,
+        p_decision: "rejected",
+        p_review_notes: "self-reject must fail",
+      },
+    );
+    assert.ok(selfReject.error, "dual-role owner must not self-reject");
+
+    const selfCorrect = await dual.client.rpc(
+      "review_surf_session_eligibility",
+      {
+        p_session_id: draft.data!.id,
+        p_decision: "corrected",
+        p_review_notes: "self-correct must fail",
+        p_start_at: "2026-10-31T15:15:00Z",
+        p_end_at: "2026-10-31T17:00:00Z",
+      },
+    );
+    assert.ok(selfCorrect.error, "dual-role owner must not self-correct");
+
+    const still = await dual.client
+      .from("surf_sessions")
+      .select("status, eligible_minutes")
+      .eq("id", draft.data!.id)
+      .single();
+    assert.equal(still.data?.status, "submitted");
+    assert.equal(still.data?.eligible_minutes, 0);
+
+    const approved = await otherMod.client.rpc(
+      "review_surf_session_eligibility",
+      {
+        p_session_id: draft.data!.id,
+        p_decision: "eligible",
+        p_review_notes: "independent moderator approval",
+      },
+    );
+    assert.equal(approved.error, null, approved.error?.message);
+    assert.equal(approved.data?.status, "eligible");
     assert.equal(
-      viaRpc.data?.eligible_minutes,
+      approved.data?.eligible_minutes,
       draft.data!.duration_minutes,
     );
   });

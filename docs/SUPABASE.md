@@ -64,7 +64,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 | BeachHero scoring | Ledger unique on `(surfer, photographer, beach, capture_local_date)` where active; raw ledger not world-readable |
 | Referral resolve | `resolve_referral_token(hash)` only — no authenticated SELECT of token hashes |
 | Session length | No hard 18h reject; `duration_anomaly` + auto `needs_review` for long submits; overlap exclusion remains |
-| Confirmation / eligibility | Surfer `confirm_surf_session` (yes/no/skipped); only moderators set `eligible` + freeze `eligible_minutes` via `review_surf_session_eligibility` |
+| Confirmation / eligibility | Surfer `confirm_surf_session` (yes/no/skipped); only moderators set `eligible` + freeze `eligible_minutes` via `review_surf_session_eligibility`; no self-review |
 | Overlap abuse | Exclusion constraint on active/submitted surf session time ranges |
 | Live attendance | Not modeled; no public presence tables |
 
@@ -144,3 +144,4 @@ Migrations (repeatable via `supabase db reset`):
 16. `20261101173500_surf_session_confirmation_eligibility.sql` — Did you surf? confirmation, moderator eligibility RPCs, server-side eligible minutes
 17. `20261101173600_surf_session_confirmation_freshness_review_gate.sql` — invalidate stale Yes on evidence edits; eligibility only via review RPC; eligible minutes must match duration
 18. `20261101173700_surf_session_reconfirm_after_mod_correct.sql` — moderator corrections clear Yes; eligible cannot change times; dual-role owners can confirm
+19. `20261101173800_surf_session_no_self_review.sql` — moderators cannot review their own surf sessions

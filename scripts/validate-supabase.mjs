@@ -629,6 +629,49 @@ if (existsSync(reconfirmTest)) {
   ok("rls_surf_session_confirmation.sql covers reconfirm + dual-role");
 }
 
+const noSelfReviewMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173800_surf_session_no_self_review.sql",
+);
+if (!existsSync(noSelfReviewMigration)) {
+  fail("surf session no-self-review migration missing");
+} else {
+  const nsrSql = readFileSync(noSelfReviewMigration, "utf8");
+  for (const needle of [
+    "moderators cannot review their own surf sessions",
+    "review_surf_session_eligibility",
+    "No self-review",
+  ]) {
+    if (!nsrSql.includes(needle)) {
+      fail(`no-self-review migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf session no-self-review migration present");
+}
+
+const noSelfReviewTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_surf_session_confirmation.sql",
+);
+if (existsSync(noSelfReviewTest)) {
+  const nsrTest = readFileSync(noSelfReviewTest, "utf8");
+  for (const needle of [
+    "dual-role owner must not self-review eligibility",
+    "dual-role owner must not self-review rejection",
+    "failed self-review must leave session submitted with zero eligible minutes",
+    "different moderator must be able to approve dual-role owner sessions",
+  ]) {
+    if (!nsrTest.includes(needle)) {
+      fail(`rls_surf_session_confirmation.sql missing no-self-review marker: ${needle}`);
+    }
+  }
+  ok("rls_surf_session_confirmation.sql covers no-self-review");
+}
+
 const displayNameMigration = path.join(
   root,
   "supabase",
