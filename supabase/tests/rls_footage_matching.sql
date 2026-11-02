@@ -53,16 +53,16 @@ begin
     created_at, updated_at
   ) values
     (photo_a, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
-     'hero16-photo-a@example.test', crypt('not-used', gen_salt('bf')), now(),
+     'hero16-photo-a-' || photo_a::text || '@example.test', crypt('not-used', gen_salt('bf')), now(),
      '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"H16 Photo A"}'::jsonb, now(), now()),
     (photo_b, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
-     'hero16-photo-b@example.test', crypt('not-used', gen_salt('bf')), now(),
+     'hero16-photo-b-' || photo_b::text || '@example.test', crypt('not-used', gen_salt('bf')), now(),
      '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"H16 Photo B"}'::jsonb, now(), now()),
     (surfer_a, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
-     'hero16-surfer-a@example.test', crypt('not-used', gen_salt('bf')), now(),
+     'hero16-surfer-a-' || surfer_a::text || '@example.test', crypt('not-used', gen_salt('bf')), now(),
      '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"H16 Surfer A"}'::jsonb, now(), now()),
     (surfer_b, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
-     'hero16-surfer-b@example.test', crypt('not-used', gen_salt('bf')), now(),
+     'hero16-surfer-b-' || surfer_b::text || '@example.test', crypt('not-used', gen_salt('bf')), now(),
      '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"H16 Surfer B"}'::jsonb, now(), now());
 
   update public.profiles set display_name = 'H16 Photo A', matching_opt_in = true where id = photo_a;
