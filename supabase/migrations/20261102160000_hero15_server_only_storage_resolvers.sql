@@ -43,9 +43,17 @@ set search_path = public, storage
 as $$
 declare
   entering boolean;
-  was_eligible boolean := false;
-  path_changed boolean := false;
+  was_eligible boolean;
+  path_changed boolean;
 begin
+  -- UPDATE-only: blocks removed→approved (and other leave→enter) or path rebinds
+  -- while publicly eligible when the live Storage object is missing. INSERT of
+  -- already-approved fixture rows is left to publish pipelines that create the
+  -- object first; those inserts are not the takedown recovery path.
+  if tg_op is distinct from 'UPDATE' then
+    return new;
+  end if;
+
   entering :=
     new.visibility = 'public'
     and new.moderation_status = 'approved'
@@ -56,28 +64,27 @@ begin
     return new;
   end if;
 
-  if tg_op = 'UPDATE' then
-    was_eligible :=
-      old.visibility = 'public'
-      and old.moderation_status = 'approved'
-      and old.status = 'ready'
-      and old.storage_bucket = 'media-public';
-    path_changed :=
-      old.storage_path is distinct from new.storage_path
-      or old.storage_bucket is distinct from new.storage_bucket;
+  was_eligible :=
+    old.visibility = 'public'
+    and old.moderation_status = 'approved'
+    and old.status = 'ready'
+    and old.storage_bucket = 'media-public';
+  path_changed :=
+    old.storage_path is distinct from new.storage_path
+    or old.storage_bucket is distinct from new.storage_bucket;
+
+  if was_eligible and not path_changed then
+    return new;
   end if;
 
-  -- INSERT into public eligibility, leave→enter, or path change while eligible.
-  if tg_op = 'INSERT' or not was_eligible or path_changed then
-    if not exists (
-      select 1
-      from storage.objects o
-      where o.bucket_id = new.storage_bucket
-        and o.name = new.storage_path
-    ) then
-      raise exception
-        'cannot approve public gallery media without an existing Storage object at storage_path';
-    end if;
+  if not exists (
+    select 1
+    from storage.objects o
+    where o.bucket_id = new.storage_bucket
+      and o.name = new.storage_path
+  ) then
+    raise exception
+      'cannot approve public gallery media without an existing Storage object at storage_path';
   end if;
 
   return new;
@@ -86,12 +93,12 @@ $$;
 
 drop trigger if exists media_assets_public_reapproval_guard on public.media_assets;
 create trigger media_assets_public_reapproval_guard
-  before insert or update on public.media_assets
+  before update on public.media_assets
   for each row
   execute function public.media_assets_public_reapproval_guard();
 
 comment on function public.media_assets_public_reapproval_guard() is
-  'Rejects public gallery approval/republish when media-public storage_path has no live Storage object (e.g. after takedown rename). Orphaned .revoked-* blobs are retained until cleanup.';
+  'On UPDATE, rejects public gallery reapproval/path rebind when media-public storage_path has no live Storage object (e.g. after takedown rename). Orphaned .revoked-* blobs are retained until cleanup.';
 
 comment on function public.media_assets_public_takedown() is
   'Renames media-public Storage objects to <path>.revoked-<uuid> when media leaves approved public gallery eligibility so path-bound signed URLs fail. Does not hard-delete; orphans retained until cleanup.';
