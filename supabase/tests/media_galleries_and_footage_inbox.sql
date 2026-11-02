@@ -1,4 +1,4 @@
--- HERO-15: public gallery privacy + footage inbox + revocation semantics.
+-- HERO-15: public gallery privacy + footage inbox + revocation / republish semantics.
 create extension if not exists pgcrypto;
 
 do $$
@@ -24,6 +24,7 @@ declare
   storage_count integer;
   report_id uuid;
   raised boolean;
+  replacement_path text;
 begin
   select id into beach_id from public.beaches where slug = 'rincon' limit 1;
   if beach_id is null then
@@ -74,6 +75,14 @@ begin
       now() - interval '4 hours', now() - interval '3 hours', now(), 'submitted'
     );
 
+  -- Storage objects must exist before public gallery approval (reapproval guard).
+  insert into storage.objects (bucket_id, name, owner, owner_id, version)
+  values
+    ('media-public', photo_a::text || '/2026/hero15-public.jpg', photo_a, photo_a::text, 'v1'),
+    ('media-private', photo_a::text || '/2026/hero15-private-visible.jpg', photo_a, photo_a::text, 'v1'),
+    ('media-private', photo_a::text || '/2026/hero15-private-pending.jpg', photo_a, photo_a::text, 'v1'),
+    ('media-private', photo_a::text || '/2026/hero15-private-other.jpg', photo_a, photo_a::text, 'v1');
+
   insert into public.media_assets (
     id, photographer_id, beach_id, media_type, storage_bucket, storage_path,
     visibility, moderation_status, status, capture_local_date,
@@ -99,13 +108,6 @@ begin
       photo_a::text || '/2026/hero15-private-other.jpg',
       'private', 'pending', 'ready', current_date, 128, 'image/jpeg'
     );
-
-  insert into storage.objects (bucket_id, name, owner, owner_id, version)
-  values
-    ('media-public', photo_a::text || '/2026/hero15-public.jpg', photo_a, photo_a::text, 'v1'),
-    ('media-private', photo_a::text || '/2026/hero15-private-visible.jpg', photo_a, photo_a::text, 'v1'),
-    ('media-private', photo_a::text || '/2026/hero15-private-pending.jpg', photo_a, photo_a::text, 'v1'),
-    ('media-private', photo_a::text || '/2026/hero15-private-other.jpg', photo_a, photo_a::text, 'v1');
 
   insert into public.footage_candidates (
     id, surfer_id, media_asset_id, search_request_id, authorization_status, match_basis
@@ -138,6 +140,35 @@ begin
     raise exception 'footage_inbox must not expose internal linkage or storage fields';
   end if;
 
+  if has_function_privilege(
+    'anon',
+    'public.resolve_public_gallery_storage(uuid)',
+    'execute'
+  ) then
+    raise exception 'anon must not execute resolve_public_gallery_storage';
+  end if;
+  if has_function_privilege(
+    'authenticated',
+    'public.resolve_public_gallery_storage(uuid)',
+    'execute'
+  ) then
+    raise exception 'authenticated must not execute resolve_public_gallery_storage';
+  end if;
+  if has_function_privilege(
+    'authenticated',
+    'public.resolve_footage_preview_media(uuid)',
+    'execute'
+  ) then
+    raise exception 'authenticated must not execute resolve_footage_preview_media';
+  end if;
+  if has_function_privilege(
+    'anon',
+    'public.resolve_footage_preview_media(uuid)',
+    'execute'
+  ) then
+    raise exception 'anon must not execute resolve_footage_preview_media';
+  end if;
+
   -- -------- anon --------
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claim.role', 'anon', true);
@@ -167,6 +198,17 @@ begin
     raise exception 'anon must not read footage_inbox rows';
   end if;
 
+  raised := false;
+  begin
+    perform 1 from public.resolve_public_gallery_storage(public_media);
+  exception
+    when insufficient_privilege then
+      raised := true;
+  end;
+  if not raised then
+    raise exception 'anon must not execute resolve_public_gallery_storage';
+  end if;
+
   -- -------- authenticated non-owner still cannot see private gallery leaks --------
   set local role authenticated;
   perform set_config('request.jwt.claim.sub', photo_b::text, true);
@@ -175,6 +217,17 @@ begin
   from public.media_public_gallery where id = private_visible;
   if gallery_count <> 0 then
     raise exception 'private media must stay out of gallery for other photographers';
+  end if;
+
+  raised := false;
+  begin
+    perform 1 from public.resolve_public_gallery_storage(public_media);
+  exception
+    when insufficient_privilege then
+      raised := true;
+  end;
+  if not raised then
+    raise exception 'authenticated must not execute resolve_public_gallery_storage';
   end if;
 
   -- -------- surfer A --------
@@ -192,12 +245,6 @@ begin
     raise exception 'pending_auth must not advertise preview_available';
   end if;
 
-  if exists (
-    select 1 from public.resolve_footage_preview_media(candidate_pending)
-  ) then
-    raise exception 'pending_auth must not resolve preview storage';
-  end if;
-
   select preview_available into preview_flag
   from public.footage_inbox
   where candidate_id = candidate_visible;
@@ -205,10 +252,15 @@ begin
     raise exception 'visible_to_surfer must set preview_available';
   end if;
 
-  if not exists (
-    select 1 from public.resolve_footage_preview_media(candidate_visible)
-  ) then
-    raise exception 'visible_to_surfer must resolve preview storage for owner';
+  raised := false;
+  begin
+    perform 1 from public.resolve_footage_preview_media(candidate_visible);
+  exception
+    when insufficient_privilege then
+      raised := true;
+  end;
+  if not raised then
+    raise exception 'authenticated must not execute resolve_footage_preview_media';
   end if;
 
   select count(*) into inbox_count
@@ -226,10 +278,11 @@ begin
 
   -- -------- surfer B cross-account --------
   perform set_config('request.jwt.claim.sub', surfer_b::text, true);
-  if exists (
-    select 1 from public.resolve_footage_preview_media(candidate_visible)
-  ) then
-    raise exception 'cross-surfer must not resolve another surfer preview';
+  select count(*) into inbox_count
+  from public.footage_inbox
+  where candidate_id = candidate_visible;
+  if inbox_count <> 0 then
+    raise exception 'cross-surfer must not see another surfer inbox candidate';
   end if;
 
   select count(*) into inbox_count from public.footage_inbox;
@@ -248,10 +301,11 @@ begin
   set local role authenticated;
   perform set_config('request.jwt.claim.sub', surfer_b::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
-  if exists (
-    select 1 from public.resolve_footage_preview_media(candidate_other)
-  ) then
-    raise exception 'withdrawn candidate must not resolve preview storage';
+  select preview_available into preview_flag
+  from public.footage_inbox
+  where candidate_id = candidate_other;
+  if coalesce(preview_flag, true) then
+    raise exception 'withdrawn candidate must not advertise preview_available';
   end if;
 
   raised := false;
@@ -268,7 +322,7 @@ begin
     raise exception 'unauthorized report must fail';
   end if;
 
-  -- -------- public takedown deletes Storage object --------
+  -- -------- public takedown renames Storage object --------
   select count(*) into storage_count
   from storage.objects
   where bucket_id = 'media-public'
@@ -307,6 +361,48 @@ begin
   from public.media_public_gallery where id = public_media;
   if gallery_count <> 0 then
     raise exception 'removed media must leave public gallery';
+  end if;
+
+  -- -------- republish: stale path must fail; replacement object must succeed --------
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  raised := false;
+  begin
+    update public.media_assets
+    set moderation_status = 'approved'
+    where id = public_media;
+  exception
+    when others then
+      raised := true;
+      if position('cannot approve public gallery media without an existing Storage object' in sqlerrm) = 0 then
+        raise exception 'reapproval without object should mention missing Storage object, got: %', sqlerrm;
+      end if;
+  end;
+  if not raised then
+    raise exception 'reapproval without Storage object must fail';
+  end if;
+
+  select count(*) into gallery_count
+  from public.media_public_gallery where id = public_media;
+  if gallery_count <> 0 then
+    raise exception 'failed reapproval must not restore gallery membership';
+  end if;
+
+  replacement_path := photo_a::text || '/2026/hero15-public-reupload.jpg';
+  insert into storage.objects (bucket_id, name, owner, owner_id, version)
+  values ('media-public', replacement_path, photo_a, photo_a::text, 'v2');
+
+  update public.media_assets
+  set storage_path = replacement_path,
+      moderation_status = 'approved'
+  where id = public_media;
+
+  select count(*) into gallery_count
+  from public.media_public_gallery where id = public_media;
+  if gallery_count <> 1 then
+    raise exception 'reapproval with replacement Storage object must succeed';
   end if;
 
   raise notice 'HERO-15 media galleries + footage inbox checks passed';

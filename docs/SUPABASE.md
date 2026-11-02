@@ -97,7 +97,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 - Approved `media_assets` provenance (`beach_id`, capture dates, storage path/bucket, drop, type, visibility) is immutable without trusted re-review.
 - Raw `profiles` are own/moderator-only; guests use `profiles_public` (no `matching_opt_in` / password UX flags).
 - `surfhero_public_rankings` uses `security_invoker=false` so eligible non-photographer surfers remain visible.
-- HERO-15: `media_public_gallery` projects display fields only (no photographer IDs or Storage paths). `footage_inbox` is status-only. Bytes stream through app proxies that re-check auth every request. Public takedown renames the `media-public` Storage object so prior path-bound Storage signed URLs fail. `submit_media_report` lets authenticated viewers of visible media file reports.
+- HERO-15: `media_public_gallery` projects display fields only (no photographer IDs or Storage paths). `footage_inbox` is status-only. Bytes stream through app proxies that re-check auth every request. `resolve_public_gallery_storage` / `resolve_footage_preview_media` are **service_role only** — authenticated clients cannot fetch raw paths (including for their own authorized previews). Public takedown renames the `media-public` object to `<path>.revoked-<uuid>` (hard DELETE blocked by Storage `protect_delete`); orphans are retained until cleanup. Reapproval back to public gallery requires a live Storage object at `storage_path` (upload/re-key first). `submit_media_report` lets authenticated viewers of visible media file reports.
 
 ## Scoring rules encoded
 
@@ -149,4 +149,6 @@ Migrations (repeatable via `supabase db reset`):
 20. `20261101173900_surfhero_monthly_rankings.sql` — beach-local month aggregation, archives, public ranking views
 21. `20261101215500_surfhero_rankings_security_hardening.sql` — closure privacy view, advisory-locked refresh, revoke internal RPCs, public sort_key
 22. `20261102124000_media_galleries_and_footage_inbox.sql` — public gallery attribution view, surfer inbox view, report RPC
-23. `20261102143000_hero15_gallery_privacy_revocation.sql` — minimize public/inbox projections, preview resolver, public Storage takedown
+23. `20261102143000_hero15_gallery_privacy_revocation.sql` — minimize public/inbox projections, preview resolver, public Storage takedown rename
+24. `20261102150000_moderation_report_atomic_triage.sql` — atomic audited report triage (HERO-19)
+25. `20261102160000_hero15_server_only_storage_resolvers.sql` — revoke client EXECUTE on path resolvers; block reapproval without live Storage object

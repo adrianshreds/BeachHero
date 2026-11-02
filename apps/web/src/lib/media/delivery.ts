@@ -4,12 +4,18 @@ import "server-only";
  * Media delivery / revocation model (HERO-15):
  *
  * - Clients never receive Storage bucket/path or reusable Storage signed URLs.
- * - Bytes are streamed through app routes that re-check authorization every request.
- * - Public gallery eligibility is re-checked on each `/api/media/[id]/content` hit.
- * - Private previews use `/api/footage/[candidateId]/content` and require
- *   authorization_status = visible_to_surfer on every request (withdrawal is immediate).
- * - Moderator takedown / unpublish of public media deletes the media-public object so
- *   any previously minted Storage signed URL fails at Storage.
+ * - Path resolvers (resolve_*_storage / resolve_footage_preview_media) are
+ *   service_role-only and are not used from browser sessions.
+ * - Bytes stream through app routes that re-check authorization every request.
+ * - Public gallery eligibility is re-checked on each `/api/media/[id]/content` hit;
+ *   Storage paths are loaded via the service role only after that check.
+ * - Private previews use `/api/footage/[candidateId]/content`. The route verifies
+ *   the signed-in caller via footage_inbox (owner + preview_available), then
+ *   independently re-checks candidate ownership / visible_to_surfer / media
+ *   readiness with the service role before reading Storage bytes.
+ * - Moderator takedown renames the media-public object to `.revoked-<uuid>`
+ *   (hard DELETE is blocked by Storage protect_delete). Orphans are retained
+ *   until cleanup. Reapproval requires a live object at storage_path.
  */
 
 import { createClient } from "@/lib/supabase/server";
@@ -69,11 +75,13 @@ export async function loadPublicGalleryContent(
       return { ok: false, status: 404, message: "Media is not publicly available." };
     }
 
-    // Path lookup is server-only via service role after the public eligibility check.
+    // Path lookup is service-role only after the public eligibility check.
     const admin = createAdminClient();
     const { data: asset, error: assetError } = await admin
       .from("media_assets")
-      .select("storage_bucket, storage_path, content_type, visibility, moderation_status, status")
+      .select(
+        "storage_bucket, storage_path, content_type, visibility, moderation_status, status",
+      )
       .eq("id", mediaId)
       .maybeSingle();
     if (
@@ -99,8 +107,9 @@ export async function loadPublicGalleryContent(
 }
 
 /**
- * Private footage preview — re-validates visible_to_surfer for the caller.
- * Withdrawal / removal yields empty RPC result → 404 on subsequent requests.
+ * Private footage preview — re-validates ownership + visible_to_surfer for the caller.
+ * Withdrawal / removal yields 404 on subsequent requests. Storage paths never leave
+ * the trusted server boundary.
  */
 export async function loadFootagePreviewContent(
   candidateId: string,
@@ -114,23 +123,53 @@ export async function loadFootagePreviewContent(
       return { ok: false, status: 401, message: "Sign in required." };
     }
 
-    const resolved = await supabase.rpc("resolve_footage_preview_media", {
-      p_candidate_id: candidateId,
-    });
-    if (resolved.error || !resolved.data?.[0]) {
+    // Session-scoped inbox check: owner + preview_available (no Storage paths).
+    const { data: inbox, error: inboxError } = await supabase
+      .from("footage_inbox")
+      .select("candidate_id, preview_available, media_type")
+      .eq("candidate_id", candidateId)
+      .maybeSingle();
+    if (inboxError || !inbox || inbox.preview_available !== true) {
       return { ok: false, status: 404, message: "Preview is not available." };
     }
-    const row = resolved.data[0] as {
-      storage_bucket: string;
-      storage_path: string;
-      media_type: string;
-      content_type: string | null;
-    };
+
+    const admin = createAdminClient();
+
+    // Independent authorization: candidate must belong to this user and be shared.
+    const { data: candidate, error: candidateError } = await admin
+      .from("footage_candidates")
+      .select("id, media_asset_id, surfer_id, authorization_status")
+      .eq("id", candidateId)
+      .eq("surfer_id", user.id)
+      .eq("authorization_status", "visible_to_surfer")
+      .maybeSingle();
+    if (candidateError || !candidate) {
+      return { ok: false, status: 404, message: "Preview is not available." };
+    }
+
+    // Independent media availability check before any Storage read.
+    const { data: asset, error: assetError } = await admin
+      .from("media_assets")
+      .select(
+        "storage_bucket, storage_path, content_type, media_type, status, moderation_status",
+      )
+      .eq("id", candidate.media_asset_id)
+      .maybeSingle();
+    if (
+      assetError ||
+      !asset ||
+      asset.status !== "ready" ||
+      asset.moderation_status === "rejected" ||
+      asset.moderation_status === "removed"
+    ) {
+      return { ok: false, status: 404, message: "Preview is not available." };
+    }
+
     return downloadObject(
-      row.storage_bucket,
-      row.storage_path,
-      row.content_type,
-      asMediaType(row.media_type),
+      asset.storage_bucket,
+      asset.storage_path,
+      asset.content_type,
+      asMediaType(asset.media_type ?? inbox.media_type),
     );
   } catch {
     return { ok: false, status: 500, message: "Media delivery failed." };

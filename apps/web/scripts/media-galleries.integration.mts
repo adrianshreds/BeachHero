@@ -1,5 +1,5 @@
 /**
- * Authenticated API + Storage revocation tests for HERO-15.
+ * Authenticated API + Storage revocation / republish tests for HERO-15.
  *
  *   npm run test:media-galleries
  */
@@ -13,8 +13,25 @@ import {
   getBeachBySlug,
 } from "./lib/supabase-test.ts";
 
+function assertRpcDenied(
+  result: { error: { message?: string; code?: string } | null; data: unknown },
+  label: string,
+) {
+  assert.ok(
+    result.error,
+    `${label}: expected RPC permission error, got data=${JSON.stringify(result.data)}`,
+  );
+  const msg = `${result.error.message ?? ""} ${result.error.code ?? ""}`.toLowerCase();
+  assert.ok(
+    /permission|denied|not authorized|42501|pgrst202|could not find|function/i.test(
+      msg,
+    ) || result.data == null,
+    `${label}: unexpected RPC error: ${result.error.message}`,
+  );
+}
+
 describe("HERO-15 media galleries + footage inbox API", () => {
-  it("hides internal fields, gates private inbox, and revokes public Storage URLs on takedown", async () => {
+  it("locks path RPCs, gates private inbox, revokes signed URLs, and blocks broken republish", async () => {
     const photo = await createSignedInTestUser({
       label: "hero15-photo",
       roles: ["photographer"],
@@ -124,8 +141,33 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       .select("id")
       .single();
     assert.equal(candidate.error, null, candidate.error?.message);
+    const candidateId = candidate.data!.id;
 
     const guest = createAnonClient();
+
+    // Anonymous + authenticated cannot execute raw-path resolvers.
+    assertRpcDenied(
+      await guest.rpc("resolve_public_gallery_storage", { p_media_id: publicId }),
+      "anon resolve_public_gallery_storage",
+    );
+    assertRpcDenied(
+      await guest.rpc("resolve_footage_preview_media", {
+        p_candidate_id: candidateId,
+      }),
+      "anon resolve_footage_preview_media",
+    );
+    assertRpcDenied(
+      await surfer.client.rpc("resolve_public_gallery_storage", {
+        p_media_id: publicId,
+      }),
+      "authenticated resolve_public_gallery_storage",
+    );
+    assertRpcDenied(
+      await surfer.client.rpc("resolve_footage_preview_media", {
+        p_candidate_id: candidateId,
+      }),
+      "authenticated resolve_footage_preview_media (pending)",
+    );
 
     // Anonymous public gallery works without internal fields.
     const gallery = await guest
@@ -150,7 +192,6 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       );
     }
 
-    // Authenticated ordinary user also cannot get internal columns via select.
     const authGallery = await surfer.client
       .from("media_public_gallery")
       .select("id, photographer_id, storage_path, storage_bucket")
@@ -179,7 +220,7 @@ describe("HERO-15 media galleries + footage inbox API", () => {
     const pendingInbox = await surfer.client
       .from("footage_inbox")
       .select("*")
-      .eq("candidate_id", candidate.data!.id)
+      .eq("candidate_id", candidateId)
       .maybeSingle();
     assert.equal(pendingInbox.error, null, pendingInbox.error?.message);
     assert.equal(pendingInbox.data?.authorization_status, "pending_auth");
@@ -202,52 +243,91 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       );
     }
 
-    const pendingResolve = await surfer.client.rpc("resolve_footage_preview_media", {
-      p_candidate_id: candidate.data!.id,
-    });
-    assert.equal(pendingResolve.error, null, pendingResolve.error?.message);
-    assert.equal((pendingResolve.data ?? []).length, 0);
-
     const authorize = await photo.client
       .from("footage_candidates")
       .update({ authorization_status: "visible_to_surfer" })
-      .eq("id", candidate.data!.id)
+      .eq("id", candidateId)
       .select("id")
       .single();
     assert.equal(authorize.error, null, authorize.error?.message);
 
-    const visibleResolve = await surfer.client.rpc("resolve_footage_preview_media", {
-      p_candidate_id: candidate.data!.id,
-    });
-    assert.equal(visibleResolve.error, null, visibleResolve.error?.message);
-    assert.equal((visibleResolve.data ?? []).length, 1);
+    const visibleInbox = await surfer.client
+      .from("footage_inbox")
+      .select("preview_available")
+      .eq("candidate_id", candidateId)
+      .maybeSingle();
+    assert.equal(visibleInbox.data?.preview_available, true);
 
-    const otherResolve = await other.client.rpc("resolve_footage_preview_media", {
-      p_candidate_id: candidate.data!.id,
-    });
-    assert.equal((otherResolve.data ?? []).length, 0);
+    // Even for own authorized preview, authenticated RPC must not return paths.
+    assertRpcDenied(
+      await surfer.client.rpc("resolve_footage_preview_media", {
+        p_candidate_id: candidateId,
+      }),
+      "authenticated resolve_footage_preview_media (authorized)",
+    );
+
+    // Trusted server simulation: after inbox authorization, service role may
+    // resolve media and download bytes (mirrors delivery.ts). Clients never see paths.
+    const ownedCandidate = await admin
+      .from("footage_candidates")
+      .select("media_asset_id")
+      .eq("id", candidateId)
+      .eq("surfer_id", surfer.userId)
+      .eq("authorization_status", "visible_to_surfer")
+      .maybeSingle();
+    assert.equal(ownedCandidate.error, null, ownedCandidate.error?.message);
+    assert.ok(ownedCandidate.data?.media_asset_id);
+    const privateAsset = await admin
+      .from("media_assets")
+      .select("storage_bucket, storage_path, status, moderation_status")
+      .eq("id", ownedCandidate.data!.media_asset_id)
+      .maybeSingle();
+    assert.equal(privateAsset.data?.status, "ready");
+    const previewDownload = await admin.storage
+      .from(privateAsset.data!.storage_bucket)
+      .download(privateAsset.data!.storage_path);
+    assert.equal(previewDownload.error, null, previewDownload.error?.message);
 
     const otherInbox = await other.client
       .from("footage_inbox")
       .select("candidate_id")
-      .eq("candidate_id", candidate.data!.id);
+      .eq("candidate_id", candidateId);
     assert.equal(otherInbox.data?.length ?? 0, 0);
 
-    // Withdrawal stops resolver immediately (proxy re-checks this every request).
+    const otherCandidate = await admin
+      .from("footage_candidates")
+      .select("id")
+      .eq("id", candidateId)
+      .eq("surfer_id", other.userId)
+      .eq("authorization_status", "visible_to_surfer")
+      .maybeSingle();
+    assert.equal(otherCandidate.data, null, "cross-account ownership check must fail");
+
+    // Withdrawal stops preview_available immediately (proxy re-checks every request).
     assert.equal(
       (
         await photo.client
           .from("footage_candidates")
           .update({ authorization_status: "withdrawn" })
-          .eq("id", candidate.data!.id)
+          .eq("id", candidateId)
       ).error,
       null,
     );
-    const withdrawnResolve = await surfer.client.rpc(
-      "resolve_footage_preview_media",
-      { p_candidate_id: candidate.data!.id },
-    );
-    assert.equal((withdrawnResolve.data ?? []).length, 0);
+    const withdrawnInbox = await surfer.client
+      .from("footage_inbox")
+      .select("preview_available")
+      .eq("candidate_id", candidateId)
+      .maybeSingle();
+    assert.equal(withdrawnInbox.data?.preview_available, false);
+
+    const withdrawnOwned = await admin
+      .from("footage_candidates")
+      .select("id")
+      .eq("id", candidateId)
+      .eq("surfer_id", surfer.userId)
+      .eq("authorization_status", "visible_to_surfer")
+      .maybeSingle();
+    assert.equal(withdrawnOwned.data, null, "withdrawn preview must fail ownership gate");
 
     // Mint a Storage signed URL *before* public takedown, then verify it fails after.
     const priorSigned = await admin.storage
@@ -282,6 +362,77 @@ describe("HERO-15 media galleries + footage inbox API", () => {
         afterFetch.status === 404 ||
         afterFetch.status >= 500,
       `post-takedown signed URL must fail, got ${afterFetch.status}`,
+    );
+
+    // Republish with stale path (object renamed away) must fail.
+    const brokenRepublish = await admin
+      .from("media_assets")
+      .update({ moderation_status: "approved" })
+      .eq("id", publicId)
+      .select("id");
+    assert.ok(
+      brokenRepublish.error,
+      "reapproval without Storage object must fail",
+    );
+    assert.match(
+      brokenRepublish.error!.message,
+      /cannot approve public gallery media without an existing Storage object/i,
+    );
+    assert.equal(
+      (
+        await guest
+          .from("media_public_gallery")
+          .select("id")
+          .eq("id", publicId)
+      ).data?.length ?? 0,
+      0,
+      "failed republish must not restore gallery membership",
+    );
+
+    // Safe republish: new object + path update + approve.
+    const replacementPath = `${photo.userId}/2026/${publicId}-reupload.jpg`;
+    assert.equal(
+      (
+        await admin.storage
+          .from("media-public")
+          .upload(replacementPath, bytes, {
+            contentType: "image/jpeg",
+            upsert: false,
+          })
+      ).error,
+      null,
+    );
+    assert.equal(
+      (
+        await admin
+          .from("media_assets")
+          .update({
+            storage_path: replacementPath,
+            moderation_status: "approved",
+          })
+          .eq("id", publicId)
+      ).error,
+      null,
+    );
+    assert.equal(
+      (
+        await guest
+          .from("media_public_gallery")
+          .select("id")
+          .eq("id", publicId)
+      ).data?.length ?? 0,
+      1,
+      "reapproval with replacement Storage object must succeed",
+    );
+
+    // Previously issued URL for the old path must still fail after republish.
+    const staleAfterRepublish = await fetch(priorSigned.data!.signedUrl);
+    assert.ok(
+      staleAfterRepublish.status === 400 ||
+        staleAfterRepublish.status === 403 ||
+        staleAfterRepublish.status === 404 ||
+        staleAfterRepublish.status >= 500,
+      `previously issued URL must remain revoked after republish, got ${staleAfterRepublish.status}`,
     );
 
     const report = await surfer.client.rpc("submit_media_report", {
