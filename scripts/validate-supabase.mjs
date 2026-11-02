@@ -482,6 +482,196 @@ if (!existsSync(sessionManualTest)) {
   ok("rls_surf_session_manual.sql covers manual session logging");
 }
 
+const confirmationMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173500_surf_session_confirmation_eligibility.sql",
+);
+if (!existsSync(confirmationMigration)) {
+  fail("surf session confirmation/eligibility migration missing");
+} else {
+  const confSql = readFileSync(confirmationMigration, "utf8");
+  for (const needle of [
+    "confirm_surf_session",
+    "review_surf_session_eligibility",
+    "reported_surf_minutes",
+    "eligible_minutes",
+    "beachhero.confirming_surf_session",
+    "beachhero.reviewing_surf_session",
+    "only surfer-confirmed (yes) sessions may be marked eligible",
+  ]) {
+    if (!confSql.includes(needle)) {
+      fail(`confirmation/eligibility migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf session confirmation/eligibility migration present");
+}
+
+const confirmationTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_surf_session_confirmation.sql",
+);
+if (!existsSync(confirmationTest)) {
+  fail("rls_surf_session_confirmation.sql missing");
+} else {
+  const confTestSql = readFileSync(confirmationTest, "utf8");
+  for (const needle of [
+    "yes confirmation must submit with zero eligible minutes",
+    "surfer must not self-approve eligibility or set eligible minutes",
+    "no confirmation must reject with zero eligible minutes",
+    "skipped confirmation must keep a private draft",
+    "other surfer must not read private sessions",
+    "surfer must not call moderator eligibility review",
+    "moderator approve must freeze reported minutes as eligible",
+    "surfer must not change reviewed session evidence",
+    "moderator must not mark surfer-denied sessions eligible",
+    "unusually long sessions require review notes before eligibility",
+  ]) {
+    if (!confTestSql.includes(needle)) {
+      fail(`rls_surf_session_confirmation.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_surf_session_confirmation.sql covers confirmation + eligibility");
+}
+
+const confirmationFreshnessMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173600_surf_session_confirmation_freshness_review_gate.sql",
+);
+if (!existsSync(confirmationFreshnessMigration)) {
+  fail("surf session confirmation freshness / review gate migration missing");
+} else {
+  const freshSql = readFileSync(confirmationFreshnessMigration, "utf8");
+  for (const needle of [
+    "confirmed_start_at",
+    "confirmation_invalidated",
+    "moderators must use review_surf_session_eligibility",
+    "session evidence no longer matches the surfer confirmation",
+    "surf_sessions_eligible_minutes_match",
+    "only submitted, needs_review, or corrected confirmed sessions may be marked eligible",
+  ]) {
+    if (!freshSql.includes(needle)) {
+      fail(`confirmation freshness migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf session confirmation freshness / review gate migration present");
+}
+
+const confirmationTestFresh = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_surf_session_confirmation.sql",
+);
+if (existsSync(confirmationTestFresh)) {
+  const confTestSql = readFileSync(confirmationTestFresh, "utf8");
+  for (const needle of [
+    "evidence edits after Yes must invalidate confirmation back to draft/pending",
+    "moderator must not approve draft/stale confirmation sessions",
+    "moderator must not directly set eligible status or eligible minutes",
+    "reconfirmation after correction must restore submitted Yes",
+  ]) {
+    if (!confTestSql.includes(needle)) {
+      fail(`rls_surf_session_confirmation.sql missing freshness marker: ${needle}`);
+    }
+  }
+  ok("rls_surf_session_confirmation.sql covers confirmation freshness + review gate");
+}
+
+const reconfirmMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173700_surf_session_reconfirm_after_mod_correct.sql",
+);
+if (!existsSync(reconfirmMigration)) {
+  fail("surf session reconfirm-after-mod-correct migration missing");
+} else {
+  const reSql = readFileSync(reconfirmMigration, "utf8");
+  for (const needle of [
+    "eligible decisions cannot change surfing times",
+    "moderator-corrected sessions require confirm_surf_session",
+    "confirmation = 'pending'",
+    "Surfer confirmation RPC (including dual-role",
+    "eligibility_corrected",
+  ]) {
+    if (!reSql.includes(needle)) {
+      fail(`reconfirm-after-mod-correct migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf session reconfirm-after-mod-correct migration present");
+}
+
+const reconfirmTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_surf_session_confirmation.sql",
+);
+if (existsSync(reconfirmTest)) {
+  const reTestSql = readFileSync(reconfirmTest, "utf8");
+  for (const needle of [
+    "eligible decisions must not change surfing times",
+    "corrected sessions must not become eligible without surfer reconfirmation",
+    "surfer reconfirm after correction must restore submitted Yes",
+    "dual-role owner must be able to confirm their own session",
+    "dual-role owner must not directly forge eligible minutes",
+  ]) {
+    if (!reTestSql.includes(needle)) {
+      fail(`rls_surf_session_confirmation.sql missing reconfirm marker: ${needle}`);
+    }
+  }
+  ok("rls_surf_session_confirmation.sql covers reconfirm + dual-role");
+}
+
+const noSelfReviewMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173800_surf_session_no_self_review.sql",
+);
+if (!existsSync(noSelfReviewMigration)) {
+  fail("surf session no-self-review migration missing");
+} else {
+  const nsrSql = readFileSync(noSelfReviewMigration, "utf8");
+  for (const needle of [
+    "moderators cannot review their own surf sessions",
+    "review_surf_session_eligibility",
+    "No self-review",
+  ]) {
+    if (!nsrSql.includes(needle)) {
+      fail(`no-self-review migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf session no-self-review migration present");
+}
+
+const noSelfReviewTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_surf_session_confirmation.sql",
+);
+if (existsSync(noSelfReviewTest)) {
+  const nsrTest = readFileSync(noSelfReviewTest, "utf8");
+  for (const needle of [
+    "dual-role owner must not self-review eligibility",
+    "dual-role owner must not self-review rejection",
+    "failed self-review must leave session submitted with zero eligible minutes",
+    "different moderator must be able to approve dual-role owner sessions",
+  ]) {
+    if (!nsrTest.includes(needle)) {
+      fail(`rls_surf_session_confirmation.sql missing no-self-review marker: ${needle}`);
+    }
+  }
+  ok("rls_surf_session_confirmation.sql covers no-self-review");
+}
+
 const displayNameMigration = path.join(
   root,
   "supabase",

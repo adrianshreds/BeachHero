@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  canSurferConfirmSession,
   canSurferDeleteSession,
   canSurferEditSession,
+  eligibleMinutesForDisplay,
+  presentSessionConfirmation,
   presentSessionStatus,
 } from "../src/lib/sessions/status.ts";
 import {
@@ -18,6 +21,17 @@ describe("session status helpers", () => {
     assert.equal(canSurferEditSession("eligible"), false);
     assert.equal(canSurferDeleteSession("draft"), true);
     assert.equal(canSurferDeleteSession("submitted"), false);
+    assert.equal(canSurferConfirmSession("draft", "pending"), true);
+    assert.equal(canSurferConfirmSession("draft", "skipped"), true);
+    assert.equal(canSurferConfirmSession("corrected", "pending"), true);
+    assert.equal(canSurferConfirmSession("rejected", "no"), false);
+    assert.equal(canSurferConfirmSession("eligible", "yes"), false);
+    assert.match(
+      presentSessionConfirmation("pending").description,
+      /Did you surf/i,
+    );
+    assert.equal(eligibleMinutesForDisplay("submitted", 120), 0);
+    assert.equal(eligibleMinutesForDisplay("eligible", 120), 120);
   });
 });
 

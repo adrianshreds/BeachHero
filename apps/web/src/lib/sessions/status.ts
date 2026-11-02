@@ -6,6 +6,8 @@ export type SurfSessionStatus =
   | "rejected"
   | "corrected";
 
+export type SurfSessionConfirmation = "pending" | "yes" | "no" | "skipped";
+
 export type SessionStatusPresentation = {
   label: string;
   description: string;
@@ -20,7 +22,8 @@ const STATUS_COPY: Record<SurfSessionStatus, SessionStatusPresentation> = {
   },
   submitted: {
     label: "Submitted",
-    description: "Submitted for confirmation. Eligible hours are not awarded yet.",
+    description:
+      "Surfer-confirmed and waiting for eligibility review. Eligible hours are not awarded yet.",
     tone: "info",
   },
   needs_review: {
@@ -30,7 +33,7 @@ const STATUS_COPY: Record<SurfSessionStatus, SessionStatusPresentation> = {
   },
   eligible: {
     label: "Eligible",
-    description: "Confirmed eligible for SurfHero hour totals.",
+    description: "Moderator-approved eligible minutes for SurfHero hour totals.",
     tone: "success",
   },
   rejected: {
@@ -40,8 +43,32 @@ const STATUS_COPY: Record<SurfSessionStatus, SessionStatusPresentation> = {
   },
   corrected: {
     label: "Corrected",
-    description: "Reviewed correction applied. See audit history for details.",
+    description:
+      "Moderator corrected times. Reconfirm Did you surf? before eligibility can be considered.",
     tone: "info",
+  },
+};
+
+const CONFIRMATION_COPY: Record<SurfSessionConfirmation, SessionStatusPresentation> = {
+  pending: {
+    label: "Confirmation pending",
+    description: "Answer Did you surf? before SurfHero eligibility can be considered.",
+    tone: "warning",
+  },
+  yes: {
+    label: "Surfed (self-reported)",
+    description: "You confirmed you surfed. Still not GPS verified.",
+    tone: "info",
+  },
+  no: {
+    label: "Did not surf",
+    description: "You confirmed you did not surf. Not eligible for SurfHero hours.",
+    tone: "danger",
+  },
+  skipped: {
+    label: "Confirmation skipped",
+    description: "Confirmation deferred. Come back when you can answer Did you surf?",
+    tone: "neutral",
   },
 };
 
@@ -58,6 +85,19 @@ export function presentSessionStatus(
   };
 }
 
+export function presentSessionConfirmation(
+  confirmation: string | null | undefined,
+): SessionStatusPresentation {
+  if (confirmation && confirmation in CONFIRMATION_COPY) {
+    return CONFIRMATION_COPY[confirmation as SurfSessionConfirmation];
+  }
+  return {
+    label: confirmation ?? "Unknown",
+    description: "Unrecognized confirmation state.",
+    tone: "neutral",
+  };
+}
+
 export function canSurferEditSession(status: string | null | undefined): boolean {
   return status === "draft" || status === "submitted" || status === "needs_review";
 }
@@ -66,5 +106,34 @@ export function canSurferDeleteSession(status: string | null | undefined): boole
   return status === "draft";
 }
 
+export function canSurferConfirmSession(
+  status: string | null | undefined,
+  confirmation: string | null | undefined,
+): boolean {
+  // Denied / eligible are locked. Corrected requires fresh confirmation.
+  if (status === "eligible" || status === "rejected") return false;
+  if (confirmation === "no") return false;
+  if (
+    status === "draft"
+    || status === "submitted"
+    || status === "needs_review"
+    || status === "corrected"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function eligibleMinutesForDisplay(
+  status: string | null | undefined,
+  eligibleMinutes: number | null | undefined,
+): number {
+  if (status !== "eligible") return 0;
+  return eligibleMinutes ?? 0;
+}
+
 export const SELF_REPORTED_NOTICE =
   "Self-reported — not GPS verified. Media discovery searches never auto-award SurfHero hours.";
+
+export const ELIGIBILITY_NOTICE =
+  "Only moderator-approved eligible sessions contribute to SurfHero hours. There is no artificial surfing-hour cap; unusual durations are flagged for review.";

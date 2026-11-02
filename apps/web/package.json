@@ -13,7 +13,8 @@
     "test:route-access": "node --experimental-strip-types --test scripts/route-access.test.mts scripts/route-access.http.mts",
     "test:media-upload": "node --experimental-strip-types --test scripts/media-upload.integration.mts",
     "test:surf-drop-lock": "node --experimental-strip-types --test scripts/surf-drop-capture-lock.integration.mts",
-    "test:surf-sessions": "node --experimental-strip-types --test scripts/surf-session-manual.integration.mts"
+    "test:surf-sessions": "node --experimental-strip-types --test scripts/surf-session-manual.integration.mts",
+    "test:surf-confirmation": "node --experimental-strip-types --test scripts/surf-session-confirmation.integration.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

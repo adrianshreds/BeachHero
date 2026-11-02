@@ -85,6 +85,17 @@ function mapSessionWriteError(error: { message?: string; code?: string } | null)
   if (message.includes("clients may only") || message.includes("clients cannot")) {
     return "That change is not allowed for self-reported sessions.";
   }
+  if (
+    message.includes("confirm_surf_session")
+    || message.includes("re-confirmed")
+    || message.includes("open for confirmation")
+    || message.includes("Did you surf")
+  ) {
+    return message;
+  }
+  if (message.includes("eligible minutes") || message.includes("manipulate eligible")) {
+    return "Eligible minutes can only be set by moderator approval.";
+  }
   return error?.message ?? "Could not save the surf session.";
 }
 
@@ -245,7 +256,7 @@ export async function updateSurfSessionAction(
 
   const { data: existing, error: loadError } = await supabase
     .from("surf_sessions")
-    .select("id, surfer_id, status, source, beach_id, local_surf_date")
+    .select("id, surfer_id, status, source, beach_id, local_surf_date, confirmation")
     .eq("id", sessionId)
     .maybeSingle();
 
@@ -358,8 +369,27 @@ export async function updateSurfSessionAction(
     return { ok: false, message: mapSessionWriteError(error) };
   }
 
+  const { data: afterSave } = await supabase
+    .from("surf_sessions")
+    .select("id, status, confirmation")
+    .eq("id", sessionId)
+    .maybeSingle();
+
   revalidatePath("/app/sessions");
   revalidatePath(`/app/sessions/${sessionId}`);
+
+  if (
+    existing.confirmation === "yes"
+    && afterSave?.confirmation === "pending"
+    && afterSave.status === "draft"
+  ) {
+    return {
+      ok: true,
+      sessionId: data.id,
+      message:
+        "Correction saved. Previous Did you surf? confirmation was cleared — confirm again before eligibility review.",
+    };
+  }
 
   return {
     ok: true,
@@ -413,6 +443,121 @@ export async function deleteSurfSessionDraftAction(
     ok: true,
     redirectTo: "/app/sessions",
     message: "Draft deleted.",
+  };
+}
+
+export async function confirmSurfSessionAction(
+  _prev: SessionActionResult | null,
+  formData: FormData,
+): Promise<SessionActionResult> {
+  const { userId } = await requireSurfer();
+  const supabase = await createClient();
+
+  const sessionId = String(formData.get("session_id") ?? "").trim();
+  const response = String(formData.get("response") ?? "").trim().toLowerCase();
+  const startLocal = String(formData.get("start_local") ?? "").trim();
+  const endLocal = String(formData.get("end_local") ?? "").trim();
+  const localDate = String(formData.get("local_surf_date") ?? "").trim();
+  const beachId = String(formData.get("beach_id") ?? "").trim();
+
+  let notes: string | null;
+  try {
+    notes = parseNotes(formData);
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : "Invalid notes.",
+    };
+  }
+
+  if (!sessionId || !["yes", "no", "skipped"].includes(response)) {
+    return {
+      ok: false,
+      message: "Choose Yes, No, or Skip for the Did you surf? confirmation.",
+    };
+  }
+
+  const { data: existing, error: loadError } = await supabase
+    .from("surf_sessions")
+    .select("id, surfer_id, status, beach_id, local_surf_date, confirmation")
+    .eq("id", sessionId)
+    .maybeSingle();
+
+  if (loadError || !existing || existing.surfer_id !== userId) {
+    return { ok: false, message: "Surf session not found for your account." };
+  }
+  if (!canSurferEditSession(existing.status)) {
+    return {
+      ok: false,
+      message: "This session is locked after review and cannot be re-confirmed.",
+    };
+  }
+
+  let startAt: string | null = null;
+  let endAt: string | null = null;
+
+  if (response === "yes" && (startLocal || endLocal)) {
+    if (!startLocal || !endLocal || !localDate || !beachId) {
+      return {
+        ok: false,
+        message: "Confirming Yes requires beach, date, and start/end times.",
+      };
+    }
+    const beach = await loadBeachTimezone(beachId);
+    if (!beach) {
+      return { ok: false, message: "Choose a valid public beach." };
+    }
+    try {
+      const range = beachLocalDateAndTimesToUtc({
+        localSurfDate: localDate,
+        startTime: startLocal,
+        endTime: endLocal,
+        timeZone: beach.timezone,
+      });
+      startAt = range.startUtc.toISOString();
+      endAt = range.endUtc.toISOString();
+    } catch (error) {
+      return {
+        ok: false,
+        message:
+          error instanceof BeachTimeError
+            ? error.message
+            : "Invalid beach-local session times.",
+      };
+    }
+  }
+
+  const { data, error } = await supabase.rpc("confirm_surf_session", {
+    p_session_id: sessionId,
+    p_response: response,
+    p_start_at: startAt,
+    p_end_at: endAt,
+    p_notes: notes,
+  });
+
+  if (error || !data) {
+    return { ok: false, message: mapSessionWriteError(error) };
+  }
+
+  const row = data as { id?: string; status?: string; confirmation?: string };
+  revalidatePath("/app/sessions");
+  revalidatePath(`/app/sessions/${sessionId}`);
+  revalidatePath("/mod/sessions");
+
+  const message =
+    response === "yes"
+      ? row.status === "needs_review"
+        ? "Confirmed you surfed. Duration looks unusually long, so a moderator will review before SurfHero hours."
+        : "Confirmed you surfed. Hours stay self-reported — not GPS verified — until a moderator marks them eligible."
+      : response === "no"
+        ? "Recorded that you did not surf. This session is not eligible for SurfHero hours."
+        : "Skipped for now. Come back when you can confirm whether you surfed.";
+
+  return {
+    ok: true,
+    sessionId,
+    message,
+    redirectTo: `/app/sessions/${sessionId}`,
   };
 }
 
