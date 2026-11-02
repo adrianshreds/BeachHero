@@ -94,13 +94,9 @@ begin
      timestamptz '2026-07-02 15:00:00+00', timestamptz '2026-07-02 17:00:00+00',
      date '2026-07-02', 'ready');
 
+  -- Positive path: only one eligible media exists at first match.
   insert into storage.objects (bucket_id, name, owner, owner_id, version) values
-    ('media-private', photo_a::text || '/2026/h16-overlap.jpg', photo_a, photo_a::text, 'v1'),
-    ('media-private', photo_a::text || '/2026/h16-adjacent.jpg', photo_a, photo_a::text, 'v1'),
-    ('media-private', photo_a::text || '/2026/h16-wrong.jpg', photo_a, photo_a::text, 'v1'),
-    ('media-private', photo_a::text || '/2026/h16-uploading.jpg', photo_a, photo_a::text, 'v1'),
-    ('media-private', photo_a::text || '/2026/h16-removed-drop.jpg', photo_a, photo_a::text, 'v1'),
-    ('media-private', photo_a::text || '/2026/h16-removed-mod.jpg', photo_a, photo_a::text, 'v1');
+    ('media-private', photo_a::text || '/2026/h16-overlap.jpg', photo_a, photo_a::text, 'v1');
 
   insert into public.media_assets (
     id, photographer_id, beach_id, surf_drop_id, media_type,
@@ -109,22 +105,7 @@ begin
   ) values
     (media_overlap, photo_a, beach_id, drop_overlap, 'photo',
      'media-private', photo_a::text || '/2026/h16-overlap.jpg',
-     'private', 'pending', 'ready', date '2026-07-01', 64, 'image/jpeg'),
-    (media_adjacent, photo_a, beach_id, drop_adjacent, 'photo',
-     'media-private', photo_a::text || '/2026/h16-adjacent.jpg',
-     'private', 'pending', 'ready', date '2026-07-01', 64, 'image/jpeg'),
-    (media_wrong_beach, photo_a, other_beach, drop_wrong_beach, 'photo',
-     'media-private', photo_a::text || '/2026/h16-wrong.jpg',
-     'private', 'pending', 'ready', date '2026-07-01', 64, 'image/jpeg'),
-    (media_not_ready, photo_a, beach_id, drop_overlap, 'photo',
-     'media-private', photo_a::text || '/2026/h16-uploading.jpg',
-     'private', 'pending', 'uploading', date '2026-07-01', 64, 'image/jpeg'),
-    (media_removed_drop, photo_a, beach_id, drop_removed, 'photo',
-     'media-private', photo_a::text || '/2026/h16-removed-drop.jpg',
-     'private', 'pending', 'ready', date '2026-07-01', 64, 'image/jpeg'),
-    (media_removed_mod, photo_a, beach_id, drop_overlap, 'photo',
-     'media-private', photo_a::text || '/2026/h16-removed-mod.jpg',
-     'private', 'removed', 'ready', date '2026-07-01', 64, 'image/jpeg');
+     'private', 'pending', 'ready', date '2026-07-01', 64, 'image/jpeg');
 
   insert into public.footage_search_requests (
     id, surfer_id, beach_id, source, purpose, local_surf_date,
@@ -157,21 +138,52 @@ begin
   if coalesce((match_result->>'ok')::boolean, false) is not true then
     raise exception 'consented overlapping request should match, got %', match_result;
   end if;
-  if coalesce((match_result->>'inserted')::integer, 0) <> 1 then
+  if coalesce((match_result->>'inserted')::integer, 0) <> 1
+     or coalesce((match_result->>'considered')::integer, 0) <> 1 then
     raise exception 'consented same-beach overlap must insert exactly one pending candidate, got %', match_result;
   end if;
 
   select count(*), min(authorization_status::text)
   into candidate_count, auth_status
   from public.footage_candidates
-  where search_request_id = req_ok;
+  where search_request_id = req_ok and media_asset_id = media_overlap;
   if candidate_count <> 1 or auth_status <> 'pending_auth' then
     raise exception 'overlap match must create one pending_auth candidate';
   end if;
 
+  -- Negative media fixtures added after the positive match.
+  insert into storage.objects (bucket_id, name, owner, owner_id, version) values
+    ('media-private', photo_a::text || '/2026/h16-adjacent.jpg', photo_a, photo_a::text, 'v1'),
+    ('media-private', photo_a::text || '/2026/h16-wrong.jpg', photo_a, photo_a::text, 'v1'),
+    ('media-private', photo_a::text || '/2026/h16-uploading.jpg', photo_a, photo_a::text, 'v1'),
+    ('media-private', photo_a::text || '/2026/h16-removed-drop.jpg', photo_a, photo_a::text, 'v1'),
+    ('media-private', photo_a::text || '/2026/h16-removed-mod.jpg', photo_a, photo_a::text, 'v1');
+
+  insert into public.media_assets (
+    id, photographer_id, beach_id, surf_drop_id, media_type,
+    storage_bucket, storage_path, visibility, moderation_status, status,
+    capture_local_date, declared_byte_size, content_type
+  ) values
+    (media_adjacent, photo_a, beach_id, drop_adjacent, 'photo',
+     'media-private', photo_a::text || '/2026/h16-adjacent.jpg',
+     'private', 'pending', 'ready', date '2026-07-01', 64, 'image/jpeg'),
+    (media_wrong_beach, photo_a, other_beach, drop_wrong_beach, 'photo',
+     'media-private', photo_a::text || '/2026/h16-wrong.jpg',
+     'private', 'pending', 'ready', date '2026-07-01', 64, 'image/jpeg'),
+    (media_not_ready, photo_a, beach_id, drop_overlap, 'photo',
+     'media-private', photo_a::text || '/2026/h16-uploading.jpg',
+     'private', 'pending', 'uploading', date '2026-07-01', 64, 'image/jpeg'),
+    (media_removed_drop, photo_a, beach_id, drop_removed, 'photo',
+     'media-private', photo_a::text || '/2026/h16-removed-drop.jpg',
+     'private', 'pending', 'ready', date '2026-07-02', 64, 'image/jpeg'),
+    (media_removed_mod, photo_a, beach_id, drop_overlap, 'photo',
+     'media-private', photo_a::text || '/2026/h16-removed-mod.jpg',
+     'private', 'removed', 'ready', date '2026-07-01', 64, 'image/jpeg');
+
+  match_result := public.match_footage_search_request(req_ok, 25);
   if exists (
     select 1 from public.footage_candidates
-    where media_asset_id in (media_adjacent, media_wrong_beach, media_not_ready, media_removed_mod)
+    where media_asset_id in (media_adjacent, media_wrong_beach, media_not_ready, media_removed_mod, media_removed_drop)
       and surfer_id = surfer_a
   ) then
     raise exception 'adjacent/wrong-beach/not-ready/removed media must not match';

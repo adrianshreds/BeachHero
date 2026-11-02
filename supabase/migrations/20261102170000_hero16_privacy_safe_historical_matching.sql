@@ -339,13 +339,13 @@ begin
      and m.photographer_id = d.photographer_id
      and m.beach_id = d.beach_id
     where d.beach_id = req.beach_id
+      and m.beach_id = req.beach_id
       and d.status = 'ready'
       -- Half-open overlap: [drop_start, drop_end) ∩ [req_start, req_end)
       and d.capture_start_at < req.approx_end_at
       and req.approx_start_at < d.capture_end_at
       and m.status = 'ready'
-      and m.moderation_status is distinct from 'rejected'
-      and m.moderation_status is distinct from 'removed'
+      and m.moderation_status not in ('rejected', 'removed')
     order by m.created_at asc, m.id asc
     limit lim
   ) eligible;
@@ -361,12 +361,12 @@ begin
        and m.photographer_id = d.photographer_id
        and m.beach_id = d.beach_id
       where d.beach_id = req.beach_id
+        and m.beach_id = req.beach_id
         and d.status = 'ready'
         and d.capture_start_at < req.approx_end_at
         and req.approx_start_at < d.capture_end_at
         and m.status = 'ready'
-        and m.moderation_status is distinct from 'rejected'
-        and m.moderation_status is distinct from 'removed'
+        and m.moderation_status not in ('rejected', 'removed')
       order by m.created_at asc, m.id asc
       limit lim
     );
@@ -390,12 +390,12 @@ begin
    and m.photographer_id = d.photographer_id
    and m.beach_id = d.beach_id
   where d.beach_id = req.beach_id
+    and m.beach_id = req.beach_id
     and d.status = 'ready'
     and d.capture_start_at < req.approx_end_at
     and req.approx_start_at < d.capture_end_at
     and m.status = 'ready'
-    and m.moderation_status is distinct from 'rejected'
-    and m.moderation_status is distinct from 'removed'
+    and m.moderation_status not in ('rejected', 'removed')
   order by m.created_at asc, m.id asc
   limit lim
   on conflict (surfer_id, media_asset_id) do nothing;
