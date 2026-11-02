@@ -225,6 +225,7 @@ if (!existsSync(workflow)) {
     "surfhero_monthly_rankings.sql",
     "rls_moderation_reports.sql",
     "test:surfhero-rankings",
+    "test:moderation-reports",
   ]) {
     if (!wf.includes(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
@@ -796,7 +797,12 @@ if (!existsSync(moderationReportsTest)) {
     "other user must not read foreign reports",
     "non-moderator must not update report status",
     "anon must not read moderation_reports",
-    "moderator should update report status",
+    "direct moderator status update must fail",
+    "moderator must not overwrite report reason",
+    "moderator must not rebind reporter/target",
+    "authorized triage must create exactly one audit entry",
+    "duplicate triage status must fail",
+    "non-moderator must not triage reports",
     "non-moderator must not insert moderation_actions",
   ]) {
     if (!modSql.includes(needle)) {
@@ -804,6 +810,30 @@ if (!existsSync(moderationReportsTest)) {
     }
   }
   ok("rls_moderation_reports.sql covers report privacy + triage");
+}
+
+const moderationTriageMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102150000_moderation_report_atomic_triage.sql",
+);
+if (!existsSync(moderationTriageMigration)) {
+  fail("HERO-19 atomic triage migration missing");
+} else {
+  const triageSql = readFileSync(moderationTriageMigration, "utf8");
+  for (const needle of [
+    "triage_moderation_report",
+    "moderation_reports_guard",
+    "beachhero.triaging_report",
+    "provenance fields are immutable",
+    "report status may only change via triage_moderation_report",
+  ]) {
+    if (!triageSql.includes(needle)) {
+      fail(`HERO-19 atomic triage migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-19 atomic triage migration present");
 }
 
 if (process.exitCode) {

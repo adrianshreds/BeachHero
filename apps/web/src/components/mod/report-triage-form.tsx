@@ -28,8 +28,8 @@ export function ReportTriageForm({
       <input type="hidden" name="report_id" value={reportId} />
       <h3 className="text-sm font-semibold text-zinc-900">Triage status</h3>
       <p className="text-xs leading-5 text-zinc-500">
-        Status changes are moderator-only and write an audit action. Media
-        takedown workflows remain a later HERO-19 step.
+        Status changes run through an atomic audited RPC. Resolving a report
+        does not take down media — that remains a separate moderation action.
       </p>
       <div className="space-y-1">
         <label htmlFor="report-status" className="text-xs font-medium text-zinc-700">

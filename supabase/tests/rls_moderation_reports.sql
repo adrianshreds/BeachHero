@@ -1,4 +1,4 @@
--- HERO-19 groundwork: moderation_reports RLS and moderator-only updates.
+-- HERO-19: moderation_reports provenance + atomic audited triage.
 create extension if not exists pgcrypto;
 
 do $$
@@ -10,6 +10,7 @@ declare
   target uuid := gen_random_uuid();
   cnt integer;
   status_now public.report_status;
+  action_count integer;
 begin
   insert into auth.users (
     id, instance_id, aud, role, email, encrypted_password,
@@ -32,7 +33,6 @@ begin
     (mod_user, 'moderator')
   on conflict do nothing;
 
-  -- Reporter inserts own report
   set local role authenticated;
   perform set_config('request.jwt.claim.sub', reporter::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
@@ -43,7 +43,6 @@ begin
     report_id, reporter, 'media_assets', target, 'inappropriate', 'hero19 rls', 'open'
   );
 
-  -- Forged reporter_id must fail
   begin
     insert into public.moderation_reports (
       reporter_id, target_table, target_id, reason, status
@@ -55,7 +54,6 @@ begin
     when insufficient_privilege then null;
     when others then
       if position('reporter must not forge' in sqlerrm) > 0 then raise; end if;
-      -- RLS with check failure
       null;
   end;
 
@@ -64,7 +62,6 @@ begin
     raise exception 'reporter should read own report';
   end if;
 
-  -- Other user cannot read or update
   perform set_config('request.jwt.claim.sub', other_user::text, true);
   select count(*) into cnt from public.moderation_reports where id = report_id;
   if cnt <> 0 then
@@ -77,7 +74,6 @@ begin
     raise exception 'non-moderator must not update report status';
   end if;
 
-  -- Anon cannot read
   set local role anon;
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claim.role', 'anon', true);
@@ -86,7 +82,6 @@ begin
     raise exception 'anon must not read moderation_reports';
   end if;
 
-  -- Moderator can read and triage
   set local role authenticated;
   perform set_config('request.jwt.claim.sub', mod_user::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
@@ -96,23 +91,104 @@ begin
     raise exception 'moderator should read all reports';
   end if;
 
-  update public.moderation_reports
-  set status = 'in_review'
-  where id = report_id;
+  -- Direct status update must fail even for moderators (bypass audit).
+  begin
+    update public.moderation_reports
+    set status = 'in_review'
+    where id = report_id;
+    raise exception 'direct moderator status update must fail';
+  exception
+    when others then
+      if position('direct moderator status update must fail' in sqlerrm) > 0 then
+        raise;
+      end if;
+      if position('triage_moderation_report' in sqlerrm) = 0 then
+        raise exception 'expected triage-only status error, got: %', sqlerrm;
+      end if;
+  end;
+
+  -- Provenance overwrite must fail.
+  begin
+    update public.moderation_reports
+    set reason = 'tampered'
+    where id = report_id;
+    raise exception 'moderator must not overwrite report reason';
+  exception
+    when others then
+      if position('moderator must not overwrite report reason' in sqlerrm) > 0 then
+        raise;
+      end if;
+      if position('provenance' in sqlerrm) = 0 then
+        raise exception 'expected provenance immutability error, got: %', sqlerrm;
+      end if;
+  end;
+
+  begin
+    update public.moderation_reports
+    set reporter_id = mod_user, target_id = gen_random_uuid()
+    where id = report_id;
+    raise exception 'moderator must not rebind reporter/target';
+  exception
+    when others then
+      if position('moderator must not rebind reporter/target' in sqlerrm) > 0 then
+        raise;
+      end if;
+      if position('provenance' in sqlerrm) = 0 then
+        raise exception 'expected provenance immutability error, got: %', sqlerrm;
+      end if;
+  end;
+
+  -- Atomic triage succeeds with exactly one audit row.
+  perform public.triage_moderation_report(report_id, 'in_review', 'hero19 triage');
 
   select status into status_now from public.moderation_reports where id = report_id;
   if status_now is distinct from 'in_review' then
-    raise exception 'moderator should update report status';
+    raise exception 'moderator triage RPC should update report status';
   end if;
 
-  insert into public.moderation_actions (
-    moderator_id, action_type, target_table, target_id, notes
-  ) values (
-    mod_user, 'report_triage', 'moderation_reports', report_id, 'moved to in_review'
-  );
+  select count(*) into action_count
+  from public.moderation_actions
+  where target_table = 'moderation_reports'
+    and target_id = report_id
+    and action_type = 'report_triage';
+  if action_count <> 1 then
+    raise exception 'authorized triage must create exactly one audit entry';
+  end if;
 
-  -- Non-moderator cannot insert moderation_actions
+  -- Replay same status rejected; status unchanged and no extra audit.
+  begin
+    perform public.triage_moderation_report(report_id, 'in_review', 'replay');
+    raise exception 'duplicate triage status must fail';
+  exception
+    when others then
+      if position('duplicate triage status must fail' in sqlerrm) > 0 then raise; end if;
+      if position('already has status' in sqlerrm) = 0 then
+        raise exception 'expected already-has-status error, got: %', sqlerrm;
+      end if;
+  end;
+
+  select count(*) into action_count
+  from public.moderation_actions
+  where target_table = 'moderation_reports'
+    and target_id = report_id
+    and action_type = 'report_triage';
+  if action_count <> 1 then
+    raise exception 'failed replay must not add audit rows';
+  end if;
+
+  -- Non-moderator cannot call triage RPC
   perform set_config('request.jwt.claim.sub', reporter::text, true);
+  begin
+    perform public.triage_moderation_report(report_id, 'resolved', 'nope');
+    raise exception 'non-moderator must not triage reports';
+  exception
+    when others then
+      if position('non-moderator must not triage reports' in sqlerrm) > 0 then raise; end if;
+      if position('moderator role required' in sqlerrm) = 0 then
+        raise exception 'expected moderator role required, got: %', sqlerrm;
+      end if;
+  end;
+
   begin
     insert into public.moderation_actions (
       moderator_id, action_type, target_table, target_id, notes

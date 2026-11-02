@@ -31,50 +31,35 @@ export async function triageModerationReportAction(
   }
 
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return { ok: false, message: "Sign in required." };
-  }
-
-  const { data: existing, error: existingError } = await supabase
-    .from("moderation_reports")
-    .select("id, status")
-    .eq("id", reportId)
-    .maybeSingle();
-
-  if (existingError || !existing) {
-    return { ok: false, message: "Report not found." };
-  }
-
-  const { error: updateError } = await supabase
-    .from("moderation_reports")
-    .update({ status })
-    .eq("id", reportId);
-
-  if (updateError) {
-    return { ok: false, message: "Could not update report status." };
-  }
-
-  const { error: actionError } = await supabase.from("moderation_actions").insert({
-    moderator_id: user.id,
-    action_type: "report_triage",
-    target_table: "moderation_reports",
-    target_id: reportId,
-    notes:
-      notes ||
-      `status ${existing.status} → ${status}`,
+  const { error } = await supabase.rpc("triage_moderation_report", {
+    p_report_id: reportId,
+    p_status: status,
+    p_notes: notes || null,
   });
 
-  if (actionError) {
+  if (error) {
+    const msg = error.message ?? "";
+    if (/already has status/i.test(msg)) {
+      return { ok: false, message: "Report is already in that status." };
+    }
+    if (/moderator role required|authentication required/i.test(msg)) {
+      return { ok: false, message: "Moderator access required." };
+    }
+    if (/not found/i.test(msg)) {
+      return { ok: false, message: "Report not found." };
+    }
     return {
       ok: false,
-      message: "Status updated, but audit action could not be recorded.",
+      message:
+        "Triage failed. Status was not changed without a durable audit entry.",
     };
   }
 
   revalidatePath("/mod/reports");
   revalidatePath(`/mod/reports/${reportId}`);
-  return { ok: true, message: "Report triage saved." };
+  return {
+    ok: true,
+    message:
+      "Report triage saved with audit log. This does not take down media by itself.",
+  };
 }
