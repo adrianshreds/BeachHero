@@ -44,7 +44,7 @@ const STATUS_COPY: Record<SurfSessionStatus, SessionStatusPresentation> = {
   corrected: {
     label: "Corrected",
     description:
-      "Moderator corrected times. Eligible hours are not awarded until separately approved.",
+      "Moderator corrected times. Reconfirm Did you surf? before eligibility can be considered.",
     tone: "info",
   },
 };
@@ -110,10 +110,18 @@ export function canSurferConfirmSession(
   status: string | null | undefined,
   confirmation: string | null | undefined,
 ): boolean {
-  if (!canSurferEditSession(status)) return false;
-  // Denied sessions are rejected; reviewed locks already excluded above.
+  // Denied / eligible are locked. Corrected requires fresh confirmation.
+  if (status === "eligible" || status === "rejected") return false;
   if (confirmation === "no") return false;
-  return true;
+  if (
+    status === "draft"
+    || status === "submitted"
+    || status === "needs_review"
+    || status === "corrected"
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function eligibleMinutesForDisplay(

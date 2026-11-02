@@ -10,6 +10,7 @@ declare
   surfer_a uuid := 'c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c201';
   surfer_b uuid := 'c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c202';
   mod_a uuid := 'c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c203';
+  dual_a uuid := 'c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c204';
   v_beach_id uuid;
   beach_tz text;
   session_yes uuid := 'c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c211';
@@ -17,6 +18,8 @@ declare
   session_skip uuid := 'c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c213';
   session_other uuid := 'c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c214';
   session_long uuid := 'c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c215';
+  session_reconfirm uuid := 'c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c216';
+  session_dual uuid := 'c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c217';
   start_ts timestamptz;
   end_ts timestamptz;
   long_end timestamptz;
@@ -37,14 +40,22 @@ begin
   end if;
 
   delete from public.moderation_actions
-  where target_id in (session_yes, session_no, session_skip, session_other, session_long);
+  where target_id in (
+    session_yes, session_no, session_skip, session_other, session_long,
+    session_reconfirm, session_dual
+  );
   delete from public.session_audit_events
-  where surf_session_id in (session_yes, session_no, session_skip, session_other, session_long);
+  where surf_session_id in (
+    session_yes, session_no, session_skip, session_other, session_long,
+    session_reconfirm, session_dual
+  );
   delete from public.surf_sessions
-  where id in (session_yes, session_no, session_skip, session_other, session_long)
-     or surfer_id in (surfer_a, surfer_b, mod_a);
-  delete from public.user_roles where user_id in (surfer_a, surfer_b, mod_a);
-  delete from auth.users where id in (surfer_a, surfer_b, mod_a);
+  where id in (
+    session_yes, session_no, session_skip, session_other, session_long,
+    session_reconfirm, session_dual
+  ) or surfer_id in (surfer_a, surfer_b, mod_a, dual_a);
+  delete from public.user_roles where user_id in (surfer_a, surfer_b, mod_a, dual_a);
+  delete from auth.users where id in (surfer_a, surfer_b, mod_a, dual_a);
 
   insert into auth.users (
     id, instance_id, aud, role, email, encrypted_password,
@@ -68,13 +79,21 @@ begin
       'hero12-mod@example.test', crypt('x', gen_salt('bf')), now(),
       '{"provider":"email","providers":["email"]}'::jsonb,
       '{"display_name":"Hero12 Mod"}'::jsonb, now(), now()
+    ),
+    (
+      dual_a, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+      'hero12-dual@example.test', crypt('x', gen_salt('bf')), now(),
+      '{"provider":"email","providers":["email"]}'::jsonb,
+      '{"display_name":"Hero12 Dual"}'::jsonb, now(), now()
     );
 
   insert into public.user_roles (user_id, role) values
     (surfer_a, 'surfer'),
     (surfer_b, 'surfer'),
     (mod_a, 'moderator'),
-    (mod_a, 'surfer')
+    (mod_a, 'surfer'),
+    (dual_a, 'surfer'),
+    (dual_a, 'moderator')
   on conflict do nothing;
 
   local_date := date '2026-10-20';
@@ -381,11 +400,17 @@ begin
     raise exception 'long session with notes may be eligible without artificial cap';
   end if;
 
-  -- Corrected decision awards no eligible minutes until separately approved.
+  -- Corrected decision clears Yes/fingerprint; no eligible until surfer reconfirms.
   perform public.review_surf_session_eligibility(
     session_skip, 'corrected', 'times adjusted', start_ts + interval '6 hours 15 minutes', end_ts + interval '6 hours'
   );
-  -- session_skip is still confirmation=skipped; eligible approve should fail.
+  select status::text, confirmation::text, eligible_minutes
+    into row_status, row_confirm, row_eligible
+  from public.surf_sessions where id = session_skip;
+  if row_status <> 'corrected' or row_confirm <> 'pending' or row_eligible <> 0 then
+    raise exception 'moderator correction must clear confirmation pending with zero eligible minutes';
+  end if;
+
   raised := false;
   begin
     perform public.review_surf_session_eligibility(session_skip, 'eligible', 'no');
@@ -394,6 +419,162 @@ begin
   end;
   if not raised then
     raise exception 'only surfer-confirmed yes sessions may be marked eligible';
+  end if;
+
+  -- Fresh submitted Yes: eligible cannot change times; corrected requires reconfirm.
+  reset role;
+  perform set_config('request.jwt.claim.sub', surfer_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  insert into public.surf_sessions (
+    id, surfer_id, beach_id, source, purpose, local_surf_date, start_at, end_at, status
+  ) values (
+    session_reconfirm, surfer_a, v_beach_id, 'self_reported', 'surf_hours',
+    local_date + 3,
+    start_ts + interval '3 days',
+    end_ts + interval '3 days',
+    'draft'
+  );
+  perform public.confirm_surf_session(
+    session_reconfirm, 'yes', start_ts + interval '3 days', end_ts + interval '3 days', null
+  );
+
+  reset role;
+  perform set_config('request.jwt.claim.sub', mod_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  raised := false;
+  begin
+    perform public.review_surf_session_eligibility(
+      session_reconfirm,
+      'eligible',
+      'direct time change on eligible must fail',
+      start_ts + interval '3 days',
+      end_ts + interval '3 days 30 minutes'
+    );
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'eligible decisions must not change surfing times';
+  end if;
+
+  perform public.review_surf_session_eligibility(
+    session_reconfirm,
+    'corrected',
+    'moderator adjusted window',
+    start_ts + interval '3 days 15 minutes',
+    end_ts + interval '3 days'
+  );
+  select status::text, confirmation::text into row_status, row_confirm
+  from public.surf_sessions where id = session_reconfirm;
+  if row_status <> 'corrected' or row_confirm <> 'pending' then
+    raise exception 'correction must require surfer reconfirmation';
+  end if;
+
+  select count(*) into audit_cnt
+  from public.session_audit_events
+  where surf_session_id = session_reconfirm and event_type = 'eligibility_corrected';
+  if audit_cnt < 1 then
+    raise exception 'moderator correction must audit eligibility_corrected';
+  end if;
+
+  raised := false;
+  begin
+    perform public.review_surf_session_eligibility(
+      session_reconfirm, 'eligible', 'without reconfirm must fail'
+    );
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'corrected sessions must not become eligible without surfer reconfirmation';
+  end if;
+
+  reset role;
+  perform set_config('request.jwt.claim.sub', surfer_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  perform public.confirm_surf_session(
+    session_reconfirm,
+    'yes',
+    start_ts + interval '3 days 15 minutes',
+    end_ts + interval '3 days',
+    'reconfirmed moderator window'
+  );
+  select status::text, confirmation::text into row_status, row_confirm
+  from public.surf_sessions where id = session_reconfirm;
+  if row_status <> 'submitted' or row_confirm <> 'yes' then
+    raise exception 'surfer reconfirm after correction must restore submitted Yes';
+  end if;
+
+  select count(*) into audit_cnt
+  from public.session_audit_events
+  where surf_session_id = session_reconfirm and event_type = 'confirmation_yes';
+  if audit_cnt < 1 then
+    raise exception 'reconfirmation must audit confirmation_yes';
+  end if;
+
+  reset role;
+  perform set_config('request.jwt.claim.sub', mod_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  perform public.review_surf_session_eligibility(
+    session_reconfirm, 'eligible', 'after fresh confirmation'
+  );
+  select status::text, eligible_minutes into row_status, row_eligible
+  from public.surf_sessions where id = session_reconfirm;
+  minutes := public.reported_surf_minutes(
+    start_ts + interval '3 days 15 minutes',
+    end_ts + interval '3 days'
+  );
+  if row_status <> 'eligible' or row_eligible <> minutes then
+    raise exception 'eligible after reconfirm must freeze surfer-confirmed minutes';
+  end if;
+
+  -- Dual-role owner can insert + confirm; cannot forge eligible minutes.
+  reset role;
+  perform set_config('request.jwt.claim.sub', dual_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  insert into public.surf_sessions (
+    id, surfer_id, beach_id, source, purpose, local_surf_date, start_at, end_at, status
+  ) values (
+    session_dual, dual_a, v_beach_id, 'self_reported', 'surf_hours',
+    local_date + 4,
+    start_ts + interval '4 days',
+    end_ts + interval '4 days',
+    'draft'
+  );
+  perform public.confirm_surf_session(
+    session_dual, 'yes', start_ts + interval '4 days', end_ts + interval '4 days', null
+  );
+  select status::text, confirmation::text into row_status, row_confirm
+  from public.surf_sessions where id = session_dual;
+  if row_status <> 'submitted' or row_confirm <> 'yes' then
+    raise exception 'dual-role owner must be able to confirm their own session';
+  end if;
+
+  raised := false;
+  begin
+    update public.surf_sessions
+    set status = 'eligible', eligible_minutes = 999999
+    where id = session_dual;
+  exception when others then
+    raised := true;
+  end;
+  select status::text, eligible_minutes into row_status, row_eligible
+  from public.surf_sessions where id = session_dual;
+  if not raised and (row_status = 'eligible' or row_eligible = 999999) then
+    raise exception 'dual-role owner must not directly forge eligible minutes';
+  end if;
+  if row_status = 'eligible' or row_eligible <> 0 then
+    raise exception 'dual-role owner must not directly forge eligible minutes';
   end if;
 
   raise notice 'rls_surf_session_confirmation passed';

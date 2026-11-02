@@ -350,6 +350,15 @@ describe("HERO-12 confirmation and eligibility", () => {
       ),
       "missing HERO-12 confirmation freshness / review gate migration",
     );
+    assert.ok(
+      existsSync(
+        path.join(
+          root,
+          "../../supabase/migrations/20261101173700_surf_session_reconfirm_after_mod_correct.sql",
+        ),
+      ),
+      "missing HERO-12 reconfirm-after-mod-correct migration",
+    );
     const confirmForm = readFileSync(
       path.join(root, "src/components/sessions/session-confirm-form.tsx"),
       "utf8",

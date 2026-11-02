@@ -583,6 +583,52 @@ if (existsSync(confirmationTestFresh)) {
   ok("rls_surf_session_confirmation.sql covers confirmation freshness + review gate");
 }
 
+const reconfirmMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173700_surf_session_reconfirm_after_mod_correct.sql",
+);
+if (!existsSync(reconfirmMigration)) {
+  fail("surf session reconfirm-after-mod-correct migration missing");
+} else {
+  const reSql = readFileSync(reconfirmMigration, "utf8");
+  for (const needle of [
+    "eligible decisions cannot change surfing times",
+    "moderator-corrected sessions require confirm_surf_session",
+    "confirmation = 'pending'",
+    "Surfer confirmation RPC (including dual-role",
+    "eligibility_corrected",
+  ]) {
+    if (!reSql.includes(needle)) {
+      fail(`reconfirm-after-mod-correct migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf session reconfirm-after-mod-correct migration present");
+}
+
+const reconfirmTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_surf_session_confirmation.sql",
+);
+if (existsSync(reconfirmTest)) {
+  const reTestSql = readFileSync(reconfirmTest, "utf8");
+  for (const needle of [
+    "eligible decisions must not change surfing times",
+    "corrected sessions must not become eligible without surfer reconfirmation",
+    "surfer reconfirm after correction must restore submitted Yes",
+    "dual-role owner must be able to confirm their own session",
+    "dual-role owner must not directly forge eligible minutes",
+  ]) {
+    if (!reTestSql.includes(needle)) {
+      fail(`rls_surf_session_confirmation.sql missing reconfirm marker: ${needle}`);
+    }
+  }
+  ok("rls_surf_session_confirmation.sql covers reconfirm + dual-role");
+}
+
 const displayNameMigration = path.join(
   root,
   "supabase",

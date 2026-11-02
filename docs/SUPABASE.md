@@ -143,3 +143,4 @@ Migrations (repeatable via `supabase db reset`):
 15. `20261101173400_discovery_link_lifetime_integrity.sql` — post-link beach/date consistency, draft-delete clear, transactional discovery create/correct
 16. `20261101173500_surf_session_confirmation_eligibility.sql` — Did you surf? confirmation, moderator eligibility RPCs, server-side eligible minutes
 17. `20261101173600_surf_session_confirmation_freshness_review_gate.sql` — invalidate stale Yes on evidence edits; eligibility only via review RPC; eligible minutes must match duration
+18. `20261101173700_surf_session_reconfirm_after_mod_correct.sql` — moderator corrections clear Yes; eligible cannot change times; dual-role owners can confirm

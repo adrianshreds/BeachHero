@@ -23,6 +23,7 @@ describe("session status helpers", () => {
     assert.equal(canSurferDeleteSession("submitted"), false);
     assert.equal(canSurferConfirmSession("draft", "pending"), true);
     assert.equal(canSurferConfirmSession("draft", "skipped"), true);
+    assert.equal(canSurferConfirmSession("corrected", "pending"), true);
     assert.equal(canSurferConfirmSession("rejected", "no"), false);
     assert.equal(canSurferConfirmSession("eligible", "yes"), false);
     assert.match(

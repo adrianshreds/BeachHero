@@ -378,6 +378,167 @@ describe("surf session confirmation + eligibility via authenticated API", () => 
     );
   });
 
+  it("rejects eligible with modified times and requires reconfirm after correction", async () => {
+    const surfer = await signInAs("reconfirm-owner", ["surfer"]);
+    const moderator = await signInAs("reconfirm-mod", ["moderator"]);
+    const beach = await beachId(surfer.client);
+
+    const draft = await surfer.client
+      .from("surf_sessions")
+      .insert({
+        surfer_id: surfer.userId,
+        beach_id: beach.id,
+        source: "self_reported",
+        purpose: "surf_hours",
+        local_surf_date: "2026-10-30",
+        start_at: "2026-10-30T14:00:00Z",
+        end_at: "2026-10-30T16:00:00Z",
+        status: "draft",
+      })
+      .select("id")
+      .single();
+    assert.equal(draft.error, null, draft.error?.message);
+
+    const yes = await surfer.client.rpc("confirm_surf_session", {
+      p_session_id: draft.data!.id,
+      p_response: "yes",
+    });
+    assert.equal(yes.error, null, yes.error?.message);
+
+    const eligibleWithTimes = await moderator.client.rpc(
+      "review_surf_session_eligibility",
+      {
+        p_session_id: draft.data!.id,
+        p_decision: "eligible",
+        p_review_notes: "no time rewrite",
+        p_start_at: "2026-10-30T14:00:00Z",
+        p_end_at: "2026-10-30T18:00:00Z",
+      },
+    );
+    assert.ok(
+      eligibleWithTimes.error,
+      "eligible must not change surfing times",
+    );
+
+    const corrected = await moderator.client.rpc(
+      "review_surf_session_eligibility",
+      {
+        p_session_id: draft.data!.id,
+        p_decision: "corrected",
+        p_review_notes: "moderator adjusted",
+        p_start_at: "2026-10-30T14:30:00Z",
+        p_end_at: "2026-10-30T16:00:00Z",
+      },
+    );
+    assert.equal(corrected.error, null, corrected.error?.message);
+    assert.equal(corrected.data?.status, "corrected");
+    assert.equal(corrected.data?.confirmation, "pending");
+    assert.equal(corrected.data?.eligible_minutes, 0);
+
+    const approveWithoutReconfirm = await moderator.client.rpc(
+      "review_surf_session_eligibility",
+      {
+        p_session_id: draft.data!.id,
+        p_decision: "eligible",
+        p_review_notes: "too soon",
+      },
+    );
+    assert.ok(
+      approveWithoutReconfirm.error,
+      "corrected without reconfirm must not be eligible",
+    );
+
+    const reconfirm = await surfer.client.rpc("confirm_surf_session", {
+      p_session_id: draft.data!.id,
+      p_response: "yes",
+      p_start_at: "2026-10-30T14:30:00Z",
+      p_end_at: "2026-10-30T16:00:00Z",
+    });
+    assert.equal(reconfirm.error, null, reconfirm.error?.message);
+    assert.equal(reconfirm.data?.status, "submitted");
+    assert.equal(reconfirm.data?.confirmation, "yes");
+
+    const audits = await surfer.client
+      .from("session_audit_events")
+      .select("event_type")
+      .eq("surf_session_id", draft.data!.id);
+    assert.ok(
+      (audits.data ?? []).some((row) => row.event_type === "eligibility_corrected"),
+      "correction must audit",
+    );
+    assert.ok(
+      (audits.data ?? []).some((row) => row.event_type === "confirmation_yes"),
+      "reconfirm must audit",
+    );
+
+    const approved = await moderator.client.rpc(
+      "review_surf_session_eligibility",
+      {
+        p_session_id: draft.data!.id,
+        p_decision: "eligible",
+        p_review_notes: "after reconfirm",
+      },
+    );
+    assert.equal(approved.error, null, approved.error?.message);
+    assert.equal(approved.data?.status, "eligible");
+    assert.equal(approved.data?.eligible_minutes, 90);
+  });
+
+  it("lets dual-role owners confirm their own sessions but not forge eligibility", async () => {
+    const dual = await signInAs("dual-role", ["surfer", "moderator"]);
+    const beach = await beachId(dual.client);
+
+    const draft = await dual.client
+      .from("surf_sessions")
+      .insert({
+        surfer_id: dual.userId,
+        beach_id: beach.id,
+        source: "self_reported",
+        purpose: "surf_hours",
+        local_surf_date: "2026-10-31",
+        start_at: "2026-10-31T15:00:00Z",
+        end_at: "2026-10-31T17:00:00Z",
+        status: "draft",
+      })
+      .select("id, duration_minutes")
+      .single();
+    assert.equal(draft.error, null, draft.error?.message);
+
+    const yes = await dual.client.rpc("confirm_surf_session", {
+      p_session_id: draft.data!.id,
+      p_response: "yes",
+    });
+    assert.equal(yes.error, null, yes.error?.message);
+    assert.equal(yes.data?.status, "submitted");
+    assert.equal(yes.data?.confirmation, "yes");
+
+    const forged = await dual.client
+      .from("surf_sessions")
+      .update({
+        status: "eligible",
+        eligible_minutes: 999999,
+        confirmation: "yes",
+      })
+      .eq("id", draft.data!.id)
+      .select("id, status, eligible_minutes");
+    assert.ok(
+      forged.error || (forged.data ?? []).length === 0,
+      "dual-role must not directly forge eligibility",
+    );
+
+    const viaRpc = await dual.client.rpc("review_surf_session_eligibility", {
+      p_session_id: draft.data!.id,
+      p_decision: "eligible",
+      p_review_notes: "self-review via RPC is allowed for dual-role moderators",
+    });
+    assert.equal(viaRpc.error, null, viaRpc.error?.message);
+    assert.equal(viaRpc.data?.status, "eligible");
+    assert.equal(
+      viaRpc.data?.eligible_minutes,
+      draft.data!.duration_minutes,
+    );
+  });
+
   it("blocks eligible approval for denied sessions and requires notes for anomalies", async () => {
     const surfer = await signInAs("anomaly-owner", ["surfer"]);
     const moderator = await signInAs("anomaly-mod", ["moderator"]);
