@@ -255,6 +255,17 @@ describe("HERO-13 manual surf session logging", () => {
     assert.match(actions, /surf_hours/);
     assert.match(actions, /beachLocalDateAndTimesToUtc/);
     assert.match(actions, /link_discovery_to_surf_session/);
+    assert.match(actions, /attach_surf_session_to_discovery/);
+    assert.match(actions, /already linked to a SurfHero session/);
+    assert.ok(
+      existsSync(
+        path.join(
+          root,
+          "../../supabase/migrations/20261101173300_discovery_surf_session_link_integrity.sql",
+        ),
+      ),
+      "missing discovery↔session link integrity migration",
+    );
     const list = readFileSync(
       path.join(root, "src/app/app/sessions/page.tsx"),
       "utf8",

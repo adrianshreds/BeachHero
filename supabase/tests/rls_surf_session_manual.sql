@@ -218,6 +218,86 @@ begin
     raise exception 'relinking discovery must reuse existing surf session';
   end if;
 
+  -- Direct client rebind of an already-linked discovery must fail.
+  raised := false;
+  begin
+    update public.footage_search_requests
+    set surf_session_id = session_draft
+    where id = discovery_id;
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'owner must not rebind an already-linked discovery request';
+  end if;
+
+  -- Fresh discovery for attach negatives.
+  insert into public.footage_search_requests (
+    id, surfer_id, beach_id, source, purpose, local_surf_date,
+    approx_start_at, approx_end_at, consent_at, status
+  ) values (
+    'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c122', surfer_a, v_beach_id, 'self_reported', 'media_discovery',
+    local_date + 7,
+    start_ts + interval '7 days',
+    end_ts + interval '7 days',
+    now(), 'submitted'
+  );
+
+  -- Cross-account attach must fail (surfer_a cannot attach surfer_b session).
+  raised := false;
+  begin
+    perform public.attach_surf_session_to_discovery(
+      'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c122',
+      session_other
+    );
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'attach_surf_session_to_discovery must reject foreign sessions';
+  end if;
+
+  raised := false;
+  begin
+    perform public.attach_surf_session_to_discovery(
+      'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c122',
+      session_draft
+    );
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'attach must reject mismatched beach/date between discovery and session';
+  end if;
+
+  -- Direct UPDATE of surf_session_id without RPC must fail for ordinary clients.
+  raised := false;
+  begin
+    update public.footage_search_requests
+    set surf_session_id = session_draft
+    where id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c122';
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'clients must not set discovery surf_session_id outside validated RPC';
+  end if;
+
+  reset role;
+  perform set_config('request.jwt.claim.sub', surfer_b::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  raised := false;
+  begin
+    perform public.link_discovery_to_surf_session(discovery_id, false);
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'other surfer must not link a foreign discovery request';
+  end if;
+
   reset role;
   raise notice 'HERO-13 manual surf session checks passed';
 end;

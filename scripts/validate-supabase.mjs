@@ -404,6 +404,29 @@ if (!existsSync(sessionManualMigration)) {
   ok("surf session manual logging migration present");
 }
 
+const discoveryLinkMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173300_discovery_surf_session_link_integrity.sql",
+);
+if (!existsSync(discoveryLinkMigration)) {
+  fail("discovery surf session link integrity migration missing");
+} else {
+  const linkSql = readFileSync(discoveryLinkMigration, "utf8");
+  for (const needle of [
+    "footage_search_surf_session_link_guard",
+    "attach_surf_session_to_discovery",
+    "for update",
+    "cannot rebind or clear",
+  ]) {
+    if (!linkSql.toLowerCase().includes(needle.toLowerCase())) {
+      fail(`discovery link integrity migration missing marker: ${needle}`);
+    }
+  }
+  ok("discovery surf session link integrity migration present");
+}
+
 const sessionManualTest = path.join(
   root,
   "supabase",
@@ -420,6 +443,9 @@ if (!existsSync(sessionManualTest)) {
     "overlapping submitted sessions must be rejected",
     "other surfer must not read private sessions",
     "link_discovery_to_surf_session should create a draft session",
+    "owner must not rebind an already-linked discovery request",
+    "attach must reject mismatched beach/date between discovery and session",
+    "other surfer must not link a foreign discovery request",
   ]) {
     if (!sessionTestSql.includes(needle)) {
       fail(`rls_surf_session_manual.sql missing coverage marker: ${needle}`);

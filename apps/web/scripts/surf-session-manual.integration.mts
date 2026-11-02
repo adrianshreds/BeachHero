@@ -187,4 +187,197 @@ describe("manual surf session logging via authenticated API", () => {
       .select("id");
     assert.equal((hijack.data ?? []).length, 0);
   });
+
+  it("enforces discovery↔SurfHero link integrity and concurrent reuse", async () => {
+    const owner = await signInAsNewSurfer("link-owner");
+    const other = await signInAsNewSurfer("link-intruder");
+    const { data: beaches } = await owner.client
+      .from("beaches")
+      .select("id, slug")
+      .in("slug", ["rincon", "trestles"]);
+    const rincon = beaches?.find((b) => b.slug === "rincon");
+    const trestles = beaches?.find((b) => b.slug === "trestles");
+    assert.ok(rincon?.id);
+    assert.ok(trestles?.id);
+
+    const ownerSession = await owner.client
+      .from("surf_sessions")
+      .insert({
+        surfer_id: owner.userId,
+        beach_id: rincon!.id,
+        source: "self_reported",
+        purpose: "surf_hours",
+        local_surf_date: "2026-10-20",
+        start_at: "2026-10-20T15:00:00Z",
+        end_at: "2026-10-20T17:00:00Z",
+        status: "draft",
+      })
+      .select("id")
+      .single();
+    assert.equal(ownerSession.error, null, ownerSession.error?.message);
+
+    const otherSession = await other.client
+      .from("surf_sessions")
+      .insert({
+        surfer_id: other.userId,
+        beach_id: rincon!.id,
+        source: "self_reported",
+        purpose: "surf_hours",
+        local_surf_date: "2026-10-20",
+        start_at: "2026-10-20T15:00:00Z",
+        end_at: "2026-10-20T17:00:00Z",
+        status: "draft",
+      })
+      .select("id")
+      .single();
+    assert.equal(otherSession.error, null, otherSession.error?.message);
+
+    const discovery = await owner.client
+      .from("footage_search_requests")
+      .insert({
+        surfer_id: owner.userId,
+        beach_id: rincon!.id,
+        source: "self_reported",
+        purpose: "media_discovery",
+        local_surf_date: "2026-10-20",
+        approx_start_at: "2026-10-20T15:00:00Z",
+        approx_end_at: "2026-10-20T17:00:00Z",
+        consent_at: new Date().toISOString(),
+        status: "submitted",
+      })
+      .select("id")
+      .single();
+    assert.equal(discovery.error, null, discovery.error?.message);
+
+    // Cross-account attach must fail.
+    const crossAttach = await owner.client.rpc("attach_surf_session_to_discovery", {
+      p_footage_search_id: discovery.data!.id,
+      p_session_id: otherSession.data!.id,
+    });
+    assert.ok(crossAttach.error, "owner must not attach another surfer's session");
+
+    // Direct UPDATE linking foreign session must fail.
+    const crossUpdate = await owner.client
+      .from("footage_search_requests")
+      .update({ surf_session_id: otherSession.data!.id })
+      .eq("id", discovery.data!.id)
+      .select("id");
+    assert.ok(
+      crossUpdate.error || (crossUpdate.data ?? []).length === 0,
+      "direct cross-account discovery link must fail",
+    );
+
+    // Mismatched beach/date attach must fail.
+    const mismatchSession = await owner.client
+      .from("surf_sessions")
+      .insert({
+        surfer_id: owner.userId,
+        beach_id: trestles!.id,
+        source: "self_reported",
+        purpose: "surf_hours",
+        local_surf_date: "2026-10-21",
+        start_at: "2026-10-21T16:00:00Z",
+        end_at: "2026-10-21T18:00:00Z",
+        status: "draft",
+      })
+      .select("id")
+      .single();
+    assert.equal(mismatchSession.error, null, mismatchSession.error?.message);
+
+    const mismatchAttach = await owner.client.rpc(
+      "attach_surf_session_to_discovery",
+      {
+        p_footage_search_id: discovery.data!.id,
+        p_session_id: mismatchSession.data!.id,
+      },
+    );
+    assert.ok(mismatchAttach.error, "mismatched beach/date attach must fail");
+
+    // Valid attach succeeds.
+    const okAttach = await owner.client.rpc("attach_surf_session_to_discovery", {
+      p_footage_search_id: discovery.data!.id,
+      p_session_id: ownerSession.data!.id,
+    });
+    assert.equal(okAttach.error, null, okAttach.error?.message);
+    assert.equal(okAttach.data, ownerSession.data!.id);
+
+    // Unauthorized rebinding must fail.
+    const rebind = await owner.client.rpc("attach_surf_session_to_discovery", {
+      p_footage_search_id: discovery.data!.id,
+      p_session_id: mismatchSession.data!.id,
+    });
+    assert.ok(rebind.error, "rebinding an already-linked discovery must fail");
+
+    const directRebind = await owner.client
+      .from("footage_search_requests")
+      .update({ surf_session_id: mismatchSession.data!.id })
+      .eq("id", discovery.data!.id)
+      .select("id");
+    assert.ok(
+      directRebind.error || (directRebind.data ?? []).length === 0,
+      "direct rebind must fail",
+    );
+
+    // Cross-owner RPC on foreign discovery must fail.
+    const foreignRpc = await other.client.rpc("link_discovery_to_surf_session", {
+      p_footage_search_id: discovery.data!.id,
+      p_submit: false,
+    });
+    assert.ok(foreignRpc.error, "other surfer must not link foreign discovery");
+
+    // Concurrent link_discovery calls reuse one session (no orphans).
+    const concurrentDiscovery = await owner.client
+      .from("footage_search_requests")
+      .insert({
+        surfer_id: owner.userId,
+        beach_id: rincon!.id,
+        source: "self_reported",
+        purpose: "media_discovery",
+        local_surf_date: "2026-10-22",
+        approx_start_at: "2026-10-22T15:00:00Z",
+        approx_end_at: "2026-10-22T17:00:00Z",
+        consent_at: new Date().toISOString(),
+        status: "submitted",
+      })
+      .select("id")
+      .single();
+    assert.equal(
+      concurrentDiscovery.error,
+      null,
+      concurrentDiscovery.error?.message,
+    );
+
+    const [first, second] = await Promise.all([
+      owner.client.rpc("link_discovery_to_surf_session", {
+        p_footage_search_id: concurrentDiscovery.data!.id,
+        p_submit: false,
+      }),
+      owner.client.rpc("link_discovery_to_surf_session", {
+        p_footage_search_id: concurrentDiscovery.data!.id,
+        p_submit: false,
+      }),
+    ]);
+    assert.equal(first.error, null, first.error?.message);
+    assert.equal(second.error, null, second.error?.message);
+    assert.equal(first.data, second.data, "concurrent links must reuse one session");
+
+    const linkedDiscovery = await owner.client
+      .from("footage_search_requests")
+      .select("surf_session_id")
+      .eq("id", concurrentDiscovery.data!.id)
+      .single();
+    assert.equal(linkedDiscovery.data?.surf_session_id, first.data);
+
+    const linkedSessions = await owner.client
+      .from("surf_sessions")
+      .select("id")
+      .eq("surfer_id", owner.userId)
+      .eq("local_surf_date", "2026-10-22")
+      .eq("beach_id", rincon!.id);
+    assert.equal(
+      (linkedSessions.data ?? []).length,
+      1,
+      "concurrent discovery linking must not leave orphan SurfHero sessions",
+    );
+  });
 });

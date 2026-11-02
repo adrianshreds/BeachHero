@@ -59,6 +59,23 @@ function mapSessionWriteError(error: { message?: string; code?: string } | null)
   if (message.includes("local_surf_date must match")) {
     return "Surf date must match the beach-local start date.";
   }
+  if (
+    message.includes("must share the same beach")
+    || message.includes("must share the same local surf date")
+    || message.includes("beach/date must match")
+  ) {
+    return "Beach and date must match the linked footage-discovery request.";
+  }
+  if (message.includes("already linked")) {
+    return "That footage-discovery request is already linked to a SurfHero session.";
+  }
+  if (
+    message.includes("must use the validated link RPC")
+    || message.includes("cannot rebind")
+    || message.includes("same surfer")
+  ) {
+    return "That discovery↔SurfHero link is not allowed.";
+  }
   if (message.includes("clients may only") || message.includes("clients cannot")) {
     return "That change is not allowed for self-reported sessions.";
   }
@@ -116,7 +133,49 @@ export async function createSurfSessionAction(
     };
   }
 
-  const status = intent === "submit" ? "submitted" : "draft";
+  // When linking discovery, insert as draft first so a failed attach can roll back.
+  const initialStatus =
+    footageSearchId || intent === "draft" ? "draft" : "submitted";
+
+  // Discovery prefill must reuse an existing link and never silently create orphans.
+  if (footageSearchId) {
+    const { data: discovery, error: discoveryError } = await supabase
+      .from("footage_search_requests")
+      .select("id, beach_id, local_surf_date, surf_session_id")
+      .eq("id", footageSearchId)
+      .eq("surfer_id", userId)
+      .maybeSingle();
+
+    if (discoveryError || !discovery) {
+      return {
+        ok: false,
+        message: "Footage-discovery request not found for your account.",
+      };
+    }
+
+    if (discovery.surf_session_id) {
+      revalidatePath("/app/sessions");
+      revalidatePath(`/app/sessions/${discovery.surf_session_id}`);
+      return {
+        ok: true,
+        sessionId: discovery.surf_session_id,
+        redirectTo: `/app/sessions/${discovery.surf_session_id}`,
+        message:
+          "This footage-discovery request is already linked to a SurfHero session. Opened the existing record instead of creating a duplicate.",
+      };
+    }
+
+    if (
+      discovery.beach_id !== beach.id
+      || discovery.local_surf_date !== localDate
+    ) {
+      return {
+        ok: false,
+        message:
+          "Beach and date must match the linked footage-discovery request before submitting for SurfHero hours.",
+      };
+    }
+  }
 
   const { data, error } = await supabase
     .from("surf_sessions")
@@ -128,7 +187,7 @@ export async function createSurfSessionAction(
       local_surf_date: localDate,
       start_at: range.startUtc.toISOString(),
       end_at: range.endUtc.toISOString(),
-      status,
+      status: initialStatus,
       surfer_notes: notes,
     })
     .select("id, status")
@@ -138,24 +197,59 @@ export async function createSurfSessionAction(
     return { ok: false, message: mapSessionWriteError(error) };
   }
 
+  const sessionId = data.id;
+  let sessionStatus = data.status;
+
   if (footageSearchId) {
-    await supabase
-      .from("footage_search_requests")
-      .update({ surf_session_id: data.id })
-      .eq("id", footageSearchId)
+    const attached = await supabase.rpc("attach_surf_session_to_discovery", {
+      p_footage_search_id: footageSearchId,
+      p_session_id: data.id,
+    });
+
+    if (attached.error || !attached.data) {
+      await supabase
+        .from("surf_sessions")
+        .delete()
+        .eq("id", data.id)
+        .eq("surfer_id", userId)
+        .eq("status", "draft");
+
+      return {
+        ok: false,
+        message: mapSessionWriteError(attached.error),
+      };
+    }
+  }
+
+  if (intent === "submit" && sessionStatus === "draft") {
+    const submitted = await supabase
+      .from("surf_sessions")
+      .update({ status: "submitted" })
+      .eq("id", sessionId)
       .eq("surfer_id", userId)
-      .is("surf_session_id", null);
+      .select("id, status")
+      .single();
+
+    if (submitted.error || !submitted.data) {
+      return {
+        ok: false,
+        sessionId,
+        redirectTo: `/app/sessions/${sessionId}`,
+        message: mapSessionWriteError(submitted.error),
+      };
+    }
+    sessionStatus = submitted.data.status;
   }
 
   revalidatePath("/app/sessions");
-  revalidatePath(`/app/sessions/${data.id}`);
+  revalidatePath(`/app/sessions/${sessionId}`);
 
   return {
     ok: true,
-    sessionId: data.id,
-    redirectTo: `/app/sessions/${data.id}`,
+    sessionId,
+    redirectTo: `/app/sessions/${sessionId}`,
     message:
-      data.status === "needs_review"
+      sessionStatus === "needs_review"
         ? "Session saved and queued for review because the duration looks unusually long."
         : intent === "submit"
           ? "Session submitted for confirmation. It is still self-reported — not GPS verified."
