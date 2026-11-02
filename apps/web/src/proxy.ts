@@ -17,7 +17,7 @@ function applySearch(
   }
 }
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // Public marketing and auth entry stay open (session refresh still runs).

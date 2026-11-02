@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "smoke": "node --experimental-strip-types --test scripts/smoke.mts scripts/auth-security.test.mts scripts/auth-redirect.test.mts scripts/beach-time.test.mts scripts/route-access.test.mts scripts/media-validate.test.mts scripts/studio-beaches.test.mts scripts/bulk-queue.test.mts scripts/drop-capture-lock.test.mts scripts/session-status.test.mts",
+    "smoke": "node --experimental-strip-types --test scripts/smoke.mts scripts/auth-security.test.mts scripts/auth-redirect.test.mts scripts/beach-time.test.mts scripts/route-access.test.mts scripts/media-validate.test.mts scripts/studio-beaches.test.mts scripts/bulk-queue.test.mts scripts/drop-capture-lock.test.mts scripts/session-status.test.mts scripts/supabase-test-helpers.test.mts",
     "test:auth-otp": "node --experimental-strip-types --test scripts/auth-otp.integration.mts",
     "test:route-access": "node --experimental-strip-types --test scripts/route-access.test.mts scripts/route-access.http.mts",
     "test:media-upload": "node --experimental-strip-types --test scripts/media-upload.integration.mts",
@@ -16,7 +16,9 @@
     "test:surf-sessions": "node --experimental-strip-types --test scripts/surf-session-manual.integration.mts",
     "test:surf-confirmation": "node --experimental-strip-types --test scripts/surf-session-confirmation.integration.mts",
     "test:surfhero-rankings": "node --experimental-strip-types --test scripts/surfhero-rankings.integration.mts",
-    "test:media-galleries": "node --experimental-strip-types --test scripts/media-galleries.integration.mts"
+    "test:media-galleries": "node --experimental-strip-types --test scripts/media-galleries.integration.mts",
+    "test:public-routes": "node --experimental-strip-types --test scripts/public-routes.http.mts",
+    "test:helpers": "node --experimental-strip-types --test scripts/supabase-test-helpers.test.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

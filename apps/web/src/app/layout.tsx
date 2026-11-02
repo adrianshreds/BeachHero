@@ -22,7 +22,7 @@ export const metadata: Metadata = {
     template: "%s · BeachHero",
   },
   description:
-    "Connect surfers and photographers through automatic surf tracking and personalized media discovery.",
+    "Connect surfers and photographers with manual surf logging, moderated galleries, and privacy-first media discovery.",
   icons: {
     icon: [{ url: "/brand/beachhero-b.png", type: "image/png" }],
     apple: [{ url: "/brand/beachhero-b.png", type: "image/png" }],

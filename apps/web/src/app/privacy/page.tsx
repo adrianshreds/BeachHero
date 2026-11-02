@@ -42,7 +42,9 @@ export default function PrivacyPage() {
         </h2>
         <p className="text-sm leading-6 text-zinc-600">
           Account, data retention, and deletion details will be finalized
-          before any pilot. Until then, this site shows sample data only.
+          before any pilot. The public beach directory still uses development
+          sample spots; rankings and studio beaches come from live Supabase
+          where configured.
         </p>
       </section>
       <p>
