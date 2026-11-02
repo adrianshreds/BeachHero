@@ -224,8 +224,10 @@ if (!existsSync(workflow)) {
     "rls_surf_session_manual.sql",
     "surfhero_monthly_rankings.sql",
     "media_galleries_and_footage_inbox.sql",
+    "rls_moderation_reports.sql",
     "test:surfhero-rankings",
     "test:media-galleries",
+    "test:moderation-reports",
   ]) {
     if (!wf.includes(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
@@ -829,6 +831,31 @@ if (!existsSync(mediaGalleriesPrivacyMigration)) {
   ok("HERO-15 gallery privacy + revocation migration present");
 }
 
+const mediaGalleriesServerOnlyMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102160000_hero15_server_only_storage_resolvers.sql",
+);
+if (!existsSync(mediaGalleriesServerOnlyMigration)) {
+  fail("HERO-15 server-only storage resolver migration missing");
+} else {
+  const serverSql = readFileSync(mediaGalleriesServerOnlyMigration, "utf8");
+  for (const needle of [
+    "revoke all on function public.resolve_public_gallery_storage",
+    "revoke all on function public.resolve_footage_preview_media",
+    "grant execute on function public.resolve_public_gallery_storage(uuid) to service_role",
+    "grant execute on function public.resolve_footage_preview_media(uuid) to service_role",
+    "media_assets_public_reapproval_guard",
+    "cannot approve public gallery media without an existing Storage object",
+  ]) {
+    if (!serverSql.includes(needle)) {
+      fail(`HERO-15 server-only storage migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-15 server-only storage resolver + reapproval migration present");
+}
+
 const mediaGalleriesTest = path.join(
   root,
   "supabase",
@@ -844,14 +871,19 @@ if (!existsSync(mediaGalleriesTest)) {
     "anon must not see private media in gallery",
     "media_public_gallery must not expose photographer_id/storage paths/uploaded_at",
     "footage_inbox must not expose internal linkage or storage fields",
-    "pending_auth must not resolve preview storage",
-    "visible_to_surfer must resolve preview storage for owner",
-    "cross-surfer must not resolve another surfer preview",
-    "withdrawn candidate must not resolve preview storage",
+    "pending_auth must not advertise preview_available",
+    "visible_to_surfer must set preview_available",
+    "authenticated must not execute resolve_footage_preview_media",
+    "authenticated must not execute resolve_public_gallery_storage",
+    "anon must not execute resolve_public_gallery_storage",
+    "cross-surfer must not see another surfer inbox candidate",
+    "withdrawn candidate must not advertise preview_available",
     "takedown must rename away the media-public Storage object path",
     "surfer A must not see surfer B candidates",
     "unauthorized report must fail",
     "removed media must leave public gallery",
+    "reapproval without Storage object must fail",
+    "reapproval with replacement Storage object must succeed",
   ]) {
     if (!galleryTest.includes(needle)) {
       fail(
@@ -860,6 +892,60 @@ if (!existsSync(mediaGalleriesTest)) {
     }
   }
   ok("media_galleries_and_footage_inbox.sql covers gallery + inbox privacy");
+}
+
+const moderationReportsTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_moderation_reports.sql",
+);
+if (!existsSync(moderationReportsTest)) {
+  fail("rls_moderation_reports.sql missing");
+} else {
+  const modSql = readFileSync(moderationReportsTest, "utf8");
+  for (const needle of [
+    "reporter should read own report",
+    "other user must not read foreign reports",
+    "non-moderator must not update report status",
+    "anon must not read moderation_reports",
+    "direct moderator status update must fail",
+    "moderator must not overwrite report reason",
+    "moderator must not rebind reporter/target",
+    "authorized triage must create exactly one audit entry",
+    "duplicate triage status must fail",
+    "non-moderator must not triage reports",
+    "non-moderator must not insert moderation_actions",
+  ]) {
+    if (!modSql.includes(needle)) {
+      fail(`rls_moderation_reports.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_moderation_reports.sql covers report privacy + triage");
+}
+
+const moderationTriageMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102150000_moderation_report_atomic_triage.sql",
+);
+if (!existsSync(moderationTriageMigration)) {
+  fail("HERO-19 atomic triage migration missing");
+} else {
+  const triageSql = readFileSync(moderationTriageMigration, "utf8");
+  for (const needle of [
+    "triage_moderation_report",
+    "moderation_reports_guard",
+    "beachhero.triaging_report",
+    "provenance fields are immutable",
+    "report status may only change via triage_moderation_report",
+  ]) {
+    if (!triageSql.includes(needle)) {
+      fail(`HERO-19 atomic triage migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-19 atomic triage migration present");
 }
 
 if (process.exitCode) {
