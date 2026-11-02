@@ -797,7 +797,6 @@ if (!existsSync(mediaGalleriesMigration)) {
     "footage_inbox",
     "submit_media_report",
     "visible_to_surfer",
-    "preview_storage_path",
     "security_invoker = false",
   ]) {
     if (!gallerySql.includes(needle)) {
@@ -805,6 +804,29 @@ if (!existsSync(mediaGalleriesMigration)) {
     }
   }
   ok("HERO-15 media galleries + footage inbox migration present");
+}
+
+const mediaGalleriesPrivacyMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102143000_hero15_gallery_privacy_revocation.sql",
+);
+if (!existsSync(mediaGalleriesPrivacyMigration)) {
+  fail("HERO-15 gallery privacy/revocation migration missing");
+} else {
+  const privacySql = readFileSync(mediaGalleriesPrivacyMigration, "utf8");
+  for (const needle of [
+    "resolve_footage_preview_media",
+    "media_assets_public_takedown",
+    "No photographer IDs, Storage paths",
+    ".revoked-",
+  ]) {
+    if (!privacySql.includes(needle)) {
+      fail(`HERO-15 privacy/revocation migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-15 gallery privacy + revocation migration present");
 }
 
 const mediaGalleriesTest = path.join(
@@ -820,8 +842,13 @@ if (!existsSync(mediaGalleriesTest)) {
   for (const needle of [
     "anon must see approved public gallery media",
     "anon must not see private media in gallery",
-    "pending_auth must not expose storage path",
-    "visible_to_surfer must expose preview path metadata",
+    "media_public_gallery must not expose photographer_id/storage paths/uploaded_at",
+    "footage_inbox must not expose internal linkage or storage fields",
+    "pending_auth must not resolve preview storage",
+    "visible_to_surfer must resolve preview storage for owner",
+    "cross-surfer must not resolve another surfer preview",
+    "withdrawn candidate must not resolve preview storage",
+    "takedown must rename away the media-public Storage object path",
     "surfer A must not see surfer B candidates",
     "unauthorized report must fail",
     "removed media must leave public gallery",

@@ -118,10 +118,12 @@ describe("HERO-15 gallery and footage inbox surfaces", () => {
       "src/app/app/footage/page.tsx",
       "src/app/app/footage/[candidateId]/page.tsx",
       "src/app/api/media/[id]/access/route.ts",
+      "src/app/api/media/[id]/content/route.ts",
+      "src/app/api/footage/[candidateId]/content/route.ts",
       "src/app/actions/media-report.ts",
       "src/lib/media/gallery.ts",
       "src/lib/media/footage-inbox.ts",
-      "src/lib/media/signed-url.ts",
+      "src/lib/media/delivery.ts",
       "src/lib/supabase/admin.ts",
     ];
     for (const relative of required) {

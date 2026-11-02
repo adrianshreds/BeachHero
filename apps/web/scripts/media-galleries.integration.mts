@@ -1,67 +1,37 @@
 /**
- * Authenticated API tests for HERO-15 public gallery + private inbox.
+ * Authenticated API + Storage revocation tests for HERO-15.
  *
  *   npm run test:media-galleries
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
-import { createClient } from "@supabase/supabase-js";
-
-const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "http://127.0.0.1:54321";
-const anon =
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ??
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
-const service =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ??
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU";
-
-async function createUser(
-  label: string,
-  roles: Array<"surfer" | "photographer" | "moderator">,
-) {
-  const admin = createClient(url, service, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const email = `hero15-${label}-${Date.now()}-${Math.random().toString(16).slice(2)}@example.test`;
-  const password = "SurfCode1";
-  const created = await admin.auth.admin.createUser({
-    email,
-    password,
-    email_confirm: true,
-  });
-  assert.equal(created.error, null, created.error?.message);
-  const userId = created.data.user!.id;
-  for (const role of roles) {
-    await admin.from("user_roles").insert({ user_id: userId, role });
-  }
-  await admin
-    .from("profiles")
-    .update({ display_name: `Hero15 ${label}` })
-    .eq("id", userId);
-
-  const client = createClient(url, anon, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const signedIn = await client.auth.signInWithPassword({ email, password });
-  assert.equal(signedIn.error, null, signedIn.error?.message);
-  return { admin, client, userId };
-}
+import {
+  createAnonClient,
+  createSignedInTestUser,
+  createServiceClient,
+  getBeachBySlug,
+} from "./lib/supabase-test.ts";
 
 describe("HERO-15 media galleries + footage inbox API", () => {
-  it("exposes approved public gallery to anon and gates private inbox", async () => {
-    const photo = await createUser("photo", ["photographer"]);
-    const surfer = await createUser("surfer", ["surfer"]);
-    const other = await createUser("other", ["surfer"]);
-    const admin = photo.admin;
-
-    const { data: beach, error: beachError } = await admin
-      .from("beaches")
-      .select("id, slug")
-      .eq("slug", "rincon")
-      .single();
-    assert.equal(beachError, null, beachError?.message);
+  it("hides internal fields, gates private inbox, and revokes public Storage URLs on takedown", async () => {
+    const photo = await createSignedInTestUser({
+      label: "hero15-photo",
+      roles: ["photographer"],
+      displayName: "Hero15 Photographer",
+    });
+    const surfer = await createSignedInTestUser({
+      label: "hero15-surfer",
+      roles: ["surfer"],
+      displayName: "Hero15 Surfer",
+    });
+    const other = await createSignedInTestUser({
+      label: "hero15-other",
+      roles: ["surfer"],
+      displayName: "Hero15 Other",
+    });
+    const admin = createServiceClient();
+    const beach = await getBeachBySlug(admin, "rincon");
 
     const publicId = randomUUID();
     const privateId = randomUUID();
@@ -69,53 +39,67 @@ describe("HERO-15 media galleries + footage inbox API", () => {
     const privatePath = `${photo.userId}/2026/${privateId}.jpg`;
     const bytes = Buffer.from("hero15-gallery-bytes");
 
-    const publicUpload = await admin.storage
-      .from("media-public")
-      .upload(publicPath, bytes, { contentType: "image/jpeg", upsert: false });
-    assert.equal(publicUpload.error, null, publicUpload.error?.message);
+    assert.equal(
+      (
+        await admin.storage
+          .from("media-public")
+          .upload(publicPath, bytes, { contentType: "image/jpeg", upsert: false })
+      ).error,
+      null,
+    );
+    assert.equal(
+      (
+        await admin.storage
+          .from("media-private")
+          .upload(privatePath, bytes, { contentType: "image/jpeg", upsert: false })
+      ).error,
+      null,
+    );
 
-    const privateUpload = await admin.storage
-      .from("media-private")
-      .upload(privatePath, bytes, { contentType: "image/jpeg", upsert: false });
-    assert.equal(privateUpload.error, null, privateUpload.error?.message);
-
-    const publicInsert = await admin.from("media_assets").insert({
-      id: publicId,
-      photographer_id: photo.userId,
-      beach_id: beach!.id,
-      media_type: "photo",
-      storage_bucket: "media-public",
-      storage_path: publicPath,
-      visibility: "public",
-      moderation_status: "approved",
-      status: "ready",
-      capture_local_date: "2026-07-01",
-      declared_byte_size: bytes.length,
-      content_type: "image/jpeg",
-    });
-    assert.equal(publicInsert.error, null, publicInsert.error?.message);
-
-    const privateInsert = await admin.from("media_assets").insert({
-      id: privateId,
-      photographer_id: photo.userId,
-      beach_id: beach!.id,
-      media_type: "photo",
-      storage_bucket: "media-private",
-      storage_path: privatePath,
-      visibility: "private",
-      moderation_status: "pending",
-      status: "ready",
-      capture_local_date: "2026-07-01",
-      declared_byte_size: bytes.length,
-      content_type: "image/jpeg",
-    });
-    assert.equal(privateInsert.error, null, privateInsert.error?.message);
+    assert.equal(
+      (
+        await admin.from("media_assets").insert({
+          id: publicId,
+          photographer_id: photo.userId,
+          beach_id: beach.id,
+          media_type: "photo",
+          storage_bucket: "media-public",
+          storage_path: publicPath,
+          visibility: "public",
+          moderation_status: "approved",
+          status: "ready",
+          capture_local_date: "2026-07-01",
+          declared_byte_size: bytes.length,
+          content_type: "image/jpeg",
+        })
+      ).error,
+      null,
+    );
+    assert.equal(
+      (
+        await admin.from("media_assets").insert({
+          id: privateId,
+          photographer_id: photo.userId,
+          beach_id: beach.id,
+          media_type: "photo",
+          storage_bucket: "media-private",
+          storage_path: privatePath,
+          visibility: "private",
+          moderation_status: "pending",
+          status: "ready",
+          capture_local_date: "2026-07-01",
+          declared_byte_size: bytes.length,
+          content_type: "image/jpeg",
+        })
+      ).error,
+      null,
+    );
 
     const search = await admin
       .from("footage_search_requests")
       .insert({
         surfer_id: surfer.userId,
-        beach_id: beach!.id,
+        beach_id: beach.id,
         source: "self_reported",
         purpose: "media_discovery",
         local_surf_date: "2026-07-01",
@@ -141,36 +125,88 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       .single();
     assert.equal(candidate.error, null, candidate.error?.message);
 
-    const guest = createClient(url, anon, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    const guest = createAnonClient();
 
+    // Anonymous public gallery works without internal fields.
     const gallery = await guest
       .from("media_public_gallery")
-      .select("id, beach_slug, photographer_display_name")
+      .select("*")
       .eq("id", publicId);
     assert.equal(gallery.error, null, gallery.error?.message);
     assert.equal(gallery.data?.length, 1);
-    assert.equal(gallery.data![0]!.beach_slug, "rincon");
+    const galleryRow = gallery.data![0] as Record<string, unknown>;
+    for (const banned of [
+      "photographer_id",
+      "storage_path",
+      "storage_bucket",
+      "uploaded_at",
+      "moderation_status",
+      "visibility",
+    ]) {
+      assert.equal(
+        banned in galleryRow,
+        false,
+        `anon gallery must not expose ${banned}`,
+      );
+    }
 
-    const privateInGallery = await guest
+    // Authenticated ordinary user also cannot get internal columns via select.
+    const authGallery = await surfer.client
       .from("media_public_gallery")
-      .select("id")
-      .eq("id", privateId);
-    assert.equal(privateInGallery.data?.length ?? 0, 0);
+      .select("id, photographer_id, storage_path, storage_bucket")
+      .eq("id", publicId);
+    assert.ok(
+      authGallery.error ||
+        (authGallery.data?.[0] &&
+          !("photographer_id" in (authGallery.data[0] as object)) &&
+          !("storage_path" in (authGallery.data[0] as object))),
+      "authenticated select of internal gallery fields must fail or omit columns",
+    );
+
+    assert.equal(
+      (
+        await guest
+          .from("media_public_gallery")
+          .select("id")
+          .eq("id", privateId)
+      ).data?.length ?? 0,
+      0,
+    );
 
     const guestInbox = await guest.from("footage_inbox").select("candidate_id");
     assert.ok(guestInbox.error || (guestInbox.data?.length ?? 0) === 0);
 
     const pendingInbox = await surfer.client
       .from("footage_inbox")
-      .select("candidate_id, authorization_status, preview_available, preview_storage_path")
+      .select("*")
       .eq("candidate_id", candidate.data!.id)
       .maybeSingle();
     assert.equal(pendingInbox.error, null, pendingInbox.error?.message);
     assert.equal(pendingInbox.data?.authorization_status, "pending_auth");
     assert.equal(pendingInbox.data?.preview_available, false);
-    assert.equal(pendingInbox.data?.preview_storage_path, null);
+    const inboxRow = pendingInbox.data as Record<string, unknown>;
+    for (const banned of [
+      "media_asset_id",
+      "preview_storage_path",
+      "preview_storage_bucket",
+      "match_basis",
+      "search_request_id",
+      "surf_session_id",
+      "photographer_id",
+      "surfer_id",
+    ]) {
+      assert.equal(
+        banned in inboxRow,
+        false,
+        `inbox must not expose ${banned}`,
+      );
+    }
+
+    const pendingResolve = await surfer.client.rpc("resolve_footage_preview_media", {
+      p_candidate_id: candidate.data!.id,
+    });
+    assert.equal(pendingResolve.error, null, pendingResolve.error?.message);
+    assert.equal((pendingResolve.data ?? []).length, 0);
 
     const authorize = await photo.client
       .from("footage_candidates")
@@ -180,14 +216,16 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       .single();
     assert.equal(authorize.error, null, authorize.error?.message);
 
-    const visibleInbox = await surfer.client
-      .from("footage_inbox")
-      .select("preview_available, preview_storage_path")
-      .eq("candidate_id", candidate.data!.id)
-      .maybeSingle();
-    assert.equal(visibleInbox.error, null, visibleInbox.error?.message);
-    assert.equal(visibleInbox.data?.preview_available, true);
-    assert.equal(visibleInbox.data?.preview_storage_path, privatePath);
+    const visibleResolve = await surfer.client.rpc("resolve_footage_preview_media", {
+      p_candidate_id: candidate.data!.id,
+    });
+    assert.equal(visibleResolve.error, null, visibleResolve.error?.message);
+    assert.equal((visibleResolve.data ?? []).length, 1);
+
+    const otherResolve = await other.client.rpc("resolve_footage_preview_media", {
+      p_candidate_id: candidate.data!.id,
+    });
+    assert.equal((otherResolve.data ?? []).length, 0);
 
     const otherInbox = await other.client
       .from("footage_inbox")
@@ -195,34 +233,62 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       .eq("candidate_id", candidate.data!.id);
     assert.equal(otherInbox.data?.length ?? 0, 0);
 
-    const otherMedia = await other.client
-      .from("media_assets")
-      .select("id")
-      .eq("id", privateId);
-    assert.equal(otherMedia.data?.length ?? 0, 0);
+    // Withdrawal stops resolver immediately (proxy re-checks this every request).
+    assert.equal(
+      (
+        await photo.client
+          .from("footage_candidates")
+          .update({ authorization_status: "withdrawn" })
+          .eq("id", candidate.data!.id)
+      ).error,
+      null,
+    );
+    const withdrawnResolve = await surfer.client.rpc(
+      "resolve_footage_preview_media",
+      { p_candidate_id: candidate.data!.id },
+    );
+    assert.equal((withdrawnResolve.data ?? []).length, 0);
 
-    const report = await surfer.client.rpc("submit_media_report", {
-      p_media_id: publicId,
-      p_reason: "inappropriate",
-      p_details: "hero15 api test",
-    });
-    assert.equal(report.error, null, report.error?.message);
-
-    const signedPublic = await admin.storage
+    // Mint a Storage signed URL *before* public takedown, then verify it fails after.
+    const priorSigned = await admin.storage
       .from("media-public")
-      .createSignedUrl(publicPath, 60);
-    assert.equal(signedPublic.error, null, signedPublic.error?.message);
-    assert.ok(signedPublic.data?.signedUrl);
+      .createSignedUrl(publicPath, 120);
+    assert.equal(priorSigned.error, null, priorSigned.error?.message);
+    assert.ok(priorSigned.data?.signedUrl);
 
-    await admin
-      .from("media_assets")
-      .update({ moderation_status: "removed" })
-      .eq("id", publicId);
+    const beforeFetch = await fetch(priorSigned.data!.signedUrl);
+    assert.equal(beforeFetch.status, 200, "pre-takedown signed URL must work");
+
+    assert.equal(
+      (
+        await admin
+          .from("media_assets")
+          .update({ moderation_status: "removed" })
+          .eq("id", publicId)
+      ).error,
+      null,
+    );
 
     const afterRemoval = await guest
       .from("media_public_gallery")
       .select("id")
       .eq("id", publicId);
     assert.equal(afterRemoval.data?.length ?? 0, 0);
+
+    const afterFetch = await fetch(priorSigned.data!.signedUrl);
+    assert.ok(
+      afterFetch.status === 400 ||
+        afterFetch.status === 403 ||
+        afterFetch.status === 404 ||
+        afterFetch.status >= 500,
+      `post-takedown signed URL must fail, got ${afterFetch.status}`,
+    );
+
+    const report = await surfer.client.rpc("submit_media_report", {
+      p_media_id: privateId,
+      p_reason: "inappropriate",
+      p_details: "should fail after no visibility",
+    });
+    assert.ok(report.error, "cannot report inaccessible private media");
   });
 });

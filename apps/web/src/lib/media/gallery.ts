@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
-import { mintPublicGallerySignedUrl } from "@/lib/media/public-url";
+import { mediaContentUrl } from "@/lib/media/delivery";
 
 export type PublicGalleryItem = {
   id: string;
@@ -11,12 +11,41 @@ export type PublicGalleryItem = {
   widthPx: number | null;
   heightPx: number | null;
   durationSeconds: number | null;
+  /** App proxy URL — re-checks approval on every request; never a Storage signed URL. */
   publicUrl: string;
 };
 
 export type PublicGalleryResult =
   | { ok: true; items: PublicGalleryItem[] }
   | { ok: false; items: []; message: string };
+
+const GALLERY_SELECT =
+  "id, beach_slug, beach_name, media_type, photographer_display_name, capture_local_date, width_px, height_px, duration_seconds";
+
+function mapRow(row: {
+  id: string;
+  beach_slug: string;
+  beach_name: string;
+  media_type: string;
+  photographer_display_name: string;
+  capture_local_date: string;
+  width_px: number | null;
+  height_px: number | null;
+  duration_seconds: number | null;
+}): PublicGalleryItem {
+  return {
+    id: row.id,
+    beachSlug: row.beach_slug,
+    beachName: row.beach_name,
+    mediaType: row.media_type === "video" ? "video" : "photo",
+    photographerDisplayName: row.photographer_display_name,
+    captureLocalDate: row.capture_local_date,
+    widthPx: row.width_px,
+    heightPx: row.height_px,
+    durationSeconds: row.duration_seconds,
+    publicUrl: mediaContentUrl(row.id),
+  };
+}
 
 export async function listPublicGalleryForBeach(
   beachSlug: string,
@@ -29,12 +58,9 @@ export async function listPublicGalleryForBeach(
     const supabase = await createClient();
     const { data, error } = await supabase
       .from("media_public_gallery")
-      .select(
-        "id, beach_slug, beach_name, media_type, photographer_display_name, capture_local_date, width_px, height_px, duration_seconds, storage_bucket, storage_path",
-      )
+      .select(GALLERY_SELECT)
       .eq("beach_slug", beachSlug)
       .order("capture_local_date", { ascending: false })
-      .order("uploaded_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
     if (error) {
@@ -45,28 +71,7 @@ export async function listPublicGalleryForBeach(
       };
     }
 
-    const items: PublicGalleryItem[] = [];
-    for (const row of data ?? []) {
-      const url = await mintPublicGallerySignedUrl(
-        row.storage_bucket,
-        row.storage_path,
-      );
-      if (!url) continue;
-      items.push({
-        id: row.id,
-        beachSlug: row.beach_slug,
-        beachName: row.beach_name,
-        mediaType: row.media_type === "video" ? "video" : "photo",
-        photographerDisplayName: row.photographer_display_name,
-        captureLocalDate: row.capture_local_date,
-        widthPx: row.width_px,
-        heightPx: row.height_px,
-        durationSeconds: row.duration_seconds,
-        publicUrl: url,
-      });
-    }
-
-    return { ok: true, items };
+    return { ok: true, items: (data ?? []).map(mapRow) };
   } catch {
     return {
       ok: false,
@@ -86,9 +91,7 @@ export async function getPublicGalleryItem(
     const supabase = await createClient();
     const { data, error } = await supabase
       .from("media_public_gallery")
-      .select(
-        "id, beach_slug, beach_name, media_type, photographer_display_name, capture_local_date, width_px, height_px, duration_seconds, storage_bucket, storage_path",
-      )
+      .select(GALLERY_SELECT)
       .eq("id", mediaId)
       .maybeSingle();
 
@@ -99,29 +102,7 @@ export async function getPublicGalleryItem(
       return { ok: false, message: "This media is not publicly available." };
     }
 
-    const url = await mintPublicGallerySignedUrl(
-      data.storage_bucket,
-      data.storage_path,
-    );
-    if (!url) {
-      return { ok: false, message: "This media is not publicly available." };
-    }
-
-    return {
-      ok: true,
-      item: {
-        id: data.id,
-        beachSlug: data.beach_slug,
-        beachName: data.beach_name,
-        mediaType: data.media_type === "video" ? "video" : "photo",
-        photographerDisplayName: data.photographer_display_name,
-        captureLocalDate: data.capture_local_date,
-        widthPx: data.width_px,
-        heightPx: data.height_px,
-        durationSeconds: data.duration_seconds,
-        publicUrl: url,
-      },
-    };
+    return { ok: true, item: mapRow(data) };
   } catch {
     return { ok: false, message: "Media could not be loaded." };
   }

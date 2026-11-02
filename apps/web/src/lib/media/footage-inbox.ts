@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
-import { mintAuthorizedMediaUrl } from "@/lib/media/signed-url";
+import { footageContentUrl } from "@/lib/media/delivery";
 
 export type FootageInboxStatus =
   | "pending_auth"
@@ -23,6 +23,9 @@ export type FootageInboxItem = {
 export type FootageInboxResult =
   | { ok: true; items: FootageInboxItem[]; matchingNote: string }
   | { ok: false; items: []; message: string };
+
+const INBOX_SELECT =
+  "candidate_id, authorization_status, photographer_display_name, beach_name, beach_slug, media_type, capture_local_date, preview_available, created_at";
 
 function describeStatus(status: FootageInboxStatus): {
   label: string;
@@ -55,6 +58,34 @@ function describeStatus(status: FootageInboxStatus): {
   }
 }
 
+function mapRow(row: {
+  candidate_id: string;
+  authorization_status: string;
+  photographer_display_name: string;
+  beach_name: string;
+  beach_slug: string;
+  media_type: string;
+  capture_local_date: string;
+  preview_available: boolean;
+  created_at: string;
+}): FootageInboxItem {
+  const status = row.authorization_status as FootageInboxStatus;
+  const copy = describeStatus(status);
+  return {
+    candidateId: row.candidate_id,
+    authorizationStatus: status,
+    photographerDisplayName: row.photographer_display_name,
+    beachName: row.beach_name,
+    beachSlug: row.beach_slug,
+    mediaType: row.media_type === "video" ? "video" : "photo",
+    captureLocalDate: row.capture_local_date,
+    previewAvailable: Boolean(row.preview_available),
+    createdAt: row.created_at,
+    statusLabel: copy.label,
+    statusDescription: copy.description,
+  };
+}
+
 export async function listFootageInbox(): Promise<FootageInboxResult> {
   try {
     const supabase = await createClient();
@@ -67,9 +98,7 @@ export async function listFootageInbox(): Promise<FootageInboxResult> {
 
     const { data, error } = await supabase
       .from("footage_inbox")
-      .select(
-        "candidate_id, authorization_status, photographer_display_name, beach_name, beach_slug, media_type, capture_local_date, preview_available, created_at",
-      )
+      .select(INBOX_SELECT)
       .order("created_at", { ascending: false })
       .limit(100);
 
@@ -81,27 +110,9 @@ export async function listFootageInbox(): Promise<FootageInboxResult> {
       };
     }
 
-    const items: FootageInboxItem[] = (data ?? []).map((row) => {
-      const status = row.authorization_status as FootageInboxStatus;
-      const copy = describeStatus(status);
-      return {
-        candidateId: row.candidate_id,
-        authorizationStatus: status,
-        photographerDisplayName: row.photographer_display_name,
-        beachName: row.beach_name,
-        beachSlug: row.beach_slug,
-        mediaType: row.media_type === "video" ? "video" : "photo",
-        captureLocalDate: row.capture_local_date,
-        previewAvailable: Boolean(row.preview_available),
-        createdAt: row.created_at,
-        statusLabel: copy.label,
-        statusDescription: copy.description,
-      };
-    });
-
     return {
       ok: true,
-      items,
+      items: (data ?? []).map(mapRow),
       matchingNote:
         "Automatic beach/time matching (HERO-16) is not live yet. This inbox only shows existing authorization records. Beach/time overlap alone never unlocks private media.",
     };
@@ -127,9 +138,7 @@ export async function getFootageCandidateDetail(candidateId: string): Promise<
     const supabase = await createClient();
     const { data, error } = await supabase
       .from("footage_inbox")
-      .select(
-        "candidate_id, authorization_status, photographer_display_name, beach_name, beach_slug, media_type, capture_local_date, preview_available, created_at, media_asset_id",
-      )
+      .select(INBOX_SELECT)
       .eq("candidate_id", candidateId)
       .maybeSingle();
 
@@ -140,37 +149,18 @@ export async function getFootageCandidateDetail(candidateId: string): Promise<
       return { ok: false, message: "Footage item not found." };
     }
 
-    const status = data.authorization_status as FootageInboxStatus;
-    const copy = describeStatus(status);
-    const item: FootageInboxItem = {
-      candidateId: data.candidate_id,
-      authorizationStatus: status,
-      photographerDisplayName: data.photographer_display_name,
-      beachName: data.beach_name,
-      beachSlug: data.beach_slug,
-      mediaType: data.media_type === "video" ? "video" : "photo",
-      captureLocalDate: data.capture_local_date,
-      previewAvailable: Boolean(data.preview_available),
-      createdAt: data.created_at,
-      statusLabel: copy.label,
-      statusDescription: copy.description,
-    };
-
+    const item = mapRow(data);
     if (!item.previewAvailable) {
       return { ok: true, item, previewUrl: null, previewError: null };
     }
 
-    const signed = await mintAuthorizedMediaUrl(data.media_asset_id);
-    if (!signed.ok) {
-      return {
-        ok: true,
-        item,
-        previewUrl: null,
-        previewError: signed.message,
-      };
-    }
-
-    return { ok: true, item, previewUrl: signed.url, previewError: null };
+    // Proxy URL only — authorization is re-checked on each content request.
+    return {
+      ok: true,
+      item,
+      previewUrl: footageContentUrl(item.candidateId),
+      previewError: null,
+    };
   } catch {
     return { ok: false, message: "Footage item could not be loaded." };
   }

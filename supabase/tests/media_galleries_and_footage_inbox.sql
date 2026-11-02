@@ -1,6 +1,4 @@
--- HERO-15: public gallery view + private footage inbox authorization.
--- Executable via CI: psql … -f supabase/tests/media_galleries_and_footage_inbox.sql
-
+-- HERO-15: public gallery privacy + footage inbox + revocation semantics.
 create extension if not exists pgcrypto;
 
 do $$
@@ -22,7 +20,8 @@ declare
   gallery_count integer;
   inbox_count integer;
   preview_flag boolean;
-  path_leaked text;
+  col_exists boolean;
+  storage_count integer;
   report_id uuid;
   raised boolean;
 begin
@@ -115,6 +114,30 @@ begin
     (candidate_pending, surfer_a, private_pending, search_a, 'pending_auth', 'manual_test'),
     (candidate_other, surfer_b, private_other, search_b, 'visible_to_surfer', 'manual_test');
 
+  -- Public view must not expose internal columns
+  select exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'media_public_gallery'
+      and column_name in ('photographer_id', 'storage_path', 'storage_bucket', 'uploaded_at')
+  ) into col_exists;
+  if col_exists then
+    raise exception 'media_public_gallery must not expose photographer_id/storage paths/uploaded_at';
+  end if;
+
+  select exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'footage_inbox'
+      and column_name in (
+        'media_asset_id', 'preview_storage_path', 'preview_storage_bucket',
+        'match_basis', 'search_request_id', 'surf_session_id', 'photographer_id', 'surfer_id'
+      )
+  ) into col_exists;
+  if col_exists then
+    raise exception 'footage_inbox must not expose internal linkage or storage fields';
+  end if;
+
   -- -------- anon --------
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claim.role', 'anon', true);
@@ -144,30 +167,48 @@ begin
     raise exception 'anon must not read footage_inbox rows';
   end if;
 
-  -- -------- surfer A --------
+  -- -------- authenticated non-owner still cannot see private gallery leaks --------
   set local role authenticated;
-  perform set_config('request.jwt.claim.sub', surfer_a::text, true);
+  perform set_config('request.jwt.claim.sub', photo_b::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
+  select count(*) into gallery_count
+  from public.media_public_gallery where id = private_visible;
+  if gallery_count <> 0 then
+    raise exception 'private media must stay out of gallery for other photographers';
+  end if;
+
+  -- -------- surfer A --------
+  perform set_config('request.jwt.claim.sub', surfer_a::text, true);
 
   select count(*) into inbox_count from public.footage_inbox;
   if inbox_count <> 2 then
     raise exception 'surfer A must see own pending + visible candidates (got %)', inbox_count;
   end if;
 
-  select preview_available, preview_storage_path
-  into preview_flag, path_leaked
+  select preview_available into preview_flag
   from public.footage_inbox
   where candidate_id = candidate_pending;
-  if coalesce(preview_flag, false) or path_leaked is not null then
-    raise exception 'pending_auth must not expose storage path';
+  if coalesce(preview_flag, false) then
+    raise exception 'pending_auth must not advertise preview_available';
   end if;
 
-  select preview_available, preview_storage_path
-  into preview_flag, path_leaked
+  if exists (
+    select 1 from public.resolve_footage_preview_media(candidate_pending)
+  ) then
+    raise exception 'pending_auth must not resolve preview storage';
+  end if;
+
+  select preview_available into preview_flag
   from public.footage_inbox
   where candidate_id = candidate_visible;
-  if not coalesce(preview_flag, false) or path_leaked is null then
-    raise exception 'visible_to_surfer must expose preview path metadata';
+  if not coalesce(preview_flag, false) then
+    raise exception 'visible_to_surfer must set preview_available';
+  end if;
+
+  if not exists (
+    select 1 from public.resolve_footage_preview_media(candidate_visible)
+  ) then
+    raise exception 'visible_to_surfer must resolve preview storage for owner';
   end if;
 
   select count(*) into inbox_count
@@ -183,16 +224,20 @@ begin
     raise exception 'submit_media_report should return a report row for public media';
   end if;
 
-  -- -------- surfer B --------
+  -- -------- surfer B cross-account --------
   perform set_config('request.jwt.claim.sub', surfer_b::text, true);
+  if exists (
+    select 1 from public.resolve_footage_preview_media(candidate_visible)
+  ) then
+    raise exception 'cross-surfer must not resolve another surfer preview';
+  end if;
 
   select count(*) into inbox_count from public.footage_inbox;
   if inbox_count <> 1 then
     raise exception 'surfer B must see only own candidate';
   end if;
 
-  -- Trusted reviewer withdraws authorization (clear end-user JWT so
-  -- is_service_or_postgres() recognizes the postgres session).
+  -- Withdraw authorization for surfer B
   set local role postgres;
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claim.role', '', true);
@@ -203,6 +248,11 @@ begin
   set local role authenticated;
   perform set_config('request.jwt.claim.sub', surfer_b::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
+  if exists (
+    select 1 from public.resolve_footage_preview_media(candidate_other)
+  ) then
+    raise exception 'withdrawn candidate must not resolve preview storage';
+  end if;
 
   raised := false;
   begin
@@ -218,21 +268,37 @@ begin
     raise exception 'unauthorized report must fail';
   end if;
 
-  -- -------- photographer B: no private gallery leak --------
-  perform set_config('request.jwt.claim.sub', photo_b::text, true);
-  select count(*) into gallery_count
-  from public.media_public_gallery where id = private_visible;
-  if gallery_count <> 0 then
-    raise exception 'private media must stay out of gallery for other photographers';
+  -- -------- public takedown deletes Storage object --------
+  select count(*) into storage_count
+  from storage.objects
+  where bucket_id = 'media-public'
+    and name = photo_a::text || '/2026/hero15-public.jpg';
+  if storage_count <> 1 then
+    raise exception 'public storage object should exist before takedown';
   end if;
 
-  -- -------- moderation removal leaves gallery --------
   set local role postgres;
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claim.role', '', true);
   update public.media_assets
   set moderation_status = 'removed'
   where id = public_media;
+
+  select count(*) into storage_count
+  from storage.objects
+  where bucket_id = 'media-public'
+    and name = photo_a::text || '/2026/hero15-public.jpg';
+  if storage_count <> 0 then
+    raise exception 'takedown must rename away the media-public Storage object path';
+  end if;
+
+  select count(*) into storage_count
+  from storage.objects
+  where bucket_id = 'media-public'
+    and name like (photo_a::text || '/2026/hero15-public.jpg.revoked-%');
+  if storage_count <> 1 then
+    raise exception 'takedown must leave a revoked Storage object rename marker';
+  end if;
 
   set local role anon;
   perform set_config('request.jwt.claim.sub', '', true);
