@@ -38,7 +38,11 @@ export default async function StudioUploadPage({ searchParams }: UploadPageProps
         <BeachesUnavailablePanel message={beachResult.message} />
       )}
       <p className="text-sm text-zinc-500">
-        Bulk drag-and-drop upload ships next in HERO-10.
+        Prefer many files?{" "}
+        <Link href="/studio/upload/bulk" className="underline underline-offset-2">
+          Open bulk upload
+        </Link>
+        .
       </p>
     </div>
   );

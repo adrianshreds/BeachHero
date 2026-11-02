@@ -3,14 +3,15 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { PageHeader } from "@/components/page-header";
 import { BeachesUnavailablePanel } from "@/components/studio/beaches-unavailable";
+import { EditDropForm } from "@/components/studio/edit-drop-form";
 import { MediaModerationControls } from "@/components/studio/media-moderation-controls";
 import { SingleUploadForm } from "@/components/studio/single-upload-form";
 import { StatePanel } from "@/components/state-panel";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import { listStudioBeaches } from "@/lib/media/beaches";
+import { isSurfDropCaptureLocked } from "@/lib/media/drop-capture-lock";
 import { createClient } from "@/lib/supabase/server";
-
 
 type DropPageProps = {
   params: Promise<{ id: string }>;
@@ -31,7 +32,7 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
   const { data: drop } = await supabase
     .from("surf_drops")
     .select(
-      "id, title, beach_id, capture_local_date, capture_start_at, capture_end_at, default_visibility, status, photographer_id, beaches(name, timezone)",
+      "id, title, beach_id, capture_local_date, capture_start_at, capture_end_at, default_visibility, status, photographer_id, capture_locked_at, beaches(name, timezone)",
     )
     .eq("id", id)
     .maybeSingle();
@@ -58,6 +59,12 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
     drop.beaches && typeof drop.beaches === "object" && "name" in drop.beaches
       ? String((drop.beaches as { name: string }).name)
       : "Beach";
+  const timeZone =
+    drop.beaches &&
+    typeof drop.beaches === "object" &&
+    "timezone" in drop.beaches
+      ? String((drop.beaches as { timezone: string }).timezone)
+      : "America/Los_Angeles";
 
   return (
     <div className="space-y-10">
@@ -73,10 +80,10 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
         actions={
           <>
             <Link
-              href={`/studio/upload?drop=${drop.id}`}
+              href={`/studio/upload/bulk`}
               className={primaryButtonClass}
             >
-              Add media
+              Bulk upload
             </Link>
             <Link href="/studio/drops" className={secondaryButtonClass}>
               All drops
@@ -85,7 +92,24 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
         }
       />
 
+      <section className="max-w-xl space-y-4 border border-zinc-200 bg-white p-6">
+        <h2 className="text-lg font-semibold text-zinc-900">Manage drop</h2>
+        <EditDropForm
+          dropId={drop.id}
+          title={drop.title}
+          captureLocalDate={drop.capture_local_date}
+          captureStartAt={drop.capture_start_at}
+          captureEndAt={drop.capture_end_at}
+          defaultVisibility={drop.default_visibility}
+          timeZone={timeZone}
+          captureLocked={isSurfDropCaptureLocked(media, {
+            captureLockedAt: drop.capture_locked_at,
+          })}
+        />
+      </section>
+
       <section className="space-y-4">
+
         <h2 className="text-lg font-semibold text-zinc-900">Media in this drop</h2>
         {!media || media.length === 0 ? (
           <StatePanel

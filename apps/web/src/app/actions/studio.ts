@@ -8,6 +8,7 @@ import {
   zonedWallTimeToUtc,
 } from "@/lib/auth/beach-time";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
+import { isSurfDropCaptureLocked } from "@/lib/media/drop-capture-lock";
 import {
   MEDIA_PRIVATE_BUCKET,
   assertOwnedStoragePath,
@@ -344,9 +345,137 @@ export async function requestMediaPublicationAction(
   };
 }
 
+export async function updateSurfDropAction(
+  _prev: StudioActionResult | null,
+  formData: FormData,
+): Promise<StudioActionResult> {
+  const { userId } = await requirePhotographer();
+  const supabase = await createClient();
+
+  const dropId = String(formData.get("drop_id") ?? "").trim();
+  const title = String(formData.get("title") ?? "").trim();
+  const localDate = String(formData.get("capture_local_date") ?? "").trim();
+  const startLocal = String(formData.get("capture_start_local") ?? "").trim();
+  const endLocal = String(formData.get("capture_end_local") ?? "").trim();
+  const defaultVisibility =
+    String(formData.get("default_visibility") ?? "private") === "public"
+      ? "public"
+      : "private";
+
+  if (!dropId || !title || title.length > 120) {
+    return { ok: false, message: "Drop title is required (max 120 characters)." };
+  }
+
+  const { data: existing } = await supabase
+    .from("surf_drops")
+    .select(
+      "id, photographer_id, beach_id, capture_local_date, capture_start_at, capture_end_at, capture_locked_at",
+    )
+    .eq("id", dropId)
+    .maybeSingle();
+  if (!existing || existing.photographer_id !== userId) {
+    return { ok: false, message: "Surf Drop not found for your account." };
+  }
+
+  const { data: linkedMedia, error: linkedMediaError } = await supabase
+    .from("media_assets")
+    .select("visibility, moderation_status, status")
+    .eq("surf_drop_id", dropId)
+    .eq("photographer_id", userId);
+
+  // Fail closed: if we cannot verify linked media, do not rewrite capture fields.
+  if (linkedMediaError) {
+    return {
+      ok: false,
+      message:
+        "Could not verify linked media before updating capture metadata. Try again.",
+    };
+  }
+
+  const captureLocked = isSurfDropCaptureLocked(linkedMedia, {
+    captureLockedAt: existing.capture_locked_at,
+  });
+  if (captureLocked) {
+    // Title / default visibility may still change; capture provenance stays fixed.
+    const { error } = await supabase
+      .from("surf_drops")
+      .update({
+        title,
+        default_visibility: defaultVisibility,
+      })
+      .eq("id", dropId)
+      .eq("photographer_id", userId);
+
+    if (error) {
+      return { ok: false, message: error.message };
+    }
+
+    revalidatePath("/studio/drops");
+    revalidatePath(`/studio/drops/${dropId}`);
+    return {
+      ok: true,
+      dropId,
+      message:
+        "Title/visibility updated. Capture date and window stay locked because media in this drop is under review or already published.",
+      redirectTo: `/studio/drops/${dropId}`,
+    };
+  }
+
+  const beach = await loadBeachTimezone(existing.beach_id);
+  if (!beach) {
+    return { ok: false, message: "Beach missing for this drop." };
+  }
+
+  let range;
+  try {
+    range = beachLocalRangeToUtc({
+      approxStartLocal: startLocal.includes("T")
+        ? startLocal
+        : `${localDate}T${startLocal}`,
+      approxEndLocal: endLocal.includes("T")
+        ? endLocal
+        : `${localDate}T${endLocal}`,
+      localSurfDate: localDate,
+      timeZone: beach.timezone,
+    });
+  } catch (error) {
+    const message =
+      error instanceof BeachTimeError
+        ? error.message
+        : "Invalid beach-local capture times.";
+    return { ok: false, message };
+  }
+
+  const { error } = await supabase
+    .from("surf_drops")
+    .update({
+      title,
+      capture_start_at: range.startUtc.toISOString(),
+      capture_end_at: range.endUtc.toISOString(),
+      capture_local_date: localDate,
+      default_visibility: defaultVisibility,
+    })
+    .eq("id", dropId)
+    .eq("photographer_id", userId);
+
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+
+  revalidatePath("/studio/drops");
+  revalidatePath(`/studio/drops/${dropId}`);
+  return {
+    ok: true,
+    dropId,
+    message: "Surf Drop updated.",
+    redirectTo: `/studio/drops/${dropId}`,
+  };
+}
+
 export async function keepMediaPrivateAction(
   mediaId: string,
 ): Promise<StudioActionResult> {
+
   const { userId } = await requirePhotographer();
   const supabase = await createClient();
 

@@ -11,14 +11,25 @@ const SECTIONS = [
   {
     href: "/studio/upload",
     title: "Upload",
-    body: "Add photos and video for a Surf Drop (placeholder).",
+    body: "Add a single private photo or video with beach-local capture time.",
+  },
+  {
+    href: "/studio/upload/bulk",
+    title: "Bulk upload",
+    body: "Drag-and-drop queue with per-file progress and retries.",
   },
   {
     href: "/studio/drops",
     title: "Drops",
-    body: "Your Surf Drops by beach and session (placeholder).",
+    body: "Create and manage Surf Drops by beach and capture window.",
+  },
+  {
+    href: "/studio/media",
+    title: "Media",
+    body: "Browse your private library and moderation status.",
   },
 ] as const;
+
 
 export default async function StudioHomePage() {
   const supabase = await createClient();
@@ -39,7 +50,7 @@ export default async function StudioHomePage() {
           </Link>
         }
       />
-      <ul className="grid gap-4 md:grid-cols-2">
+      <ul className="grid gap-4 sm:grid-cols-2">
         {SECTIONS.map((section) => (
           <li key={section.href} className="border border-zinc-200 bg-white p-5">
             <h2 className="text-lg font-semibold text-zinc-900">
