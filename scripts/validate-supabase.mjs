@@ -482,6 +482,61 @@ if (!existsSync(sessionManualTest)) {
   ok("rls_surf_session_manual.sql covers manual session logging");
 }
 
+const confirmationMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261101173500_surf_session_confirmation_eligibility.sql",
+);
+if (!existsSync(confirmationMigration)) {
+  fail("surf session confirmation/eligibility migration missing");
+} else {
+  const confSql = readFileSync(confirmationMigration, "utf8");
+  for (const needle of [
+    "confirm_surf_session",
+    "review_surf_session_eligibility",
+    "reported_surf_minutes",
+    "eligible_minutes",
+    "beachhero.confirming_surf_session",
+    "beachhero.reviewing_surf_session",
+    "only surfer-confirmed (yes) sessions may be marked eligible",
+  ]) {
+    if (!confSql.includes(needle)) {
+      fail(`confirmation/eligibility migration missing marker: ${needle}`);
+    }
+  }
+  ok("surf session confirmation/eligibility migration present");
+}
+
+const confirmationTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_surf_session_confirmation.sql",
+);
+if (!existsSync(confirmationTest)) {
+  fail("rls_surf_session_confirmation.sql missing");
+} else {
+  const confTestSql = readFileSync(confirmationTest, "utf8");
+  for (const needle of [
+    "yes confirmation must submit with zero eligible minutes",
+    "surfer must not self-approve eligibility or set eligible minutes",
+    "no confirmation must reject with zero eligible minutes",
+    "skipped confirmation must keep a private draft",
+    "other surfer must not read private sessions",
+    "surfer must not call moderator eligibility review",
+    "moderator approve must freeze reported minutes as eligible",
+    "surfer must not change reviewed session evidence",
+    "moderator must not mark surfer-denied sessions eligible",
+    "unusually long sessions require review notes before eligibility",
+  ]) {
+    if (!confTestSql.includes(needle)) {
+      fail(`rls_surf_session_confirmation.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_surf_session_confirmation.sql covers confirmation + eligibility");
+}
+
 const displayNameMigration = path.join(
   root,
   "supabase",

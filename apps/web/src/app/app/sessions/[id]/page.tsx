@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PageHeader } from "@/components/page-header";
+import { SessionConfirmForm } from "@/components/sessions/session-confirm-form";
 import { SessionForm } from "@/components/sessions/session-form";
 import { SessionStatusBadge } from "@/components/sessions/session-status-badge";
 import { BeachesUnavailablePanel } from "@/components/studio/beaches-unavailable";
@@ -11,7 +12,11 @@ import { formatWallInTimeZone } from "@/lib/auth/beach-time";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import { listStudioBeaches } from "@/lib/media/beaches";
 import {
+  canSurferConfirmSession,
   canSurferEditSession,
+  ELIGIBILITY_NOTICE,
+  eligibleMinutesForDisplay,
+  presentSessionConfirmation,
   presentSessionStatus,
   SELF_REPORTED_NOTICE,
 } from "@/lib/sessions/status";
@@ -39,7 +44,7 @@ export default async function SessionDetailPage({ params }: SessionDetailProps) 
   const { data: session, error } = await supabase
     .from("surf_sessions")
     .select(
-      "id, beach_id, local_surf_date, start_at, end_at, duration_minutes, status, source, purpose, surfer_notes, duration_anomaly, reviewed_at, beaches(name, timezone)",
+      "id, beach_id, local_surf_date, start_at, end_at, duration_minutes, status, source, purpose, surfer_notes, duration_anomaly, reviewed_at, confirmation, confirmed_at, eligible_minutes, beaches(name, timezone)",
     )
     .eq("id", id)
     .eq("surfer_id", userId)
@@ -70,7 +75,16 @@ export default async function SessionDetailPage({ params }: SessionDetailProps) 
   const startWall = formatWallInTimeZone(new Date(session.start_at), timezone);
   const endWall = formatWallInTimeZone(new Date(session.end_at), timezone);
   const presentation = presentSessionStatus(session.status);
+  const confirmation = presentSessionConfirmation(session.confirmation);
   const editable = canSurferEditSession(session.status);
+  const confirmable = canSurferConfirmSession(
+    session.status,
+    session.confirmation,
+  );
+  const eligibleMinutes = eligibleMinutesForDisplay(
+    session.status,
+    session.eligible_minutes,
+  );
 
   const { data: audits } = await supabase
     .from("session_audit_events")
@@ -83,7 +97,11 @@ export default async function SessionDetailPage({ params }: SessionDetailProps) 
     <div className="space-y-8">
       <PageHeader
         title={beach?.name ?? "Surf session"}
-        description={SELF_REPORTED_NOTICE}
+        description={
+          <>
+            {SELF_REPORTED_NOTICE} {ELIGIBILITY_NOTICE}
+          </>
+        }
         actions={
           <Link href="/app/sessions" className={secondaryButtonClass}>
             All sessions
@@ -112,10 +130,23 @@ export default async function SessionDetailPage({ params }: SessionDetailProps) 
           </dd>
         </div>
         <div>
-          <dt className="text-zinc-500">Duration</dt>
+          <dt className="text-zinc-500">Did you surf?</dt>
+          <dd className="font-medium text-zinc-900">{confirmation.label}</dd>
+        </div>
+        <div>
+          <dt className="text-zinc-500">Reported duration</dt>
           <dd className="font-medium text-zinc-900">
             {session.duration_minutes ?? 0} minutes
             {session.duration_anomaly ? " (anomaly flagged)" : ""}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-zinc-500">Eligible minutes</dt>
+          <dd className="font-medium text-zinc-900">
+            {eligibleMinutes}
+            {session.status !== "eligible"
+              ? " (only after moderator approval)"
+              : ""}
           </dd>
         </div>
         <div>
@@ -126,11 +157,26 @@ export default async function SessionDetailPage({ params }: SessionDetailProps) 
         </div>
       </dl>
 
+      {confirmable ? (
+        <SessionConfirmForm
+          sessionId={session.id}
+          beachId={session.beach_id}
+          localSurfDate={session.local_surf_date}
+          startLocal={startWall.slice(11)}
+          endLocal={endWall.slice(11)}
+          notes={session.surfer_notes}
+        />
+      ) : null}
+
       {beachResult.ok ? (
         <div className="max-w-xl border border-zinc-200 bg-white p-6">
           <h2 className="text-lg font-semibold text-zinc-900">
-            {editable ? "Edit session" : "Session details"}
+            {editable ? "Correct session details" : "Session details"}
           </h2>
+          <p className="mt-1 text-sm text-zinc-600">
+            Corrections stay private and auditable. Reviewed evidence cannot be
+            changed by surfers.
+          </p>
           <div className="mt-4">
             <SessionForm
               mode="edit"

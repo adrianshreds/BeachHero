@@ -299,6 +299,59 @@ describe("HERO-13 manual surf session logging", () => {
   });
 });
 
+describe("HERO-12 confirmation and eligibility", () => {
+  it("keeps Did you surf? confirmation, mod review queue, and eligibility RPCs", () => {
+    const required = [
+      "src/app/actions/sessions.ts",
+      "src/app/actions/moderation-sessions.ts",
+      "src/components/sessions/session-confirm-form.tsx",
+      "src/components/sessions/mod-session-review-form.tsx",
+      "src/app/mod/sessions/page.tsx",
+      "src/app/mod/sessions/[id]/page.tsx",
+      "src/lib/sessions/status.ts",
+    ];
+    for (const relative of required) {
+      assert.ok(existsSync(path.join(root, relative)), `missing: ${relative}`);
+    }
+    const actions = readFileSync(
+      path.join(root, "src/app/actions/sessions.ts"),
+      "utf8",
+    );
+    assert.match(actions, /confirmSurfSessionAction/);
+    assert.match(actions, /confirm_surf_session/);
+    const modActions = readFileSync(
+      path.join(root, "src/app/actions/moderation-sessions.ts"),
+      "utf8",
+    );
+    assert.match(modActions, /reviewSurfSessionEligibilityAction/);
+    assert.match(modActions, /review_surf_session_eligibility/);
+    const statusCopy = readFileSync(
+      path.join(root, "src/lib/sessions/status.ts"),
+      "utf8",
+    );
+    assert.match(statusCopy, /ELIGIBILITY_NOTICE/);
+    assert.match(statusCopy, /canSurferConfirmSession/);
+    assert.match(statusCopy, /not GPS verified/);
+    assert.ok(
+      existsSync(
+        path.join(
+          root,
+          "../../supabase/migrations/20261101173500_surf_session_confirmation_eligibility.sql",
+        ),
+      ),
+      "missing HERO-12 confirmation/eligibility migration",
+    );
+    const confirmForm = readFileSync(
+      path.join(root, "src/components/sessions/session-confirm-form.tsx"),
+      "utf8",
+    );
+    assert.match(confirmForm, /Did you surf/);
+    assert.match(confirmForm, /Yes, I surfed/);
+    assert.match(confirmForm, /No, I did not surf/);
+    assert.match(confirmForm, /Skip for now/);
+  });
+});
+
 describe("HERO-10 bulk upload and drop management", () => {
   it("keeps bulk queue, media library, and drop edit surfaces", () => {
     const required = [

@@ -5,7 +5,11 @@ import { SessionStatusBadge } from "@/components/sessions/session-status-badge";
 import { StatePanel } from "@/components/state-panel";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
-import { presentSessionStatus, SELF_REPORTED_NOTICE } from "@/lib/sessions/status";
+import {
+  ELIGIBILITY_NOTICE,
+  presentSessionStatus,
+  SELF_REPORTED_NOTICE,
+} from "@/lib/sessions/status";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = { title: "Sessions" };
@@ -28,7 +32,7 @@ export default async function SessionsPage() {
   const { data: sessions, error } = await supabase
     .from("surf_sessions")
     .select(
-      "id, local_surf_date, start_at, end_at, duration_minutes, status, source, purpose, duration_anomaly, beaches(name, timezone)",
+      "id, local_surf_date, start_at, end_at, duration_minutes, status, source, purpose, duration_anomaly, confirmation, eligible_minutes, beaches(name, timezone)",
     )
     .eq("surfer_id", userId)
     .order("local_surf_date", { ascending: false })
@@ -45,7 +49,7 @@ export default async function SessionsPage() {
     <div className="space-y-8">
       <PageHeader
         title="Sessions"
-        description={SELF_REPORTED_NOTICE}
+        description={`${SELF_REPORTED_NOTICE} ${ELIGIBILITY_NOTICE}`}
         actions={
           <Link href="/app/sessions/new" className={primaryButtonClass}>
             Log a session

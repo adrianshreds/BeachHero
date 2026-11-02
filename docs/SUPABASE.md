@@ -64,6 +64,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 | BeachHero scoring | Ledger unique on `(surfer, photographer, beach, capture_local_date)` where active; raw ledger not world-readable |
 | Referral resolve | `resolve_referral_token(hash)` only — no authenticated SELECT of token hashes |
 | Session length | No hard 18h reject; `duration_anomaly` + auto `needs_review` for long submits; overlap exclusion remains |
+| Confirmation / eligibility | Surfer `confirm_surf_session` (yes/no/skipped); only moderators set `eligible` + freeze `eligible_minutes` via `review_surf_session_eligibility` |
 | Overlap abuse | Exclusion constraint on active/submitted surf session time ranges |
 | Live attendance | Not modeled; no public presence tables |
 
@@ -140,3 +141,4 @@ Migrations (repeatable via `supabase db reset`):
 13. `20261101173200_surf_session_manual_logging.sql` — beach-local date guard, session audit trail, discovery→hours link RPC
 14. `20261101173300_discovery_surf_session_link_integrity.sql` — same-surfer/beach/date link guard, concurrent-safe attach/link RPCs
 15. `20261101173400_discovery_link_lifetime_integrity.sql` — post-link beach/date consistency, draft-delete clear, transactional discovery create/correct
+16. `20261101173500_surf_session_confirmation_eligibility.sql` — Did you surf? confirmation, moderator eligibility RPCs, server-side eligible minutes
