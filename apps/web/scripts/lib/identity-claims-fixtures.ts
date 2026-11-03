@@ -47,7 +47,9 @@ export async function createClaimsContext() {
   } = {}) {
     const surferId = options.surferId ?? surfer.userId;
     const photographerId = options.photographerId ?? photo.userId;
-    const localDate = options.localDate ?? `2028-06-${String(++sequence).padStart(2, "0")}`;
+    // Concurrent sibling trials create many fixtures; use ordinal calendar days
+    // instead of a single month so dates never overflow (2028-06-31, etc.).
+    const localDate = options.localDate ?? new Date(Date.UTC(2028, 0, ++sequence)).toISOString().slice(0, 10);
     const start = `${localDate}T16:00:00.000Z`;
     const end = `${localDate}T18:00:00.000Z`;
     const dropId = randomUUID();

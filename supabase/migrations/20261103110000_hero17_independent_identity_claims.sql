@@ -298,23 +298,27 @@ declare
   claim public.identity_claims%rowtype;
   media public.media_assets%rowtype;
   next_status public.claim_status;
+  from_status public.claim_status;
   private_note text := nullif(btrim(p_note), '');
   method text := nullif(btrim(p_verification_method), '');
+  affects_beachhero boolean := false;
 begin
   if actor is null then
     raise exception 'authentication required';
   end if;
-
-  select * into claim from public.identity_claims
-  where id = p_claim_id
-    and (surfer_id = actor or photographer_id = actor or public.is_moderator())
-  for update;
-  if not found then
-    raise exception 'claim is unavailable';
-  end if;
   if private_note is null or char_length(private_note) > 2000 then
     raise exception 'a private explanation of 1 to 2000 characters is required';
   end if;
+
+  -- Non-locking auth read so we can take the connection advisory lock before any
+  -- claim row lock. FOR UPDATE first deadlocks with sibling ledger retarget FK checks.
+  select * into claim from public.identity_claims
+  where id = p_claim_id
+    and (surfer_id = actor or photographer_id = actor or public.is_moderator());
+  if not found then
+    raise exception 'claim is unavailable';
+  end if;
+  from_status := claim.status;
 
   case p_action
     when 'approve', 'reject' then
@@ -364,6 +368,34 @@ begin
     raise exception 'verification method is only valid for approval';
   end if;
 
+  affects_beachhero :=
+    (next_status = 'approved' and from_status is distinct from 'approved')
+    or (from_status = 'approved' and next_status is distinct from 'approved');
+
+  if affects_beachhero then
+    if media.id is null then
+      select * into media from public.media_assets where id = claim.media_asset_id;
+    end if;
+    perform pg_advisory_xact_lock(hashtextextended(
+      'beachhero_connection:'
+        || claim.surfer_id::text || ':'
+        || claim.photographer_id::text || ':'
+        || media.beach_id::text || ':'
+        || coalesce(media.capture_local_date::text, ''),
+      0
+    ));
+  end if;
+
+  select * into claim from public.identity_claims
+  where id = p_claim_id
+  for update;
+  if not found then
+    raise exception 'claim is unavailable';
+  end if;
+  if claim.status is distinct from from_status then
+    raise exception 'claim changed concurrently; retry the transition';
+  end if;
+
   update public.identity_claims
   set status = next_status,
       photographer_note = private_note,
@@ -375,7 +407,7 @@ begin
 
   insert into public.identity_claim_events(
     claim_id, actor_id, action, from_status, to_status, note, verification_method
-  ) values (claim.id, actor, p_action, claim.status, next_status, private_note, method);
+  ) values (claim.id, actor, p_action, from_status, next_status, private_note, method);
   return claim.id;
 end;
 $$;
@@ -387,9 +419,10 @@ revoke all on function public.transition_identity_claim(uuid, text, text, text)
 grant execute on function public.request_identity_claim(uuid, text) to authenticated;
 grant execute on function public.transition_identity_claim(uuid, text, text, text) to authenticated;
 
--- One active BeachHero point per unique connection. Leaving approved status
--- reverses credit only when no sibling approved claim remains for that
--- surfer/photographer/beach/day; otherwise the active ledger row is retargeted.
+-- One active BeachHero point per unique connection. Entering or leaving
+-- approved status serializes on that connection and reconciles from live
+-- qualifying approved claims so concurrent revoke/dispute/re-approve cannot
+-- leave an orphan active row or a claim_id that no longer qualifies.
 create or replace function public.award_beachhero_point_on_claim_approval()
 returns trigger
 language plpgsql
@@ -398,11 +431,26 @@ set search_path = public
 as $$
 declare
   media public.media_assets%rowtype;
-  alternate_claim_id uuid;
+  entering_approved boolean := false;
+  leaving_approved boolean := false;
+  backing_claim_id uuid;
+  active_ledger_id uuid;
 begin
-  if new.status = 'approved'
-     and (tg_op = 'INSERT' or old.status is distinct from 'approved') then
-    select * into media from public.media_assets where id = new.media_asset_id;
+  entering_approved :=
+    new.status = 'approved'
+    and (tg_op = 'INSERT' or old.status is distinct from 'approved');
+  leaving_approved :=
+    tg_op = 'UPDATE'
+    and old.status = 'approved'
+    and new.status is distinct from 'approved';
+
+  if not entering_approved and not leaving_approved then
+    return new;
+  end if;
+
+  select * into media from public.media_assets where id = new.media_asset_id;
+
+  if entering_approved then
     if media.photographer_id is distinct from new.photographer_id
        or new.surfer_id = new.photographer_id
        or new.verified_by is null or new.verified_by = new.surfer_id
@@ -410,57 +458,86 @@ begin
        or nullif(btrim(new.photographer_note), '') is null then
       raise exception 'refusing BeachHero award without independent verification';
     end if;
-
-    insert into public.beachhero_connection_ledger(
-      surfer_id, photographer_id, beach_id, capture_local_date, claim_id, points, status
-    ) values (
-      new.surfer_id, media.photographer_id, media.beach_id,
-      media.capture_local_date, new.id, 1, 'active'
-    )
-    on conflict (surfer_id, photographer_id, beach_id, capture_local_date)
-      where (status = 'active') do nothing;
   end if;
 
-  if tg_op = 'UPDATE'
-     and old.status = 'approved'
-     and new.status is distinct from 'approved' then
-    select * into media from public.media_assets where id = new.media_asset_id;
+  -- Transaction-level serialization for this unique connection. Without it,
+  -- concurrent leave-approved paths can each observe a sibling still approved,
+  -- retarget/skip based on claim_id ownership, and commit an active point whose
+  -- backing claim is no longer approved.
+  perform pg_advisory_xact_lock(hashtextextended(
+    'beachhero_connection:'
+      || new.surfer_id::text || ':'
+      || new.photographer_id::text || ':'
+      || media.beach_id::text || ':'
+      || coalesce(media.capture_local_date::text, ''),
+    0
+  ));
 
-    select c.id into alternate_claim_id
-    from public.identity_claims c
-    join public.media_assets m on m.id = c.media_asset_id
-    where c.id is distinct from new.id
-      and c.status = 'approved'
-      and c.surfer_id = new.surfer_id
-      and c.photographer_id = new.photographer_id
-      and m.beach_id = media.beach_id
-      and m.capture_local_date is not distinct from media.capture_local_date
-      and c.verified_by is not null
-      and c.verified_by is distinct from c.surfer_id
-      and c.verified_at is not null
-      and c.verification_method is not null
-      and nullif(btrim(c.photographer_note), '') is not null
-    order by c.verified_at desc nulls last, c.created_at desc, c.id desc
-    limit 1;
+  select c.id into backing_claim_id
+  from public.identity_claims c
+  join public.media_assets m on m.id = c.media_asset_id
+  where c.status = 'approved'
+    and c.surfer_id = new.surfer_id
+    and c.photographer_id = new.photographer_id
+    and m.beach_id = media.beach_id
+    and m.capture_local_date is not distinct from media.capture_local_date
+    and c.verified_by is not null
+    and c.verified_by is distinct from c.surfer_id
+    and c.verified_at is not null
+    and c.verification_method is not null
+    and nullif(btrim(c.photographer_note), '') is not null
+  order by c.verified_at desc nulls last, c.created_at desc, c.id desc
+  limit 1;
 
-    if alternate_claim_id is not null then
-      -- Keep the original ledger row (created_at / id) and re-back it with the
-      -- remaining independently approved claim for this unique connection.
+  if backing_claim_id is not null then
+    select l.id into active_ledger_id
+    from public.beachhero_connection_ledger l
+    where l.status = 'active'
+      and l.surfer_id = new.surfer_id
+      and l.photographer_id = new.photographer_id
+      and l.beach_id = media.beach_id
+      and l.capture_local_date is not distinct from media.capture_local_date
+    for update;
+
+    if active_ledger_id is not null then
+      -- Preserve audit identity; keep claim_id on a qualifying approved claim.
       update public.beachhero_connection_ledger
-      set claim_id = alternate_claim_id
+      set claim_id = backing_claim_id
+      where id = active_ledger_id
+        and claim_id is distinct from backing_claim_id;
+    else
+      insert into public.beachhero_connection_ledger(
+        surfer_id, photographer_id, beach_id, capture_local_date, claim_id, points, status
+      ) values (
+        new.surfer_id, new.photographer_id, media.beach_id,
+        media.capture_local_date, backing_claim_id, 1, 'active'
+      )
+      on conflict (surfer_id, photographer_id, beach_id, capture_local_date)
+        where (status = 'active') do nothing;
+
+      -- Another session may have inserted while we held the lock only briefly
+      -- around earlier work; retarget if the active row backs a stale claim.
+      update public.beachhero_connection_ledger
+      set claim_id = backing_claim_id
       where status = 'active'
-        and claim_id = new.id
         and surfer_id = new.surfer_id
         and photographer_id = new.photographer_id
         and beach_id = media.beach_id
-        and capture_local_date is not distinct from media.capture_local_date;
-    else
-      update public.beachhero_connection_ledger
-      set status = 'reversed', reversed_at = now(),
-          reversal_reason = 'claim_status_' || new.status::text
-      where claim_id = new.id and status = 'active';
+        and capture_local_date is not distinct from media.capture_local_date
+        and claim_id is distinct from backing_claim_id;
     end if;
+  else
+    update public.beachhero_connection_ledger
+    set status = 'reversed',
+        reversed_at = now(),
+        reversal_reason = 'claim_status_' || new.status::text
+    where status = 'active'
+      and surfer_id = new.surfer_id
+      and photographer_id = new.photographer_id
+      and beach_id = media.beach_id
+      and capture_local_date is not distinct from media.capture_local_date;
   end if;
+
   return new;
 end;
 $$;

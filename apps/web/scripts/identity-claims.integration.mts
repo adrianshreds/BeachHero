@@ -155,16 +155,21 @@ describe("HERO-17 independent identity claims", () => {
     assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(otherClaimId)));
     const afterBoth = await ctx.activePoints(fixture.localDate);
     assert.equal(afterBoth.length, 1, "same surfer/photographer/beach/date earns at most one point");
-    assert.equal(afterBoth[0].claim_id, claimId, "first approval owns the active ledger row");
+    assert.ok(
+      afterBoth[0].claim_id === claimId || afterBoth[0].claim_id === otherClaimId,
+      "active ledger must reference one of the qualifying approved claims",
+    );
 
-    assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(claimId, "revoke", "I discovered a mistaken attribution.", null)));
-    assert.equal((await ctx.claim(claimId)).status, "resolved");
+    const ownerId = afterBoth[0].claim_id as string;
+    const siblingId = ownerId === claimId ? otherClaimId : claimId;
+    assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(ownerId, "revoke", "I discovered a mistaken attribution.", null)));
+    assert.equal((await ctx.claim(ownerId)).status, "resolved");
     const afterFirstRevoke = await ctx.activePoints(fixture.localDate);
     assert.equal(afterFirstRevoke.length, 1, "sibling approved claim must keep the connection point");
-    assert.equal(afterFirstRevoke[0].claim_id, otherClaimId, "ledger must retarget to the remaining approved claim");
+    assert.equal(afterFirstRevoke[0].claim_id, siblingId, "ledger must retarget to the remaining approved claim");
     assert.equal(afterFirstRevoke[0].id, afterBoth[0].id, "retargeting must preserve the original ledger row");
 
-    assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(otherClaimId, "revoke", "Both captures have the same attribution error.", null)));
+    assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(siblingId, "revoke", "Both captures have the same attribution error.", null)));
     assert.deepEqual(await ctx.activePoints(fixture.localDate), []);
     for (const action of ["approve", "reject", "dispute", "resolve_approved", "resolve_rejected", "revoke"]) {
       for (const client of [ctx.surfer.client, ctx.photo.client, ctx.moderator.client]) {
@@ -184,18 +189,105 @@ describe("HERO-17 independent identity claims", () => {
     assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(otherClaimId)));
     const afterBoth = await ctx.activePoints(fixture.localDate);
     assert.equal(afterBoth.length, 1);
-    assert.equal(afterBoth[0].claim_id, claimId);
+    assert.ok(afterBoth[0].claim_id === claimId || afterBoth[0].claim_id === otherClaimId);
 
-    assertSuccess(await ctx.surfer.client.rpc("transition_identity_claim", decision(claimId, "dispute", "Please re-check this capture against the other authorized clip.", null)));
-    assert.equal((await ctx.claim(claimId)).status, "disputed");
+    const ownerId = afterBoth[0].claim_id as string;
+    const siblingId = ownerId === claimId ? otherClaimId : claimId;
+    assertSuccess(await ctx.surfer.client.rpc("transition_identity_claim", decision(ownerId, "dispute", "Please re-check this capture against the other authorized clip.", null)));
+    assert.equal((await ctx.claim(ownerId)).status, "disputed");
     const afterFirstDispute = await ctx.activePoints(fixture.localDate);
     assert.equal(afterFirstDispute.length, 1, "sibling approved claim must keep the connection point after dispute");
-    assert.equal(afterFirstDispute[0].claim_id, otherClaimId);
+    assert.equal(afterFirstDispute[0].claim_id, siblingId);
     assert.equal(afterFirstDispute[0].id, afterBoth[0].id);
 
-    assertSuccess(await ctx.surfer.client.rpc("transition_identity_claim", decision(otherClaimId, "dispute", "Neither capture should remain attributed.", null)));
-    assert.equal((await ctx.claim(otherClaimId)).status, "disputed");
+    assertSuccess(await ctx.surfer.client.rpc("transition_identity_claim", decision(siblingId, "dispute", "Neither capture should remain attributed.", null)));
+    assert.equal((await ctx.claim(siblingId)).status, "disputed");
     assert.deepEqual(await ctx.activePoints(fixture.localDate), [], "no approved claim may remain credited");
+  });
+
+  it("clears the connection point under concurrent sibling revoke and dispute/revoke", async () => {
+    const trials = 12;
+    for (let trial = 0; trial < trials; trial += 1) {
+      const fixture = await ctx.candidate();
+      const second = await ctx.candidate({ localDate: fixture.localDate });
+      const claimId = await ctx.request(fixture.candidateId);
+      const otherClaimId = await ctx.request(second.candidateId);
+      assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(claimId)));
+      assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(otherClaimId)));
+      assert.equal((await ctx.activePoints(fixture.localDate)).length, 1);
+
+      const [first, secondResult] = await Promise.all([
+        ctx.photo.client.rpc("transition_identity_claim", decision(claimId, "revoke", "Concurrent revoke A.", null)),
+        ctx.photo.client.rpc("transition_identity_claim", decision(otherClaimId, "revoke", "Concurrent revoke B.", null)),
+      ]);
+      assertSuccess(first);
+      assertSuccess(secondResult);
+      assert.equal((await ctx.claim(claimId)).status, "resolved");
+      assert.equal((await ctx.claim(otherClaimId)).status, "resolved");
+      assert.deepEqual(
+        await ctx.activePoints(fixture.localDate),
+        [],
+        `concurrent dual revoke must leave zero active points (trial ${trial + 1}/${trials})`,
+      );
+    }
+
+    for (let trial = 0; trial < trials; trial += 1) {
+      const fixture = await ctx.candidate();
+      const second = await ctx.candidate({ localDate: fixture.localDate });
+      const claimId = await ctx.request(fixture.candidateId);
+      const otherClaimId = await ctx.request(second.candidateId);
+      assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(claimId)));
+      assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(otherClaimId)));
+      assert.equal((await ctx.activePoints(fixture.localDate)).length, 1);
+
+      const [disputed, revoked] = await Promise.all([
+        ctx.surfer.client.rpc("transition_identity_claim", decision(claimId, "dispute", "Concurrent dispute of the ledger-backed claim.", null)),
+        ctx.photo.client.rpc("transition_identity_claim", decision(otherClaimId, "revoke", "Concurrent revoke of the sibling claim.", null)),
+      ]);
+      assertSuccess(disputed);
+      assertSuccess(revoked);
+      assert.equal((await ctx.claim(claimId)).status, "disputed");
+      assert.equal((await ctx.claim(otherClaimId)).status, "resolved");
+      assert.deepEqual(
+        await ctx.activePoints(fixture.localDate),
+        [],
+        `concurrent dispute/revoke must leave zero active points (trial ${trial + 1}/${trials})`,
+      );
+    }
+  });
+
+  it("keeps one point under concurrent sibling re-approval after dual dispute", async () => {
+    const trials = 12;
+    for (let trial = 0; trial < trials; trial += 1) {
+      const fixture = await ctx.candidate();
+      const second = await ctx.candidate({ localDate: fixture.localDate });
+      const claimId = await ctx.request(fixture.candidateId);
+      const otherClaimId = await ctx.request(second.candidateId);
+      assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(claimId)));
+      assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(otherClaimId)));
+      assertSuccess(await ctx.surfer.client.rpc("transition_identity_claim", decision(claimId, "dispute", "Open for concurrent re-approval.", null)));
+      assertSuccess(await ctx.surfer.client.rpc("transition_identity_claim", decision(otherClaimId, "dispute", "Open sibling for concurrent re-approval.", null)));
+      assert.deepEqual(await ctx.activePoints(fixture.localDate), []);
+
+      const [first, secondResult] = await Promise.all([
+        ctx.moderator.client.rpc("transition_identity_claim", decision(
+          claimId, "resolve_approved", "Independent concurrent confirmation A.", "direct_confirmation",
+        )),
+        ctx.moderator.client.rpc("transition_identity_claim", decision(
+          otherClaimId, "resolve_approved", "Independent concurrent confirmation B.", "direct_confirmation",
+        )),
+      ]);
+      assertSuccess(first);
+      assertSuccess(secondResult);
+      assert.equal((await ctx.claim(claimId)).status, "approved");
+      assert.equal((await ctx.claim(otherClaimId)).status, "approved");
+      const points = await ctx.activePoints(fixture.localDate);
+      assert.equal(points.length, 1, `concurrent re-approval must leave exactly one active point (trial ${trial + 1}/${trials})`);
+      assert.ok(
+        points[0].claim_id === claimId || points[0].claim_id === otherClaimId,
+        `active ledger must reference a qualifying approved claim (trial ${trial + 1}/${trials})`,
+      );
+    }
   });
 
   it("rechecks live authorization at approval and keeps evidence/audit private", async () => {
