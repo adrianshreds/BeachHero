@@ -120,7 +120,7 @@ export async function runOwnedFootageMatch(options: {
     return {
       ok: false,
       status: "match_failed",
-      message: "Search saved, but matching failed. Try again from Your Footage.",
+      message: "Search saved, but matching failed.",
     };
   }
 }

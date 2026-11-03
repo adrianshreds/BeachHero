@@ -67,10 +67,9 @@ export default async function FindFootageResultsPage({
         <StatePanel
           variant="error"
           title="Search not found"
-          description="That private discovery request is missing or not yours."
           action={
             <Link href="/onboarding/find-footage" className={primaryButtonClass}>
-              Start again
+              New search
             </Link>
           }
         />

@@ -539,7 +539,11 @@ describe("HERO-24 referral + find-footage surfaces", () => {
     assert.match(onboarding, /readLiveInvitePrefill/);
     assert.match(onboarding, /matching_opt_in:\s*true/);
     assert.match(onboarding, /cancelFindFootageAction/);
-    assert.match(onboarding, /matching_opt_in:\s*false/);
+    assert.doesNotMatch(onboarding, /matching_opt_in:\s*false/);
+    // Insert owned search before enabling matching_opt_in.
+    const insertIdx = onboarding.indexOf('.from("footage_search_requests")');
+    const optInIdx = onboarding.indexOf("matching_opt_in: true");
+    assert.ok(insertIdx >= 0 && optInIdx > insertIdx);
 
     const matchBridge = readFileSync(
       path.join(root, "src/lib/media/run-owned-match.ts"),
@@ -549,6 +553,7 @@ describe("HERO-24 referral + find-footage surfaces", () => {
     assert.match(matchBridge, /matching_opt_in/);
     assert.doesNotMatch(matchBridge, /matching_opt_in:\s*true/);
     assert.doesNotMatch(matchBridge, /will retry safely/);
+    assert.doesNotMatch(matchBridge, /Try again from Your Footage/);
     assert.doesNotMatch(matchBridge, /NEXT_PUBLIC_.*SERVICE/);
 
     const invitePage = readFileSync(
@@ -568,6 +573,11 @@ describe("HERO-24 referral + find-footage surfaces", () => {
     assert.match(inviteRoute, /resolveInviteToken/);
     assert.doesNotMatch(inviteRoute, /referralTokenId|JSON\.stringify/);
 
+    assert.ok(
+      existsSync(path.join(root, "src/app/api/invite/clear/route.ts")),
+      "missing invite cookie clear Route Handler",
+    );
+
     const prefill = readFileSync(
       path.join(root, "src/lib/referrals/prefill.ts"),
       "utf8",
@@ -575,6 +585,12 @@ describe("HERO-24 referral + find-footage surfaces", () => {
     assert.match(prefill, /readLiveInvitePrefill/);
     assert.match(prefill, /bh_invite_hash/);
     assert.doesNotMatch(prefill, /JSON\.stringify\(prefill\)/);
+    // Reader must stay read-only (no cookie delete during SC render).
+    const reader = prefill.slice(
+      prefill.indexOf("export async function readLiveInvitePrefill"),
+      prefill.indexOf("export async function hasStaleInviteHashCookie"),
+    );
+    assert.doesNotMatch(reader, /clearInvitePrefill|jar\.delete|\.delete\(/);
 
     assert.ok(
       existsSync(

@@ -1,11 +1,15 @@
 import Link from "next/link";
+import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { skipFindFootageNow } from "@/app/actions/onboarding";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
 import { readLiveInvitePrefill } from "@/lib/referrals/prefill";
+import { redirectIfStaleInviteCookie } from "@/lib/referrals/stale-cookie";
 import { createClient } from "@/lib/supabase/server";
 
 export default async function FindFootagePromptPage() {
+  // Request-time auth + invite cookie validation (avoids PPR Date.now() traps).
+  await connection();
   const supabase = await createClient();
   const {
     data: { user },
@@ -14,6 +18,7 @@ export default async function FindFootagePromptPage() {
     redirect("/sign-in?next=%2Fonboarding%2Ffind-footage");
   }
 
+  await redirectIfStaleInviteCookie("/onboarding/find-footage");
   const invite = await readLiveInvitePrefill();
 
   return (
@@ -23,12 +28,10 @@ export default async function FindFootagePromptPage() {
       </h1>
       {invite ? (
         <p className="mt-3 text-sm text-zinc-600">
-          Prefill: {invite.beachName}
+          {invite.beachName}
           {invite.prefillLocalDate ? ` · ${invite.prefillLocalDate}` : ""}
         </p>
-      ) : (
-        <p className="mt-3 text-sm text-zinc-600">Optional. You can skip.</p>
-      )}
+      ) : null}
 
       <div className="mt-8 flex flex-col gap-3 sm:flex-row">
         <Link

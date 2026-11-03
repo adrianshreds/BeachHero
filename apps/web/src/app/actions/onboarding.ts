@@ -101,26 +101,12 @@ export async function createFindFootageDraftAction(
     };
   }
 
-  // Consent is granted here — not inside the matcher helper.
-  const { error: optInError } = await supabase
-    .from("profiles")
-    .update({ matching_opt_in: true })
-    .eq("id", user.id);
-  if (optInError) {
-    return { ok: false, message: "Could not save matching consent." };
-  }
-
-  // Live re-resolve invite hash; never trust stale cookie provenance fields.
+  // Live re-resolve invite hash; never trust stale cookie fields.
   const invite = await readLiveInvitePrefill();
   const referralTokenId =
     invite && invite.beachId === beachId ? invite.referralTokenId : null;
-  if (!invite || invite.beachId !== beachId) {
-    // Mismatched beach or revoked invite: drop referral attribution only.
-    if (!invite) {
-      await clearInvitePrefill();
-    }
-  }
 
+  // Insert first so a failed create leaves matching_opt_in unchanged.
   const { data: inserted, error } = await supabase
     .from("footage_search_requests")
     .insert({
@@ -145,18 +131,31 @@ export async function createFindFootageDraftAction(
     };
   }
 
+  // Consent for matching is granted only after the owned request exists.
+  const { error: optInError } = await supabase
+    .from("profiles")
+    .update({ matching_opt_in: true })
+    .eq("id", user.id);
+  if (optInError) {
+    return {
+      ok: false,
+      message: "Search saved, but matching consent could not be enabled.",
+      redirectTo: `/onboarding/find-footage/results?requestId=${inserted.id}&status=match_failed`,
+    };
+  }
+
   const match = await runOwnedFootageMatch({
     searchRequestId: inserted.id,
     userId: user.id,
   });
 
+  // Cookie cleanup is allowed here (Server Action).
   await clearInvitePrefill();
   revalidatePath("/app/footage");
   revalidatePath("/onboarding/find-footage/results");
 
   const statusParam = encodeURIComponent(match.status);
   return {
-    // Search row is persisted even when the matcher call fails.
     ok: true,
     message: match.message,
     redirectTo: `/onboarding/find-footage/results?requestId=${inserted.id}&status=${statusParam}`,
@@ -180,15 +179,23 @@ export async function cancelFindFootageAction(
     return { ok: false, message: "Sign in required." };
   }
 
-  // Opt out first so an in-flight matcher fails closed on matching_opt_in.
-  const { error: optOutError } = await supabase
-    .from("profiles")
-    .update({ matching_opt_in: false })
-    .eq("id", user.id);
-  if (optOutError) {
+  // Verify ownership before any mutation. No profile-wide opt-out here.
+  const { data: owned, error: ownedError } = await supabase
+    .from("footage_search_requests")
+    .select("id, status")
+    .eq("id", requestId)
+    .eq("surfer_id", user.id)
+    .maybeSingle();
+
+  if (ownedError || !owned) {
+    return { ok: false, message: "Search not found." };
+  }
+
+  if (owned.status === "cancelled") {
     return {
-      ok: false,
-      message: "Could not withdraw matching consent. Try again.",
+      ok: true,
+      message: "Search already cancelled.",
+      redirectTo: `/onboarding/find-footage/results?requestId=${requestId}&status=cancelled`,
     };
   }
 
@@ -201,19 +208,14 @@ export async function cancelFindFootageAction(
     .select("id")
     .maybeSingle();
 
-  if (error) {
-    return {
-      ok: false,
-      message: "Consent withdrawn, but the search could not be cancelled.",
-    };
+  if (error || !updated) {
+    return { ok: false, message: "Could not cancel that search." };
   }
 
   revalidatePath("/app/footage");
   return {
     ok: true,
-    message: updated
-      ? "Search cancelled. Matching consent withdrawn."
-      : "Matching consent withdrawn.",
+    message: "Search cancelled.",
     redirectTo: `/onboarding/find-footage/results?requestId=${requestId}&status=cancelled`,
   };
 }

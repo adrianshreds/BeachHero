@@ -103,37 +103,40 @@ export async function persistInviteHash(tokenHash: string): Promise<void> {
   });
 }
 
+/** Route Handler / Server Action only — never call from a Server Component render. */
 export async function clearInvitePrefill(): Promise<void> {
   const jar = await cookies();
   jar.delete(INVITE_HASH_COOKIE);
-  // Clear legacy JSON cookie if present from earlier builds.
   jar.delete("bh_invite_prefill");
 }
 
 /**
- * Re-resolve invite provenance from the hash cookie on every read.
- * Revoked/expired/tampered cookies clear themselves and return null.
+ * Strictly read-only. Re-resolves invite provenance from the hash cookie.
+ * Invalid/revoked/expired cookies return null without mutating cookies
+ * (cleanup belongs in a Route Handler or Server Action).
  */
 export async function readLiveInvitePrefill(): Promise<InvitePrefill | null> {
   const jar = await cookies();
   const tokenHash = jar.get(INVITE_HASH_COOKIE)?.value?.trim() ?? "";
-  if (!tokenHash) return null;
-
-  if (!isSha256Hex(tokenHash)) {
-    await clearInvitePrefill();
-    return null;
-  }
+  if (!tokenHash || !isSha256Hex(tokenHash)) return null;
 
   const row = await resolveRowByHash(tokenHash);
-  if (!row) {
-    await clearInvitePrefill();
-    return null;
-  }
+  if (!row) return null;
 
   return toPrefill(tokenHash, row);
 }
 
-/** @deprecated Use readLiveInvitePrefill — kept as alias for call sites. */
+/** True when a cookie is present but fails live validation (stale / tampered). */
+export async function hasStaleInviteHashCookie(): Promise<boolean> {
+  const jar = await cookies();
+  const tokenHash = jar.get(INVITE_HASH_COOKIE)?.value?.trim() ?? "";
+  if (!tokenHash) return false;
+  if (!isSha256Hex(tokenHash)) return true;
+  const row = await resolveRowByHash(tokenHash);
+  return row == null;
+}
+
+/** @deprecated Use readLiveInvitePrefill. */
 export async function readInvitePrefill(): Promise<InvitePrefill | null> {
   return readLiveInvitePrefill();
 }

@@ -1,7 +1,9 @@
 import Link from "next/link";
+import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { getAllBeaches } from "@/data/beaches";
 import { readLiveInvitePrefill } from "@/lib/referrals/prefill";
+import { redirectIfStaleInviteCookie } from "@/lib/referrals/stale-cookie";
 import { createClient } from "@/lib/supabase/server";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
 
@@ -12,6 +14,7 @@ type BeachStepProps = {
 export default async function FindFootageBeachPage({
   searchParams,
 }: BeachStepProps) {
+  await connection();
   const supabase = await createClient();
   const {
     data: { user },
@@ -21,6 +24,7 @@ export default async function FindFootageBeachPage({
   }
 
   const params = await searchParams;
+  await redirectIfStaleInviteCookie("/onboarding/find-footage/beach");
   const invite = await readLiveInvitePrefill();
 
   const { data: beaches } = await supabase

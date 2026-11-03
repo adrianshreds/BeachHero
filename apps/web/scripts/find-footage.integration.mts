@@ -294,7 +294,7 @@ describe("HERO-24 photographer referral + find-footage matching", () => {
     assert.equal(standings.count ?? 0, 0);
   });
 
-  it("keeps cancelled searches match-inert and does not revive opt-in via matcher", async () => {
+  it("cancels only the selected search; keeps opt-in and sibling searches", async () => {
     const photo = await createSignedInTestUser({
       label: "hero24-cancel-photo",
       roles: ["photographer"],
@@ -305,13 +305,22 @@ describe("HERO-24 photographer referral + find-footage matching", () => {
       roles: ["surfer"],
       displayName: "Cancel Surfer",
     });
+    const stranger = await createSignedInTestUser({
+      label: "hero24-cancel-stranger",
+      roles: ["surfer"],
+      displayName: "Cancel Stranger",
+    });
     const admin = createServiceClient();
     const beach = await getBeachBySlug(admin, "rincon");
+    const otherBeach = await getBeachBySlug(admin, "trestles");
     const dropId = randomUUID();
     const mediaId = randomUUID();
-    const start = "2028-10-03T16:00:00.000Z";
-    const end = "2028-10-03T18:00:00.000Z";
-    const localDate = "2028-10-03";
+    const startA = "2028-10-03T16:00:00.000Z";
+    const endA = "2028-10-03T18:00:00.000Z";
+    const dateA = "2028-10-03";
+    const startB = "2028-10-04T16:00:00.000Z";
+    const endB = "2028-10-04T18:00:00.000Z";
+    const dateB = "2028-10-04";
     const path = `${photo.userId}/2028/${mediaId}.jpg`;
     const bytes = Buffer.from("hero24-cancel-bytes");
 
@@ -322,9 +331,9 @@ describe("HERO-24 photographer referral + find-footage matching", () => {
           photographer_id: photo.userId,
           beach_id: beach.id,
           title: "Cancel Drop",
-          capture_start_at: start,
-          capture_end_at: end,
-          capture_local_date: localDate,
+          capture_start_at: startA,
+          capture_end_at: endA,
+          capture_local_date: dateA,
           status: "ready",
         })
       ).error,
@@ -351,7 +360,7 @@ describe("HERO-24 photographer referral + find-footage matching", () => {
           visibility: "private",
           moderation_status: "pending",
           status: "ready",
-          capture_local_date: localDate,
+          capture_local_date: dateA,
           declared_byte_size: bytes.length,
           content_type: "image/jpeg",
         })
@@ -368,24 +377,124 @@ describe("HERO-24 photographer referral + find-footage matching", () => {
       ).error,
       null,
     );
-    const search = await surfer.client
+
+    const searchA = await surfer.client
       .from("footage_search_requests")
       .insert({
         surfer_id: surfer.userId,
         beach_id: beach.id,
         source: "self_reported",
         purpose: "media_discovery",
-        local_surf_date: localDate,
-        approx_start_at: start,
-        approx_end_at: end,
+        local_surf_date: dateA,
+        approx_start_at: startA,
+        approx_end_at: endA,
         consent_at: new Date().toISOString(),
         status: "submitted",
       })
       .select("id")
       .single();
-    assert.equal(search.error, null, search.error?.message);
+    assert.equal(searchA.error, null, searchA.error?.message);
 
-    // Simulate cancel path: opt-out then cancel status.
+    const searchB = await surfer.client
+      .from("footage_search_requests")
+      .insert({
+        surfer_id: surfer.userId,
+        beach_id: otherBeach.id,
+        source: "self_reported",
+        purpose: "media_discovery",
+        local_surf_date: dateB,
+        approx_start_at: startB,
+        approx_end_at: endB,
+        consent_at: new Date().toISOString(),
+        status: "submitted",
+      })
+      .select("id")
+      .single();
+    assert.equal(searchB.error, null, searchB.error?.message);
+
+    // Unauthorized request id: stranger cannot cancel surfer's search.
+    const unauthorized = await stranger.client
+      .from("footage_search_requests")
+      .update({ status: "cancelled" })
+      .eq("id", searchA.data!.id)
+      .select("id")
+      .maybeSingle();
+    assert.equal(unauthorized.data, null);
+
+    // Cancel A only — mirrors cancelFindFootageAction (no profile-wide opt-out).
+    const cancelA = await surfer.client
+      .from("footage_search_requests")
+      .update({ status: "cancelled" })
+      .eq("id", searchA.data!.id)
+      .eq("surfer_id", surfer.userId)
+      .neq("status", "cancelled")
+      .select("id")
+      .maybeSingle();
+    assert.equal(cancelA.error, null, cancelA.error?.message);
+    assert.equal(cancelA.data?.id, searchA.data!.id);
+
+    const profile = await admin
+      .from("profiles")
+      .select("matching_opt_in")
+      .eq("id", surfer.userId)
+      .maybeSingle();
+    assert.equal(profile.data?.matching_opt_in, true);
+
+    const sibling = await admin
+      .from("footage_search_requests")
+      .select("id, status")
+      .eq("id", searchB.data!.id)
+      .maybeSingle();
+    assert.equal(sibling.data?.status, "submitted");
+
+    const afterCancelA = await admin.rpc("match_footage_search_request", {
+      p_search_request_id: searchA.data!.id,
+      p_limit: 25,
+    });
+    assert.equal(afterCancelA.error, null, afterCancelA.error?.message);
+    assert.equal(afterCancelA.data?.ok, false);
+    assert.equal(afterCancelA.data?.reason, "request_not_matchable");
+
+    // Sibling remains matchable while account opt-in stays true.
+    const matchB = await admin.rpc("match_footage_search_request", {
+      p_search_request_id: searchB.data!.id,
+      p_limit: 25,
+    });
+    assert.equal(matchB.error, null, matchB.error?.message);
+    assert.equal(matchB.data?.ok, true);
+
+    // Unknown request id must not mutate profile consent.
+    const beforeUnknown = await admin
+      .from("profiles")
+      .select("matching_opt_in")
+      .eq("id", surfer.userId)
+      .maybeSingle();
+    assert.equal(beforeUnknown.data?.matching_opt_in, true);
+    const unknown = await surfer.client
+      .from("footage_search_requests")
+      .update({ status: "cancelled" })
+      .eq("id", randomUUID())
+      .eq("surfer_id", surfer.userId)
+      .select("id")
+      .maybeSingle();
+    assert.equal(unknown.data, null);
+    const afterUnknown = await admin
+      .from("profiles")
+      .select("matching_opt_in")
+      .eq("id", surfer.userId)
+      .maybeSingle();
+    assert.equal(afterUnknown.data?.matching_opt_in, true);
+  });
+
+  it("failed search insert leaves matching_opt_in unchanged", async () => {
+    const surfer = await createSignedInTestUser({
+      label: "hero24-fail-create",
+      roles: ["surfer"],
+      displayName: "Fail Create Surfer",
+    });
+    const admin = createServiceClient();
+    const beach = await getBeachBySlug(admin, "rincon");
+
     assert.equal(
       (
         await admin
@@ -395,26 +504,20 @@ describe("HERO-24 photographer referral + find-footage matching", () => {
       ).error,
       null,
     );
-    assert.equal(
-      (
-        await surfer.client
-          .from("footage_search_requests")
-          .update({ status: "cancelled" })
-          .eq("id", search.data!.id)
-      ).error,
-      null,
-    );
 
-    const afterCancelMatch = await admin.rpc("match_footage_search_request", {
-      p_search_request_id: search.data!.id,
-      p_limit: 25,
+    // Invalid range (end before start) should fail create; consent stays off.
+    const failed = await surfer.client.from("footage_search_requests").insert({
+      surfer_id: surfer.userId,
+      beach_id: beach.id,
+      source: "self_reported",
+      purpose: "media_discovery",
+      local_surf_date: "2028-11-01",
+      approx_start_at: "2028-11-01T18:00:00.000Z",
+      approx_end_at: "2028-11-01T16:00:00.000Z",
+      consent_at: new Date().toISOString(),
+      status: "submitted",
     });
-    assert.equal(afterCancelMatch.error, null, afterCancelMatch.error?.message);
-    assert.equal(afterCancelMatch.data?.ok, false);
-    assert.ok(
-      afterCancelMatch.data?.reason === "request_not_matchable" ||
-        afterCancelMatch.data?.reason === "matching_opt_out",
-    );
+    assert.ok(failed.error, "invalid time range must fail insert");
 
     const profile = await admin
       .from("profiles")
@@ -422,11 +525,5 @@ describe("HERO-24 photographer referral + find-footage matching", () => {
       .eq("id", surfer.userId)
       .maybeSingle();
     assert.equal(profile.data?.matching_opt_in, false);
-
-    const candidates = await admin
-      .from("footage_candidates")
-      .select("id")
-      .eq("search_request_id", search.data!.id);
-    assert.equal(candidates.data?.length ?? 0, 0);
   });
 });

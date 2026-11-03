@@ -1,6 +1,8 @@
 import Link from "next/link";
+import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { readLiveInvitePrefill } from "@/lib/referrals/prefill";
+import { redirectIfStaleInviteCookie } from "@/lib/referrals/stale-cookie";
 import { createClient } from "@/lib/supabase/server";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
 
@@ -11,6 +13,7 @@ type WhenStepProps = {
 export default async function FindFootageWhenPage({
   searchParams,
 }: WhenStepProps) {
+  await connection();
   const supabase = await createClient();
   const {
     data: { user },
@@ -20,6 +23,7 @@ export default async function FindFootageWhenPage({
   }
 
   const params = await searchParams;
+  await redirectIfStaleInviteCookie("/onboarding/find-footage/when");
   const invite = await readLiveInvitePrefill();
   const beachId = params.beach_id || invite?.beachId;
   if (!beachId) {

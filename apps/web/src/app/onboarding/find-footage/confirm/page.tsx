@@ -1,9 +1,11 @@
 import Link from "next/link";
+import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { createFindFootageDraftAction } from "@/app/actions/onboarding";
 import { AuthForm } from "@/components/auth-form";
 import { secondaryButtonClass } from "@/components/ui-links";
 import { readLiveInvitePrefill } from "@/lib/referrals/prefill";
+import { redirectIfStaleInviteCookie } from "@/lib/referrals/stale-cookie";
 import { createClient } from "@/lib/supabase/server";
 
 type ConfirmStepProps = {
@@ -18,6 +20,7 @@ type ConfirmStepProps = {
 export default async function FindFootageConfirmPage({
   searchParams,
 }: ConfirmStepProps) {
+  await connection();
   const supabase = await createClient();
   const {
     data: { user },
@@ -27,6 +30,7 @@ export default async function FindFootageConfirmPage({
   }
 
   const params = await searchParams;
+  await redirectIfStaleInviteCookie("/onboarding/find-footage/confirm");
   const invite = await readLiveInvitePrefill();
   const beachId = params.beach_id || invite?.beachId;
   const localDate = params.local_surf_date || invite?.prefillLocalDate;
@@ -78,9 +82,8 @@ export default async function FindFootageConfirmPage({
           <label className="flex items-start gap-2 text-sm text-zinc-700">
             <input type="checkbox" name="consent" required className="mt-1" />
             <span>
-              Use this beach and time privately to look for possible footage. This
-              does not prove identity or award SurfHero hours. I can withdraw
-              later.
+              Use this beach and time privately for possible footage matches. Not
+              identity proof or SurfHero hours.
             </span>
           </label>
           <label className="flex items-start gap-2 text-sm text-zinc-500">

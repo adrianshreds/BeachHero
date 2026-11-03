@@ -1,5 +1,5 @@
 /**
- * HTTP invite claim journey (Route Handler cookie boundary).
+ * HTTP invite claim + stale cookie cleanup (Route Handler cookie boundary).
  *
  * Requires a running Next.js app + local Supabase:
  *   INVITE_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:invite-http
@@ -9,10 +9,13 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
+import { createServerClient } from "@supabase/ssr";
 import {
   createSignedInTestUser,
   createServiceClient,
   getBeachBySlug,
+  localAnonKey,
+  localSupabaseUrl,
 } from "./lib/supabase-test.ts";
 
 const base = process.env.INVITE_HTTP_BASE_URL?.replace(/\/$/, "");
@@ -23,7 +26,6 @@ function sha256Hex(value: string): string {
 
 function cookieValue(setCookie: string | null, name: string): string | null {
   if (!setCookie) return null;
-  // Node fetch may join multiple Set-Cookie with comma; scan for name=
   const parts = setCookie.split(/,(?=\s*[^;=]+=)/);
   for (const part of parts) {
     const match = part.trim().match(new RegExp(`^${name}=([^;]+)`));
@@ -32,51 +34,107 @@ function cookieValue(setCookie: string | null, name: string): string | null {
   return null;
 }
 
+function allSetCookies(res: Response): string {
+  return (
+    res.headers.getSetCookie?.().join(", ") ??
+    res.headers.get("set-cookie") ??
+    ""
+  );
+}
+
+async function authCookieHeader(email: string, password: string): Promise<string> {
+  const jar = new Map<string, string>();
+  const client = createServerClient(localSupabaseUrl, localAnonKey, {
+    cookies: {
+      getAll() {
+        return [...jar.entries()].map(([name, value]) => ({ name, value }));
+      },
+      setAll(cookiesToSet) {
+        for (const { name, value } of cookiesToSet) {
+          jar.set(name, value);
+        }
+      },
+    },
+  });
+  const signedIn = await client.auth.signInWithPassword({ email, password });
+  assert.equal(signedIn.error, null, signedIn.error?.message);
+  assert.ok(jar.size > 0, "expected supabase auth cookies");
+  return [...jar.entries()].map(([name, value]) => `${name}=${value}`).join("; ");
+}
+
+async function seedInviteToken(options: {
+  label: string;
+  /** When true, expires_at is in the past but after created_at (check constraint). */
+  expired?: boolean;
+  status?: "active" | "revoked";
+}): Promise<{
+  rawToken: string;
+  tokenHash: string;
+  tokenId: string;
+  photoUserId: string;
+}> {
+  const photo = await createSignedInTestUser({
+    label: options.label,
+    roles: ["photographer"],
+    displayName: "HTTP Photo",
+  });
+  const admin = createServiceClient();
+  const beach = await getBeachBySlug(admin, "rincon");
+  const dropId = randomUUID();
+  const rawToken = `httptok_${randomUUID().replaceAll("-", "").slice(0, 18)}`;
+  const tokenHash = sha256Hex(rawToken);
+  const tokenId = randomUUID();
+  const createdAt = options.expired
+    ? new Date(Date.now() - 2 * 86400000).toISOString()
+    : new Date().toISOString();
+  const expiresAt = options.expired
+    ? new Date(Date.now() - 86400000).toISOString()
+    : new Date(Date.now() + 7 * 86400000).toISOString();
+
+  assert.equal(
+    (
+      await admin.from("surf_drops").insert({
+        id: dropId,
+        photographer_id: photo.userId,
+        beach_id: beach.id,
+        title: "HTTP Invite Drop",
+        capture_start_at: "2028-09-01T16:00:00.000Z",
+        capture_end_at: "2028-09-01T18:00:00.000Z",
+        capture_local_date: "2028-09-01",
+        status: "ready",
+      })
+    ).error,
+    null,
+  );
+  assert.equal(
+    (
+      await admin.from("referral_tokens").insert({
+        id: tokenId,
+        token_hash: tokenHash,
+        photographer_id: photo.userId,
+        beach_id: beach.id,
+        surf_drop_id: dropId,
+        prefill_local_date: "2028-09-01",
+        status: options.status ?? "active",
+        created_at: createdAt,
+        expires_at: expiresAt,
+        revoked_at:
+          options.status === "revoked" ? new Date().toISOString() : null,
+      })
+    ).error,
+    null,
+  );
+
+  return { rawToken, tokenHash, tokenId, photoUserId: photo.userId };
+}
+
 describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
   it("sets hash-only cookie, preserves OTP next, rejects revoked tokens", async () => {
     assert.ok(base);
-    const photo = await createSignedInTestUser({
+    const { rawToken, tokenHash, tokenId } = await seedInviteToken({
       label: "hero24-http-photo",
-      roles: ["photographer"],
-      displayName: "HTTP Photo",
     });
     const admin = createServiceClient();
-    const beach = await getBeachBySlug(admin, "rincon");
-    const dropId = randomUUID();
-    const rawToken = `httptok_${randomUUID().replaceAll("-", "").slice(0, 18)}`;
-    const tokenHash = sha256Hex(rawToken);
-    const tokenId = randomUUID();
-
-    assert.equal(
-      (
-        await admin.from("surf_drops").insert({
-          id: dropId,
-          photographer_id: photo.userId,
-          beach_id: beach.id,
-          title: "HTTP Invite Drop",
-          capture_start_at: "2028-09-01T16:00:00.000Z",
-          capture_end_at: "2028-09-01T18:00:00.000Z",
-          capture_local_date: "2028-09-01",
-          status: "ready",
-        })
-      ).error,
-      null,
-    );
-    assert.equal(
-      (
-        await admin.from("referral_tokens").insert({
-          id: tokenId,
-          token_hash: tokenHash,
-          photographer_id: photo.userId,
-          beach_id: beach.id,
-          surf_drop_id: dropId,
-          prefill_local_date: "2028-09-01",
-          status: "active",
-          expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
-        })
-      ).error,
-      null,
-    );
 
     const claim = await fetch(`${base}/api/invite/${encodeURIComponent(rawToken)}`, {
       redirect: "manual",
@@ -91,13 +149,11 @@ describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
     assert.equal(redirected.pathname, "/sign-in");
     assert.equal(redirected.searchParams.get("next"), "/onboarding/find-footage");
 
-    const setCookie =
-      claim.headers.getSetCookie?.().join(", ") ??
-      claim.headers.get("set-cookie");
+    const setCookie = allSetCookies(claim);
     const hashCookie = cookieValue(setCookie, "bh_invite_hash");
     assert.equal(hashCookie, tokenHash);
     assert.ok(
-      !setCookie?.includes("referralTokenId"),
+      !setCookie.includes("referralTokenId"),
       "must not set JSON provenance cookie fields",
     );
 
@@ -122,7 +178,6 @@ describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
       );
     }
 
-    // Revoke → claim clears/does not grant prefill.
     assert.equal(
       (
         await admin
@@ -138,5 +193,143 @@ describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
     );
     const revokedLoc = new URL(revoked.headers.get("location") ?? "", base);
     assert.equal(revokedLoc.pathname, "/invite/invalid");
+  });
+
+  it("clears revoked, expired, and malformed cookies without crashing onboarding", async () => {
+    assert.ok(base);
+    const admin = createServiceClient();
+    const surfer = await createSignedInTestUser({
+      label: "hero24-http-stale",
+      roles: ["surfer"],
+      displayName: "Stale Cookie Surfer",
+    });
+    const authCookie = await authCookieHeader(surfer.email, surfer.password);
+
+    const revokedSeed = await seedInviteToken({
+      label: "hero24-http-revoked",
+      status: "active",
+    });
+    assert.equal(
+      (
+        await admin
+          .from("referral_tokens")
+          .update({
+            status: "revoked",
+            revoked_at: new Date().toISOString(),
+          })
+          .eq("id", revokedSeed.tokenId)
+      ).error,
+      null,
+    );
+    const expiredSeed = await seedInviteToken({
+      label: "hero24-http-expired",
+      expired: true,
+    });
+
+    const cases = [
+      { name: "malformed", cookie: "bh_invite_hash=not-a-sha256-hex" },
+      { name: "revoked", cookie: `bh_invite_hash=${revokedSeed.tokenHash}` },
+      { name: "expired", cookie: `bh_invite_hash=${expiredSeed.tokenHash}` },
+    ] as const;
+
+    for (const testCase of cases) {
+      assert.ok(testCase.cookie, `${testCase.name} cookie missing`);
+
+      // Route Handler cleanup is the supported mutation boundary.
+      const clear = await fetch(
+        `${base}/api/invite/clear?next=${encodeURIComponent("/onboarding/find-footage")}`,
+        {
+          redirect: "manual",
+          headers: {
+            Accept: "text/html",
+            Cookie: testCase.cookie,
+          },
+        },
+      );
+      assert.ok(
+        clear.status === 307 || clear.status === 302 || clear.status === 303,
+        `${testCase.name} clear expected redirect, got ${clear.status}`,
+      );
+      const clearLoc = new URL(clear.headers.get("location") ?? "", base);
+      assert.equal(clearLoc.pathname, "/onboarding/find-footage");
+      const cleared = allSetCookies(clear);
+      assert.ok(
+        /bh_invite_hash=([^;]*);.*Max-Age=0/i.test(cleared) ||
+          /bh_invite_hash=;/i.test(cleared) ||
+          /bh_invite_hash=([^;]*);.*max-age=0/i.test(cleared),
+        `${testCase.name} clear must expire bh_invite_hash: ${cleared}`,
+      );
+
+      // Authenticated onboarding with a stale cookie must not 500.
+      // Prefer redirect into the clear Route Handler; a prompt page is also OK.
+      let onboard = await fetch(`${base}/onboarding/find-footage`, {
+        redirect: "manual",
+        headers: {
+          Accept: "text/html",
+          Cookie: `${authCookie}; ${testCase.cookie}`,
+        },
+      });
+      assert.notEqual(
+        onboard.status,
+        500,
+        `${testCase.name} onboarding must not crash (${onboard.status})`,
+      );
+
+      // Follow one clear redirect if present.
+      if (
+        onboard.status === 307 ||
+        onboard.status === 302 ||
+        onboard.status === 303
+      ) {
+        const loc = new URL(onboard.headers.get("location") ?? "", base);
+        assert.ok(
+          loc.pathname === "/api/invite/clear" ||
+            loc.pathname === "/sign-in" ||
+            loc.pathname === "/onboarding/find-footage" ||
+            loc.pathname === "/onboarding/role",
+          `${testCase.name} unexpected redirect ${loc.pathname}`,
+        );
+        if (loc.pathname === "/api/invite/clear") {
+          const clearedFollow = await fetch(loc.toString(), {
+            redirect: "manual",
+            headers: {
+              Accept: "text/html",
+              Cookie: authCookie,
+            },
+          });
+          assert.notEqual(clearedFollow.status, 500);
+          const followLoc = new URL(
+            clearedFollow.headers.get("location") ?? "",
+            base,
+          );
+          assert.equal(followLoc.pathname, "/onboarding/find-footage");
+          onboard = await fetch(followLoc.toString(), {
+            redirect: "manual",
+            headers: {
+              Accept: "text/html",
+              Cookie: authCookie,
+            },
+          });
+        }
+      }
+
+      if (onboard.status === 200) {
+        const body = await onboard.text();
+        assert.doesNotMatch(body, /Application error|Internal Server Error/i);
+        assert.ok(
+          /Find footage from your last surf/i.test(body) ||
+            /NEXT_REDIRECT;replace;\/api\/invite\/clear/i.test(body) ||
+            /url=%2Fapi%2Finvite%2Fclear/i.test(body),
+          `${testCase.name} expected prompt or clear redirect handoff`,
+        );
+      } else {
+        assert.ok(
+          onboard.status === 307 ||
+            onboard.status === 302 ||
+            onboard.status === 303,
+          `${testCase.name} unexpected status ${onboard.status}`,
+        );
+      }
+    }
   });
 });
