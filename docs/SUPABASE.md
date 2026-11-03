@@ -111,7 +111,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 - HERO-6: OTP UI + optional password via Auth API.
 - HERO-9: photographer uploads go to `media-private` first; capture times are beach-local form input (not EXIF proof); public gallery requires moderator approval.
 - HERO-16 matching: `match_footage_search_request` is **service_role only**. It matches consented `media_discovery` requests (`matching_opt_in`, `consent_at`, status submitted/searching) to ready Surf Drop capture windows with half-open UTC overlap, and inserts only `pending_auth` / `beach_time_overlap` candidates. Photographers authorize via opaque `authorize_footage_candidate` / `footage_share_queue` (no raw `surfer_id` / search IDs). `withdrawn` is terminal for photographer reauth; live consent is required for pending→visible and for inbox/delivery preview. Cancellation / opt-out / media removal / drop removal / beach-time provenance edits withdraw related candidates (including previously authorized previews). Authorized surfers never SELECT `media_assets` Storage paths; `footage_candidate_share_allowed` is not client-callable.
-- HERO-24: resolve referral by hashing presented token server-side; prefill only.
+- HERO-24: resolve referral by hashing presented token server-side; prefill only. Surfer cancel/opt-out withdrawals use a `beachhero.withdrawing_candidate` session flag so security-definer reconcile can set `withdrawn` under an end-user JWT.
 
 ## Acceptance (HERO-5)
 
@@ -157,3 +157,4 @@ Migrations (repeatable via `supabase db reset`):
 27. `20261102180000_hero16_candidate_privacy_reconcile.sql` — terminal withdrawn, opaque photographer authorize, provenance reconcile on beach/time/drop edits
 28. `20261102190000_hero16_media_path_and_consent_oracle.sql` — deny surfer/anon `media_assets` path SELECT; revoke client EXECUTE on consent oracle; inbox inlines consent
 29. `20261103100000_hero24_referral_resolve_service_role.sql` — invite resolve returns token id; grant service_role for server-side public invite landings
+30. `20261103100100_hero24_trusted_candidate_withdrawal.sql` — session-flagged trusted withdraw helpers so surfer cancel/opt-out reconcile works under JWT

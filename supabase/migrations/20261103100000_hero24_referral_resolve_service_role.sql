@@ -1,6 +1,9 @@
 -- HERO-24: allow trusted server invite resolution via service_role,
 -- and return referral_token_id for optional search-request linkage.
 -- Raw invite tokens are never stored; clients never call this with service keys.
+-- Drop first: CREATE OR REPLACE cannot change OUT/return row type.
+
+drop function if exists public.resolve_referral_token(text);
 
 create or replace function public.resolve_referral_token(p_token_hash text)
 returns table (

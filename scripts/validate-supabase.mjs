@@ -1122,6 +1122,7 @@ if (!existsSync(hero24ReferralMigration)) {
 } else {
   const hero24Sql = readFileSync(hero24ReferralMigration, "utf8");
   for (const needle of [
+    "drop function if exists public.resolve_referral_token(text)",
     "resolve_referral_token",
     "referral_token_id",
     "to authenticated, service_role",
@@ -1131,6 +1132,28 @@ if (!existsSync(hero24ReferralMigration)) {
     }
   }
   ok("HERO-24 referral resolve service_role migration present");
+}
+
+const hero24WithdrawMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261103100100_hero24_trusted_candidate_withdrawal.sql",
+);
+if (!existsSync(hero24WithdrawMigration)) {
+  fail("HERO-24 trusted candidate withdrawal migration missing");
+} else {
+  const withdrawSql = readFileSync(hero24WithdrawMigration, "utf8");
+  for (const needle of [
+    "beachhero.withdrawing_candidate",
+    "withdraw_footage_candidates_for_search",
+    "footage_candidates_guard",
+  ]) {
+    if (!withdrawSql.includes(needle)) {
+      fail(`HERO-24 withdrawal migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-24 trusted candidate withdrawal migration present");
 }
 
 if (process.exitCode) {
