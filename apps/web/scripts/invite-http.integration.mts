@@ -332,4 +332,61 @@ describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
       }
     }
   });
+
+  it("keeps invite clear redirects on the BeachHero origin", async () => {
+    assert.ok(base);
+    const loopback = new Set(["127.0.0.1", "localhost"]);
+
+    const cases = [
+      {
+        name: "valid beach step",
+        next: "/onboarding/find-footage/beach",
+        expectPath: "/onboarding/find-footage/beach",
+      },
+      {
+        name: "backslash authority",
+        next: "/\\evil.example",
+        expectPath: "/onboarding/find-footage",
+      },
+      {
+        name: "protocol-relative",
+        next: "//evil.example",
+        expectPath: "/onboarding/find-footage",
+      },
+      {
+        name: "encoded backslash",
+        next: "/%5cevil.example",
+        expectPath: "/onboarding/find-footage",
+      },
+      {
+        name: "absolute external",
+        next: "https://evil.example/phish",
+        expectPath: "/onboarding/find-footage",
+      },
+    ] as const;
+
+    for (const testCase of cases) {
+      const res = await fetch(
+        `${base}/api/invite/clear?next=${encodeURIComponent(testCase.next)}`,
+        { redirect: "manual", headers: { Accept: "text/html" } },
+      );
+      assert.ok(
+        res.status === 307 || res.status === 302 || res.status === 303,
+        `${testCase.name} expected redirect, got ${res.status}`,
+      );
+      const location = res.headers.get("location");
+      assert.ok(location, `${testCase.name} missing Location`);
+      const dest = new URL(location, base);
+      assert.ok(
+        loopback.has(dest.hostname),
+        `${testCase.name} left BeachHero host: ${location}`,
+      );
+      assert.equal(
+        dest.pathname,
+        testCase.expectPath,
+        `${testCase.name} unexpected path ${dest.pathname}`,
+      );
+      assert.notEqual(dest.hostname, "evil.example", testCase.name);
+    }
+  });
 });

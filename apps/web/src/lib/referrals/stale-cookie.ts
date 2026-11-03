@@ -2,6 +2,7 @@ import "server-only";
 
 import { redirect } from "next/navigation";
 import { hasStaleInviteHashCookie } from "@/lib/referrals/prefill";
+import { safeInviteClearPath } from "@/lib/referrals/safe-invite-next";
 
 /**
  * If the invite hash cookie is present but invalid/revoked/expired, hand off
@@ -9,9 +10,6 @@ import { hasStaleInviteHashCookie } from "@/lib/referrals/prefill";
  */
 export async function redirectIfStaleInviteCookie(nextPath: string): Promise<void> {
   if (!(await hasStaleInviteHashCookie())) return;
-  const safeNext =
-    nextPath.startsWith("/") && !nextPath.startsWith("//")
-      ? nextPath
-      : "/onboarding/find-footage";
+  const safeNext = safeInviteClearPath(nextPath);
   redirect(`/api/invite/clear?next=${encodeURIComponent(safeNext)}`);
 }

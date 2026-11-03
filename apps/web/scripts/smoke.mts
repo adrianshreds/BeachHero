@@ -577,6 +577,16 @@ describe("HERO-24 referral + find-footage surfaces", () => {
       existsSync(path.join(root, "src/app/api/invite/clear/route.ts")),
       "missing invite cookie clear Route Handler",
     );
+    const clearRoute = readFileSync(
+      path.join(root, "src/app/api/invite/clear/route.ts"),
+      "utf8",
+    );
+    assert.match(clearRoute, /safeInviteClearDestination/);
+    assert.doesNotMatch(
+      clearRoute,
+      /startsWith\(["'`]\/["'`]\)/,
+      "clear route must not use permissive startsWith('/') next checks",
+    );
 
     const prefill = readFileSync(
       path.join(root, "src/lib/referrals/prefill.ts"),
