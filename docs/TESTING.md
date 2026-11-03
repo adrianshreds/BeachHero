@@ -27,7 +27,9 @@ Prefer these helpers for new authenticated API tests so fixtures stay consistent
 
 ## Security-sensitive coverage expectations
 
-When changing RLS, Storage, auth, media, rankings, or moderation:
+Authenticated matching API: `cd apps/web && npm run test:footage-matching` (HERO-16; needs local Supabase).
+
+When changing RLS, Storage, auth, media, rankings, matching, or moderation:
 
 1. Add or extend an executable SQL test under `supabase/tests/`.
 2. Wire it in `.github/workflows/supabase.yml`.

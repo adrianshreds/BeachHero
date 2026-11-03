@@ -59,7 +59,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 | Find footage | `footage_search_requests` with `purpose = media_discovery` — **not** ranking-eligible |
 | Capture vs upload | `capture_*` fields distinct from `uploaded_at` |
 | Referral links | `referral_tokens` stores **hash only**, expiry + revoke |
-| Private media | Bucket `media-private`; surfers get previews only via authorized candidates + **signed URLs** from trusted server |
+| Private media | Bucket `media-private`; surfers get previews only via `footage_inbox` + app content proxies (never raw `media_assets` Storage paths) |
 | Public media | Upload to `media-private` first; trusted publish to `media-public` only after moderation (`public=false` bucket + approved-object SELECT) |
 | BeachHero scoring | Ledger unique on `(surfer, photographer, beach, capture_local_date)` where active; raw ledger not world-readable |
 | Referral resolve | `resolve_referral_token(hash)` only — no authenticated SELECT of token hashes |
@@ -98,6 +98,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 - Raw `profiles` are own/moderator-only; guests use `profiles_public` (no `matching_opt_in` / password UX flags).
 - `surfhero_public_rankings` uses `security_invoker=false` so eligible non-photographer surfers remain visible.
 - HERO-15: `media_public_gallery` projects display fields only (no photographer IDs or Storage paths). `footage_inbox` is status-only. Bytes stream through app proxies that re-check auth every request. `resolve_public_gallery_storage` / `resolve_footage_preview_media` are **service_role only** — authenticated clients cannot fetch raw paths (including for their own authorized previews). Public takedown renames the `media-public` object to `<path>.revoked-<uuid>` (hard DELETE blocked by Storage `protect_delete`); orphans are retained until cleanup. UPDATE reapproval / path rebind back to public gallery requires a live Storage object at `storage_path` (upload/re-key first). `submit_media_report` lets authenticated viewers of visible media file reports.
+- HERO-16 path privacy: `media_assets` SELECT is photographer-owner / moderator only (no public or authorized-surfer table rows). Guests use `media_public_gallery`; surfers use `footage_inbox` + `/api/footage/.../content`. `footage_candidate_share_allowed` is **service_role / definer-internal only** (not client-executable); inbox inlines live consent checks.
 
 ## Scoring rules encoded
 
@@ -109,7 +110,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 
 - HERO-6: OTP UI + optional password via Auth API.
 - HERO-9: photographer uploads go to `media-private` first; capture times are beach-local form input (not EXIF proof); public gallery requires moderator approval.
-- HERO-16 matching: run with service role; insert `footage_candidates` with `pending_auth` / `visible_to_surfer` only when share rules allow; never return discovery `approx_*` times to photographers.
+- HERO-16 matching: `match_footage_search_request` is **service_role only**. It matches consented `media_discovery` requests (`matching_opt_in`, `consent_at`, status submitted/searching) to ready Surf Drop capture windows with half-open UTC overlap, and inserts only `pending_auth` / `beach_time_overlap` candidates. Photographers authorize via opaque `authorize_footage_candidate` / `footage_share_queue` (no raw `surfer_id` / search IDs). `withdrawn` is terminal for photographer reauth; live consent is required for pending→visible and for inbox/delivery preview. Cancellation / opt-out / media removal / drop removal / beach-time provenance edits withdraw related candidates (including previously authorized previews). Authorized surfers never SELECT `media_assets` Storage paths; `footage_candidate_share_allowed` is not client-callable.
 - HERO-24: resolve referral by hashing presented token server-side; prefill only.
 
 ## Acceptance (HERO-5)
@@ -152,3 +153,6 @@ Migrations (repeatable via `supabase db reset`):
 23. `20261102143000_hero15_gallery_privacy_revocation.sql` — minimize public/inbox projections, preview resolver, public Storage takedown rename
 24. `20261102150000_moderation_report_atomic_triage.sql` — atomic audited report triage (HERO-19)
 25. `20261102160000_hero15_server_only_storage_resolvers.sql` — revoke client EXECUTE on path resolvers; block reapproval without live Storage object
+26. `20261102170000_hero16_privacy_safe_historical_matching.sql` — consented beach/time matcher + withdrawal reconciliation (service_role only)
+27. `20261102180000_hero16_candidate_privacy_reconcile.sql` — terminal withdrawn, opaque photographer authorize, provenance reconcile on beach/time/drop edits
+28. `20261102190000_hero16_media_path_and_consent_oracle.sql` — deny surfer/anon `media_assets` path SELECT; revoke client EXECUTE on consent oracle; inbox inlines consent

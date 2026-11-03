@@ -138,12 +138,23 @@ export async function loadFootagePreviewContent(
     // Independent authorization: candidate must belong to this user and be shared.
     const { data: candidate, error: candidateError } = await admin
       .from("footage_candidates")
-      .select("id, media_asset_id, surfer_id, authorization_status")
+      .select(
+        "id, media_asset_id, surfer_id, search_request_id, authorization_status",
+      )
       .eq("id", candidateId)
       .eq("surfer_id", user.id)
       .eq("authorization_status", "visible_to_surfer")
       .maybeSingle();
     if (candidateError || !candidate) {
+      return { ok: false, status: 404, message: "Preview is not available." };
+    }
+
+    // Fail closed on opt-out / cancelled discovery even if a stale visible row exists.
+    const shareAllowed = await admin.rpc("footage_candidate_share_allowed", {
+      p_surfer_id: candidate.surfer_id,
+      p_search_request_id: candidate.search_request_id,
+    });
+    if (shareAllowed.error || shareAllowed.data !== true) {
       return { ok: false, status: 404, message: "Preview is not available." };
     }
 

@@ -224,9 +224,11 @@ if (!existsSync(workflow)) {
     "rls_surf_session_manual.sql",
     "surfhero_monthly_rankings.sql",
     "media_galleries_and_footage_inbox.sql",
+    "rls_footage_matching.sql",
     "rls_moderation_reports.sql",
     "test:surfhero-rankings",
     "test:media-galleries",
+    "test:footage-matching",
     "test:moderation-reports",
   ]) {
     if (!wf.includes(needle)) {
@@ -946,6 +948,166 @@ if (!existsSync(moderationTriageMigration)) {
     }
   }
   ok("HERO-19 atomic triage migration present");
+}
+
+const footageMatchingMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102170000_hero16_privacy_safe_historical_matching.sql",
+);
+if (!existsSync(footageMatchingMigration)) {
+  fail("HERO-16 privacy-safe historical matching migration missing");
+} else {
+  const matchSql = readFileSync(footageMatchingMigration, "utf8");
+  for (const needle of [
+    "match_footage_search_request",
+    "pending_auth",
+    "beach_time_overlap",
+    "matching_opt_in",
+    "withdraw_footage_candidates_for_search",
+    "withdraw_footage_candidates_for_surfer",
+    "grant execute on function public.match_footage_search_request(uuid, integer) to service_role",
+    "Half-open overlap",
+  ]) {
+    if (!matchSql.includes(needle)) {
+      fail(`HERO-16 matching migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-16 privacy-safe historical matching migration present");
+}
+
+const footageMatchingTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_footage_matching.sql",
+);
+if (!existsSync(footageMatchingTest)) {
+  fail("rls_footage_matching.sql missing");
+} else {
+  const matchTest = readFileSync(footageMatchingTest, "utf8");
+  for (const needle of [
+    "anon must not execute match_footage_search_request",
+    "authenticated must not execute match_footage_search_request",
+    "consented same-beach overlap must insert exactly one pending candidate",
+    "adjacent/wrong-beach/not-ready/removed media must not match",
+    "rerun must not duplicate candidates",
+    "matching opt-out must withdraw existing candidates",
+    "cancelled discovery must not match",
+    "rerun must not revive withdrawn candidates",
+    "surfer A must not read surfer B candidates",
+    "photographer must not read discovery request rows",
+    "photographer must not SELECT raw footage_candidates rows",
+    "footage_share_queue must not expose surfer_id/search_request_id/match_basis/created_at",
+    "anon must not enumerate footage_candidates",
+    "media removal must withdraw authorized candidates",
+    "removed Surf Drop must withdraw linked candidates",
+    "cancellation must withdraw previously authorized candidates",
+    "photographer must not reauthorize after consent cancellation",
+    "capture window edit must withdraw previously authorized candidates",
+    "discovery time edit must withdraw previously authorized candidates",
+    "matching must not write surfhero_monthly_standings",
+    "SurfHero-only sessions must not produce footage candidates",
+  ]) {
+    if (!matchTest.includes(needle)) {
+      fail(`rls_footage_matching.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_footage_matching.sql covers privacy-safe matching");
+}
+
+const footageMatchingPrivacyMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102180000_hero16_candidate_privacy_reconcile.sql",
+);
+if (!existsSync(footageMatchingPrivacyMigration)) {
+  fail("HERO-16 candidate privacy/reconcile migration missing");
+} else {
+  const privacySql = readFileSync(footageMatchingPrivacyMigration, "utf8");
+  for (const needle of [
+    "withdrawn candidates cannot be reauthorized",
+    "cannot authorize candidate without live matching consent",
+    "footage_share_queue",
+    "authorize_footage_candidate",
+    "footage_candidate_share_allowed",
+    "approx_start_at",
+    "capture_start_at",
+  ]) {
+    if (!privacySql.includes(needle)) {
+      fail(`HERO-16 privacy/reconcile migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-16 candidate privacy + provenance reconcile migration present");
+}
+
+const mediaPathPrivacyMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102190000_hero16_media_path_and_consent_oracle.sql",
+);
+if (!existsSync(mediaPathPrivacyMigration)) {
+  fail("HERO-16 media path / consent oracle migration missing");
+} else {
+  const pathSql = readFileSync(mediaPathPrivacyMigration, "utf8");
+  for (const needle of [
+    "media_assets_owner_select",
+    "photographer_id = auth.uid()",
+    "public.is_moderator()",
+    "revoke all on function public.footage_candidate_share_allowed(uuid, uuid)",
+    "grant execute on function public.footage_candidate_share_allowed(uuid, uuid)",
+    "to service_role",
+    "preview_available",
+    "matching_opt_in is true",
+    "media_discovery",
+  ]) {
+    if (!pathSql.includes(needle)) {
+      fail(`HERO-16 media path privacy migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-16 media path privacy + consent oracle lock migration present");
+}
+
+const rlsAccessSql = path.join(root, "supabase", "tests", "rls_access.sql");
+if (!existsSync(rlsAccessSql)) {
+  fail("rls_access.sql missing");
+} else {
+  const accessSql = readFileSync(rlsAccessSql, "utf8");
+  for (const needle of [
+    "anon must not read media_assets rows (use media_public_gallery)",
+    "authorized surfer must not SELECT media_assets (Storage paths / provenance)",
+    "authorized surfer should see preview_available via footage_inbox",
+  ]) {
+    if (!accessSql.includes(needle)) {
+      fail(`rls_access.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_access.sql covers media_assets path denial + inbox preview");
+}
+
+const rlsNegativesSql = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_security_negatives.sql",
+);
+if (!existsSync(rlsNegativesSql)) {
+  fail("rls_security_negatives.sql missing");
+} else {
+  const negSql = readFileSync(rlsNegativesSql, "utf8");
+  for (const needle of [
+    "authorized surfer must not SELECT media_assets Storage paths",
+    "authenticated must not execute footage_candidate_share_allowed",
+    "authorize must still unlock footage_inbox preview_available",
+  ]) {
+    if (!negSql.includes(needle)) {
+      fail(`rls_security_negatives.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_security_negatives.sql covers path + consent oracle denials");
 }
 
 if (process.exitCode) {

@@ -52,8 +52,12 @@ begin
 
   update public.profiles set display_name = 'Hero15 Photographer A' where id = photo_a;
   update public.profiles set display_name = 'Hero15 Photographer B' where id = photo_b;
-  update public.profiles set display_name = 'Hero15 Surfer A' where id = surfer_a;
-  update public.profiles set display_name = 'Hero15 Surfer B' where id = surfer_b;
+  update public.profiles
+  set display_name = 'Hero15 Surfer A', matching_opt_in = true
+  where id = surfer_a;
+  update public.profiles
+  set display_name = 'Hero15 Surfer B', matching_opt_in = true
+  where id = surfer_b;
 
   insert into public.user_roles (user_id, role) values
     (photo_a, 'photographer'),
@@ -323,6 +327,12 @@ begin
   end if;
 
   -- -------- public takedown renames Storage object --------
+  -- Inspect Storage as postgres: authenticated media_assets RLS no longer
+  -- satisfies storage.objects EXISTS checks for non-owners.
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
   select count(*) into storage_count
   from storage.objects
   where bucket_id = 'media-public'
@@ -331,9 +341,6 @@ begin
     raise exception 'public storage object should exist before takedown';
   end if;
 
-  set local role postgres;
-  perform set_config('request.jwt.claim.sub', '', true);
-  perform set_config('request.jwt.claim.role', '', true);
   update public.media_assets
   set moderation_status = 'removed'
   where id = public_media;

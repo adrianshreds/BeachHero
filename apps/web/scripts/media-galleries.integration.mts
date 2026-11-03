@@ -49,6 +49,15 @@ describe("HERO-15 media galleries + footage inbox API", () => {
     });
     const admin = createServiceClient();
     const beach = await getBeachBySlug(admin, "rincon");
+    assert.equal(
+      (
+        await admin
+          .from("profiles")
+          .update({ matching_opt_in: true })
+          .eq("id", surfer.userId)
+      ).error,
+      null,
+    );
 
     const publicId = randomUUID();
     const privateId = randomUUID();
@@ -128,13 +137,14 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       .select("id")
       .single();
     assert.equal(search.error, null, search.error?.message);
+    const searchId = search.data!.id;
 
     const candidate = await admin
       .from("footage_candidates")
       .insert({
         surfer_id: surfer.userId,
         media_asset_id: privateId,
-        search_request_id: search.data!.id,
+        search_request_id: searchId,
         authorization_status: "pending_auth",
         match_basis: "manual_test",
       })
@@ -243,13 +253,11 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       );
     }
 
-    const authorize = await photo.client
-      .from("footage_candidates")
-      .update({ authorization_status: "visible_to_surfer" })
-      .eq("id", candidateId)
-      .select("id")
-      .single();
+    const authorize = await photo.client.rpc("authorize_footage_candidate", {
+      p_candidate_id: candidateId,
+    });
     assert.equal(authorize.error, null, authorize.error?.message);
+    assert.equal(authorize.data?.ok, true);
 
     const visibleInbox = await surfer.client
       .from("footage_inbox")
@@ -257,6 +265,33 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       .eq("candidate_id", candidateId)
       .maybeSingle();
     assert.equal(visibleInbox.data?.preview_available, true);
+
+    // Authorized surfer must not query raw Storage paths / provenance on media_assets.
+    const pathProbe = await surfer.client
+      .from("media_assets")
+      .select("id, storage_path, storage_bucket, photographer_id, surf_drop_id")
+      .eq("id", privateId);
+    assert.equal(
+      pathProbe.data?.length ?? 0,
+      0,
+      "authorized surfer must not SELECT media_assets Storage paths",
+    );
+
+    // Consent oracle is service/internal only — not client-callable.
+    assertRpcDenied(
+      await surfer.client.rpc("footage_candidate_share_allowed", {
+        p_surfer_id: surfer.userId,
+        p_search_request_id: searchId,
+      }),
+      "authenticated footage_candidate_share_allowed",
+    );
+    assertRpcDenied(
+      await photo.client.rpc("footage_candidate_share_allowed", {
+        p_surfer_id: surfer.userId,
+        p_search_request_id: searchId,
+      }),
+      "photographer footage_candidate_share_allowed",
+    );
 
     // Even for own authorized preview, authenticated RPC must not return paths.
     assertRpcDenied(
@@ -306,10 +341,9 @@ describe("HERO-15 media galleries + footage inbox API", () => {
     // Withdrawal stops preview_available immediately (proxy re-checks every request).
     assert.equal(
       (
-        await photo.client
-          .from("footage_candidates")
-          .update({ authorization_status: "withdrawn" })
-          .eq("id", candidateId)
+        await photo.client.rpc("revoke_footage_candidate_share", {
+          p_candidate_id: candidateId,
+        })
       ).error,
       null,
     );
