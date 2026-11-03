@@ -153,9 +153,17 @@ describe("HERO-17 independent identity claims", () => {
     const otherClaimId = await ctx.request(second.candidateId);
     assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(claimId)));
     assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(otherClaimId)));
-    assert.equal((await ctx.activePoints(fixture.localDate)).length, 1, "same surfer/photographer/beach/date earns at most one point");
+    const afterBoth = await ctx.activePoints(fixture.localDate);
+    assert.equal(afterBoth.length, 1, "same surfer/photographer/beach/date earns at most one point");
+    assert.equal(afterBoth[0].claim_id, claimId, "first approval owns the active ledger row");
+
     assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(claimId, "revoke", "I discovered a mistaken attribution.", null)));
     assert.equal((await ctx.claim(claimId)).status, "resolved");
+    const afterFirstRevoke = await ctx.activePoints(fixture.localDate);
+    assert.equal(afterFirstRevoke.length, 1, "sibling approved claim must keep the connection point");
+    assert.equal(afterFirstRevoke[0].claim_id, otherClaimId, "ledger must retarget to the remaining approved claim");
+    assert.equal(afterFirstRevoke[0].id, afterBoth[0].id, "retargeting must preserve the original ledger row");
+
     assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(otherClaimId, "revoke", "Both captures have the same attribution error.", null)));
     assert.deepEqual(await ctx.activePoints(fixture.localDate), []);
     for (const action of ["approve", "reject", "dispute", "resolve_approved", "resolve_rejected", "revoke"]) {
@@ -165,6 +173,29 @@ describe("HERO-17 independent identity claims", () => {
     }
     assert.equal(await ctx.request(fixture.candidateId), claimId);
     assert.deepEqual(await ctx.activePoints(fixture.localDate), []);
+  });
+
+  it("keeps a connection point when disputing one of two approved same-day claims", async () => {
+    const fixture = await ctx.candidate();
+    const second = await ctx.candidate({ localDate: fixture.localDate });
+    const claimId = await ctx.request(fixture.candidateId);
+    const otherClaimId = await ctx.request(second.candidateId);
+    assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(claimId)));
+    assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", decision(otherClaimId)));
+    const afterBoth = await ctx.activePoints(fixture.localDate);
+    assert.equal(afterBoth.length, 1);
+    assert.equal(afterBoth[0].claim_id, claimId);
+
+    assertSuccess(await ctx.surfer.client.rpc("transition_identity_claim", decision(claimId, "dispute", "Please re-check this capture against the other authorized clip.", null)));
+    assert.equal((await ctx.claim(claimId)).status, "disputed");
+    const afterFirstDispute = await ctx.activePoints(fixture.localDate);
+    assert.equal(afterFirstDispute.length, 1, "sibling approved claim must keep the connection point after dispute");
+    assert.equal(afterFirstDispute[0].claim_id, otherClaimId);
+    assert.equal(afterFirstDispute[0].id, afterBoth[0].id);
+
+    assertSuccess(await ctx.surfer.client.rpc("transition_identity_claim", decision(otherClaimId, "dispute", "Neither capture should remain attributed.", null)));
+    assert.equal((await ctx.claim(otherClaimId)).status, "disputed");
+    assert.deepEqual(await ctx.activePoints(fixture.localDate), [], "no approved claim may remain credited");
   });
 
   it("rechecks live authorization at approval and keeps evidence/audit private", async () => {

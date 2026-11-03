@@ -387,8 +387,9 @@ revoke all on function public.transition_identity_claim(uuid, text, text, text)
 grant execute on function public.request_identity_claim(uuid, text) to authenticated;
 grant execute on function public.transition_identity_claim(uuid, text, text, text) to authenticated;
 
--- Keep the pre-existing ledger lifecycle; a disputed or revoked claim cannot
--- retain active credit. Resolution can award again under the same unique rule.
+-- One active BeachHero point per unique connection. Leaving approved status
+-- reverses credit only when no sibling approved claim remains for that
+-- surfer/photographer/beach/day; otherwise the active ledger row is retargeted.
 create or replace function public.award_beachhero_point_on_claim_approval()
 returns trigger
 language plpgsql
@@ -397,6 +398,7 @@ set search_path = public
 as $$
 declare
   media public.media_assets%rowtype;
+  alternate_claim_id uuid;
 begin
   if new.status = 'approved'
      and (tg_op = 'INSERT' or old.status is distinct from 'approved') then
@@ -419,11 +421,45 @@ begin
       where (status = 'active') do nothing;
   end if;
 
-  if tg_op = 'UPDATE' and new.status <> 'approved' then
-    update public.beachhero_connection_ledger
-    set status = 'reversed', reversed_at = now(),
-        reversal_reason = 'claim_status_' || new.status::text
-    where claim_id = new.id and status = 'active';
+  if tg_op = 'UPDATE'
+     and old.status = 'approved'
+     and new.status is distinct from 'approved' then
+    select * into media from public.media_assets where id = new.media_asset_id;
+
+    select c.id into alternate_claim_id
+    from public.identity_claims c
+    join public.media_assets m on m.id = c.media_asset_id
+    where c.id is distinct from new.id
+      and c.status = 'approved'
+      and c.surfer_id = new.surfer_id
+      and c.photographer_id = new.photographer_id
+      and m.beach_id = media.beach_id
+      and m.capture_local_date is not distinct from media.capture_local_date
+      and c.verified_by is not null
+      and c.verified_by is distinct from c.surfer_id
+      and c.verified_at is not null
+      and c.verification_method is not null
+      and nullif(btrim(c.photographer_note), '') is not null
+    order by c.verified_at desc nulls last, c.created_at desc, c.id desc
+    limit 1;
+
+    if alternate_claim_id is not null then
+      -- Keep the original ledger row (created_at / id) and re-back it with the
+      -- remaining independently approved claim for this unique connection.
+      update public.beachhero_connection_ledger
+      set claim_id = alternate_claim_id
+      where status = 'active'
+        and claim_id = new.id
+        and surfer_id = new.surfer_id
+        and photographer_id = new.photographer_id
+        and beach_id = media.beach_id
+        and capture_local_date is not distinct from media.capture_local_date;
+    else
+      update public.beachhero_connection_ledger
+      set status = 'reversed', reversed_at = now(),
+          reversal_reason = 'claim_status_' || new.status::text
+      where claim_id = new.id and status = 'active';
+    end if;
   end if;
   return new;
 end;
