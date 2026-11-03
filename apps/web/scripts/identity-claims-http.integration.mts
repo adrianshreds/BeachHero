@@ -1,4 +1,4 @@
-/** HERO-17 private reviewer preview; needs local Supabase + running Next server. */
+/** HERO-17 private reviewer preview + claim page ACLs; needs local Supabase + running Next server. */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
@@ -19,6 +19,13 @@ async function cookieHeader(user: { email: string; password: string }) {
   assertSuccess(await client.auth.signInWithPassword(user));
   assert.ok(jar.size, "authenticated HTTP requests need session cookies");
   return [...jar].map(([name, value]) => `${name}=${value}`).join("; ");
+}
+
+async function getPage(path: string, cookie?: string) {
+  return fetch(`${base}${path}`, {
+    redirect: "manual",
+    headers: cookie ? { cookie, accept: "text/html" } : { accept: "text/html" },
+  });
 }
 
 describe("HERO-17 private claim review media", { skip: !base }, () => {
@@ -66,6 +73,79 @@ describe("HERO-17 private claim review media", { skip: !base }, () => {
       assert.equal((await get(claimId, photoCookie)).status, 200);
       assertSuccess(await ctx.admin.from("media_assets").update({ moderation_status: "removed" }).eq("id", fixture.mediaId));
       assert.equal((await get(claimId, photoCookie)).status, 404, "removed media must not be streamed");
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("exposes surfer → photographer → moderator claim pages with the right actions", async () => {
+    // Cookie sessions here use the local password fixture helper. There is no Playwright
+    // harness for a true browser OTP → claim journey; see docs/TESTING.md manual steps.
+    const ctx = await createClaimsContext();
+    try {
+      const fixture = await ctx.candidate();
+      const cookies = await Promise.all([ctx.surfer, ctx.photo, ctx.other, ctx.moderator].map(cookieHeader));
+      const [surferCookie, photoCookie, otherCookie, moderatorCookie] = cookies;
+
+      const anonFootage = await getPage(`/app/footage/${fixture.candidateId}`);
+      assert.ok([307, 308, 302].includes(anonFootage.status), "anonymous footage detail must redirect to sign-in");
+
+      const footage = await getPage(`/app/footage/${fixture.candidateId}`, surferCookie);
+      assert.equal(footage.status, 200);
+      const footageHtml = await footage.text();
+      assert.match(footageHtml, /That'?s me|Is that you/i);
+      assert.match(footageHtml, /name="candidate_id"/);
+      assert.match(footageHtml, new RegExp(fixture.candidateId));
+
+      const claimId = await ctx.request(fixture.candidateId);
+
+      const surferClaim = await getPage(`/app/claims/${claimId}`, surferCookie);
+      assert.equal(surferClaim.status, 200);
+      assert.match(await surferClaim.text(), /Pending review|Claim history/i);
+
+      const photoClaim = await getPage(`/studio/claims/${claimId}`, photoCookie);
+      assert.equal(photoClaim.status, 200);
+      const photoHtml = await photoClaim.text();
+      assert.match(photoHtml, /Approve this claim/);
+      assert.match(photoHtml, /name="action" value="approve"/);
+      assert.match(photoHtml, /independent_verification/);
+
+      const strangerClaim = await getPage(`/studio/claims/${claimId}`, otherCookie);
+      assert.equal(strangerClaim.status, 200);
+      assert.match(await strangerClaim.text(), /Claim unavailable|not found/i);
+
+      assertSuccess(await ctx.photo.client.rpc("transition_identity_claim", {
+        p_claim_id: claimId,
+        p_action: "approve",
+        p_note: "Recognized board and leash in the original capture.",
+        p_verification_method: "recognized_details",
+      }));
+      assertSuccess(await ctx.surfer.client.rpc("transition_identity_claim", {
+        p_claim_id: claimId,
+        p_action: "dispute",
+        p_note: "Please re-check identifying details against the capture.",
+      }));
+
+      const modBefore = await getPage(`/mod/disputes/${claimId}`, moderatorCookie);
+      assert.equal(modBefore.status, 200);
+      const modHtml = await modBefore.text();
+      assert.match(modHtml, /Resolve and approve|Resolve as approved/i);
+      assert.match(modHtml, /name="action" value="resolve_approved"/);
+
+      const participantMod = await getPage(`/mod/disputes/${claimId}`, surferCookie);
+      assert.equal(participantMod.status, 200);
+      const participantHtml = await participantMod.text();
+      assert.match(participantHtml, /Another moderator must resolve|participant/i);
+      assert.doesNotMatch(participantHtml, /name="action" value="resolve_approved"/);
+
+      assertSuccess(await ctx.moderator.client.rpc("transition_identity_claim", {
+        p_claim_id: claimId,
+        p_action: "resolve_approved",
+        p_note: "Independent confirmation matches the capture details.",
+        p_verification_method: "direct_confirmation",
+      }));
+      assert.equal((await ctx.claim(claimId)).status, "approved");
+      assert.equal((await ctx.activePoints(fixture.localDate)).length, 1);
     } finally {
       await ctx.cleanup();
     }

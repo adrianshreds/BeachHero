@@ -33,9 +33,25 @@ Find-footage + referral API: `cd apps/web && npm run test:find-footage` (HERO-24
 
 Invite HTTP claim journey: start the web app, then `INVITE_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:invite-http` (HERO-24; needs local Supabase + Next).
 
-Independent identity claims: `cd apps/web && npm run test:identity-claims` (HERO-17; needs local Supabase). Covers explicit claims, concurrent retries, evidence, participant/moderator self-review, raw writes, consent withdrawal, rejection, dispute, revocation, private audits and one point per unique connection. The matching SQL suite is `supabase/tests/identity_claims.sql`; it rolls back its fixtures.
+Independent identity claims: `cd apps/web && npm run test:identity-claims` (HERO-17; needs local Supabase). Covers explicit claims, concurrent retries, evidence, participant/moderator self-review, raw writes, consent withdrawal, rejection, dispute, revocation, private audits, sibling retarget, and concurrent dual-revoke / dispute-revoke / re-approval. The matching SQL suite is `supabase/tests/identity_claims.sql`; it rolls back its fixtures.
 
-Private claim review media: start the web app, then `CLAIMS_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:identity-claims-http`. Verifies photographer access, independent moderator access only during a dispute, denial for anonymous/other accounts, unavailable media and private streaming without Storage URL disclosure. The HTTP suite skips when this URL is absent; CI sets it and runs against the production build.
+Private claim review media + claim page ACLs: start the web app, then `CLAIMS_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:identity-claims-http`. Verifies photographer byte streaming, independent moderator access only during a dispute, denial for anonymous/other accounts, unavailable media without Storage URL disclosure, and authenticated HTML for `/app/footage/[candidateId]` → `/studio/claims/[id]` → `/mod/disputes/[id]` action surfaces. Sessions use the local password test helper (not browser OTP). The suite skips when this URL is absent; CI sets it and runs against the production build.
+
+### Manual browser gap — OTP → claim (not automated)
+
+There is **no Playwright/Cypress harness** in this repo. Cover the missing browser OTP path manually before accepting HERO-17:
+
+1. `supabase start` + `supabase db reset`, then `cd apps/web && npm run dev` (or production `npm run build && npm start`).
+2. In a clean browser profile, open `/sign-in`, enter a new surfer email, complete the email OTP from Mailpit (`http://127.0.0.1:54324`), finish onboarding as **surfer**.
+3. In a second profile, OTP sign-in as a photographer, create a drop/upload with a known beach + capture day, authorize a footage candidate for the surfer (or use a referral/find-footage path that yields `visible_to_surfer`).
+4. As the surfer: open `/app/footage/[candidateId]`, confirm private preview, submit **That’s me** with a short message → lands on `/app/claims/[id]` as `requested`.
+5. As the photographer: open `/studio/claims/[id]`, confirm private preview, approve with independent method + note + checkbox (reject path once in a separate fixture).
+6. As the surfer: dispute the approval from `/app/claims/[id]`.
+7. As a third OTP user with **moderator** (not a participant): open `/mod/disputes/[id]`, confirm preview, resolve approved or rejected with independent evidence.
+8. Confirm BeachHero: one active ledger point only while a qualifying approval exists; dispute/revoke clears it when no sibling approval remains.
+9. Negative checks: anonymous `/app/footage/...` redirects to sign-in; a non-participant photographer cannot open the claim; a participant-moderator cannot resolve their own dispute.
+
+Keep this gap listed on the PR until a real browser E2E exists.
 
 When changing RLS, Storage, auth, media, rankings, matching, or moderation:
 

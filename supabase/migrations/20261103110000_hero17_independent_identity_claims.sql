@@ -420,9 +420,12 @@ grant execute on function public.request_identity_claim(uuid, text) to authentic
 grant execute on function public.transition_identity_claim(uuid, text, text, text) to authenticated;
 
 -- One active BeachHero point per unique connection. Entering or leaving
--- approved status serializes on that connection and reconciles from live
--- qualifying approved claims so concurrent revoke/dispute/re-approve cannot
--- leave an orphan active row or a claim_id that no longer qualifies.
+-- approved status reconciles from live qualifying approved claims.
+-- transition_identity_claim takes the connection advisory lock before claim
+-- row locks so concurrent authenticated sibling revoke/dispute/re-approve
+-- cannot leave an orphan active row, a stale claim_id, or deadlock on FK
+-- retargets. Privileged direct UPDATEs that skip the RPC are outside that
+-- lock order and may still deadlock under concurrent sibling mutations.
 create or replace function public.award_beachhero_point_on_claim_approval()
 returns trigger
 language plpgsql
