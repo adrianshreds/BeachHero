@@ -335,6 +335,7 @@ describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
 
   it("keeps invite clear redirects on the BeachHero origin", async () => {
     assert.ok(base);
+    const expectedOrigin = new URL(base).origin;
     const loopback = new Set(["127.0.0.1", "localhost"]);
 
     const cases = [
@@ -377,9 +378,16 @@ describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
       const location = res.headers.get("location");
       assert.ok(location, `${testCase.name} missing Location`);
       const dest = new URL(location, base);
-      assert.ok(
-        loopback.has(dest.hostname),
-        `${testCase.name} left BeachHero host: ${location}`,
+      const normalizedDestination = new URL(dest);
+      const expected = new URL(expectedOrigin);
+      // Next.js may normalize 127.0.0.1 to localhost; scheme and port must match.
+      if (loopback.has(expected.hostname) && loopback.has(dest.hostname)) {
+        normalizedDestination.hostname = expected.hostname;
+      }
+      assert.equal(
+        normalizedDestination.origin,
+        expectedOrigin,
+        `${testCase.name} left BeachHero origin: ${location}`,
       );
       assert.equal(
         dest.pathname,
