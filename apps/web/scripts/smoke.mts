@@ -614,6 +614,77 @@ describe("HERO-24 referral + find-footage surfaces", () => {
   });
 });
 
+describe("HERO-17 independent identity claims", () => {
+  it("keeps surfer, photographer, and moderator claim surfaces behind audited RPCs", () => {
+    const required = [
+      "src/app/actions/identity-claims.ts",
+      "src/lib/claims.ts",
+      "src/lib/media/claim-delivery.ts",
+      "src/app/api/claims/[id]/content/route.ts",
+      "src/app/app/claims/page.tsx",
+      "src/app/app/claims/[id]/page.tsx",
+      "src/app/studio/claims/page.tsx",
+      "src/app/studio/claims/[id]/page.tsx",
+      "src/app/mod/disputes/page.tsx",
+      "src/app/mod/disputes/[id]/page.tsx",
+      "src/components/claims/claim-actions.tsx",
+      "src/components/claims/claim-detail.tsx",
+      "src/components/claims/claim-list.tsx",
+      "scripts/identity-claims.integration.mts",
+      "scripts/identity-claims-http.integration.mts",
+    ];
+    for (const relative of required) {
+      assert.ok(existsSync(path.join(root, relative)), `missing: ${relative}`);
+    }
+
+    const actions = readFileSync(
+      path.join(root, "src/app/actions/identity-claims.ts"),
+      "utf8",
+    );
+    assert.match(actions, /request_identity_claim/);
+    assert.match(actions, /transition_identity_claim/);
+    assert.match(actions, /independent_verification/);
+    assert.match(actions, /recognized_details|direct_confirmation/);
+    assert.doesNotMatch(actions, /\.from\(["']identity_claims["']\)\.(insert|update)/);
+
+    const delivery = readFileSync(
+      path.join(root, "src/lib/media/claim-delivery.ts"),
+      "utf8",
+    );
+    assert.match(delivery, /loadClaimReviewContent/);
+    assert.match(delivery, /createAdminClient/);
+    assert.doesNotMatch(delivery, /createSignedUrl|getPublicUrl/);
+
+    const claimActions = readFileSync(
+      path.join(root, "src/components/claims/claim-actions.tsx"),
+      "utf8",
+    );
+    assert.match(claimActions, /independent_verification/);
+    assert.match(claimActions, /referral, time overlap/);
+
+    const footageDetail = readFileSync(
+      path.join(root, "src/app/app/footage/[candidateId]/page.tsx"),
+      "utf8",
+    );
+    assert.match(footageDetail, /requestIdentityClaimAction/);
+    assert.match(footageDetail, /That.?s me/);
+
+    assert.ok(
+      existsSync(
+        path.join(
+          root,
+          "../../supabase/migrations/20261103110000_hero17_independent_identity_claims.sql",
+        ),
+      ),
+      "missing HERO-17 identity claims migration",
+    );
+    assert.ok(
+      existsSync(path.join(root, "../../supabase/tests/identity_claims.sql")),
+      "missing HERO-17 identity claims SQL suite",
+    );
+  });
+});
+
 describe("HERO-10 bulk upload and drop management", () => {
   it("keeps bulk queue, media library, and drop edit surfaces", () => {
     const required = [

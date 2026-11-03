@@ -33,6 +33,10 @@ Find-footage + referral API: `cd apps/web && npm run test:find-footage` (HERO-24
 
 Invite HTTP claim journey: start the web app, then `INVITE_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:invite-http` (HERO-24; needs local Supabase + Next).
 
+Independent identity claims: `cd apps/web && npm run test:identity-claims` (HERO-17; needs local Supabase). Covers explicit claims, concurrent retries, evidence, participant/moderator self-review, raw writes, consent withdrawal, rejection, dispute, revocation, private audits and one point per unique connection. The matching SQL suite is `supabase/tests/identity_claims.sql`; it rolls back its fixtures.
+
+Private claim review media: start the web app, then `CLAIMS_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:identity-claims-http`. Verifies photographer access, independent moderator access only during a dispute, denial for anonymous/other accounts, unavailable media and private streaming without Storage URL disclosure. The HTTP suite skips when this URL is absent; CI sets it and runs against the production build.
+
 When changing RLS, Storage, auth, media, rankings, matching, or moderation:
 
 1. Add or extend an executable SQL test under `supabase/tests/`.

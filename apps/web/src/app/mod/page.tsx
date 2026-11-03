@@ -11,9 +11,23 @@ export default function ModHomePage() {
       <PageHeader
         eyebrow="Moderators"
         title="Moderation"
-        description="Restricted to moderator accounts. Session eligibility review is available now; broader moderation tooling continues in HERO-19."
+        description="Review session eligibility, abuse reports, and disputed identity claims."
       />
       <ul className="grid gap-4 md:grid-cols-2">
+        <li className="border border-zinc-200 bg-white p-5">
+          <h2 className="text-lg font-semibold text-zinc-900">
+            <Link href="/mod/disputes" className="hover:underline">
+              Claim disputes
+            </Link>
+          </h2>
+          <p className="mt-2 text-sm leading-6 text-zinc-600">
+            Review contested “That’s me” claims. Participants cannot resolve
+            their own disputes.
+          </p>
+          <Link href="/mod/disputes" className={`${secondaryButtonClass} mt-4 inline-flex`}>
+            Open disputes
+          </Link>
+        </li>
         <li className="border border-zinc-200 bg-white p-5">
           <h2 className="text-lg font-semibold text-zinc-900">
             <Link href="/mod/sessions" className="hover:underline">

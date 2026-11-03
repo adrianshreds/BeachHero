@@ -75,7 +75,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 - `surf_sessions` — manual/native hours path
 - `footage_search_requests` — private discovery path
 - `referral_tokens`, `surf_drops`, `media_assets`
-- `footage_candidates`, `identity_claims`
+- `footage_candidates`, `identity_claims`, `identity_claim_events`
 - `beachhero_connection_ledger`, `surfhero_monthly_standings`
 - `moderation_reports`, `moderation_actions`, `session_audit_events`
 
@@ -100,11 +100,24 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 - HERO-15: `media_public_gallery` projects display fields only (no photographer IDs or Storage paths). `footage_inbox` is status-only. Bytes stream through app proxies that re-check auth every request. `resolve_public_gallery_storage` / `resolve_footage_preview_media` are **service_role only** — authenticated clients cannot fetch raw paths (including for their own authorized previews). Public takedown renames the `media-public` object to `<path>.revoked-<uuid>` (hard DELETE blocked by Storage `protect_delete`); orphans are retained until cleanup. UPDATE reapproval / path rebind back to public gallery requires a live Storage object at `storage_path` (upload/re-key first). `submit_media_report` lets authenticated viewers of visible media file reports.
 - HERO-16 path privacy: `media_assets` SELECT is photographer-owner / moderator only (no public or authorized-surfer table rows). Guests use `media_public_gallery`; surfers use `footage_inbox` + `/api/footage/.../content`. `footage_candidate_share_allowed` is **service_role / definer-internal only** (not client-executable); inbox inlines live consent checks.
 
+### HERO-17 identity claims
+
+Authenticated clients read claim rows and their audit events only as participants or moderators. Direct claim and audit INSERT/UPDATE/DELETE privileges are revoked for every client, including moderators. Two authenticated RPCs own the application write path:
+
+- `request_identity_claim(p_candidate_id uuid, p_surfer_message text default null) → uuid`: the surfer requests a claim for their photographer-authorized candidate. It requires live matching consent, a non-cancelled consented discovery request, a ready Surf Drop, ready non-rejected media, and matching candidate/media/drop ownership and beach provenance. Capture-window overlap establishes discovery eligibility only. The RPC returns the oldest existing claim for that surfer/media pair regardless of its status; concurrent duplicate requests cannot create more claims or audit events. Existing legacy duplicates remain intact.
+- `transition_identity_claim(p_claim_id uuid, p_action text, p_note text default null, p_verification_method text default null) → uuid`: the photographer may `approve`/`reject` a requested claim; either participant may `revoke` requested/approved/rejected/disputed claims; the surfer may `dispute` approved/rejected claims; an unrelated moderator may `resolve_approved`/`resolve_rejected` a disputed claim. The existing `resolved` status means terminal **Revoked**. Moderator resolution returns to approved/rejected and can be disputed again. Every transition requires a private explanation of 1–2000 characters.
+
+Approval also requires `recognized_details` or `direct_confirmation` and a private explanation of the independent evidence. Time overlap, referral attribution, sharing authorization, and the surfer's request never establish identity or award points. The original candidate, live consent, and eligible media are rechecked under row locks for every approval. A surfer cannot verify their own claim, and a moderator who participates in the claim cannot resolve it. Claim participants, media, candidate, and creation timestamp are immutable.
+
+Claims store current `verification_method`, `verified_by`, and `verified_at` only while approved. `photographer_note` holds the latest private transition explanation; the immutable client-facing `identity_claim_events` history retains each actor, action, before/after status, explanation, verification method, and timestamp. System migration events have a null actor. Neither these notes nor identity/audit fields are added to public views.
+
+The migration revokes legacy approvals that lack the new evidence fields, preserves their original notes, adds `legacy_approval_revoked` audit events, and reverses their ledger credit. Legacy revoked claims remain terminal and need separate reviewed remediation if they should be reopened. New requests do not silently recreate them. Existing requested/rejected/disputed claims follow the new RPC workflow; legacy claims without a valid original candidate cannot be approved.
+
 ## Scoring rules encoded
 
 **SurfHero (HERO-14):** only `surf_sessions` with `status = eligible`, `purpose = surf_hours`, and server `eligible_minutes > 0` contribute to `surfhero_monthly_standings`. Triggers refresh standings on eligibility/evidence changes under transaction advisory locks per beach+month (sorted lock order). Minutes are split across beach-local calendar months by interval overlap (DST/midnight-safe). Competition rank uses `eligible_minutes` only (ties share a place); public `sort_key` preserves `earliest_reviewed_at ASC`, then `surfer_id ASC` order without exposing those fields. Public clients read `surfhero_public_rankings` / `_archives` / `_winners` / `_month_closures` only (no `surfer_id`, `closed_by`, notes, session times, or review timestamps). Manual `close_surfhero_month` freezes an ended beach-local month into an immutable archive; late corrections update live standings only. Discovery requests never write standings.
 
-**BeachHero:** on `identity_claims.status = approved`, trigger inserts one ledger point; partial unique index prevents duplicates for the same surfer×photographer×beach×capture day; reversals supported.
+**BeachHero:** an independently verified `identity_claims.status = approved` transition inserts one ledger point; a partial unique index prevents duplicates for the same surfer×photographer×beach×capture day. Disputes, rejections, and revocations reverse that claim's active credit. A moderator's independently verified approval after a dispute can award again under the same uniqueness rule. Requests, referrals, matching, and sharing alone never award credit.
 
 ## Security notes for later issues
 
@@ -158,3 +171,4 @@ Migrations (repeatable via `supabase db reset`):
 28. `20261102190000_hero16_media_path_and_consent_oracle.sql` — deny surfer/anon `media_assets` path SELECT; revoke client EXECUTE on consent oracle; inbox inlines consent
 29. `20261103100000_hero24_referral_resolve_service_role.sql` — invite resolve returns token id; grant service_role for server-side public invite landings
 30. `20261103100100_hero24_trusted_candidate_withdrawal.sql` — session-flagged trusted withdraw helpers so surfer cancel/opt-out reconcile works under JWT
+31. `20261103110000_hero17_independent_identity_claims.sql` — authenticated claim RPCs, independent evidence, private audit trail, immutable provenance, legacy approval revocation, and dispute/revocation credit reversal
