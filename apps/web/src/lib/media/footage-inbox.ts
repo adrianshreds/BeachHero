@@ -114,7 +114,7 @@ export async function listFootageInbox(): Promise<FootageInboxResult> {
       ok: true,
       items: (data ?? []).map(mapRow),
       matchingNote:
-        "Automatic beach/time matching (HERO-16) is not live yet. This inbox only shows existing authorization records. Beach/time overlap alone never unlocks private media.",
+        "Private candidates appear after consented find-footage matching and photographer authorization. Beach/time overlap alone never unlocks private media or awards SurfHero hours.",
     };
   } catch {
     return {

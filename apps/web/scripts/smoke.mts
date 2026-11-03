@@ -506,6 +506,114 @@ describe("HERO-12 confirmation and eligibility", () => {
   });
 });
 
+describe("HERO-24 referral + find-footage surfaces", () => {
+  it("keeps invite landing, multi-step find-footage, share page, and trusted match bridge", () => {
+    const required = [
+      "src/app/invite/[token]/page.tsx",
+      "src/app/invite/invalid/page.tsx",
+      "src/app/api/invite/[token]/route.ts",
+      "src/app/onboarding/find-footage/page.tsx",
+      "src/app/onboarding/find-footage/beach/page.tsx",
+      "src/app/onboarding/find-footage/when/page.tsx",
+      "src/app/onboarding/find-footage/confirm/page.tsx",
+      "src/app/onboarding/find-footage/results/page.tsx",
+      "src/app/studio/drops/[id]/share/page.tsx",
+      "src/app/actions/onboarding.ts",
+      "src/app/actions/referrals.ts",
+      "src/lib/referrals/token.ts",
+      "src/lib/referrals/prefill.ts",
+      "src/lib/media/run-owned-match.ts",
+      "src/lib/media/match-footage.ts",
+      "src/components/studio/drop-referral-share.tsx",
+      "scripts/invite-http.integration.mts",
+    ];
+    for (const relative of required) {
+      assert.ok(existsSync(path.join(root, relative)), `missing: ${relative}`);
+    }
+
+    const onboarding = readFileSync(
+      path.join(root, "src/app/actions/onboarding.ts"),
+      "utf8",
+    );
+    assert.match(onboarding, /runOwnedFootageMatch/);
+    assert.match(onboarding, /readLiveInvitePrefill/);
+    assert.match(onboarding, /matching_opt_in:\s*true/);
+    assert.match(onboarding, /cancelFindFootageAction/);
+    assert.doesNotMatch(onboarding, /matching_opt_in:\s*false/);
+    // Insert owned search before enabling matching_opt_in.
+    const insertIdx = onboarding.indexOf('.from("footage_search_requests")');
+    const optInIdx = onboarding.indexOf("matching_opt_in: true");
+    assert.ok(insertIdx >= 0 && optInIdx > insertIdx);
+
+    const matchBridge = readFileSync(
+      path.join(root, "src/lib/media/run-owned-match.ts"),
+      "utf8",
+    );
+    assert.match(matchBridge, /matchFootageSearchRequest/);
+    assert.match(matchBridge, /matching_opt_in/);
+    assert.doesNotMatch(matchBridge, /matching_opt_in:\s*true/);
+    assert.doesNotMatch(matchBridge, /will retry safely/);
+    assert.doesNotMatch(matchBridge, /Try again from Your Footage/);
+    assert.doesNotMatch(matchBridge, /NEXT_PUBLIC_.*SERVICE/);
+
+    const invitePage = readFileSync(
+      path.join(root, "src/app/invite/[token]/page.tsx"),
+      "utf8",
+    );
+    assert.match(invitePage, /resolveInviteToken/);
+    assert.match(invitePage, /\/api\/invite\//);
+    assert.doesNotMatch(invitePage, /persistInviteHash|cookies\(\)\.set/);
+    assert.doesNotMatch(invitePage, /qrserver|chart\.googleapis/);
+
+    const inviteRoute = readFileSync(
+      path.join(root, "src/app/api/invite/[token]/route.ts"),
+      "utf8",
+    );
+    assert.match(inviteRoute, /bh_invite_hash/);
+    assert.match(inviteRoute, /resolveInviteToken/);
+    assert.doesNotMatch(inviteRoute, /referralTokenId|JSON\.stringify/);
+
+    assert.ok(
+      existsSync(path.join(root, "src/app/api/invite/clear/route.ts")),
+      "missing invite cookie clear Route Handler",
+    );
+    const clearRoute = readFileSync(
+      path.join(root, "src/app/api/invite/clear/route.ts"),
+      "utf8",
+    );
+    assert.match(clearRoute, /safeInviteClearDestination/);
+    assert.doesNotMatch(
+      clearRoute,
+      /startsWith\(["'`]\/["'`]\)/,
+      "clear route must not use permissive startsWith('/') next checks",
+    );
+
+    const prefill = readFileSync(
+      path.join(root, "src/lib/referrals/prefill.ts"),
+      "utf8",
+    );
+    assert.match(prefill, /readLiveInvitePrefill/);
+    assert.match(prefill, /bh_invite_hash/);
+    assert.doesNotMatch(prefill, /JSON\.stringify\(prefill\)/);
+    // Reader must stay read-only (no cookie delete during SC render).
+    const reader = prefill.slice(
+      prefill.indexOf("export async function readLiveInvitePrefill"),
+      prefill.indexOf("export async function hasStaleInviteHashCookie"),
+    );
+    assert.doesNotMatch(reader, /clearInvitePrefill|jar\.delete|\.delete\(/);
+
+    assert.ok(
+      existsSync(
+        path.join(
+          root,
+          "../../supabase/migrations/20261103100000_hero24_referral_resolve_service_role.sql",
+        ),
+      ),
+      "missing HERO-24 referral resolve migration",
+    );
+  });
+});
+
 describe("HERO-10 bulk upload and drop management", () => {
   it("keeps bulk queue, media library, and drop edit surfaces", () => {
     const required = [
