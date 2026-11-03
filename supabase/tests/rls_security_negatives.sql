@@ -238,6 +238,43 @@ begin
 
   perform public.authorize_footage_candidate(v_candidate_id);
 
+  -- Authorized surfer still must not read Storage paths / provenance via media_assets
+  reset role;
+  perform set_config('request.jwt.claim.sub', surfer_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+
+  select count(*) into cnt
+  from public.media_assets
+  where id = private_media;
+  if cnt <> 0 then
+    raise exception 'NEG: authorized surfer must not SELECT media_assets Storage paths';
+  end if;
+
+  raised := false;
+  begin
+    perform public.footage_candidate_share_allowed(surfer_a, search_a);
+  exception when insufficient_privilege then
+    raised := true;
+  when others then
+    -- PostgREST-style denial or permission errors also count
+    if sqlstate = '42501' or position('permission' in lower(sqlerrm)) > 0 then
+      raised := true;
+    else
+      raise;
+    end if;
+  end;
+  if not raised then
+    raise exception 'NEG: authenticated must not execute footage_candidate_share_allowed';
+  end if;
+
+  select count(*) into cnt
+  from public.footage_inbox i
+  where i.candidate_id = v_candidate_id and i.preview_available is true;
+  if cnt <> 1 then
+    raise exception 'NEG: authorize must still unlock footage_inbox preview_available';
+  end if;
+
   -- Other photographer cannot authorize/revoke
   reset role;
   perform set_config('request.jwt.claim.sub', photo_q::text, true);

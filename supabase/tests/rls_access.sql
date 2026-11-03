@@ -18,7 +18,7 @@ declare
   search_a uuid;
   private_media uuid;
   public_media uuid;
-  candidate_id uuid;
+  v_candidate_id uuid;
   session_start timestamptz;
   session_end timestamptz;
   session_local_date date;
@@ -107,7 +107,7 @@ begin
     '88888888-8888-8888-8888-888888888801',
     surfer_a, private_media, search_a, 'pending_auth', 'beach_time_overlap'
   )
-  returning id into candidate_id;
+  returning id into v_candidate_id;
 
   -- -------- anon --------
   perform set_config('request.jwt.claim.sub', '', true);
@@ -127,7 +127,12 @@ begin
   if cnt <> 0 then raise exception 'anon must not read private media'; end if;
 
   select count(*) into cnt from public.media_assets where id = public_media;
-  if cnt <> 1 then raise exception 'anon should read approved public media'; end if;
+  if cnt <> 0 then
+    raise exception 'anon must not read media_assets rows (use media_public_gallery)';
+  end if;
+
+  select count(*) into cnt from public.media_public_gallery where id = public_media;
+  if cnt <> 1 then raise exception 'anon should read approved public media via gallery'; end if;
 
   -- -------- surfer A --------
   reset role;
@@ -146,13 +151,13 @@ begin
     raise exception 'surfer A must not read private media without visible_to_surfer authorization';
   end if;
 
-  -- Photographer authorizes candidate via opaque RPC; then private media metadata becomes visible
+  -- Photographer authorizes via opaque RPC; surfer gets inbox preview, never raw paths
   reset role;
   perform set_config('request.jwt.claim.sub', photo_p::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
   set local role authenticated;
 
-  perform public.authorize_footage_candidate(candidate_id);
+  perform public.authorize_footage_candidate(v_candidate_id);
 
   reset role;
   perform set_config('request.jwt.claim.sub', surfer_a::text, true);
@@ -160,8 +165,15 @@ begin
   set local role authenticated;
 
   select count(*) into cnt from public.media_assets where id = private_media;
+  if cnt <> 0 then
+    raise exception 'authorized surfer must not SELECT media_assets (Storage paths / provenance)';
+  end if;
+
+  select count(*) into cnt
+  from public.footage_inbox i
+  where i.candidate_id = v_candidate_id and i.preview_available is true;
   if cnt <> 1 then
-    raise exception 'surfer A should read authorized private media metadata';
+    raise exception 'authorized surfer should see preview_available via footage_inbox';
   end if;
 
   -- -------- surfer B (other surfer) --------
@@ -178,6 +190,11 @@ begin
 
   select count(*) into cnt from public.media_assets where id = private_media;
   if cnt <> 0 then raise exception 'surfer B must not read A''s authorized private media'; end if;
+
+  select count(*) into cnt
+  from public.footage_inbox i
+  where i.candidate_id = v_candidate_id;
+  if cnt <> 0 then raise exception 'surfer B must not see A''s footage_inbox row'; end if;
 
   -- -------- photographer P --------
   reset role;

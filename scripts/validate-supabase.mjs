@@ -1043,6 +1043,73 @@ if (!existsSync(footageMatchingPrivacyMigration)) {
   ok("HERO-16 candidate privacy + provenance reconcile migration present");
 }
 
+const mediaPathPrivacyMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261102190000_hero16_media_path_and_consent_oracle.sql",
+);
+if (!existsSync(mediaPathPrivacyMigration)) {
+  fail("HERO-16 media path / consent oracle migration missing");
+} else {
+  const pathSql = readFileSync(mediaPathPrivacyMigration, "utf8");
+  for (const needle of [
+    "media_assets_owner_select",
+    "photographer_id = auth.uid()",
+    "public.is_moderator()",
+    "revoke all on function public.footage_candidate_share_allowed(uuid, uuid)",
+    "grant execute on function public.footage_candidate_share_allowed(uuid, uuid)",
+    "to service_role",
+    "preview_available",
+    "matching_opt_in is true",
+    "media_discovery",
+  ]) {
+    if (!pathSql.includes(needle)) {
+      fail(`HERO-16 media path privacy migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-16 media path privacy + consent oracle lock migration present");
+}
+
+const rlsAccessSql = path.join(root, "supabase", "tests", "rls_access.sql");
+if (!existsSync(rlsAccessSql)) {
+  fail("rls_access.sql missing");
+} else {
+  const accessSql = readFileSync(rlsAccessSql, "utf8");
+  for (const needle of [
+    "anon must not read media_assets rows (use media_public_gallery)",
+    "authorized surfer must not SELECT media_assets (Storage paths / provenance)",
+    "authorized surfer should see preview_available via footage_inbox",
+  ]) {
+    if (!accessSql.includes(needle)) {
+      fail(`rls_access.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_access.sql covers media_assets path denial + inbox preview");
+}
+
+const rlsNegativesSql = path.join(
+  root,
+  "supabase",
+  "tests",
+  "rls_security_negatives.sql",
+);
+if (!existsSync(rlsNegativesSql)) {
+  fail("rls_security_negatives.sql missing");
+} else {
+  const negSql = readFileSync(rlsNegativesSql, "utf8");
+  for (const needle of [
+    "authorized surfer must not SELECT media_assets Storage paths",
+    "authenticated must not execute footage_candidate_share_allowed",
+    "authorize must still unlock footage_inbox preview_available",
+  ]) {
+    if (!negSql.includes(needle)) {
+      fail(`rls_security_negatives.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("rls_security_negatives.sql covers path + consent oracle denials");
+}
+
 if (process.exitCode) {
   console.error("Supabase validation failed");
   process.exit(process.exitCode);

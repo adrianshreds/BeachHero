@@ -327,6 +327,12 @@ begin
   end if;
 
   -- -------- public takedown renames Storage object --------
+  -- Inspect Storage as postgres: authenticated media_assets RLS no longer
+  -- satisfies storage.objects EXISTS checks for non-owners.
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
   select count(*) into storage_count
   from storage.objects
   where bucket_id = 'media-public'
@@ -335,9 +341,6 @@ begin
     raise exception 'public storage object should exist before takedown';
   end if;
 
-  set local role postgres;
-  perform set_config('request.jwt.claim.sub', '', true);
-  perform set_config('request.jwt.claim.role', '', true);
   update public.media_assets
   set moderation_status = 'removed'
   where id = public_media;

@@ -319,6 +319,66 @@ describe("HERO-16 privacy-safe historical footage matching", () => {
       .maybeSingle();
     assert.equal(visibleInbox.data?.preview_available, true);
 
+    // Negative: authorized surfer cannot read Storage paths via media_assets REST.
+    const mediaPathLeak = await surfer.client
+      .from("media_assets")
+      .select("id, storage_path, storage_bucket")
+      .eq("id", mediaId);
+    assert.equal(
+      mediaPathLeak.data?.length ?? 0,
+      0,
+      "authorized surfer must not query media_assets Storage paths",
+    );
+
+    // Negative: consent oracle is not directly executable by authenticated clients.
+    assertRpcDenied(
+      await surfer.client.rpc("footage_candidate_share_allowed", {
+        p_surfer_id: surfer.userId,
+        p_search_request_id: searchId,
+      }),
+      "authenticated footage_candidate_share_allowed",
+    );
+
+    // Positive: service role still runs the oracle for trusted delivery checks.
+    const shareOk = await admin.rpc("footage_candidate_share_allowed", {
+      p_surfer_id: surfer.userId,
+      p_search_request_id: searchId,
+    });
+    assert.equal(shareOk.error, null, shareOk.error?.message);
+    assert.equal(shareOk.data, true);
+
+    // Positive: photographer still reads own media_assets (upload / studio paths).
+    const photoOwn = await photo.client
+      .from("media_assets")
+      .select("id, storage_path, storage_bucket")
+      .eq("id", mediaId)
+      .maybeSingle();
+    assert.equal(photoOwn.error, null, photoOwn.error?.message);
+    assert.ok(photoOwn.data?.storage_path, "photographer must retain Storage path access");
+
+    // Positive: trusted delivery can resolve + download bytes after authorization.
+    const deliveryCandidate = await admin
+      .from("footage_candidates")
+      .select("media_asset_id")
+      .eq("id", candidates.data![0].id)
+      .eq("surfer_id", surfer.userId)
+      .eq("authorization_status", "visible_to_surfer")
+      .maybeSingle();
+    assert.ok(deliveryCandidate.data?.media_asset_id);
+    const deliveryAsset = await admin
+      .from("media_assets")
+      .select("storage_bucket, storage_path")
+      .eq("id", deliveryCandidate.data!.media_asset_id)
+      .maybeSingle();
+    const deliveryBytes = await admin.storage
+      .from(deliveryAsset.data!.storage_bucket)
+      .download(deliveryAsset.data!.storage_path);
+    assert.equal(deliveryBytes.error, null, deliveryBytes.error?.message);
+    assert.ok(
+      deliveryBytes.data && (await deliveryBytes.data.arrayBuffer()).byteLength > 0,
+      "authorized proxy delivery must stream media bytes",
+    );
+
     // Opt-out withdraws immediately (including authorized previews).
     assert.equal(
       (
