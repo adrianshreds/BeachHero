@@ -29,6 +29,8 @@ Prefer these helpers for new authenticated API tests so fixtures stay consistent
 
 Authenticated matching API: `cd apps/web && npm run test:footage-matching` (HERO-16; needs local Supabase).
 
+Find-footage + referral API: `cd apps/web && npm run test:find-footage` (HERO-24; needs local Supabase).
+
 When changing RLS, Storage, auth, media, rankings, matching, or moderation:
 
 1. Add or extend an executable SQL test under `supabase/tests/`.

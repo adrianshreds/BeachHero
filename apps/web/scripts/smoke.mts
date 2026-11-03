@@ -506,6 +506,64 @@ describe("HERO-12 confirmation and eligibility", () => {
   });
 });
 
+describe("HERO-24 referral + find-footage surfaces", () => {
+  it("keeps invite landing, multi-step find-footage, share page, and trusted match bridge", () => {
+    const required = [
+      "src/app/invite/[token]/page.tsx",
+      "src/app/onboarding/find-footage/page.tsx",
+      "src/app/onboarding/find-footage/beach/page.tsx",
+      "src/app/onboarding/find-footage/when/page.tsx",
+      "src/app/onboarding/find-footage/confirm/page.tsx",
+      "src/app/onboarding/find-footage/results/page.tsx",
+      "src/app/studio/drops/[id]/share/page.tsx",
+      "src/app/actions/onboarding.ts",
+      "src/app/actions/referrals.ts",
+      "src/lib/referrals/token.ts",
+      "src/lib/referrals/prefill.ts",
+      "src/lib/media/run-owned-match.ts",
+      "src/lib/media/match-footage.ts",
+      "src/components/studio/drop-referral-share.tsx",
+    ];
+    for (const relative of required) {
+      assert.ok(existsSync(path.join(root, relative)), `missing: ${relative}`);
+    }
+
+    const onboarding = readFileSync(
+      path.join(root, "src/app/actions/onboarding.ts"),
+      "utf8",
+    );
+    assert.match(onboarding, /runOwnedFootageMatch/);
+    assert.match(onboarding, /matching_opt_in|media_discovery/);
+    assert.match(onboarding, /cancelFindFootageAction/);
+
+    const matchBridge = readFileSync(
+      path.join(root, "src/lib/media/run-owned-match.ts"),
+      "utf8",
+    );
+    assert.match(matchBridge, /matchFootageSearchRequest/);
+    assert.match(matchBridge, /surfer_id/);
+    assert.doesNotMatch(matchBridge, /NEXT_PUBLIC_.*SERVICE/);
+
+    const invite = readFileSync(
+      path.join(root, "src/app/invite/[token]/page.tsx"),
+      "utf8",
+    );
+    assert.match(invite, /resolveInviteToken/);
+    assert.match(invite, /persistInvitePrefill/);
+    assert.doesNotMatch(invite, /qrserver|chart\.googleapis/);
+
+    assert.ok(
+      existsSync(
+        path.join(
+          root,
+          "../../supabase/migrations/20261103100000_hero24_referral_resolve_service_role.sql",
+        ),
+      ),
+      "missing HERO-24 referral resolve migration",
+    );
+  });
+});
+
 describe("HERO-10 bulk upload and drop management", () => {
   it("keeps bulk queue, media library, and drop edit surfaces", () => {
     const required = [

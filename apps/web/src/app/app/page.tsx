@@ -16,7 +16,7 @@ const SECTIONS = [
   {
     href: "/app/footage",
     title: "Your Footage",
-    body: "Authorized private candidates only. Matching is not automatic yet.",
+    body: "Authorized private candidates from consented find-footage searches.",
   },
   {
     href: "/app/claims",
@@ -59,8 +59,8 @@ export default async function SurferHomePage({ searchParams }: AppHomeProps) {
           role="status"
           className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"
         >
-          Private footage search submitted. Results and matching come in later
-          waves — this never auto-awards SurfHero hours.
+          Private footage search submitted. Check Your Footage for pending
+          authorizations — this never auto-awards SurfHero hours.
         </p>
       ) : null}
       <ul className="grid gap-4 md:grid-cols-3">

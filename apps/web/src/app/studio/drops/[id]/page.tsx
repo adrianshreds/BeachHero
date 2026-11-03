@@ -80,8 +80,14 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
         actions={
           <>
             <Link
-              href={`/studio/upload/bulk`}
+              href={`/studio/drops/${id}/share`}
               className={primaryButtonClass}
+            >
+              Share invite / QR
+            </Link>
+            <Link
+              href={`/studio/upload/bulk`}
+              className={secondaryButtonClass}
             >
               Bulk upload
             </Link>

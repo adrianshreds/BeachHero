@@ -156,3 +156,4 @@ Migrations (repeatable via `supabase db reset`):
 26. `20261102170000_hero16_privacy_safe_historical_matching.sql` — consented beach/time matcher + withdrawal reconciliation (service_role only)
 27. `20261102180000_hero16_candidate_privacy_reconcile.sql` — terminal withdrawn, opaque photographer authorize, provenance reconcile on beach/time/drop edits
 28. `20261102190000_hero16_media_path_and_consent_oracle.sql` — deny surfer/anon `media_assets` path SELECT; revoke client EXECUTE on consent oracle; inbox inlines consent
+29. `20261103100000_hero24_referral_resolve_service_role.sql` — invite resolve returns token id; grant service_role for server-side public invite landings
