@@ -3,10 +3,8 @@ import "server-only";
 /**
  * Trusted HERO-24 → HERO-16 matching bridge.
  *
- * Authenticated callers never hit match_footage_search_request directly.
- * This boundary re-checks ownership + consent with the user session, then
- * invokes the service-role helper. Response is status-only (no counts/IDs
- * that would leak other surfers or Storage paths).
+ * Verifies ownership + live consent; never grants matching_opt_in.
+ * Opt-in is set only by the explicit consent submission action.
  */
 
 import { matchFootageSearchRequest } from "@/lib/media/match-footage";
@@ -15,9 +13,9 @@ import { createClient } from "@/lib/supabase/server";
 export type OwnedMatchStatus =
   | "matched_pending"
   | "no_shareable_yet"
-  | "already_searching"
   | "unavailable"
-  | "forbidden";
+  | "forbidden"
+  | "match_failed";
 
 export type OwnedMatchResult = {
   ok: boolean;
@@ -66,16 +64,17 @@ export async function runOwnedFootageMatch(options: {
     };
   }
 
-  // Ensure live matching opt-in before the privileged matcher runs.
-  const { error: optInError } = await supabase
+  const { data: profile, error: profileError } = await supabase
     .from("profiles")
-    .update({ matching_opt_in: true })
-    .eq("id", options.userId);
-  if (optInError) {
+    .select("matching_opt_in")
+    .eq("id", options.userId)
+    .maybeSingle();
+
+  if (profileError || !profile?.matching_opt_in) {
     return {
       ok: false,
       status: "unavailable",
-      message: "Could not enable matching preference.",
+      message: "Matching consent is not active.",
     };
   }
 
@@ -92,8 +91,7 @@ export async function runOwnedFootageMatch(options: {
       return {
         ok: true,
         status: "no_shareable_yet",
-        message:
-          "We have not found shareable footage yet. You can revisit Your Footage later.",
+        message: "No shareable footage yet.",
       };
     }
 
@@ -101,8 +99,7 @@ export async function runOwnedFootageMatch(options: {
       return {
         ok: true,
         status: "no_shareable_yet",
-        message:
-          "Search saved. No shareable private candidates are ready right now.",
+        message: "No shareable footage yet.",
       };
     }
 
@@ -110,23 +107,20 @@ export async function runOwnedFootageMatch(options: {
       return {
         ok: true,
         status: "matched_pending",
-        message:
-          "Possible captures are awaiting photographer authorization. Private previews stay locked until they share.",
+        message: "Awaiting photographer authorization.",
       };
     }
 
     return {
       ok: true,
       status: "no_shareable_yet",
-      message:
-        "We have not found shareable footage yet. Public gallery results may still appear below.",
+      message: "No shareable footage yet.",
     };
   } catch {
     return {
-      ok: true,
-      status: "already_searching",
-      message:
-        "Your private search is saved. Matching will retry safely; check Your Footage soon.",
+      ok: false,
+      status: "match_failed",
+      message: "Search saved, but matching failed. Try again from Your Footage.",
     };
   }
 }

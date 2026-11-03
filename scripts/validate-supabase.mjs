@@ -230,6 +230,7 @@ if (!existsSync(workflow)) {
     "test:media-galleries",
     "test:footage-matching",
     "test:find-footage",
+    "test:invite-http",
     "test:moderation-reports",
   ]) {
     if (!wf.includes(needle)) {

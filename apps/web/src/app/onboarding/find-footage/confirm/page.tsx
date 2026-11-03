@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { createFindFootageDraftAction } from "@/app/actions/onboarding";
 import { AuthForm } from "@/components/auth-form";
 import { secondaryButtonClass } from "@/components/ui-links";
-import { readInvitePrefill } from "@/lib/referrals/prefill";
+import { readLiveInvitePrefill } from "@/lib/referrals/prefill";
 import { createClient } from "@/lib/supabase/server";
 
 type ConfirmStepProps = {
@@ -27,7 +27,7 @@ export default async function FindFootageConfirmPage({
   }
 
   const params = await searchParams;
-  const invite = await readInvitePrefill();
+  const invite = await readLiveInvitePrefill();
   const beachId = params.beach_id || invite?.beachId;
   const localDate = params.local_surf_date || invite?.prefillLocalDate;
   const approxStart = params.approx_start_at;
@@ -57,51 +57,19 @@ export default async function FindFootageConfirmPage({
 
   return (
     <main className="mx-auto flex w-full max-w-lg flex-1 flex-col px-4 py-12 sm:px-6">
-      <p className="text-xs font-medium uppercase tracking-[0.14em] text-zinc-500">
-        Find footage · 3 of 3
-      </p>
-      <h1 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-900">
-        Confirm private matching consent
+      <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">
+        Consent
       </h1>
-      <p className="mt-3 text-sm leading-6 text-zinc-600">
-        We will store this beach/time privately to look for{" "}
-        <strong>possible</strong> footage. It does not prove your identity, does
-        not create SurfHero hours, and does not unlock private media until a
-        photographer separately authorizes a share. You can withdraw later.
+      <p className="mt-3 text-sm text-zinc-600">
+        {beach.name} · {localDate} · {approxStart.replace("T", " ")}–
+        {approxEnd.replace("T", " ")} ({beach.timezone})
       </p>
 
-      <dl className="mt-6 space-y-2 border border-zinc-200 bg-zinc-50 px-4 py-3 text-sm text-zinc-700">
-        <div className="flex justify-between gap-4">
-          <dt className="text-zinc-500">Beach</dt>
-          <dd className="font-medium">{beach.name}</dd>
-        </div>
-        <div className="flex justify-between gap-4">
-          <dt className="text-zinc-500">Timezone</dt>
-          <dd className="font-mono text-xs">{beach.timezone}</dd>
-        </div>
-        <div className="flex justify-between gap-4">
-          <dt className="text-zinc-500">Local date</dt>
-          <dd className="font-medium">{localDate}</dd>
-        </div>
-        <div className="flex justify-between gap-4">
-          <dt className="text-zinc-500">Approx window</dt>
-          <dd className="text-right font-medium">
-            {approxStart.replace("T", " ")} → {approxEnd.replace("T", " ")}
-          </dd>
-        </div>
-        {invite?.photographerDisplayName ? (
-          <div className="flex justify-between gap-4">
-            <dt className="text-zinc-500">Invite from</dt>
-            <dd className="font-medium">{invite.photographerDisplayName}</dd>
-          </div>
-        ) : null}
-      </dl>
-
-      <div className="mt-8 border border-zinc-200 bg-white p-6">
+      <div className="mt-8">
         <AuthForm
           action={createFindFootageDraftAction}
-          submitLabel="Consent and search"
-          pendingLabel="Searching privately…"
+          submitLabel="Search privately"
+          pendingLabel="Saving…"
         >
           <input type="hidden" name="beach_id" value={beach.id} />
           <input type="hidden" name="local_surf_date" value={localDate} />
@@ -110,17 +78,14 @@ export default async function FindFootageConfirmPage({
           <label className="flex items-start gap-2 text-sm text-zinc-700">
             <input type="checkbox" name="consent" required className="mt-1" />
             <span>
-              I explicitly opt in to private historical matching for this
-              request. Consent is not default-enabled. I understand this is not
-              identity verification and not SurfHero credit.
+              Use this beach and time privately to look for possible footage. This
+              does not prove identity or award SurfHero hours. I can withdraw
+              later.
             </span>
           </label>
-          <label className="flex items-start gap-2 text-sm text-zinc-600">
+          <label className="flex items-start gap-2 text-sm text-zinc-500">
             <input type="checkbox" name="force_new" className="mt-1" />
-            <span>
-              Create another search even if I already have one for this beach and
-              day.
-            </span>
+            <span>Create another search for this beach and day</span>
           </label>
         </AuthForm>
       </div>
@@ -129,7 +94,7 @@ export default async function FindFootageConfirmPage({
         href={`/onboarding/find-footage/when?${whenQuery.toString()}`}
         className={`mt-4 inline-flex ${secondaryButtonClass}`}
       >
-        Back to edit times
+        Back
       </Link>
     </main>
   );

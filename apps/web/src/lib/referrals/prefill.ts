@@ -7,7 +7,8 @@ import {
 } from "@/lib/referrals/token";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-export const INVITE_PREFILL_COOKIE = "bh_invite_prefill";
+/** Opaque invite cookie: SHA-256 hex only. Never trust free-form provenance fields. */
+export const INVITE_HASH_COOKIE = "bh_invite_hash";
 
 export type InvitePrefill = {
   referralTokenId: string;
@@ -31,34 +32,30 @@ type ResolveRow = {
   photographer_display_name: string;
 };
 
-/**
- * Server-only invite resolve. Hashes the raw path token and calls the
- * hash-only RPC with the service role. Never logs the raw token.
- */
-export async function resolveInviteToken(
-  rawToken: string,
-): Promise<InvitePrefill | null> {
-  const trimmed = rawToken.trim();
-  if (!isPlausibleReferralToken(trimmed)) {
-    return null;
-  }
+function isSha256Hex(value: string): boolean {
+  return /^[a-f0-9]{64}$/.test(value);
+}
 
-  const tokenHash = hashReferralToken(trimmed);
+async function resolveRowByHash(
+  tokenHash: string,
+): Promise<ResolveRow | null> {
+  if (!isSha256Hex(tokenHash)) return null;
   const admin = createAdminClient();
   const { data, error } = await admin.rpc("resolve_referral_token", {
     p_token_hash: tokenHash,
   });
-
-  if (error || !data) {
-    return null;
-  }
-
+  if (error || !data) return null;
   const rows = (Array.isArray(data) ? data : [data]) as ResolveRow[];
   const row = rows[0];
-  if (!row?.referral_token_id || !row.beach_id || !row.beach_slug) {
-    return null;
-  }
+  if (!row?.referral_token_id || !row.beach_id || !row.beach_slug) return null;
+  return row;
+}
 
+async function toPrefill(
+  tokenHash: string,
+  row: ResolveRow,
+): Promise<InvitePrefill> {
+  const admin = createAdminClient();
   const { data: beach } = await admin
     .from("beaches")
     .select("name, timezone")
@@ -79,40 +76,64 @@ export async function resolveInviteToken(
   };
 }
 
-export async function persistInvitePrefill(
-  prefill: InvitePrefill,
-): Promise<void> {
+/** Hash the raw invite path secret and resolve live (active / unexpired / unrevoked). */
+export async function resolveInviteToken(
+  rawToken: string,
+): Promise<InvitePrefill | null> {
+  const trimmed = rawToken.trim();
+  if (!isPlausibleReferralToken(trimmed)) return null;
+  const tokenHash = hashReferralToken(trimmed);
+  const row = await resolveRowByHash(tokenHash);
+  if (!row) return null;
+  return toPrefill(tokenHash, row);
+}
+
+/** Route Handler / Server Action only — stores the hash, never signed provenance JSON. */
+export async function persistInviteHash(tokenHash: string): Promise<void> {
+  if (!isSha256Hex(tokenHash)) {
+    throw new Error("Invalid invite hash");
+  }
   const jar = await cookies();
-  jar.set(INVITE_PREFILL_COOKIE, JSON.stringify(prefill), {
+  jar.set(INVITE_HASH_COOKIE, tokenHash, {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
     path: "/",
-    maxAge: 60 * 60 * 24, // 24h — enough for OTP round-trip
+    maxAge: 60 * 60 * 24,
   });
-}
-
-export async function readInvitePrefill(): Promise<InvitePrefill | null> {
-  const jar = await cookies();
-  const raw = jar.get(INVITE_PREFILL_COOKIE)?.value;
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as InvitePrefill;
-    if (
-      !parsed.referralTokenId ||
-      !parsed.beachId ||
-      !parsed.beachSlug ||
-      !parsed.tokenHash
-    ) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
 }
 
 export async function clearInvitePrefill(): Promise<void> {
   const jar = await cookies();
-  jar.delete(INVITE_PREFILL_COOKIE);
+  jar.delete(INVITE_HASH_COOKIE);
+  // Clear legacy JSON cookie if present from earlier builds.
+  jar.delete("bh_invite_prefill");
+}
+
+/**
+ * Re-resolve invite provenance from the hash cookie on every read.
+ * Revoked/expired/tampered cookies clear themselves and return null.
+ */
+export async function readLiveInvitePrefill(): Promise<InvitePrefill | null> {
+  const jar = await cookies();
+  const tokenHash = jar.get(INVITE_HASH_COOKIE)?.value?.trim() ?? "";
+  if (!tokenHash) return null;
+
+  if (!isSha256Hex(tokenHash)) {
+    await clearInvitePrefill();
+    return null;
+  }
+
+  const row = await resolveRowByHash(tokenHash);
+  if (!row) {
+    await clearInvitePrefill();
+    return null;
+  }
+
+  return toPrefill(tokenHash, row);
+}
+
+/** @deprecated Use readLiveInvitePrefill — kept as alias for call sites. */
+export async function readInvitePrefill(): Promise<InvitePrefill | null> {
+  return readLiveInvitePrefill();
 }

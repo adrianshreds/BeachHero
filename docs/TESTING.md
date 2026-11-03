@@ -31,6 +31,8 @@ Authenticated matching API: `cd apps/web && npm run test:footage-matching` (HERO
 
 Find-footage + referral API: `cd apps/web && npm run test:find-footage` (HERO-24; needs local Supabase).
 
+Invite HTTP claim journey: start the web app, then `INVITE_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:invite-http` (HERO-24; needs local Supabase + Next).
+
 When changing RLS, Storage, auth, media, rankings, matching, or moderation:
 
 1. Add or extend an executable SQL test under `supabase/tests/`.

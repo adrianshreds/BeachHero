@@ -9,7 +9,7 @@ import {
 import { runOwnedFootageMatch } from "@/lib/media/run-owned-match";
 import {
   clearInvitePrefill,
-  readInvitePrefill,
+  readLiveInvitePrefill,
 } from "@/lib/referrals/prefill";
 import { createClient } from "@/lib/supabase/server";
 
@@ -37,8 +37,7 @@ export async function createFindFootageDraftAction(
   if (!beachId || !localDate || !approxStart || !approxEnd || !consent) {
     return {
       ok: false,
-      message:
-        "Beach, date, approximate times, and explicit matching consent are required.",
+      message: "Beach, date, times, and consent are required.",
     };
   }
 
@@ -82,7 +81,6 @@ export async function createFindFootageDraftAction(
     };
   }
 
-  // Soft duplicate hint: open discovery on same beach + local date.
   const { data: existing } = await supabase
     .from("footage_search_requests")
     .select("id, status")
@@ -98,15 +96,30 @@ export async function createFindFootageDraftAction(
   if (existing?.id && formData.get("force_new") !== "on") {
     return {
       ok: true,
-      message:
-        "Using your existing open find-footage request for that beach and day.",
+      message: "Opening your existing search for that beach and day.",
       redirectTo: `/onboarding/find-footage/results?requestId=${existing.id}&status=already_searching`,
     };
   }
 
-  const invite = await readInvitePrefill();
+  // Consent is granted here — not inside the matcher helper.
+  const { error: optInError } = await supabase
+    .from("profiles")
+    .update({ matching_opt_in: true })
+    .eq("id", user.id);
+  if (optInError) {
+    return { ok: false, message: "Could not save matching consent." };
+  }
+
+  // Live re-resolve invite hash; never trust stale cookie provenance fields.
+  const invite = await readLiveInvitePrefill();
   const referralTokenId =
     invite && invite.beachId === beachId ? invite.referralTokenId : null;
+  if (!invite || invite.beachId !== beachId) {
+    // Mismatched beach or revoked invite: drop referral attribution only.
+    if (!invite) {
+      await clearInvitePrefill();
+    }
+  }
 
   const { data: inserted, error } = await supabase
     .from("footage_search_requests")
@@ -128,8 +141,7 @@ export async function createFindFootageDraftAction(
   if (error || !inserted?.id) {
     return {
       ok: false,
-      message:
-        "Could not save your private search request. Check times and try again.",
+      message: "Could not save your search. Check times and try again.",
     };
   }
 
@@ -144,6 +156,7 @@ export async function createFindFootageDraftAction(
 
   const statusParam = encodeURIComponent(match.status);
   return {
+    // Search row is persisted even when the matcher call fails.
     ok: true,
     message: match.message,
     redirectTo: `/onboarding/find-footage/results?requestId=${inserted.id}&status=${statusParam}`,
@@ -167,6 +180,18 @@ export async function cancelFindFootageAction(
     return { ok: false, message: "Sign in required." };
   }
 
+  // Opt out first so an in-flight matcher fails closed on matching_opt_in.
+  const { error: optOutError } = await supabase
+    .from("profiles")
+    .update({ matching_opt_in: false })
+    .eq("id", user.id);
+  if (optOutError) {
+    return {
+      ok: false,
+      message: "Could not withdraw matching consent. Try again.",
+    };
+  }
+
   const { data: updated, error } = await supabase
     .from("footage_search_requests")
     .update({ status: "cancelled" })
@@ -176,24 +201,19 @@ export async function cancelFindFootageAction(
     .select("id")
     .maybeSingle();
 
-  if (error || !updated) {
+  if (error) {
     return {
       ok: false,
-      message: "Could not cancel that search (it may already be cancelled).",
+      message: "Consent withdrawn, but the search could not be cancelled.",
     };
   }
-
-  // Opt-out matching for this profile when the user explicitly cancels discovery.
-  await supabase
-    .from("profiles")
-    .update({ matching_opt_in: false })
-    .eq("id", user.id);
 
   revalidatePath("/app/footage");
   return {
     ok: true,
-    message:
-      "Search cancelled. Matching consent withdrawn and private previews stop.",
+    message: updated
+      ? "Search cancelled. Matching consent withdrawn."
+      : "Matching consent withdrawn.",
     redirectTo: `/onboarding/find-footage/results?requestId=${requestId}&status=cancelled`,
   };
 }

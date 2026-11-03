@@ -510,6 +510,8 @@ describe("HERO-24 referral + find-footage surfaces", () => {
   it("keeps invite landing, multi-step find-footage, share page, and trusted match bridge", () => {
     const required = [
       "src/app/invite/[token]/page.tsx",
+      "src/app/invite/invalid/page.tsx",
+      "src/app/api/invite/[token]/route.ts",
       "src/app/onboarding/find-footage/page.tsx",
       "src/app/onboarding/find-footage/beach/page.tsx",
       "src/app/onboarding/find-footage/when/page.tsx",
@@ -523,6 +525,7 @@ describe("HERO-24 referral + find-footage surfaces", () => {
       "src/lib/media/run-owned-match.ts",
       "src/lib/media/match-footage.ts",
       "src/components/studio/drop-referral-share.tsx",
+      "scripts/invite-http.integration.mts",
     ];
     for (const relative of required) {
       assert.ok(existsSync(path.join(root, relative)), `missing: ${relative}`);
@@ -533,24 +536,45 @@ describe("HERO-24 referral + find-footage surfaces", () => {
       "utf8",
     );
     assert.match(onboarding, /runOwnedFootageMatch/);
-    assert.match(onboarding, /matching_opt_in|media_discovery/);
+    assert.match(onboarding, /readLiveInvitePrefill/);
+    assert.match(onboarding, /matching_opt_in:\s*true/);
     assert.match(onboarding, /cancelFindFootageAction/);
+    assert.match(onboarding, /matching_opt_in:\s*false/);
 
     const matchBridge = readFileSync(
       path.join(root, "src/lib/media/run-owned-match.ts"),
       "utf8",
     );
     assert.match(matchBridge, /matchFootageSearchRequest/);
-    assert.match(matchBridge, /surfer_id/);
+    assert.match(matchBridge, /matching_opt_in/);
+    assert.doesNotMatch(matchBridge, /matching_opt_in:\s*true/);
+    assert.doesNotMatch(matchBridge, /will retry safely/);
     assert.doesNotMatch(matchBridge, /NEXT_PUBLIC_.*SERVICE/);
 
-    const invite = readFileSync(
+    const invitePage = readFileSync(
       path.join(root, "src/app/invite/[token]/page.tsx"),
       "utf8",
     );
-    assert.match(invite, /resolveInviteToken/);
-    assert.match(invite, /persistInvitePrefill/);
-    assert.doesNotMatch(invite, /qrserver|chart\.googleapis/);
+    assert.match(invitePage, /resolveInviteToken/);
+    assert.match(invitePage, /\/api\/invite\//);
+    assert.doesNotMatch(invitePage, /persistInviteHash|cookies\(\)\.set/);
+    assert.doesNotMatch(invitePage, /qrserver|chart\.googleapis/);
+
+    const inviteRoute = readFileSync(
+      path.join(root, "src/app/api/invite/[token]/route.ts"),
+      "utf8",
+    );
+    assert.match(inviteRoute, /bh_invite_hash/);
+    assert.match(inviteRoute, /resolveInviteToken/);
+    assert.doesNotMatch(inviteRoute, /referralTokenId|JSON\.stringify/);
+
+    const prefill = readFileSync(
+      path.join(root, "src/lib/referrals/prefill.ts"),
+      "utf8",
+    );
+    assert.match(prefill, /readLiveInvitePrefill/);
+    assert.match(prefill, /bh_invite_hash/);
+    assert.doesNotMatch(prefill, /JSON\.stringify\(prefill\)/);
 
     assert.ok(
       existsSync(
