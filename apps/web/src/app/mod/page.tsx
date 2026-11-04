@@ -11,7 +11,7 @@ export default function ModHomePage() {
       <PageHeader
         eyebrow="Moderators"
         title="Moderation"
-        description="Restricted to moderator accounts. Session eligibility review is available now; broader moderation tooling continues in HERO-19."
+        description="Restricted to moderator accounts. Review session eligibility and abuse reports."
       />
       <ul className="grid gap-4 md:grid-cols-2">
         <li className="border border-zinc-200 bg-white p-5">
@@ -21,8 +21,8 @@ export default function ModHomePage() {
             </Link>
           </h2>
           <p className="mt-2 text-sm leading-6 text-zinc-600">
-            Review self-reported surf sessions. Only moderator-approved eligible
-            minutes can contribute to SurfHero.
+            Review self-reported surf sessions. Only approved eligible minutes
+            count toward SurfHero.
           </p>
           <Link href="/mod/sessions" className={`${secondaryButtonClass} mt-4 inline-flex`}>
             Open queue
@@ -35,8 +35,7 @@ export default function ModHomePage() {
             </Link>
           </h2>
           <p className="mt-2 text-sm leading-6 text-zinc-600">
-            Triage authenticated abuse reports. Media takedown, appeals, and
-            retention policy work continue in the rest of HERO-19.
+            Triage abuse reports from signed-in users.
           </p>
           <Link href="/mod/reports" className={`${secondaryButtonClass} mt-4 inline-flex`}>
             Open reports

@@ -4,7 +4,7 @@ import { PageHeader } from "@/components/page-header";
 
 export const metadata: Metadata = {
   title: "Privacy",
-  description: "Provisional BeachHero privacy summary for the web MVP.",
+  description: "BeachHero privacy summary.",
 };
 
 export default function PrivacyPage() {
@@ -13,7 +13,7 @@ export default function PrivacyPage() {
       <PageHeader
         eyebrow="BeachHero"
         title="Privacy"
-        description="Provisional summary for the web MVP. This is not a final legal policy."
+        description="How BeachHero treats location, sessions, and media. This is a product summary, not a final legal policy."
       />
       <section aria-labelledby="privacy-principles" className="max-w-2xl space-y-3">
         <h2 id="privacy-principles" className="text-lg font-semibold text-zinc-900">
@@ -22,18 +22,20 @@ export default function PrivacyPage() {
         <ul className="list-disc space-y-2 pl-5 text-sm leading-6 text-zinc-600">
           <li>No live attendance, real-time location, or public GPS trails.</li>
           <li>
-            Web surf sessions are manual and self-reported. The web app does
-            not track you in the background.
+            Surf sessions are manual and self-reported. The web app does not
+            track you in the background.
           </li>
           <li>
-            Private visit evidence and private media match candidates are never
+            Private visit evidence and private media matches are never
             published.
           </li>
           <li>
-            Public rankings show aggregate fields only, never individual
-            session times.
+            Public rankings show totals only, never individual session times.
           </li>
-          <li>Footage matching is opt-in and claims need independent review.</li>
+          <li>
+            Footage matching is opt-in, and claims need photographer
+            verification.
+          </li>
         </ul>
       </section>
       <section aria-labelledby="privacy-status" className="max-w-2xl space-y-3">
@@ -42,9 +44,7 @@ export default function PrivacyPage() {
         </h2>
         <p className="text-sm leading-6 text-zinc-600">
           Account, data retention, and deletion details will be finalized
-          before any pilot. The public beach directory still uses development
-          sample spots; rankings and studio beaches come from live Supabase
-          where configured.
+          before any pilot.
         </p>
       </section>
       <p>

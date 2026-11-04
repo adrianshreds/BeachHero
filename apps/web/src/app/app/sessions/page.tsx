@@ -67,7 +67,7 @@ export default async function SessionsPage() {
         <StatePanel
           variant="empty"
           title="No SurfHero sessions yet"
-          description="Log a self-reported draft when you surfed. Footage-discovery searches stay separate and never auto-award hours."
+          description="Log a draft when you surfed. Footage searches stay separate from SurfHero hours."
           action={
             <Link href="/app/sessions/new" className={primaryButtonClass}>
               Log a session

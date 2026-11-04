@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
-import { primaryButtonClass } from "@/components/ui-links";
+import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
 import { fetchUserRoles } from "@/lib/auth/profile";
 import { createClient } from "@/lib/supabase/server";
 
@@ -9,19 +9,19 @@ export const metadata: Metadata = { title: "Surfer home" };
 
 const SECTIONS = [
   {
-    href: "/app/sessions",
-    title: "Sessions",
-    body: "Your manually logged, self-reported surf sessions.",
-  },
-  {
     href: "/app/footage",
     title: "Your Footage",
-    body: "Authorized private candidates from consented find-footage searches.",
+    body: "Private shots photographers have shared with you.",
   },
   {
     href: "/app/claims",
     title: "Claims",
-    body: "Status of “That’s me” claims on footage.",
+    body: "“That’s me” requests — needs photographer verification.",
+  },
+  {
+    href: "/app/sessions",
+    title: "Sessions",
+    body: "Self-reported surf sessions for SurfHero hours.",
   },
 ] as const;
 
@@ -42,16 +42,16 @@ export default async function SurferHomePage({ searchParams }: AppHomeProps) {
       <PageHeader
         eyebrow="Surfer"
         title="Your SurfHero home"
-        description={
-          <>
-            Log sessions by hand, review footage, and track claims. Web sessions
-            are <strong>self-reported</strong> — never presented as GPS-verified.
-          </>
-        }
+        description="Find shots from your last surf, review shared footage, and log sessions."
         actions={
-          <Link href="/app/sessions/new" className={primaryButtonClass}>
-            Log a session
-          </Link>
+          <>
+            <Link href="/onboarding/find-footage" className={primaryButtonClass}>
+              Find my footage
+            </Link>
+            <Link href="/app/sessions/new" className={secondaryButtonClass}>
+              Log a session
+            </Link>
+          </>
         }
       />
       {params.findFootage === "submitted" ? (
@@ -59,8 +59,8 @@ export default async function SurferHomePage({ searchParams }: AppHomeProps) {
           role="status"
           className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"
         >
-          Private footage search submitted. Check Your Footage for pending
-          authorizations — this never auto-awards SurfHero hours.
+          Footage search submitted. Check Your Footage when a photographer
+          shares something with you.
         </p>
       ) : null}
       <ul className="grid gap-4 md:grid-cols-3">
@@ -78,19 +78,6 @@ export default async function SurferHomePage({ searchParams }: AppHomeProps) {
         ))}
       </ul>
       <ul className="flex flex-col gap-2 text-sm text-zinc-600">
-        <li>
-          <Link className="font-medium underline underline-offset-2" href="/settings/security">
-            Account &amp; security
-          </Link>
-        </li>
-        <li>
-          <Link
-            className="font-medium underline underline-offset-2"
-            href="/onboarding/find-footage"
-          >
-            Find last-surf footage (optional)
-          </Link>
-        </li>
         {roles.includes("photographer") ? (
           <li>
             <Link className="font-medium underline underline-offset-2" href="/studio">
@@ -100,7 +87,7 @@ export default async function SurferHomePage({ searchParams }: AppHomeProps) {
         ) : null}
       </ul>
       <p className="text-sm text-zinc-500">
-        Explore public pages:{" "}
+        Explore{" "}
         <Link href="/beaches" className="underline underline-offset-2">
           beaches
         </Link>{" "}

@@ -121,7 +121,7 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
           <StatePanel
             variant="empty"
             title="No media yet"
-            description="Upload stays in media-private. Nothing here is public until a moderator approves."
+            description="Uploads stay private. Nothing here is public until a moderator approves it."
           />
         ) : (
           <ul className="divide-y divide-zinc-200 border border-zinc-200 bg-white">
@@ -133,8 +133,8 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
                       {item.media_type} · {item.capture_local_date}
                     </p>
                     <p className="text-xs text-zinc-500">
-                      Bucket {item.storage_bucket} · uploaded{" "}
-                      {new Date(item.uploaded_at).toISOString()}
+                      {item.visibility === "public" ? "Public" : "Private"} ·
+                      uploaded {new Date(item.uploaded_at).toISOString()}
                       {item.capture_taken_at
                         ? ` · capture ${item.capture_taken_at}`
                         : ""}

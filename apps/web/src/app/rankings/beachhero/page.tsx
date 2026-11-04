@@ -8,8 +8,7 @@ import { getBeachHeroBoard, RANKINGS_SAMPLE_NOTICE } from "@/data/rankings";
 
 export const metadata: Metadata = {
   title: "BeachHero rankings",
-  description:
-    "Provisional monthly BeachHero photographer rankings. Sample data only.",
+  description: "Monthly BeachHero photographer rankings. Sample data only.",
 };
 
 export default function BeachHeroRankingsPage() {
@@ -23,12 +22,12 @@ export default function BeachHeroRankingsPage() {
         description={
           <>
             Monthly photographer standings from published, approved Surf Drops.
-            Public aggregate fields only. <SampleBadge />
+            Public totals only. <SampleBadge />
           </>
         }
       />
       <p className="border border-amber-300 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
-        {RANKINGS_SAMPLE_NOTICE} Scoring rules are not final (HERO-18).
+        {RANKINGS_SAMPLE_NOTICE} Scoring rules are still being finalized.
       </p>
       <BeachHeroBoardSection board={board} />
     </div>

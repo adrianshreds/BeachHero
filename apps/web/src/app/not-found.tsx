@@ -7,7 +7,7 @@ export default function NotFound() {
         Page not found
       </h1>
       <p className="mt-3 max-w-xl text-base leading-7 text-zinc-600">
-        That route is not part of the BeachHero web MVP shell.
+        That page is not available in BeachHero.
       </p>
       <div className="mt-8 flex flex-col gap-3 sm:flex-row">
         <Link

@@ -31,8 +31,8 @@ export default async function SecuritySettingsPage() {
         Account &amp; security
       </h1>
       <p className="mt-2 text-sm text-zinc-600">
-        Role-neutral settings for every BeachHero account. Email one-time codes
-        remain the default sign-in.
+        Account settings for every BeachHero user. Email one-time codes remain
+        the default sign-in.
       </p>
 
       <section className="mt-8 rounded-lg border border-zinc-200 bg-white p-6 shadow-sm">

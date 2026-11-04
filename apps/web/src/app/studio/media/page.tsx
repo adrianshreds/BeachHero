@@ -27,7 +27,7 @@ export default async function StudioMediaLibraryPage() {
     <div className="space-y-8">
       <PageHeader
         title="Media library"
-        description="Your private media only. Listing is ownership-scoped by RLS; other photographers cannot see these rows."
+        description="Your private media only. Other photographers cannot see these uploads."
         actions={
           <>
             <Link href="/studio/upload/bulk" className={primaryButtonClass}>
@@ -44,7 +44,7 @@ export default async function StudioMediaLibraryPage() {
         <StatePanel
           variant="empty"
           title="No media yet"
-          description="Upload individually or in bulk. Everything lands in media-private first."
+          description="Upload individually or in bulk. New uploads stay private until moderated."
         />
       ) : (
         <ul className="divide-y divide-zinc-200 border border-zinc-200 bg-white">
@@ -63,7 +63,8 @@ export default async function StudioMediaLibraryPage() {
                       {item.media_type} · {beachName} · {item.capture_local_date}
                     </p>
                     <p className="text-xs text-zinc-500">
-                      {item.storage_bucket} · {item.status} · uploaded{" "}
+                      {item.visibility === "public" ? "Public" : "Private"} ·{" "}
+                      {item.status} · uploaded{" "}
                       {new Date(item.uploaded_at).toISOString()}
                     </p>
                   </div>

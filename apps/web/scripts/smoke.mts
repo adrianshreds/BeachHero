@@ -299,11 +299,12 @@ describe("HERO-8 official BeachHero B mark", () => {
       "brand PNG must match the approved original bytes",
     );
     assert.ok(existsSync(path.join(root, "src/components/brand-mark.tsx")));
-    const header = readFileSync(
-      path.join(root, "src/components/site-header.tsx"),
+    assert.ok(existsSync(path.join(root, "src/components/site-header.tsx")));
+    const headerClient = readFileSync(
+      path.join(root, "src/components/site-header-client.tsx"),
       "utf8",
     );
-    assert.match(header, /BrandMark/);
+    assert.match(headerClient, /BrandMark/);
     const layout = readFileSync(path.join(root, "src/app/layout.tsx"), "utf8");
     assert.match(layout, /\/brand\/beachhero-b\.png/);
   });

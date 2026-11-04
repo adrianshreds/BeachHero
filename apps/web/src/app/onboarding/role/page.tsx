@@ -75,8 +75,7 @@ export default async function OnboardingRolePage({ searchParams }: RolePageProps
               <span>
                 <span className="block font-medium text-zinc-900">Surfer</span>
                 <span className="text-sm text-zinc-600">
-                  Log self-reported sessions and find footage. Not GPS-verified
-                  on the web.
+                  Log self-reported sessions and find footage.
                 </span>
               </span>
             </label>

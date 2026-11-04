@@ -86,11 +86,6 @@ export default async function NewSessionPage({ searchParams }: NewSessionPagePro
           </Link>
         }
       />
-      <p className="max-w-2xl text-sm leading-6 text-zinc-600">
-        This form is the SurfHero hours path (<code className="text-xs">purpose=surf_hours</code>).
-        Media discovery uses a separate private search request and never
-        auto-awards ranking hours.
-      </p>
       {beachResult.ok ? (
         <div className="max-w-xl border border-zinc-200 bg-white p-6">
           <SessionForm

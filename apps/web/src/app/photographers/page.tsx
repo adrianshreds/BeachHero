@@ -16,33 +16,23 @@ export default function PhotographersPage() {
           BeachHero photographers
         </p>
         <h1 className="text-3xl font-semibold tracking-tight text-zinc-900 sm:text-4xl">
-          Studio entry
+          Studio
         </h1>
         <p className="text-base leading-7 text-zinc-600">
-          Photographers sign in with an email one-time code, then manage Surf
-          Drops and uploads in Studio. Media starts private; public galleries
-          only show moderated, approved publishes. This product is still in
-          development — not a public production launch.
+          Sign in with an email code, create Surf Drops, upload media, and share
+          a link with surfers. Uploads stay private until moderated for the
+          public gallery.
         </p>
       </div>
 
-      <section className="mt-10 grid gap-4 md:grid-cols-2">
-        <article className="border border-zinc-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-zinc-900">Available now</h2>
-          <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-zinc-600">
-            <li>Email-code sign-in and photographer role onboarding</li>
-            <li>Surf Drop create/edit and private media uploads</li>
-            <li>Bulk upload queue for larger capture sets</li>
-          </ul>
-        </article>
-        <article className="border border-zinc-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-zinc-900">Not on web yet</h2>
-          <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-zinc-600">
-            <li>Background GPS / beach geofencing (deferred native work)</li>
-            <li>Automatic footage matching engine</li>
-            <li>Payments and claim checkout</li>
-          </ul>
-        </article>
+      <section className="mt-10 max-w-2xl space-y-3">
+        <h2 className="text-lg font-semibold text-zinc-900">What you can do</h2>
+        <ul className="list-disc space-y-2 pl-5 text-sm leading-6 text-zinc-600">
+          <li>Email-code sign-in and photographer onboarding</li>
+          <li>Create Surf Drops and upload private media</li>
+          <li>Bulk upload for larger capture sets</li>
+          <li>Share drop links so surfers can find their footage</li>
+        </ul>
       </section>
 
       <div className="mt-10 flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -55,8 +45,8 @@ export default function PhotographersPage() {
       </div>
 
       <p className="mt-6 max-w-2xl text-sm leading-6 text-zinc-500">
-        Private media never becomes public from beach/time overlap alone.
-        Surfers only see authorized Your Footage candidates after you share.
+        Surfers only see private footage after you approve a share. Beach and
+        time overlap alone never publishes your media.
       </p>
     </main>
   );

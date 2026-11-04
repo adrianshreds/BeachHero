@@ -13,7 +13,7 @@ const tdClass = "px-4 py-3 text-sm text-zinc-800";
 export function SampleBadge() {
   return (
     <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-900">
-      Sample · provisional
+      Sample
     </span>
   );
 }

@@ -111,11 +111,8 @@ export default async function BeachDetailPage({ params }: BeachPageProps) {
             Privacy on this page
           </h2>
           <p className="mt-2 text-sm leading-6 text-zinc-600">
-            Spot pages show public beach context and moderated public media only.
-            They do not show live user location, private visit evidence, exact
-            session times, unpublished photographer uploads, or private Your
-            Footage candidates. Beach/time overlap alone never makes private
-            media public.
+            This page shows public beach context and moderated media only — never
+            live location, private visits, or unpublished uploads.
           </p>
         </section>
 

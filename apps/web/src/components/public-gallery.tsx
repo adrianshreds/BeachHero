@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { EmptyState } from "@/components/empty-state";
+import { GalleryMediaThumb } from "@/components/gallery-media-thumb";
 import { StatePanel } from "@/components/state-panel";
 import type { PublicGalleryItem } from "@/lib/media/gallery";
 
@@ -37,8 +38,7 @@ export function PublicGallery({
           Public gallery
         </h2>
         <p className="mt-1 text-sm text-zinc-500">
-          Moderated, photographer-approved photos and videos for {beachName}.
-          Private match candidates and unpublished uploads never appear here.
+          Moderated public photos and videos for {beachName}.
         </p>
       </div>
 
@@ -62,25 +62,15 @@ export function PublicGallery({
                 className="group block overflow-hidden border border-zinc-200 bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
               >
                 <div className="relative aspect-square">
-                  {item.mediaType === "video" ? (
-                    <video
-                      src={item.publicUrl}
-                      className="h-full w-full object-cover"
-                      muted
-                      playsInline
-                      preload="metadata"
-                      aria-label={`Video by ${item.photographerDisplayName}`}
-                    />
-                  ) : (
-                    // Signed URL is short-lived; detail page remints on open.
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={item.publicUrl}
-                      alt={`Photo by ${item.photographerDisplayName}`}
-                      className="h-full w-full object-cover transition group-hover:opacity-95"
-                      loading="lazy"
-                    />
-                  )}
+                  <GalleryMediaThumb
+                    src={item.publicUrl}
+                    mediaType={item.mediaType === "video" ? "video" : "photo"}
+                    alt={
+                      item.mediaType === "video"
+                        ? `Video by ${item.photographerDisplayName}`
+                        : `Photo by ${item.photographerDisplayName}`
+                    }
+                  />
                   {item.mediaType === "video" ? (
                     <span className="absolute bottom-2 left-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-white">
                       Video

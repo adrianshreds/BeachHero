@@ -23,7 +23,7 @@ export default async function ModReportsPage() {
       <PageHeader
         eyebrow="Moderators"
         title="Reports"
-        description="Authenticated abuse reports. Server RLS limits reads to reporters and moderators; only moderators can triage."
+        description="Abuse reports from signed-in users. Only moderators can triage."
         actions={
           <Link href="/mod" className={secondaryButtonClass}>
             Mod home

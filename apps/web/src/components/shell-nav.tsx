@@ -17,7 +17,7 @@ type ShellNavProps = {
 
 function linkClass(active: boolean) {
   return [
-    "inline-flex items-center whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors",
+    "inline-flex min-h-11 items-center whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors",
     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900",
     active
       ? "bg-zinc-900 text-zinc-50"

@@ -218,7 +218,7 @@ export function SingleUploadForm({
         {phase === "done" && (message ?? "Done.")}
         {phase === "error" && (message ?? "Upload failed.")}
         {phase === "idle" && !message
-          ? "Files stay in media-private until moderation publishes."
+          ? "Files stay private until moderation publishes them."
           : null}
         {phase === "idle" && message ? message : null}
       </p>

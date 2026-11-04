@@ -25,7 +25,7 @@ export const SAMPLE_BEACHES: readonly Beach[] = [
     region: "Santa Barbara County, CA",
     country: "USA",
     summary:
-      "Point-break classic known for long rights. Sample spot for directory and gallery placeholders.",
+      "Point-break classic known for long rights.",
     highlights: ["Point break", "Winter swell focus", "Photographer-friendly overlooks"],
     status: "active",
   },
@@ -36,7 +36,7 @@ export const SAMPLE_BEACHES: readonly Beach[] = [
     region: "San Clemente, CA",
     country: "USA",
     summary:
-      "World-class peak with multiple named sections. Public gallery will surface opted-in Surf Drop media later.",
+      "World-class peak with multiple named sections.",
     highlights: ["High-performance peaks", "Consistent sandbars", "Popular contest venue"],
     status: "active",
   },
@@ -46,8 +46,7 @@ export const SAMPLE_BEACHES: readonly Beach[] = [
     name: "Malibu First Point",
     region: "Malibu, CA",
     country: "USA",
-    summary:
-      "Iconic right-hand point. Sample beach for development routing — web sessions are logged manually.",
+    summary: "Iconic right-hand point break.",
     highlights: ["Long walls", "Crowd-managed lineup", "Easy beach access"],
     status: "active",
   },
@@ -57,8 +56,7 @@ export const SAMPLE_BEACHES: readonly Beach[] = [
     name: "Huntington Beach Pier",
     region: "Orange County, CA",
     country: "USA",
-    summary:
-      "Beach-break pier setup for both sides. Sample data only — no live attendance or private media.",
+    summary: "Beach-break pier setup with peaks on both sides.",
     highlights: ["Pier peaks", "South swell windows", "Wide sand beach"],
     status: "active",
   },
@@ -69,7 +67,7 @@ export const SAMPLE_BEACHES: readonly Beach[] = [
     region: "Santa Cruz, CA",
     country: "USA",
     summary:
-      "Cliffside reef/point with elevated photographer angles. Public galleries only show moderated approved media.",
+      "Cliffside reef and point with elevated photographer angles.",
     highlights: ["Cliff vantage", "Reef sections", "Year-round swell"],
     status: "active",
   },
@@ -79,8 +77,7 @@ export const SAMPLE_BEACHES: readonly Beach[] = [
     name: "Ocean Beach",
     region: "San Francisco, CA",
     country: "USA",
-    summary:
-      "Powerful beach-break stretch. Marked coming soon in this sample catalog for empty-state coverage.",
+    summary: "Powerful beach-break stretch along a long shoreline.",
     highlights: ["Heavy beach break", "Fog banks", "Long shoreline"],
     status: "coming_soon",
   },

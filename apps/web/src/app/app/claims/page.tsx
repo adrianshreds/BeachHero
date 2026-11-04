@@ -14,7 +14,7 @@ export default function ClaimsPage() {
       <StatePanel
         variant="empty"
         title="No claims yet"
-        description="Claims will be listed here after sign-in and claim workflows ship (HERO-17)."
+        description="When you request “That’s me” on footage, status appears here. Needs photographer verification."
       />
     </div>
   );

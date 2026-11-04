@@ -26,6 +26,10 @@ export default async function FindFootagePromptPage() {
       <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">
         Find footage from your last surf?
       </h1>
+      <p className="mt-3 text-sm leading-6 text-zinc-600">
+        We&apos;ll check photographers&apos; uploads from that beach and time.
+        Nothing is shared with you until a photographer approves it.
+      </p>
       {invite ? (
         <p className="mt-3 text-sm text-zinc-600">
           {invite.beachName}
