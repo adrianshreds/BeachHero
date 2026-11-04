@@ -862,7 +862,9 @@ if (!existsSync(beachheroRankingsTest)) {
   for (const needle of [
     "duplicate same-day media must not double-score",
     "Photo A September boundary point expected 1",
-    "Photo C should be tied at rank 2",
+    "Photos B and C should share rank 2",
+    "exactly one of the tied photographers should be marked tied_with_previous",
+    "a moderator with points in the month must not close it",
     "empty leaderboards must stay empty",
     "ordinary users must not insert ledger rows",
     "ordinary users must not update ledger rows",

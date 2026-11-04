@@ -382,20 +382,40 @@ describe("BeachHero monthly rankings via authenticated API", () => {
         .order("sort_key");
       assert.equal(winners.data?.[0]?.display_name, "Hero18 Rank Photo");
 
-      const photoClose = await ctx.photo.client.rpc("close_beachhero_month", {
+      // The HERO-17 fixture photographer also holds `moderator`, so use a plain
+      // photographer for the non-moderator check, and assert the dual-role
+      // photographer-moderator cannot freeze a month they have points in.
+      const plainCloser = await createSignedInTestUser({
+        label: "hero18-plain-closer",
+        roles: ["photographer"],
+      });
+      try {
+        const photoClose = await plainCloser.client.rpc("close_beachhero_month", {
+          p_month_start: "2025-08-01",
+        });
+        assert.ok(photoClose.error, "non-moderators must not close months");
+      } finally {
+        await ctx.admin.auth.admin.deleteUser(plainCloser.userId);
+      }
+      const selfClose = await ctx.photo.client.rpc("close_beachhero_month", {
         p_month_start: "2025-08-01",
       });
-      assert.ok(photoClose.error, "non-moderators must not close months");
+      assert.ok(
+        selfClose.error,
+        "a photographer-moderator with points in the month must not close it",
+      );
     } finally {
-      // Clean archive fixtures for this month so reruns stay isolated.
-      await ctx.admin
-        .from("beachhero_month_archive_entries")
-        .delete()
-        .eq("month_start", "2025-07-01");
-      await ctx.admin
-        .from("beachhero_month_closures")
-        .delete()
-        .eq("month_start", "2025-07-01");
+      // Clean archive fixtures for these months so reruns stay isolated.
+      for (const month of ["2025-07-01", "2025-08-01"]) {
+        await ctx.admin
+          .from("beachhero_month_archive_entries")
+          .delete()
+          .eq("month_start", month);
+        await ctx.admin
+          .from("beachhero_month_closures")
+          .delete()
+          .eq("month_start", month);
+      }
       // Manual trestles fixtures are outside createClaimsContext tracking.
       await ctx.admin
         .from("beachhero_connection_ledger")

@@ -193,19 +193,33 @@ begin
     raise exception 'Photo B August points expected 2 across beaches, got %', points;
   end if;
 
-  -- Ties: B and C both 2 → same rank 2, C marked tied (A is rank 1).
+  -- Ties: B and C both 2 → same rank 2 (A is rank 1). Order within the tie is
+  -- earliest award then photographer_id (random uuids here), so assert that
+  -- exactly one of B/C is the tied follower rather than which one.
   select rank into rank_a
   from public.beachhero_public_rankings
   where month_start = month_aug and display_name = 'Hero18 Photo A';
-  select rank, tied_with_previous into rank_b, tied
+  select rank into rank_b
   from public.beachhero_public_rankings
   where month_start = month_aug and display_name = 'Hero18 Photo C';
   if rank_a is distinct from 1 then
     raise exception 'Photo A should rank 1, got %', rank_a;
   end if;
-  if rank_b is distinct from 2 or tied is not true then
-    raise exception 'Photo C should be tied at rank 2 (rank=%, tied=%)', rank_b, tied;
+  if rank_b is distinct from 2 or (
+    select rank from public.beachhero_public_rankings
+    where month_start = month_aug and display_name = 'Hero18 Photo B'
+  ) is distinct from 2 then
+    raise exception 'Photos B and C should share rank 2 (C rank=%)', rank_b;
   end if;
+  select count(*) into cnt
+  from public.beachhero_public_rankings
+  where month_start = month_aug
+    and display_name in ('Hero18 Photo B', 'Hero18 Photo C')
+    and tied_with_previous;
+  if cnt <> 1 then
+    raise exception 'exactly one of the tied photographers should be marked tied_with_previous (got %)', cnt;
+  end if;
+  tied := true;
 
   -- Empty month stays empty.
   select count(*) into cnt
@@ -412,6 +426,28 @@ begin
   where month_start = month_aug and display_name = 'Hero18 Photo A';
   if live_points is distinct from 4 then
     raise exception 're-approval must restore live August points to 4, got %', live_points;
+  end if;
+
+  -- Conflict of interest: a photographer-moderator with August points cannot
+  -- close (freeze) August.
+  insert into public.user_roles (user_id, role) values (photo_a, 'moderator');
+  perform set_config('request.jwt.claim.sub', photo_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+  raised := false;
+  begin
+    perform public.close_beachhero_month(month_aug, 'self-interested close');
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'a moderator with points in the month must not close it';
+  end if;
+  reset role;
+  delete from public.user_roles
+  where user_id = photo_a and role = 'moderator';
+  if exists (select 1 from public.beachhero_month_closures where month_start = month_aug) then
+    raise exception 'rejected self-interested close must not create a closure';
   end if;
 
   -- Close August archive (month has ended relative to 2026+).
