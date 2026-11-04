@@ -254,10 +254,12 @@ describe("HERO-19 media takedown + retention API", () => {
       ).data?.length ?? 0,
       1,
     );
-    assert.equal(
+    // Public media is app-proxied only: direct anon Storage reads are denied
+    // even while approved (gallery membership above is the public path).
+    assert.notEqual(
       (await guest.storage.from("media-public").download(publicPath)).error,
       null,
-      "anon may download approved public object before takedown",
+      "anon must not download media-public objects directly",
     );
 
     // Non-moderator cannot take down.
@@ -397,11 +399,9 @@ describe("HERO-19 media takedown + retention API", () => {
       ).data?.length ?? 0,
       1,
     );
-    assert.equal(
-      (await guest.storage.from("media-public").download(publicPath)).error,
-      null,
-      "anon public-bucket access restored after reinstate",
-    );
+    // Restored public access is gallery membership (above); direct anon
+    // Storage reads stay denied by design (app-proxied delivery only).
+    await assertAnonPublicObjectDenied(publicPath, "after reinstate");
 
     // Take down again, expire window, Storage-API purge of original key.
     assert.equal(
@@ -639,30 +639,34 @@ describe("HERO-19 media takedown + retention API", () => {
     ).find((row) => row.event_id === event.data!.id);
     assert.ok(dueRow);
 
-    // Simulate a failed Storage remove by forcing the live-path guard:
-    // temporarily point an approved asset at the recorded original key.
-    const blockerId = randomUUID();
-    assert.equal(
-      (
-        await admin.from("media_assets").insert({
-          id: blockerId,
-          photographer_id: photo.userId,
-          beach_id: beach.id,
-          media_type: "photo",
-          storage_bucket: recordedBucket,
-          storage_path: recordedPath,
-          visibility: "public",
-          moderation_status: "approved",
-          status: "ready",
-          capture_local_date: "2026-08-03",
-          declared_byte_size: bytes.length,
-          content_type: "image/jpeg",
-        })
-      ).error,
-      null,
-    );
+    // Simulate a failed Storage remove: same client, but remove() errors.
+    const failingAdmin = new Proxy(admin, {
+      get(target, prop, receiver) {
+        if (prop === "storage") {
+          return {
+            from(bucket: string) {
+              const real = admin.storage.from(bucket);
+              return new Proxy(real, {
+                get(t, p) {
+                  if (p === "remove") {
+                    return async () => ({
+                      data: null,
+                      error: { name: "StorageError", message: "simulated Storage failure" },
+                    });
+                  }
+                  const v = Reflect.get(t, p);
+                  return typeof v === "function" ? v.bind(t) : v;
+                },
+              });
+            },
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }) as typeof admin;
 
-    const failed = await purgeRevokedMediaBatch(admin, [dueRow]);
+    const failed = await purgeRevokedMediaBatch(failingAdmin, [dueRow]);
     assert.equal(failed.completedEventIds.length, 0);
     assert.ok(failed.failures.length >= 1, "simulated delete failure expected");
     assert.equal(
@@ -680,11 +684,6 @@ describe("HERO-19 media takedown + retention API", () => {
       await storageObjectListed(admin, recordedBucket, recordedPath),
       true,
       "bytes remain after simulated failure",
-    );
-
-    assert.equal(
-      (await admin.from("media_assets").delete().eq("id", blockerId)).error,
-      null,
     );
 
     const retry = await purgeRevokedMediaBatch(admin, [dueRow]);
@@ -924,10 +923,13 @@ describe("HERO-19 content HTTP delivery around takedown", { skip: !httpBase }, (
       200,
       "owner public after reinstate",
     );
+    // Takedown withdraws footage candidates (HERO-16 reconcile); reinstatement
+    // deliberately does not re-grant surfer access — the photographer must
+    // authorize again. Surfer access stays closed after reinstate.
     assert.equal(
       await statusOf(footageUrl, surferCookie),
-      200,
-      "authorized surfer footage after reinstate",
+      404,
+      "surfer footage stays withdrawn after reinstate (re-authorization required)",
     );
   });
 });

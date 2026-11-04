@@ -305,14 +305,17 @@ begin
     raise exception 'reinstate must restore public gallery membership';
   end if;
 
-  -- Anon Storage RLS should allow the reinstated public object again.
+  -- Public media is delivered only through the app (gallery view + proxy):
+  -- anon cannot read media_assets rows, so direct media-public Storage reads
+  -- stay denied even after reinstatement. Gallery membership (above) is the
+  -- restored public access path.
   select exists (
     select 1
     from storage.objects
     where bucket_id = 'media-public' and name = public_path
   ) into anon_can_read;
-  if not anon_can_read then
-    raise exception 'anon Storage RLS must allow reinstated public object';
+  if anon_can_read then
+    raise exception 'anon must not read media-public objects directly (app-proxied delivery only)';
   end if;
 
   set local role postgres;
