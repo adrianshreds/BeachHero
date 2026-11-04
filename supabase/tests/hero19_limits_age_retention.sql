@@ -11,6 +11,8 @@ declare
   unconfirmed uuid := gen_random_uuid();
   beach uuid;
   media_id uuid;
+  media_id_a uuid;
+  media_id_b uuid;
   search_id uuid;
   candidate_id uuid;
   cnt integer;
@@ -18,6 +20,7 @@ declare
   err text;
   purge_result jsonb;
   match_result jsonb;
+  stored_created timestamptz;
   i integer;
 begin
   select id into beach from public.beaches where is_public order by slug limit 1;
@@ -160,7 +163,56 @@ begin
     raise exception 'client must not self-set adult_confirmed_at';
   end if;
 
-  perform public.confirm_pilot_adult();
+  -- confirm_pilot_adult requires explicit true
+  raised := false;
+  begin
+    perform public.confirm_pilot_adult(false);
+  exception
+    when others then
+      raised := true;
+      err := sqlerrm;
+      if position('BH_ADULT_REQUIRED:explicit_confirmation_required' in err) = 0 then
+        raise exception 'confirm_pilot_adult(false) should require explicit true, got: %', err;
+      end if;
+  end;
+  if not raised then
+    raise exception 'confirm_pilot_adult without true must be rejected';
+  end if;
+
+  raised := false;
+  begin
+    perform public.confirm_pilot_adult(null);
+  exception
+    when others then
+      raised := true;
+      err := sqlerrm;
+      if position('BH_ADULT_REQUIRED:explicit_confirmation_required' in err) = 0 then
+        raise exception 'confirm_pilot_adult(null) should require explicit true, got: %', err;
+      end if;
+  end;
+  if not raised then
+    raise exception 'confirm_pilot_adult(null) must be rejected';
+  end if;
+
+  -- Raw profile update still rejected after failed confirms
+  raised := false;
+  begin
+    update public.profiles
+    set adult_confirmed_at = now()
+    where id = unconfirmed;
+  exception
+    when others then
+      raised := true;
+      err := sqlerrm;
+      if position('BH_ADULT_REQUIRED:adult_confirmed_at is not client-editable' in err) = 0 then
+        raise exception 'raw adult_confirmed_at update should still be blocked, got: %', err;
+      end if;
+  end;
+  if not raised then
+    raise exception 'client must not self-set adult_confirmed_at';
+  end if;
+
+  perform public.confirm_pilot_adult(true);
   if (select adult_confirmed_at from public.profiles where id = unconfirmed) is null then
     raise exception 'confirm_pilot_adult must set adult_confirmed_at';
   end if;
@@ -187,7 +239,9 @@ begin
       photo, beach, 'photo', 'media-private',
       photo::text || '/lim-' || i::text || '-' || gen_random_uuid()::text || '.jpg',
       'private', 'pending', 'uploading', current_date, 10, 'image/jpeg'
-    );
+    )
+    returning id into media_id;
+    if i = 1 then media_id_a := media_id; else media_id_b := media_id; end if;
   end loop;
 
   raised := false;
@@ -211,6 +265,31 @@ begin
   end;
   if not raised then
     raise exception 'media upload limit must trip at N+1';
+  end if;
+
+  -- Reserve/delete/retry must not bypass accounting
+  delete from public.media_assets where id in (media_id_a, media_id_b);
+  raised := false;
+  begin
+    insert into public.media_assets (
+      photographer_id, beach_id, media_type, storage_bucket, storage_path,
+      visibility, moderation_status, status, capture_local_date,
+      declared_byte_size, content_type
+    ) values (
+      photo, beach, 'photo', 'media-private',
+      photo::text || '/after-delete.jpg',
+      'private', 'pending', 'uploading', current_date, 10, 'image/jpeg'
+    );
+  exception
+    when others then
+      raised := true;
+      err := sqlerrm;
+      if position('BH_RATE_LIMIT:media_upload_reservations' in err) = 0 then
+        raise exception 'reserve/delete/retry should still rate-limit, got: %', err;
+      end if;
+  end;
+  if not raised then
+    raise exception 'media reserve/delete/retry must not bypass rate limit';
   end if;
 
   -- Reports
@@ -272,6 +351,140 @@ begin
   end;
   if not raised then
     raise exception 'footage search limit must trip at N+1';
+  end if;
+
+  ------------------------------------------------------------------
+  -- Client-supplied timestamps are ignored / immutable
+  ------------------------------------------------------------------
+  reset role;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  -- Raise media limit so timestamp tests can insert
+  execute $f$create or replace function public.media_upload_reservation_limit_per_hour()
+  returns integer language sql immutable as $s$ select 200 $s$ $f$;
+  execute $f$create or replace function public.moderation_report_limit_per_day()
+  returns integer language sql immutable as $s$ select 10 $s$ $f$;
+  execute $f$create or replace function public.footage_search_request_limit_per_day()
+  returns integer language sql immutable as $s$ select 20 $s$ $f$;
+
+  -- Clear prior events so raised limits don't block timestamp fixtures
+  delete from public.rate_limit_events where actor_id in (photo, surfer);
+
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', photo::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+
+  insert into public.media_assets (
+    photographer_id, beach_id, media_type, storage_bucket, storage_path,
+    visibility, moderation_status, status, capture_local_date,
+    declared_byte_size, content_type, created_at
+  ) values (
+    photo, beach, 'photo', 'media-private',
+    photo::text || '/backdated-' || gen_random_uuid()::text || '.jpg',
+    'private', 'pending', 'uploading', current_date, 10, 'image/jpeg',
+    now() - interval '10 days'
+  )
+  returning id, created_at into media_id, stored_created;
+
+  if stored_created < now() - interval '1 minute' then
+    raise exception 'media backdated created_at must be forced to server now(), got %', stored_created;
+  end if;
+
+  raised := false;
+  begin
+    update public.media_assets
+    set created_at = now() - interval '30 days'
+    where id = media_id;
+  exception
+    when others then
+      raised := true;
+      err := sqlerrm;
+      if position('BH_RATE_LIMIT:created_at is not client-editable' in err) = 0 then
+        raise exception 'media created_at update should be blocked, got: %', err;
+      end if;
+  end;
+  if not raised then
+    raise exception 'client must not update media created_at';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', surfer::text, true);
+
+  insert into public.moderation_reports (
+    reporter_id, target_table, target_id, reason, status, created_at
+  ) values (
+    surfer, 'media_assets', gen_random_uuid(), 'spam', 'open',
+    now() - interval '10 days'
+  )
+  returning id, created_at into media_id, stored_created;
+
+  if stored_created < now() - interval '1 minute' then
+    raise exception 'report backdated created_at must be forced to server now(), got %', stored_created;
+  end if;
+
+  -- Reporter RLS has no UPDATE; grant moderator so the created_at guard is reachable.
+  reset role;
+  insert into public.user_roles (user_id, role) values (surfer, 'moderator')
+  on conflict do nothing;
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', surfer::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+
+  raised := false;
+  begin
+    update public.moderation_reports
+    set created_at = now() - interval '30 days'
+    where id = media_id;
+  exception
+    when others then
+      raised := true;
+      err := sqlerrm;
+      if position('BH_RATE_LIMIT:created_at is not client-editable' in err) = 0 then
+        raise exception 'report created_at update should be blocked, got: %', err;
+      end if;
+  end;
+  if not raised then
+    raise exception 'client must not update report created_at';
+  end if;
+
+  reset role;
+  delete from public.user_roles where user_id = surfer and role = 'moderator';
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', surfer::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+
+  insert into public.footage_search_requests (
+    surfer_id, beach_id, source, purpose, local_surf_date,
+    approx_start_at, approx_end_at, consent_at, status, created_at
+  ) values (
+    surfer, beach, 'self_reported', 'media_discovery', current_date,
+    now() - interval '3 hours', now() - interval '2 hours', now(), 'submitted',
+    now() + interval '100 days'
+  )
+  returning id, created_at into search_id, stored_created;
+
+  if stored_created > now() + interval '1 minute' then
+    raise exception 'search future created_at must be forced to server now(), got %', stored_created;
+  end if;
+  if stored_created < now() - interval '1 minute' then
+    raise exception 'search created_at must be server now(), got %', stored_created;
+  end if;
+
+  raised := false;
+  begin
+    update public.footage_search_requests
+    set created_at = now() - interval '30 days'
+    where id = search_id;
+  exception
+    when others then
+      raised := true;
+      err := sqlerrm;
+      if position('BH_RATE_LIMIT:created_at is not client-editable' in err) = 0 then
+        raise exception 'search created_at update should be blocked, got: %', err;
+      end if;
+  end;
+  if not raised then
+    raise exception 'client must not update search created_at';
   end if;
 
   ------------------------------------------------------------------
@@ -354,7 +567,115 @@ begin
     raise exception 'matching must ignore tombstones, got %', match_result;
   end if;
 
+  -- Authenticated resurrection attempt must fail; matching still creates no candidates
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', surfer::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+
+  raised := false;
+  begin
+    update public.footage_search_requests
+    set tombstoned_at = null,
+        beach_id = beach,
+        local_surf_date = current_date,
+        approx_start_at = now() - interval '3 hours',
+        approx_end_at = now() - interval '1 hour',
+        consent_at = now(),
+        status = 'submitted'
+    where id = search_id;
+  exception
+    when others then
+      raised := true;
+      err := sqlerrm;
+      if position('BH_RETENTION:tombstone is irreversible' in err) = 0 then
+        raise exception 'tombstone restoration should be rejected, got: %', err;
+      end if;
+  end;
+  if not raised then
+    raise exception 'authenticated must not restore a tombstoned search';
+  end if;
+
+  reset role;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  select count(*)::integer into cnt
+  from public.footage_candidates
+  where search_request_id = search_id
+    and authorization_status = 'pending_auth';
+
+  match_result := public.match_footage_search_request(search_id, 25);
+  if coalesce((match_result->>'ok')::boolean, true) is not false then
+    raise exception 'matching after restoration attempt must not rematch, got %', match_result;
+  end if;
+  if coalesce((match_result->>'inserted')::integer, -1) <> 0 then
+    raise exception 'matching after restoration attempt must insert 0 candidates, got %', match_result;
+  end if;
+  if (
+    select count(*)::integer
+    from public.footage_candidates
+    where search_request_id = search_id
+      and authorization_status = 'pending_auth'
+  ) <> cnt then
+    raise exception 'restoration attempt must not create new match candidates';
+  end if;
+
+  -- Direct cancelled INSERT must be redacted immediately
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', surfer::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+
+  search_id := gen_random_uuid();
+  insert into public.footage_search_requests (
+    id, surfer_id, beach_id, source, purpose, local_surf_date,
+    approx_start_at, approx_end_at, consent_at, status
+  ) values (
+    search_id, surfer, beach, 'self_reported', 'media_discovery', current_date,
+    now() - interval '3 hours', now() - interval '1 hour', now(), 'cancelled'
+  );
+
+  if (select tombstoned_at is null from public.footage_search_requests where id = search_id) then
+    raise exception 'cancelled insert must be tombstoned immediately';
+  end if;
+  if (select beach_id from public.footage_search_requests where id = search_id) is not null
+     or (select consent_at from public.footage_search_requests where id = search_id) is not null
+     or (select approx_start_at from public.footage_search_requests where id = search_id) is not null then
+    raise exception 'cancelled insert must strip beach/date/time/consent';
+  end if;
+
+  -- Update that leaves status cancelled must not restore details
+  raised := false;
+  begin
+    update public.footage_search_requests
+    set beach_id = beach,
+        local_surf_date = current_date,
+        approx_start_at = now() - interval '2 hours',
+        approx_end_at = now() - interval '1 hour',
+        consent_at = now()
+    where id = search_id;
+  exception
+    when others then
+      raised := true;
+      err := sqlerrm;
+      if position('BH_RETENTION:tombstone is irreversible' in err) = 0
+         and position('footage_search_cancelled_tombstoned' in err) = 0
+         and position('footage_search_time_order' in err) = 0 then
+        raise exception 'cancelled-row detail restore should be rejected, got: %', err;
+      end if;
+  end;
+  if not raised then
+    raise exception 'update leaving status cancelled must not restore details';
+  end if;
+  if (select beach_id from public.footage_search_requests where id = search_id) is not null then
+    raise exception 'cancelled search must remain redacted after failed restore';
+  end if;
+
+  reset role;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
   -- Aged search (not cancelled) is purged by retention job.
+  -- Service may set created_at for fixtures; clients cannot.
   search_id := gen_random_uuid();
   insert into public.footage_search_requests (
     id, surfer_id, beach_id, source, purpose, local_surf_date,
@@ -402,6 +723,21 @@ begin
   end;
   if not raised then
     raise exception 'authenticated must not execute purge_footage_search_retention';
+  end if;
+
+  -- Clients cannot write rate_limit_events directly
+  raised := false;
+  begin
+    insert into public.rate_limit_events (actor_id, category)
+    values (surfer, 'footage_search_requests');
+  exception
+    when insufficient_privilege then
+      raised := true;
+    when others then
+      raised := true;
+  end;
+  if not raised then
+    raise exception 'authenticated must not insert rate_limit_events';
   end if;
 
   reset role;

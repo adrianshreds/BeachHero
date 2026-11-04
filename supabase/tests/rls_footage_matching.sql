@@ -231,10 +231,13 @@ begin
 
   update public.profiles set matching_opt_in = true where id = surfer_a;
 
-  -- Cancelled discovery does not match
+  -- Cancelled discovery does not match (HERO-19: cancelled inserts are tombstoned).
   match_result := public.match_footage_search_request(req_cancelled, 25);
   if coalesce((match_result->>'ok')::boolean, true) is not false
-     or coalesce(match_result->>'reason', '') <> 'request_not_matchable' then
+     or coalesce(match_result->>'reason', '') not in (
+       'request_tombstoned',
+       'request_not_matchable'
+     ) then
     raise exception 'cancelled discovery must not match, got %', match_result;
   end if;
 

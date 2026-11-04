@@ -93,7 +93,10 @@ create trigger profiles_adult_confirmed_guard
   before update of adult_confirmed_at on public.profiles
   for each row execute function public.profiles_adult_confirmed_guard();
 
-create or replace function public.confirm_pilot_adult()
+-- Replace zero-arg RPC with explicit confirmation argument.
+drop function if exists public.confirm_pilot_adult();
+
+create or replace function public.confirm_pilot_adult(p_confirm boolean)
 returns timestamptz
 language plpgsql
 security definer
@@ -105,6 +108,14 @@ declare
 begin
   if actor is null then
     raise exception 'BH_ADULT_REQUIRED:authentication required'
+      using errcode = 'P0001';
+  end if;
+
+  -- Self-attestation of the caller's own age: an authenticated RPC that requires
+  -- an explicit true is enough. A service-only path adds nothing — the user is
+  -- affirming their own status, not an admin asserting someone else's.
+  if p_confirm is not true then
+    raise exception 'BH_ADULT_REQUIRED:explicit_confirmation_required'
       using errcode = 'P0001';
   end if;
 
@@ -125,11 +136,11 @@ begin
 end;
 $$;
 
-revoke all on function public.confirm_pilot_adult() from public;
-grant execute on function public.confirm_pilot_adult() to authenticated;
+revoke all on function public.confirm_pilot_adult(boolean) from public;
+grant execute on function public.confirm_pilot_adult(boolean) to authenticated;
 
-comment on function public.confirm_pilot_adult() is
-  'Onboarding-only path to set profiles.adult_confirmed_at = now() (idempotent). Not client-updatable otherwise.';
+comment on function public.confirm_pilot_adult(boolean) is
+  'Onboarding path: requires p_confirm=true self-attestation, then sets profiles.adult_confirmed_at = now() (idempotent). Callable by the signed-in user; not client-updatable otherwise.';
 
 create or replace function public.require_pilot_adult(p_user_id uuid default auth.uid())
 returns void
@@ -166,8 +177,44 @@ comment on function public.require_pilot_adult(uuid) is
   'Raises BH_ADULT_REQUIRED:pilot_18_plus unless the user has adult_confirmed_at (service_role exempt).';
 
 -- ---------------------------------------------------------------------------
--- Rate-limit helpers + insert guards
+-- Append-only rate-limit accounting (independent of deletable resource rows)
 -- ---------------------------------------------------------------------------
+
+create table if not exists public.rate_limit_events (
+  id bigint generated always as identity primary key,
+  actor_id uuid not null references public.profiles (id) on delete cascade,
+  category text not null,
+  created_at timestamptz not null default now(),
+  constraint rate_limit_events_category_check check (
+    category in (
+      'media_upload_reservations',
+      'moderation_reports',
+      'footage_search_requests'
+    )
+  )
+);
+
+create index if not exists rate_limit_events_actor_category_created_idx
+  on public.rate_limit_events (actor_id, category, created_at desc);
+
+comment on table public.rate_limit_events is
+  'Append-only abuse-limit accounting. Written only by security-definer triggers; not client-writable. Service may prune old rows.';
+
+alter table public.rate_limit_events enable row level security;
+alter table public.rate_limit_events force row level security;
+
+revoke all on table public.rate_limit_events from public, anon, authenticated;
+grant select, insert, delete on table public.rate_limit_events to service_role;
+
+do $$
+declare
+  seq regclass := pg_get_serial_sequence('public.rate_limit_events', 'id');
+begin
+  if seq is not null then
+    execute format('grant usage, select on sequence %s to service_role', seq);
+  end if;
+end;
+$$;
 
 create or replace function public.raise_rate_limit(p_code text)
 returns void
@@ -180,15 +227,101 @@ begin
 end;
 $$;
 
+create or replace function public.enforce_and_record_rate_limit(
+  p_actor_id uuid,
+  p_category text,
+  p_limit integer,
+  p_window interval
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  cnt integer;
+begin
+  if p_actor_id is null then
+    raise exception 'BH_RATE_LIMIT:actor required'
+      using errcode = 'P0001';
+  end if;
+
+  -- Serialize count-then-insert per (actor, category) within the transaction.
+  perform pg_advisory_xact_lock(
+    hashtextextended(p_category || p_actor_id::text, 0)
+  );
+
+  select count(*)::integer into cnt
+  from public.rate_limit_events e
+  where e.actor_id = p_actor_id
+    and e.category = p_category
+    and e.created_at > now() - p_window;
+
+  if cnt >= p_limit then
+    perform public.raise_rate_limit(p_category);
+  end if;
+
+  insert into public.rate_limit_events (actor_id, category, created_at)
+  values (p_actor_id, p_category, now());
+end;
+$$;
+
+revoke all on function public.enforce_and_record_rate_limit(uuid, text, integer, interval)
+  from public, anon, authenticated;
+grant execute on function public.enforce_and_record_rate_limit(uuid, text, integer, interval)
+  to service_role;
+
+comment on function public.enforce_and_record_rate_limit(uuid, text, integer, interval) is
+  'Transaction-scoped advisory lock, count rate_limit_events, reject at limit, append event. Trigger-only for clients.';
+
+-- Force server-assigned created_at on untrusted inserts; block client updates.
+create or replace function public.force_server_created_at()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if public.is_service_or_postgres() then
+    return new;
+  end if;
+
+  if tg_op = 'INSERT' then
+    new.created_at := now();
+    return new;
+  end if;
+
+  if tg_op = 'UPDATE'
+     and new.created_at is distinct from old.created_at then
+    raise exception 'BH_RATE_LIMIT:created_at is not client-editable'
+      using errcode = 'P0001';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists media_assets_force_created_at on public.media_assets;
+create trigger media_assets_force_created_at
+  before insert or update of created_at on public.media_assets
+  for each row execute function public.force_server_created_at();
+
+drop trigger if exists moderation_reports_force_created_at on public.moderation_reports;
+create trigger moderation_reports_force_created_at
+  before insert or update of created_at on public.moderation_reports
+  for each row execute function public.force_server_created_at();
+
+drop trigger if exists footage_search_requests_force_created_at on public.footage_search_requests;
+create trigger footage_search_requests_force_created_at
+  before insert or update of created_at on public.footage_search_requests
+  for each row execute function public.force_server_created_at();
+
 create or replace function public.media_assets_abuse_guard()
 returns trigger
 language plpgsql
 security definer
 set search_path = public
 as $$
-declare
-  lim integer := public.media_upload_reservation_limit_per_hour();
-  cnt integer;
 begin
   if tg_op <> 'INSERT' then
     return new;
@@ -204,14 +337,12 @@ begin
     raise exception 'photographer_id must match authenticated user';
   end if;
 
-  select count(*)::integer into cnt
-  from public.media_assets m
-  where m.photographer_id = new.photographer_id
-    and m.created_at > now() - interval '1 hour';
-
-  if cnt >= lim then
-    perform public.raise_rate_limit('media_upload_reservations');
-  end if;
+  perform public.enforce_and_record_rate_limit(
+    new.photographer_id,
+    'media_upload_reservations',
+    public.media_upload_reservation_limit_per_hour(),
+    interval '1 hour'
+  );
 
   return new;
 end;
@@ -228,9 +359,6 @@ language plpgsql
 security definer
 set search_path = public
 as $$
-declare
-  lim integer := public.moderation_report_limit_per_day();
-  cnt integer;
 begin
   if tg_op <> 'INSERT' then
     return new;
@@ -241,14 +369,12 @@ begin
 
   perform public.require_pilot_adult(auth.uid());
 
-  select count(*)::integer into cnt
-  from public.moderation_reports r
-  where r.reporter_id = new.reporter_id
-    and r.created_at > now() - interval '24 hours';
-
-  if cnt >= lim then
-    perform public.raise_rate_limit('moderation_reports');
-  end if;
+  perform public.enforce_and_record_rate_limit(
+    new.reporter_id,
+    'moderation_reports',
+    public.moderation_report_limit_per_day(),
+    interval '24 hours'
+  );
 
   return new;
 end;
@@ -265,9 +391,6 @@ language plpgsql
 security definer
 set search_path = public
 as $$
-declare
-  lim integer := public.footage_search_request_limit_per_day();
-  cnt integer;
 begin
   if tg_op <> 'INSERT' then
     return new;
@@ -278,14 +401,12 @@ begin
 
   perform public.require_pilot_adult(auth.uid());
 
-  select count(*)::integer into cnt
-  from public.footage_search_requests r
-  where r.surfer_id = new.surfer_id
-    and r.created_at > now() - interval '24 hours';
-
-  if cnt >= lim then
-    perform public.raise_rate_limit('footage_search_requests');
-  end if;
+  perform public.enforce_and_record_rate_limit(
+    new.surfer_id,
+    'footage_search_requests',
+    public.footage_search_request_limit_per_day(),
+    interval '24 hours'
+  );
 
   return new;
 end;
@@ -412,6 +533,25 @@ alter table public.footage_search_requests
     tombstoned_at is not null or consent_at is not null
   );
 
+alter table public.footage_search_requests
+  drop constraint if exists footage_search_cancelled_tombstoned;
+
+alter table public.footage_search_requests
+  add constraint footage_search_cancelled_tombstoned check (
+    status is distinct from 'cancelled'
+    or (
+      tombstoned_at is not null
+      and beach_id is null
+      and local_surf_date is null
+      and approx_start_at is null
+      and approx_end_at is null
+      and consent_at is null
+      and referral_token_id is null
+      and surf_drop_id is null
+      and surf_session_id is null
+    )
+  );
+
 -- Withdrawn candidates may drop session linkage; keep ids/status/timestamps only.
 alter table public.footage_candidates
   drop constraint if exists footage_candidates_context;
@@ -534,6 +674,57 @@ $$;
 revoke all on function public.redact_withdrawn_footage_candidate(uuid) from public;
 grant execute on function public.redact_withdrawn_footage_candidate(uuid) to service_role;
 
+-- Enforce cancelled ⇒ tombstoned+redacted on every insert/update, and reject
+-- non-service resurrection of an existing tombstone.
+create or replace function public.footage_search_tombstone_invariant()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  -- Non-service clients may never restore a tombstone. Do not exempt the
+  -- tombstoning GUC: it is transaction-local and would otherwise linger after
+  -- a cancel in the same session, allowing a later "restore" UPDATE.
+  if tg_op = 'UPDATE'
+     and old.tombstoned_at is not null
+     and not public.is_service_or_postgres() then
+    if new.tombstoned_at is null
+       or new.beach_id is not null
+       or new.local_surf_date is not null
+       or new.approx_start_at is not null
+       or new.approx_end_at is not null
+       or new.consent_at is not null
+       or new.referral_token_id is not null
+       or new.surf_drop_id is not null
+       or new.surf_session_id is not null
+       or new.status is distinct from 'cancelled' then
+      raise exception 'BH_RETENTION:tombstone is irreversible'
+        using errcode = 'P0001';
+    end if;
+  end if;
+
+  if new.status = 'cancelled' then
+    new.beach_id := null;
+    new.local_surf_date := null;
+    new.approx_start_at := null;
+    new.approx_end_at := null;
+    new.consent_at := null;
+    new.referral_token_id := null;
+    new.surf_drop_id := null;
+    new.surf_session_id := null;
+    new.tombstoned_at := coalesce(new.tombstoned_at, now());
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists footage_search_tombstone_invariant on public.footage_search_requests;
+create trigger footage_search_tombstone_invariant
+  before insert or update on public.footage_search_requests
+  for each row execute function public.footage_search_tombstone_invariant();
+
 create or replace function public.footage_search_immediate_tombstone()
 returns trigger
 language plpgsql
@@ -543,7 +734,8 @@ as $$
 begin
   -- Cancel immediately strips beach/date/time so candidates cannot be re-authorized
   -- from stale detail. Existing matching reconcile also withdraws candidates.
-  if new.status = 'cancelled' and new.tombstoned_at is null then
+  -- Fires on INSERT and UPDATE so cancelled inserts cannot skip redaction.
+  if new.status = 'cancelled' then
     perform public.tombstone_footage_search_request(new.id);
   end if;
   return null;
@@ -552,10 +744,36 @@ $$;
 
 drop trigger if exists footage_search_cancel_tombstone on public.footage_search_requests;
 create trigger footage_search_cancel_tombstone
-  after update of status on public.footage_search_requests
+  after insert or update of status on public.footage_search_requests
   for each row
-  when (new.status = 'cancelled' and old.status is distinct from 'cancelled')
+  when (new.status = 'cancelled')
   execute function public.footage_search_immediate_tombstone();
+
+-- Owner insert may create a cancelled tombstone (after BEFORE redaction) or a live search.
+drop policy if exists footage_search_owner_insert on public.footage_search_requests;
+create policy footage_search_owner_insert
+  on public.footage_search_requests for insert
+  with check (
+    surfer_id = auth.uid()
+    and public.has_role('surfer')
+    and purpose = 'media_discovery'
+    and (
+      (
+        status is distinct from 'cancelled'
+        and consent_at is not null
+        and tombstoned_at is null
+      )
+      or (
+        status = 'cancelled'
+        and tombstoned_at is not null
+        and beach_id is null
+        and local_surf_date is null
+        and approx_start_at is null
+        and approx_end_at is null
+        and consent_at is null
+      )
+    )
+  );
 
 create or replace function public.footage_candidates_withdraw_redact()
 returns trigger
@@ -960,6 +1178,7 @@ declare
   cutoff timestamptz := p_as_of - make_interval(days => retention_days);
   search_count integer := 0;
   candidate_count integer := 0;
+  pruned_events integer := 0;
   sid uuid;
 begin
   if not public.is_service_or_postgres() then
@@ -994,10 +1213,16 @@ begin
 
   get diagnostics candidate_count = row_count;
 
+  -- Prune rate-limit accounting older than the widest client window (+ buffer).
+  delete from public.rate_limit_events
+  where created_at < p_as_of - interval '48 hours';
+  get diagnostics pruned_events = row_count;
+
   return jsonb_build_object(
     'ok', true,
     'searches_tombstoned', search_count,
     'candidates_redacted', candidate_count,
+    'rate_limit_events_pruned', pruned_events,
     'cutoff', cutoff,
     'as_of', p_as_of
   );
@@ -1009,4 +1234,4 @@ revoke all on function public.purge_footage_search_retention(timestamptz)
 grant execute on function public.purge_footage_search_retention(timestamptz) to service_role;
 
 comment on function public.purge_footage_search_retention(timestamptz) is
-  'Service-role idempotent retention job: tombstone aged/cancelled searches and redact withdrawn candidates. Hosted schedule is HERO-22.';
+  'Service-role idempotent retention job: tombstone aged/cancelled searches, redact withdrawn candidates, prune old rate_limit_events. Hosted schedule is HERO-22.';

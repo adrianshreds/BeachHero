@@ -203,8 +203,11 @@ export async function selectRolesAction(
     return displayName;
   }
 
-  // Server-only adult timestamp: never accept a client-supplied past timestamptz.
-  const { error: adultError } = await supabase.rpc("confirm_pilot_adult");
+  // Explicit self-attestation: pass the checkbox value; RPC rejects anything but true.
+  // Timestamp is still server-assigned inside confirm_pilot_adult.
+  const { error: adultError } = await supabase.rpc("confirm_pilot_adult", {
+    p_confirm: adultConfirmed,
+  });
   if (adultError) {
     return {
       ok: false,

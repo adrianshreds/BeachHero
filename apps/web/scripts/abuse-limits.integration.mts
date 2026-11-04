@@ -3,8 +3,9 @@
  *
  *   npm run test:abuse-limits
  *
- * Service-role inserts are exempt from limit *checks* but still create counted
- * rows, so seeding N-1 via service then inserting as the client trips at N+1.
+ * Service-role inserts into resource tables are exempt from limit checks and do
+ * not create rate_limit_events. Seed N-1 via rate_limit_events, then insert as
+ * the authenticated client to trip at N+1.
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -14,6 +15,28 @@ import {
   createServiceClient,
   getBeachBySlug,
 } from "./lib/supabase-test.ts";
+
+async function seedRateLimitEvents(
+  admin: ReturnType<typeof createServiceClient>,
+  actorId: string,
+  category:
+    | "media_upload_reservations"
+    | "moderation_reports"
+    | "footage_search_requests",
+  count: number,
+): Promise<void> {
+  if (count <= 0) return;
+  const rows = Array.from({ length: count }, () => ({
+    actor_id: actorId,
+    category,
+  }));
+  for (let i = 0; i < rows.length; i += 100) {
+    const seeded = await admin
+      .from("rate_limit_events")
+      .insert(rows.slice(i, i + 100));
+    assert.equal(seeded.error, null, seeded.error?.message);
+  }
+}
 
 describe("HERO-19 abuse limits + adult gate + retention", () => {
   it("enforces adult gate, rate limits, and search retention", async () => {
@@ -95,7 +118,28 @@ describe("HERO-19 abuse limits + adult gate + retention", () => {
       "client must not set adult_confirmed_at",
     );
 
-    const confirmed = await unconfirmed.client.rpc("confirm_pilot_adult");
+    const deniedConfirm = await unconfirmed.client.rpc("confirm_pilot_adult", {
+      p_confirm: false,
+    });
+    assert.ok(deniedConfirm.error, "confirm_pilot_adult(false) must be rejected");
+    assert.match(
+      deniedConfirm.error!.message,
+      /BH_ADULT_REQUIRED:explicit_confirmation_required/,
+    );
+
+    const stillBlocked = await unconfirmed.client
+      .from("profiles")
+      .update({ adult_confirmed_at: new Date().toISOString() })
+      .eq("id", unconfirmed.userId)
+      .select("id");
+    assert.ok(
+      stillBlocked.error || (stillBlocked.data?.length ?? 0) === 0,
+      "raw adult_confirmed_at update must still be rejected",
+    );
+
+    const confirmed = await unconfirmed.client.rpc("confirm_pilot_adult", {
+      p_confirm: true,
+    });
     assert.equal(confirmed.error, null, confirmed.error?.message);
 
     const okSearch = await unconfirmed.client
@@ -116,16 +160,12 @@ describe("HERO-19 abuse limits + adult gate + retention", () => {
     assert.equal(okSearch.error, null, okSearch.error?.message);
 
     const reportLimit = 10;
-    for (let i = 0; i < reportLimit - 1; i++) {
-      const seeded = await admin.from("moderation_reports").insert({
-        reporter_id: surfer.userId,
-        target_table: "media_assets",
-        target_id: randomUUID(),
-        reason: "spam",
-        status: "open",
-      });
-      assert.equal(seeded.error, null, seeded.error?.message);
-    }
+    await seedRateLimitEvents(
+      admin,
+      surfer.userId,
+      "moderation_reports",
+      reportLimit - 1,
+    );
     const reportN = await surfer.client.from("moderation_reports").insert({
       reporter_id: surfer.userId,
       target_table: "media_assets",
@@ -148,20 +188,12 @@ describe("HERO-19 abuse limits + adult gate + retention", () => {
     );
 
     const searchLimit = 20;
-    for (let i = 0; i < searchLimit - 1; i++) {
-      const seeded = await admin.from("footage_search_requests").insert({
-        surfer_id: surfer.userId,
-        beach_id: beach.id,
-        source: "self_reported",
-        purpose: "media_discovery",
-        local_surf_date: "2026-06-02",
-        approx_start_at: "2026-06-02T15:00:00Z",
-        approx_end_at: "2026-06-02T17:00:00Z",
-        consent_at: new Date().toISOString(),
-        status: "submitted",
-      });
-      assert.equal(seeded.error, null, seeded.error?.message);
-    }
+    await seedRateLimitEvents(
+      admin,
+      surfer.userId,
+      "footage_search_requests",
+      searchLimit - 1,
+    );
     const searchN = await surfer.client.from("footage_search_requests").insert({
       surfer_id: surfer.userId,
       beach_id: beach.id,
@@ -194,39 +226,31 @@ describe("HERO-19 abuse limits + adult gate + retention", () => {
     );
 
     const mediaLimit = 200;
-    const mediaRows = Array.from({ length: mediaLimit - 1 }, (_, i) => ({
-      photographer_id: photo.userId,
-      beach_id: beach.id,
-      media_type: "photo" as const,
-      storage_bucket: "media-private",
-      storage_path: `${photo.userId}/bulk-${i}-${randomUUID()}.jpg`,
-      visibility: "private" as const,
-      moderation_status: "pending" as const,
-      status: "uploading" as const,
-      capture_local_date: "2026-06-01",
-      declared_byte_size: 8,
-      content_type: "image/jpeg",
-    }));
-    for (let i = 0; i < mediaRows.length; i += 50) {
-      const seeded = await admin
-        .from("media_assets")
-        .insert(mediaRows.slice(i, i + 50));
-      assert.equal(seeded.error, null, seeded.error?.message);
-    }
-    const mediaN = await photo.client.from("media_assets").insert({
-      photographer_id: photo.userId,
-      beach_id: beach.id,
-      media_type: "photo",
-      storage_bucket: "media-private",
-      storage_path: `${photo.userId}/n-${randomUUID()}.jpg`,
-      visibility: "private",
-      moderation_status: "pending",
-      status: "uploading",
-      capture_local_date: "2026-06-01",
-      declared_byte_size: 8,
-      content_type: "image/jpeg",
-    });
+    await seedRateLimitEvents(
+      admin,
+      photo.userId,
+      "media_upload_reservations",
+      mediaLimit - 1,
+    );
+    const mediaN = await photo.client
+      .from("media_assets")
+      .insert({
+        photographer_id: photo.userId,
+        beach_id: beach.id,
+        media_type: "photo",
+        storage_bucket: "media-private",
+        storage_path: `${photo.userId}/n-${randomUUID()}.jpg`,
+        visibility: "private",
+        moderation_status: "pending",
+        status: "uploading",
+        capture_local_date: "2026-06-01",
+        declared_byte_size: 8,
+        content_type: "image/jpeg",
+      })
+      .select("id")
+      .single();
     assert.equal(mediaN.error, null, mediaN.error?.message);
+
     const mediaOverflow = await photo.client.from("media_assets").insert({
       photographer_id: photo.userId,
       beach_id: beach.id,
@@ -244,6 +268,70 @@ describe("HERO-19 abuse limits + adult gate + retention", () => {
     assert.match(
       mediaOverflow.error!.message,
       /BH_RATE_LIMIT:media_upload_reservations/,
+    );
+
+    // Reserve/delete/retry must still be limited (accounting is independent of rows).
+    const deleted = await photo.client
+      .from("media_assets")
+      .delete()
+      .eq("id", mediaN.data!.id);
+    assert.equal(deleted.error, null, deleted.error?.message);
+    const afterDelete = await photo.client.from("media_assets").insert({
+      photographer_id: photo.userId,
+      beach_id: beach.id,
+      media_type: "photo",
+      storage_bucket: "media-private",
+      storage_path: `${photo.userId}/after-delete-${randomUUID()}.jpg`,
+      visibility: "private",
+      moderation_status: "pending",
+      status: "uploading",
+      capture_local_date: "2026-06-01",
+      declared_byte_size: 8,
+      content_type: "image/jpeg",
+    });
+    assert.ok(afterDelete.error, "reserve/delete/retry must not bypass media limit");
+    assert.match(
+      afterDelete.error!.message,
+      /BH_RATE_LIMIT:media_upload_reservations/,
+    );
+
+    // Concurrent authenticated requests at the boundary: at most one more success.
+    const racePhoto = await createSignedInTestUser({
+      label: "hero19b-race",
+      roles: ["photographer"],
+    });
+    await seedRateLimitEvents(
+      admin,
+      racePhoto.userId,
+      "media_upload_reservations",
+      mediaLimit - 1,
+    );
+    const raceResults = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        racePhoto.client.from("media_assets").insert({
+          photographer_id: racePhoto.userId,
+          beach_id: beach.id,
+          media_type: "photo",
+          storage_bucket: "media-private",
+          storage_path: `${racePhoto.userId}/race-${i}-${randomUUID()}.jpg`,
+          visibility: "private",
+          moderation_status: "pending",
+          status: "uploading",
+          capture_local_date: "2026-06-01",
+          declared_byte_size: 8,
+          content_type: "image/jpeg",
+        }),
+      ),
+    );
+    const raceOk = raceResults.filter((r) => !r.error).length;
+    const raceLimited = raceResults.filter((r) =>
+      /BH_RATE_LIMIT:media_upload_reservations/.test(r.error?.message ?? ""),
+    ).length;
+    assert.equal(raceOk, 1, `concurrent boundary must allow at most 1 success, got ${raceOk}`);
+    assert.equal(
+      raceLimited,
+      raceResults.length - raceOk,
+      "remaining concurrent inserts must rate-limit",
     );
 
     const retentionSurfer = await createSignedInTestUser({
@@ -293,6 +381,24 @@ describe("HERO-19 abuse limits + adult gate + retention", () => {
     assert.equal(tombstoned.data?.local_surf_date, null);
     assert.equal(tombstoned.data?.consent_at, null);
 
+    const restore = await retentionSurfer.client
+      .from("footage_search_requests")
+      .update({
+        tombstoned_at: null,
+        beach_id: beach.id,
+        local_surf_date: "2026-07-01",
+        approx_start_at: "2026-07-01T15:00:00Z",
+        approx_end_at: "2026-07-01T17:00:00Z",
+        consent_at: new Date().toISOString(),
+        status: "submitted",
+      })
+      .eq("id", retentionId)
+      .select("id");
+    assert.ok(
+      restore.error || (restore.data?.length ?? 0) === 0,
+      "authenticated must not restore a tombstone",
+    );
+
     const rematch = await admin.rpc("match_footage_search_request", {
       p_search_request_id: retentionId,
       p_limit: 10,
@@ -303,6 +409,31 @@ describe("HERO-19 abuse limits + adult gate + retention", () => {
       rematch.data?.reason === "request_tombstoned" ||
         rematch.data?.reason === "request_not_matchable",
     );
+    assert.equal(rematch.data?.inserted ?? 0, 0);
+
+    const cancelledInsert = await retentionSurfer.client
+      .from("footage_search_requests")
+      .insert({
+        surfer_id: retentionSurfer.userId,
+        beach_id: beach.id,
+        source: "self_reported",
+        purpose: "media_discovery",
+        local_surf_date: "2026-07-02",
+        approx_start_at: "2026-07-02T15:00:00Z",
+        approx_end_at: "2026-07-02T17:00:00Z",
+        consent_at: new Date().toISOString(),
+        status: "cancelled",
+      })
+      .select(
+        "id, beach_id, consent_at, approx_start_at, tombstoned_at, status",
+      )
+      .single();
+    assert.equal(cancelledInsert.error, null, cancelledInsert.error?.message);
+    assert.equal(cancelledInsert.data?.status, "cancelled");
+    assert.ok(cancelledInsert.data?.tombstoned_at, "cancelled insert must tombstone");
+    assert.equal(cancelledInsert.data?.beach_id, null);
+    assert.equal(cancelledInsert.data?.consent_at, null);
+    assert.equal(cancelledInsert.data?.approx_start_at, null);
 
     const agedId = randomUUID();
     const aged = await admin.from("footage_search_requests").insert({
