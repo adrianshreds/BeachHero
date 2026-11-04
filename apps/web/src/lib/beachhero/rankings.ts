@@ -1,8 +1,17 @@
 import { createClient } from "@/lib/supabase/server";
 import {
+  OWN_BEACHHERO_POINTS_LIMIT,
+  selectOwnActiveBeachHeroPoints,
+} from "@/lib/beachhero/own-points";
+import {
   formatMonthLabel,
   parseMonthParam,
 } from "@/lib/surfhero/format";
+
+export {
+  OWN_BEACHHERO_POINTS_LIMIT,
+  selectOwnActiveBeachHeroPoints,
+} from "@/lib/beachhero/own-points";
 
 export type BeachHeroRankingEntry = {
   rank: number;
@@ -215,13 +224,17 @@ export async function getOwnBeachHeroPoints(): Promise<
 > {
   try {
     const supabase = await createClient();
+    // Filter status=active before limit so 24+ newer reversed rows cannot hide
+    // older active awards (studio previously limited all statuses then filtered).
     const { data, error } = await supabase
       .from("beachhero_own_connection_points")
       .select(
         "id, beach_name, beach_slug, capture_local_date, month_start, points, status, created_at",
       )
-      .order("capture_local_date", { ascending: false })
-      .limit(24);
+      .eq("status", "active")
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(OWN_BEACHHERO_POINTS_LIMIT);
 
     if (error) {
       return {
@@ -232,7 +245,7 @@ export async function getOwnBeachHeroPoints(): Promise<
 
     return {
       ok: true,
-      points: (data ?? []).map((row) => ({
+      points: selectOwnActiveBeachHeroPoints(data ?? []).map((row) => ({
         id: row.id,
         beachName: row.beach_name,
         beachSlug: row.beach_slug,

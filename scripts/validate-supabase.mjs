@@ -861,6 +861,12 @@ if (!existsSync(beachheroRankingsTest)) {
   const bhTest = readFileSync(beachheroRankingsTest, "utf8");
   for (const needle of [
     "duplicate same-day media must not double-score",
+    "second surfer same photographer/date/beach must score independently",
+    "duplicate second-surfer same-day media must not double-score",
+    "second photographer same surfer/date/beach must score independently",
+    "duplicate second-photographer same-day media must not double-score",
+    "second beach same surfer/photographer/date must score independently",
+    "duplicate second-beach same-day media must not double-score",
     "Photo A September boundary point expected 1",
     "Photos B and C should share rank 2",
     "exactly one of the tied photographers should be marked tied_with_previous",

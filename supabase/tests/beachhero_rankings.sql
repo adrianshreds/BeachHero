@@ -31,7 +31,6 @@ declare
   uid uuid;
   claim_dup uuid;
   claim_boundary uuid;
-  claim_trestles uuid;
   media_dup uuid := gen_random_uuid();
   drop_dup uuid := gen_random_uuid();
 
@@ -78,14 +77,18 @@ begin
     (mod_a, 'moderator');
 
   -- Seed approved claims; award trigger writes ledger from media beach + capture_local_date.
+  -- Multi-dimension coverage on 2025-08-10 (other dimensions held constant):
+  --   (a) seed 1+2: same photographer/date/beach, second surfer → independent points
+  --   (b) seed 1+6: same surfer/date/beach, second photographer → independent points
+  --   (c) seed 1+3: same surfer/photographer/date, second beach → independent points
   for seed_ord in 1..9 loop
     case seed_ord
       when 1 then seed_photo := photo_a; seed_surfer := surfer_a; seed_beach := rincon; seed_date := date '2025-08-10';
       when 2 then seed_photo := photo_a; seed_surfer := surfer_b; seed_beach := rincon; seed_date := date '2025-08-10';
-      when 3 then seed_photo := photo_a; seed_surfer := surfer_a; seed_beach := trestles; seed_date := date '2025-08-15';
+      when 3 then seed_photo := photo_a; seed_surfer := surfer_a; seed_beach := trestles; seed_date := date '2025-08-10';
       when 4 then seed_photo := photo_a; seed_surfer := surfer_a; seed_beach := rincon; seed_date := date '2025-08-31';
       when 5 then seed_photo := photo_a; seed_surfer := surfer_a; seed_beach := rincon; seed_date := date '2025-09-01';
-      when 6 then seed_photo := photo_b; seed_surfer := surfer_a; seed_beach := rincon; seed_date := date '2025-08-11';
+      when 6 then seed_photo := photo_b; seed_surfer := surfer_a; seed_beach := rincon; seed_date := date '2025-08-10';
       when 7 then seed_photo := photo_b; seed_surfer := surfer_a; seed_beach := trestles; seed_date := date '2025-08-12';
       when 8 then seed_photo := photo_c; seed_surfer := surfer_a; seed_beach := rincon; seed_date := date '2025-08-13';
       else seed_photo := photo_c; seed_surfer := surfer_b; seed_beach := rincon; seed_date := date '2025-08-14';
@@ -121,14 +124,13 @@ begin
       'Independent recognition for HERO-18 ranking fixture.'
     );
 
-    if seed_ord = 3 then
-      claim_trestles := v_claim;
-    elsif seed_ord = 4 then
+    if seed_ord = 4 then
       claim_boundary := v_claim;
     end if;
   end loop;
 
-  -- Duplicate same-day media for Photo A / surfer_a / rincon / Aug 10 → no second point.
+  -- Duplicate same-day media for each multi-dimension tuple → no second point.
+  -- Base tuple (photo_a / surfer_a / rincon / Aug 10):
   insert into public.surf_drops (
     id, photographer_id, beach_id, title,
     capture_start_at, capture_end_at, capture_local_date, status
@@ -167,7 +169,167 @@ begin
     raise exception 'duplicate same-day media must not double-score (got % active)', cnt;
   end if;
 
-  -- Photo A August: 4 points (10, 10 other surfer, 15 trestles, 31 boundary).
+  -- (a) second surfer independent + duplicate suppression
+  select count(*) into cnt
+  from public.beachhero_connection_ledger
+  where photographer_id = photo_a
+    and surfer_id = surfer_b
+    and beach_id = rincon
+    and capture_local_date = date '2025-08-10'
+    and status = 'active';
+  if cnt <> 1 then
+    raise exception 'second surfer same photographer/date/beach must score independently (got %)', cnt;
+  end if;
+
+  v_drop := gen_random_uuid();
+  v_media := gen_random_uuid();
+  insert into public.surf_drops (
+    id, photographer_id, beach_id, title,
+    capture_start_at, capture_end_at, capture_local_date, status
+  ) values (
+    v_drop, photo_a, rincon, 'HERO-18 dim-a duplicate',
+    timestamptz '2025-08-10 17:30:00Z', timestamptz '2025-08-10 18:30:00Z',
+    date '2025-08-10', 'ready'
+  );
+  insert into public.media_assets (
+    id, photographer_id, beach_id, surf_drop_id, media_type,
+    storage_bucket, storage_path, visibility, moderation_status, status,
+    capture_local_date, declared_byte_size, content_type
+  ) values (
+    v_media, photo_a, rincon, v_drop, 'photo',
+    'media-private', photo_a::text || '/hero18/' || v_media::text || '.jpg',
+    'private', 'pending', 'ready', date '2025-08-10', 64, 'image/jpeg'
+  );
+  insert into public.identity_claims (
+    id, surfer_id, photographer_id, media_asset_id, status,
+    verification_method, verified_by, verified_at, photographer_note
+  ) values (
+    gen_random_uuid(), surfer_b, photo_a, v_media, 'approved',
+    'recognized_details', photo_a, now(),
+    'Duplicate dim-a media must not double-score.'
+  );
+  select count(*) into cnt
+  from public.beachhero_connection_ledger
+  where photographer_id = photo_a
+    and surfer_id = surfer_b
+    and beach_id = rincon
+    and capture_local_date = date '2025-08-10'
+    and status = 'active';
+  if cnt <> 1 then
+    raise exception 'duplicate second-surfer same-day media must not double-score (got %)', cnt;
+  end if;
+
+  -- (b) second photographer independent + duplicate suppression
+  select count(*) into cnt
+  from public.beachhero_connection_ledger
+  where photographer_id = photo_b
+    and surfer_id = surfer_a
+    and beach_id = rincon
+    and capture_local_date = date '2025-08-10'
+    and status = 'active';
+  if cnt <> 1 then
+    raise exception 'second photographer same surfer/date/beach must score independently (got %)', cnt;
+  end if;
+  select count(*) into cnt
+  from public.beachhero_connection_ledger
+  where photographer_id = photo_a
+    and surfer_id = surfer_a
+    and beach_id = rincon
+    and capture_local_date = date '2025-08-10'
+    and status = 'active';
+  if cnt <> 1 then
+    raise exception 'first photographer must retain independent point alongside second photographer (got %)', cnt;
+  end if;
+
+  v_drop := gen_random_uuid();
+  v_media := gen_random_uuid();
+  insert into public.surf_drops (
+    id, photographer_id, beach_id, title,
+    capture_start_at, capture_end_at, capture_local_date, status
+  ) values (
+    v_drop, photo_b, rincon, 'HERO-18 dim-b duplicate',
+    timestamptz '2025-08-10 17:45:00Z', timestamptz '2025-08-10 18:45:00Z',
+    date '2025-08-10', 'ready'
+  );
+  insert into public.media_assets (
+    id, photographer_id, beach_id, surf_drop_id, media_type,
+    storage_bucket, storage_path, visibility, moderation_status, status,
+    capture_local_date, declared_byte_size, content_type
+  ) values (
+    v_media, photo_b, rincon, v_drop, 'photo',
+    'media-private', photo_b::text || '/hero18/' || v_media::text || '.jpg',
+    'private', 'pending', 'ready', date '2025-08-10', 64, 'image/jpeg'
+  );
+  insert into public.identity_claims (
+    id, surfer_id, photographer_id, media_asset_id, status,
+    verification_method, verified_by, verified_at, photographer_note
+  ) values (
+    gen_random_uuid(), surfer_a, photo_b, v_media, 'approved',
+    'recognized_details', photo_b, now(),
+    'Duplicate dim-b media must not double-score.'
+  );
+  select count(*) into cnt
+  from public.beachhero_connection_ledger
+  where photographer_id = photo_b
+    and surfer_id = surfer_a
+    and beach_id = rincon
+    and capture_local_date = date '2025-08-10'
+    and status = 'active';
+  if cnt <> 1 then
+    raise exception 'duplicate second-photographer same-day media must not double-score (got %)', cnt;
+  end if;
+
+  -- (c) second beach independent + duplicate suppression
+  select count(*) into cnt
+  from public.beachhero_connection_ledger
+  where photographer_id = photo_a
+    and surfer_id = surfer_a
+    and beach_id = trestles
+    and capture_local_date = date '2025-08-10'
+    and status = 'active';
+  if cnt <> 1 then
+    raise exception 'second beach same surfer/photographer/date must score independently (got %)', cnt;
+  end if;
+
+  v_drop := gen_random_uuid();
+  v_media := gen_random_uuid();
+  insert into public.surf_drops (
+    id, photographer_id, beach_id, title,
+    capture_start_at, capture_end_at, capture_local_date, status
+  ) values (
+    v_drop, photo_a, trestles, 'HERO-18 dim-c duplicate',
+    timestamptz '2025-08-10 18:00:00Z', timestamptz '2025-08-10 19:00:00Z',
+    date '2025-08-10', 'ready'
+  );
+  insert into public.media_assets (
+    id, photographer_id, beach_id, surf_drop_id, media_type,
+    storage_bucket, storage_path, visibility, moderation_status, status,
+    capture_local_date, declared_byte_size, content_type
+  ) values (
+    v_media, photo_a, trestles, v_drop, 'photo',
+    'media-private', photo_a::text || '/hero18/' || v_media::text || '.jpg',
+    'private', 'pending', 'ready', date '2025-08-10', 64, 'image/jpeg'
+  );
+  insert into public.identity_claims (
+    id, surfer_id, photographer_id, media_asset_id, status,
+    verification_method, verified_by, verified_at, photographer_note
+  ) values (
+    gen_random_uuid(), surfer_a, photo_a, v_media, 'approved',
+    'recognized_details', photo_a, now(),
+    'Duplicate dim-c media must not double-score.'
+  );
+  select count(*) into cnt
+  from public.beachhero_connection_ledger
+  where photographer_id = photo_a
+    and surfer_id = surfer_a
+    and beach_id = trestles
+    and capture_local_date = date '2025-08-10'
+    and status = 'active';
+  if cnt <> 1 then
+    raise exception 'duplicate second-beach same-day media must not double-score (got %)', cnt;
+  end if;
+
+  -- Photo A August: 4 points (10 rincon surfer_a, 10 rincon surfer_b, 10 trestles, 31 boundary).
   select connection_points into points
   from public.beachhero_public_rankings
   where month_start = month_aug and display_name = 'Hero18 Photo A';
@@ -183,9 +345,7 @@ begin
     raise exception 'Photo A September boundary point expected 1, got %', points;
   end if;
 
-  -- Multiple beaches contribute separately for the same surfer/photographer/day? 
-  -- Aug 10 rincon vs Aug 15 trestles already counted; same day different beaches:
-  -- covered by distinct capture dates above. Multiple surfers/photographers:
+  -- Photo B August: Aug 10 rincon (dim b) + Aug 12 trestles = 2.
   select connection_points into points
   from public.beachhero_public_rankings
   where month_start = month_aug and display_name = 'Hero18 Photo B';
@@ -465,12 +625,15 @@ begin
   end if;
 
   -- Late rollback after archive: live drops, archive stays frozen.
+  -- Use the unique Aug 31 boundary claim (no same-day duplicate sibling) so
+  -- reconcile cannot retarget onto another approved media for the same tuple.
+  -- Aug 10 trestles shares the day with a dim-c duplicate and would stay active.
   update public.identity_claims
   set status = 'resolved',
       verification_method = null,
       verified_by = null,
       verified_at = null
-  where id = claim_trestles;
+  where id = claim_boundary;
 
   select connection_points into live_points
   from public.beachhero_public_rankings
