@@ -1176,17 +1176,47 @@ if (!existsSync(hero19TakedownMigration)) {
     "media_takedown_appeal_days",
     "moderators cannot take down their own media",
     "moderators cannot reinstate their own media",
-    "purge_expired_revoked_media_storage",
     "list_revoked_media_due_for_purge",
     "complete_revoked_media_purge",
     "beachhero.taking_down_media",
     "beachhero.reinstating_media",
-    "storage.allow_delete_query",
+    "Storage API",
+    "Does not rename Storage objects",
     "HERO-25",
   ]) {
     if (!tdSql.includes(needle)) {
       fail(`HERO-19 takedown/retention migration missing marker: ${needle}`);
     }
+  }
+  if (/(^|\n)\s*delete\s+from\s+storage\.objects/i.test(tdSql)) {
+    fail(
+      "HERO-19 takedown/retention migration must not DELETE storage.objects (use Storage API)",
+    );
+  }
+  if (tdSql.includes("storage.allow_delete_query")) {
+    fail(
+      "HERO-19 takedown/retention migration must not use storage.allow_delete_query for purge",
+    );
+  }
+  if (tdSql.includes("purge_expired_revoked_media_storage")) {
+    fail(
+      "HERO-19 must not ship SQL purge_expired_revoked_media_storage (ops Storage API only)",
+    );
+  }
+  // take_down / reinstate must not SQL-rename storage.objects (backend divergence).
+  const takeDownFn = tdSql.slice(
+    tdSql.indexOf("create or replace function public.take_down_media_asset"),
+    tdSql.indexOf("create or replace function public.reinstate_media_asset"),
+  );
+  const reinstateFn = tdSql.slice(
+    tdSql.indexOf("create or replace function public.reinstate_media_asset"),
+    tdSql.indexOf("create or replace function public.list_revoked_media_due_for_purge"),
+  );
+  if (/update\s+storage\.objects/i.test(takeDownFn)) {
+    fail("take_down_media_asset must not UPDATE storage.objects (no SQL rename)");
+  }
+  if (/update\s+storage\.objects/i.test(reinstateFn)) {
+    fail("reinstate_media_asset must not UPDATE storage.objects (no SQL rename)");
   }
   ok("HERO-19 takedown + retention migration present");
 }
@@ -1207,21 +1237,25 @@ if (!existsSync(hero19TakedownTest)) {
     "direct moderator removed update must fail",
     "takedown must set moderation_status=removed",
     "taken-down media must leave public gallery",
-    "takedown must rename away the original Storage path",
-    "takedown must leave a revoked Storage rename marker",
+    "takedown must keep the original Storage path (no SQL rename)",
+    "takedown must not create a .revoked-* Storage rename marker",
+    "anon Storage RLS must deny taken-down public object",
+    "takedown event must record the real original Storage path",
     "takedown must create an active audit event",
     "media_takedown_events must not store content columns",
     "taken-down private media must clear preview_available",
+    "private takedown must keep the original Storage path (no SQL rename)",
     "reinstate must restore previous moderation_status",
     "reinstate must restore public gallery membership",
     "purge must remove expired revoked Storage objects",
-    "purge must delete revoked Storage bytes/metadata",
+    "purge must delete revoked Storage bytes/metadata via Storage API only",
     "purge must keep minimal audit row without retained paths",
     "purge must never delete active/non-revoked content",
     "reinstatement must be denied after purge",
     "authenticated clients must not list purge candidates",
     "authenticated clients must not purge revoked media",
     "anon must not read media_takedown_events",
+    "complete_revoked_media_purge must finalize the exact deleted event",
   ]) {
     if (!tdTest.includes(needle)) {
       fail(`hero19_takedown_retention.sql missing coverage marker: ${needle}`);
@@ -1245,9 +1279,21 @@ if (!existsSync(mediaTakedownIntegration)) {
     "non-moderator must not take down",
     "self-moderator must not take down own upload",
     "owner/original public path must fail after takedown",
+    "direct public-bucket after takedown",
+    "takedown must keep original public bytes until purge",
     "reinstate after purge must fail",
     "purge must not delete active content",
     "assertNoStorageLeak",
+    "self-reinstatement must be denied",
+    "ops purge must physically delete revoked bytes",
+    "ops purge must physically delete original bytes",
+    "unexpired revoked content must be preserved",
+    "failed delete leaves item eligible",
+    "retry must physically delete bytes",
+    "MEDIA_TAKEDOWN_HTTP_BASE_URL",
+    "authorized surfer footage before",
+    "owner public after takedown",
+    "anon public after reinstate",
   ]) {
     if (!integ.includes(needle)) {
       fail(`media-takedown.integration.mts missing coverage marker: ${needle}`);
@@ -1269,15 +1315,48 @@ if (!existsSync(opsPurgeScript)) {
   const ops = readFileSync(opsPurgeScript, "utf8");
   for (const needle of [
     "list_revoked_media_due_for_purge",
-    "purge_expired_revoked_media_storage",
+    "complete_revoked_media_purge",
+    "purgeAllRevokedMediaDue",
     "SUPABASE_SERVICE_ROLE_KEY",
     "PURGE_DRY_RUN",
+    "left eligible for retry",
   ]) {
     if (!ops.includes(needle)) {
       fail(`ops-purge-revoked-media.mts missing marker: ${needle}`);
     }
   }
+  if (ops.includes("purge_expired_revoked_media_storage")) {
+    fail("ops-purge must not call SQL purge_expired_revoked_media_storage");
+  }
   ok("ops purge revoked media script present");
+}
+
+const purgeLib = path.join(
+  root,
+  "apps",
+  "web",
+  "scripts",
+  "lib",
+  "purge-revoked-media.ts",
+);
+if (!existsSync(purgeLib)) {
+  fail("purge-revoked-media.ts missing");
+} else {
+  const lib = readFileSync(purgeLib, "utf8");
+  for (const needle of [
+    "storageObjectAbsent",
+    "storageObjectListed",
+    "purgeRevokedMediaBatch",
+    "completedEventIds",
+    "failures",
+    "refusing to delete live approved/ready media path",
+    "complete_revoked_media_purge",
+  ]) {
+    if (!lib.includes(needle)) {
+      fail(`purge-revoked-media.ts missing marker: ${needle}`);
+    }
+  }
+  ok("purge-revoked-media helper present");
 }
 
 if (process.exitCode) {

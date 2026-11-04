@@ -13,12 +13,13 @@ import "server-only";
  *   the signed-in caller via footage_inbox (owner + preview_available), then
  *   independently re-checks candidate ownership / visible_to_surfer / media
  *   readiness with the service role before reading Storage bytes.
- * - Audited `take_down_media_asset` sets moderation_status=removed and renames
- *   Storage objects to `.revoked-<uuid>` for public and private media, blocking
- *   gallery, `/api/media/.../content`, and `/api/footage/.../content` immediately.
+ * - Audited `take_down_media_asset` sets moderation_status=removed (bytes stay at
+ *   the original Storage key). Gallery, `/api/media/.../content`,
+ *   `/api/footage/.../content`, and Storage RLS deny access immediately.
  * - Provisional 30-day reinstate window; after that, ops purge
- *   (`npm run ops:purge-revoked-media`) deletes Storage bytes and keeps only a
- *   minimal audit row. Reapproval/reinstate requires a live object at storage_path.
+ *   (`npm run ops:purge-revoked-media`) deletes the recorded original key via the
+ *   Storage API (SQL only lists + completes) and keeps only a minimal audit row.
+ *   Reapproval/reinstate requires a live object at storage_path.
  */
 
 import { createClient } from "@/lib/supabase/server";

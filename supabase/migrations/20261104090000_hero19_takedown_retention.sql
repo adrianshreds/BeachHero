@@ -1,11 +1,16 @@
 -- HERO-19 Part A: audited media takedown + provisional 30-day retention/purge.
 --
 -- Provisional policy (Adrian-approved defaults; changeable later):
--- * Moderator takedown blocks access immediately on every delivery path.
+-- * Moderator takedown blocks access immediately on every delivery path via
+--   moderation_status = 'removed' (gallery, app content proxies, Storage RLS).
+-- * Storage object bytes stay at their original bucket/path through the window.
+--   Do NOT rename storage.objects in SQL — that only moves metadata and
+--   diverges from the Storage backend key (download/remove break).
 -- * 30-day appeal/reinstatement window; reinstate restores only via normal
 --   visibility/moderation rules (never bypasses them).
--- * After 30 days, a trusted purge permanently deletes Storage bytes for
---   taken-down / .revoked-* objects and keeps only a minimal audit row.
+-- * After 30 days, ops purge via Storage API permanently deletes Storage bytes
+--   at the recorded original key (SQL only lists + records completion)
+--   and keeps only a minimal audit row.
 -- * Moderators cannot take down or reinstate media they uploaded (self-review).
 -- * Report triage remains separate from media takedown (see prior HERO-19 groundwork).
 --
@@ -75,7 +80,7 @@ create index media_takedown_events_media_idx
   on public.media_takedown_events (media_asset_id, taken_down_at desc);
 
 comment on table public.media_takedown_events is
-  'HERO-19 media takedown audit. Stores ids/reason/moderator/timestamps only — never media bytes or content. Provisional 30-day reinstate window then purge.';
+  'HERO-19 media takedown audit. Stores ids/reason/moderator/timestamps and the real Storage bucket/path for later purge — never media bytes or content. Provisional 30-day reinstate window then purge.';
 
 alter table public.media_takedown_events enable row level security;
 alter table public.media_takedown_events force row level security;
@@ -143,8 +148,64 @@ create trigger media_assets_takedown_transition_guard
 comment on function public.media_assets_takedown_transition_guard() is
   'Requires audited take_down_media_asset / reinstate_media_asset for removed transitions (service_role/postgres exempt for fixtures).';
 
+-- Audited HERO-19 take_down / reinstate rely on moderation_status for access
+-- blocking. Skip the HERO-15 SQL metadata rename for those RPCs only so Storage
+-- backend keys stay aligned with storage.objects.name. The HERO-15 migration
+-- file is unchanged; non-audited leave-gallery paths still SQL-rename (follow-up).
+create or replace function public.media_assets_public_takedown()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, storage
+as $$
+declare
+  was_public_gallery boolean;
+  still_public_gallery boolean;
+  taking_down text := coalesce(nullif(current_setting('beachhero.taking_down_media', true), ''), '');
+  reinstating text := coalesce(nullif(current_setting('beachhero.reinstating_media', true), ''), '');
+begin
+  -- HERO-19 audited RPCs: status alone blocks delivery; do not SQL-rename.
+  if taking_down = '1' or reinstating = '1' then
+    return new;
+  end if;
+
+  was_public_gallery :=
+    old.visibility = 'public'
+    and old.moderation_status = 'approved'
+    and old.status = 'ready'
+    and old.storage_bucket = 'media-public';
+
+  still_public_gallery :=
+    new.visibility = 'public'
+    and new.moderation_status = 'approved'
+    and new.status = 'ready'
+    and new.storage_bucket = 'media-public';
+
+  -- Storage.protect_delete blocks DELETE; rename so prior signed URLs (path-bound) fail.
+  -- NOTE: SQL rename only moves storage.objects metadata; backend bytes stay under
+  -- the original key (HERO-15 follow-up — needs a Storage API based fix).
+  if was_public_gallery and not still_public_gallery then
+    update storage.objects
+    set name = old.storage_path || '.revoked-' || gen_random_uuid()::text
+    where bucket_id = 'media-public'
+      and name = old.storage_path;
+  end if;
+
+  if was_public_gallery
+     and still_public_gallery
+     and old.storage_path is distinct from new.storage_path then
+    update storage.objects
+    set name = old.storage_path || '.revoked-' || gen_random_uuid()::text
+    where bucket_id = 'media-public'
+      and name = old.storage_path;
+  end if;
+
+  return new;
+end;
+$$;
+
 comment on function public.media_assets_public_takedown() is
-  'Renames media-public Storage objects to <path>.revoked-<uuid> when media leaves approved public gallery eligibility. Private takedown rename is handled by take_down_media_asset. Orphans retained until HERO-19 purge after the provisional appeal window.';
+  'HERO-15: renames media-public Storage metadata when media leaves approved public gallery eligibility (non-audited paths). Skipped during HERO-19 take_down_media_asset / reinstate_media_asset — those rely on moderation_status and keep the original Storage key.';
 
 -- ---------------------------------------------------------------------------
 -- take_down_media_asset
@@ -168,7 +229,7 @@ create or replace function public.take_down_media_asset(
 returns public.media_takedown_receipt
 language plpgsql
 security definer
-set search_path = public, storage
+set search_path = public
 as $$
 declare
   actor uuid := auth.uid();
@@ -178,8 +239,6 @@ declare
   prev_bucket text;
   prev_path text;
   reason_clean text := nullif(left(btrim(coalesce(p_reason, '')), 2000), '');
-  revoked_name text;
-  rename_count integer := 0;
   event public.media_takedown_events%rowtype;
   report public.moderation_reports%rowtype;
   appeal_days integer := public.media_takedown_appeal_days();
@@ -240,14 +299,9 @@ begin
   prev_moderation := media.moderation_status;
   prev_bucket := media.storage_bucket;
   prev_path := media.storage_path;
-  revoked_name := prev_path || '.revoked-' || gen_random_uuid()::text;
 
-  update storage.objects
-  set name = revoked_name
-  where bucket_id = prev_bucket
-    and name = prev_path;
-  get diagnostics rename_count = row_count;
-
+  -- Status blocks gallery + proxies + Storage RLS. Keep the real Storage key
+  -- so reinstate and Storage API purge stay aligned with the backend object.
   perform set_config('beachhero.taking_down_media', '1', true);
 
   update public.media_assets
@@ -276,8 +330,9 @@ begin
     prev_moderation,
     prev_bucket,
     prev_path,
-    case when rename_count > 0 then prev_bucket else null end,
-    case when rename_count > 0 then revoked_name else null end,
+    -- Record the real key for purge (revoked_* mirrors previous_* for ops list).
+    prev_bucket,
+    prev_path,
     taken_at,
     taken_at + make_interval(days => appeal_days)
   )
@@ -313,7 +368,7 @@ revoke all on function public.take_down_media_asset(uuid, text, uuid) from publi
 grant execute on function public.take_down_media_asset(uuid, text, uuid) to authenticated;
 
 comment on function public.take_down_media_asset(uuid, text, uuid) is
-  'Moderator-only audited media takedown. Renames Storage object, sets moderation_status=removed, writes media_takedown_events. No self-review. Reusable pattern for HERO-25 hide RPC.';
+  'Moderator-only audited media takedown. Sets moderation_status=removed (blocks delivery via gallery/proxies/RLS), records the real Storage bucket/path for later purge, writes media_takedown_events. Does not rename Storage objects. No self-review. Reusable pattern for HERO-25 hide RPC.';
 
 -- ---------------------------------------------------------------------------
 -- reinstate_media_asset
@@ -326,14 +381,13 @@ create or replace function public.reinstate_media_asset(
 returns public.media_takedown_receipt
 language plpgsql
 security definer
-set search_path = public, storage
+set search_path = public
 as $$
 declare
   actor uuid := auth.uid();
   media public.media_assets%rowtype;
   event public.media_takedown_events%rowtype;
   notes_clean text := nullif(left(btrim(coalesce(p_notes, '')), 2000), '');
-  rename_count integer := 0;
 begin
   if actor is null then
     raise exception 'authentication required';
@@ -380,27 +434,8 @@ begin
     raise exception 'media is not in taken-down state';
   end if;
 
-  -- Restore Storage object to the pre-takedown path before reapproval checks run.
-  if event.revoked_storage_bucket is not null
-     and event.revoked_storage_path is not null
-     and event.previous_storage_path is not null then
-    update storage.objects
-    set name = event.previous_storage_path
-    where bucket_id = event.revoked_storage_bucket
-      and name = event.revoked_storage_path;
-    get diagnostics rename_count = row_count;
-
-    if rename_count = 0 then
-      raise exception
-        'cannot reinstate: revoked Storage object missing; upload a replacement then use trusted republish';
-    end if;
-  elsif event.previous_moderation_status = 'approved'
-        and event.previous_visibility = 'public'
-        and event.previous_storage_bucket = 'media-public' then
-    raise exception
-      'cannot reinstate public gallery media without a revoked Storage object to restore';
-  end if;
-
+  -- Bytes were never moved; reapproval still requires a live object at storage_path
+  -- (enforced by existing public-gallery reapproval guards).
   perform set_config('beachhero.reinstating_media', '1', true);
 
   update public.media_assets
@@ -443,7 +478,7 @@ revoke all on function public.reinstate_media_asset(uuid, text) from public;
 grant execute on function public.reinstate_media_asset(uuid, text) to authenticated;
 
 comment on function public.reinstate_media_asset(uuid, text) is
-  'Moderator-only reinstatement within the provisional 30-day window. Restores prior visibility/moderation only; never bypasses gallery reapproval rules. Denied after purge or deadline.';
+  'Moderator-only reinstatement within the provisional 30-day window. Restores prior visibility/moderation only; never bypasses gallery reapproval rules. Bytes stay at the original Storage key. Denied after purge or deadline.';
 
 -- ---------------------------------------------------------------------------
 -- Purge helpers (service_role / postgres only)
@@ -463,8 +498,9 @@ returns table (
 )
 language plpgsql
 security definer
-set search_path = public, storage
+set search_path = public
 as $$
+#variable_conflict use_column
 declare
   lim integer := greatest(1, least(coalesce(p_limit, 100), 500));
 begin
@@ -473,13 +509,21 @@ begin
   end if;
 
   return query
-  select *
+  select
+    due.event_id,
+    due.media_asset_id,
+    due.storage_bucket,
+    due.storage_path,
+    due.taken_down_at,
+    due.reinstate_deadline_at,
+    due.source
   from (
+    -- Expired takedown events: purge the recorded real Storage key.
     select
       e.id as event_id,
       e.media_asset_id,
-      e.revoked_storage_bucket as storage_bucket,
-      e.revoked_storage_path as storage_path,
+      coalesce(e.revoked_storage_bucket, e.previous_storage_bucket) as storage_bucket,
+      coalesce(e.revoked_storage_path, e.previous_storage_path) as storage_path,
       e.taken_down_at,
       e.reinstate_deadline_at,
       'takedown_event'::text as source
@@ -487,41 +531,49 @@ begin
     where e.reinstated_at is null
       and e.purged_at is null
       and e.reinstate_deadline_at <= now()
-      and e.revoked_storage_bucket is not null
-      and e.revoked_storage_path is not null
-
-    union all
-
-    -- Orphan .revoked-* blobs (e.g. HERO-15 public rename without an event row).
-    select
-      null::uuid as event_id,
-      null::uuid as media_asset_id,
-      o.bucket_id as storage_bucket,
-      o.name as storage_path,
-      o.updated_at as taken_down_at,
-      o.updated_at + make_interval(days => public.media_takedown_appeal_days())
-        as reinstate_deadline_at,
-      'orphan_revoked'::text as source
-    from storage.objects o
-    where o.bucket_id in ('media-public', 'media-private')
-      and o.name like '%.revoked-%'
-      and o.updated_at <= now() - make_interval(days => public.media_takedown_appeal_days())
+      and coalesce(e.revoked_storage_path, e.previous_storage_path) is not null
+      and coalesce(e.revoked_storage_bucket, e.previous_storage_bucket) is not null
+      -- Never list a path that is currently live approved/ready.
       and not exists (
         select 1
         from public.media_assets m
-        where m.storage_bucket = o.bucket_id
-          and m.storage_path = o.name
+        where m.storage_bucket = coalesce(e.revoked_storage_bucket, e.previous_storage_bucket)
+          and m.storage_path = coalesce(e.revoked_storage_path, e.previous_storage_path)
+          and m.moderation_status = 'approved'
+          and m.status = 'ready'
       )
+      -- Never list a path that belongs to a non-removed asset.
       and not exists (
         select 1
-        from public.media_takedown_events e
-        where e.revoked_storage_bucket = o.bucket_id
-          and e.revoked_storage_path = o.name
-          and e.purged_at is null
-          and e.reinstated_at is null
+        from public.media_assets m
+        where m.storage_bucket = coalesce(e.revoked_storage_bucket, e.previous_storage_bucket)
+          and m.storage_path = coalesce(e.revoked_storage_path, e.previous_storage_path)
+          and m.moderation_status is distinct from 'removed'
       )
-  ) due_rows
-  order by due_rows.reinstate_deadline_at asc
+
+    union all
+
+    -- Expired events with no Storage path recorded (nothing to delete).
+    select
+      e.id as event_id,
+      e.media_asset_id,
+      coalesce(e.revoked_storage_bucket, e.previous_storage_bucket, '') as storage_bucket,
+      ''::text as storage_path,
+      e.taken_down_at,
+      e.reinstate_deadline_at,
+      'pathless_takedown_event'::text as source
+    from public.media_takedown_events e
+    where e.reinstated_at is null
+      and e.purged_at is null
+      and e.reinstate_deadline_at <= now()
+      and coalesce(e.revoked_storage_path, e.previous_storage_path) is null
+
+    -- Legacy HERO-15 orphan .revoked-* metadata rows are intentionally NOT listed.
+    -- SQL rename left backend bytes under the original key; Storage API
+    -- remove(.revoked-*) would orphan bytes. Needs a Storage API based fix
+    -- (see docs/MEDIA_TAKEDOWN_RETENTION.md).
+  ) due
+  order by due.reinstate_deadline_at asc
   limit lim;
 end;
 $$;
@@ -530,7 +582,7 @@ revoke all on function public.list_revoked_media_due_for_purge(integer) from pub
 grant execute on function public.list_revoked_media_due_for_purge(integer) to service_role;
 
 comment on function public.list_revoked_media_due_for_purge(integer) is
-  'Service-role only. Lists expired takedown revoked paths and aged orphan .revoked-* objects for purge. Never returns media content.';
+  'Service-role only. Lists expired takedown events with their recorded real Storage keys for Storage API purge. Excludes live/non-removed paths and legacy HERO-15 .revoked-* orphans (metadata/backend divergence). Never returns media content.';
 
 create or replace function public.complete_revoked_media_purge(
   p_event_ids uuid[]
@@ -570,83 +622,11 @@ revoke all on function public.complete_revoked_media_purge(uuid[]) from public;
 grant execute on function public.complete_revoked_media_purge(uuid[]) to service_role;
 
 comment on function public.complete_revoked_media_purge(uuid[]) is
-  'Service-role only. Marks takedown events purged and clears retained Storage path fields. Idempotent.';
+  'Service-role only. Marks takedown events purged and clears retained Storage path fields for an exact event-id list after Storage API delete succeeded. Idempotent.';
 
-create or replace function public.purge_expired_revoked_media_storage(
-  p_limit integer default 100
-)
-returns table (
-  purged_event_id uuid,
-  purged_bucket text,
-  purged_path text,
-  source text
-)
-language plpgsql
-security definer
-set search_path = public, storage
-as $$
-declare
-  rec record;
-  deleted_count integer;
-  event_ids uuid[] := array[]::uuid[];
-begin
-  if not public.is_service_or_postgres() then
-    raise exception 'revoked media storage purge requires service role';
-  end if;
-
-  -- Allow Storage metadata DELETE for this trusted purge only.
-  perform set_config('storage.allow_delete_query', 'true', true);
-
-  for rec in
-    select *
-    from public.list_revoked_media_due_for_purge(p_limit)
-  loop
-    -- Never delete an object that is still the live path of approved/ready media.
-    if exists (
-      select 1
-      from public.media_assets m
-      where m.storage_bucket = rec.storage_bucket
-        and m.storage_path = rec.storage_path
-        and m.moderation_status = 'approved'
-        and m.status = 'ready'
-    ) then
-      continue;
-    end if;
-
-    delete from storage.objects
-    where bucket_id = rec.storage_bucket
-      and name = rec.storage_path;
-    get diagnostics deleted_count = row_count;
-
-    if rec.event_id is not null then
-      event_ids := array_append(event_ids, rec.event_id);
-    end if;
-
-    purged_event_id := rec.event_id;
-    purged_bucket := rec.storage_bucket;
-    purged_path := rec.storage_path;
-    source := rec.source;
-    return next;
-  end loop;
-
-  perform public.complete_revoked_media_purge(event_ids);
-
-  -- Mark past-deadline events with no Storage path (already missing object).
-  update public.media_takedown_events e
-  set
-    purged_at = coalesce(e.purged_at, now()),
-    previous_storage_path = null,
-    revoked_storage_bucket = null,
-    revoked_storage_path = null
-  where e.reinstated_at is null
-    and e.purged_at is null
-    and e.reinstate_deadline_at <= now()
-    and e.revoked_storage_path is null;
-end;
-$$;
-
-revoke all on function public.purge_expired_revoked_media_storage(integer) from public;
-grant execute on function public.purge_expired_revoked_media_storage(integer) to service_role;
-
-comment on function public.purge_expired_revoked_media_storage(integer) is
-  'Service-role/postgres only. Idempotent purge of expired revoked Storage objects. Never deletes active approved content. Scheduling is out of scope (HERO-22); run via ops script.';
+-- Physical bytes MUST be deleted via the Storage API (storage.from(bucket).remove)
+-- against the recorded original key. Do not remove Storage rows with SQL — that
+-- orphans backend objects (see Supabase docs: guides/storage/management/delete-objects).
+-- Ops: apps/web `npm run ops:purge-revoked-media` lists via
+-- list_revoked_media_due_for_purge, removes via Storage API, then calls
+-- complete_revoked_media_purge for the exact successfully deleted event ids.

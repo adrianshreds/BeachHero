@@ -22,8 +22,9 @@ declare
   public_path text;
   private_path text;
   self_path text;
-  revoked_path text;
+  recorded_path text;
   event_id uuid;
+  purge_event_id uuid;
   cnt integer;
   status_now public.moderation_status;
   gallery_count integer;
@@ -32,6 +33,7 @@ declare
   purge_count integer;
   audit_reason text;
   audit_has_content boolean;
+  anon_can_read boolean;
 begin
   select id into beach from public.beaches where slug = 'rincon' limit 1;
   if beach is null then
@@ -161,7 +163,7 @@ begin
     raise exception 'direct moderator removed update must fail';
   end if;
 
-  -- -------- audited public takedown --------
+  -- -------- audited public takedown (no SQL Storage rename) --------
   perform public.take_down_media_asset(public_media, 'public abuse', report_id);
 
   select moderation_status into status_now
@@ -180,23 +182,41 @@ begin
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claim.role', '', true);
 
+  -- Original Storage metadata key must remain (no SQL rename).
   select count(*) into cnt
   from storage.objects
   where bucket_id = 'media-public' and name = public_path;
-  if cnt <> 0 then
-    raise exception 'takedown must rename away the original Storage path';
+  if cnt <> 1 then
+    raise exception 'takedown must keep the original Storage path (no SQL rename)';
   end if;
 
   select count(*) into cnt
   from storage.objects
   where bucket_id = 'media-public'
     and name like (public_path || '.revoked-%');
-  if cnt <> 1 then
-    raise exception 'takedown must leave a revoked Storage rename marker';
+  if cnt <> 0 then
+    raise exception 'takedown must not create a .revoked-* Storage rename marker';
   end if;
 
-  select e.id, e.reason, e.revoked_storage_path
-  into event_id, audit_reason, revoked_path
+  -- Anon Storage RLS must deny the public object once removed.
+  set local role anon;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', 'anon', true);
+  select exists (
+    select 1
+    from storage.objects
+    where bucket_id = 'media-public' and name = public_path
+  ) into anon_can_read;
+  if anon_can_read then
+    raise exception 'anon Storage RLS must deny taken-down public object';
+  end if;
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  select e.id, e.reason, e.previous_storage_path
+  into event_id, audit_reason, recorded_path
   from public.media_takedown_events e
   where e.media_asset_id = public_media
     and e.reinstated_at is null
@@ -206,6 +226,9 @@ begin
   end if;
   if audit_reason is distinct from 'public abuse' then
     raise exception 'audit reason mismatch';
+  end if;
+  if recorded_path is distinct from public_path then
+    raise exception 'takedown event must record the real original Storage path';
   end if;
 
   -- Audit row must not contain content-like fields / payload.
@@ -257,8 +280,8 @@ begin
   select count(*) into cnt
   from storage.objects
   where bucket_id = 'media-private' and name = private_path;
-  if cnt <> 0 then
-    raise exception 'private takedown must rename away original path';
+  if cnt <> 1 then
+    raise exception 'private takedown must keep the original Storage path (no SQL rename)';
   end if;
 
   -- -------- reinstate within window --------
@@ -282,6 +305,16 @@ begin
     raise exception 'reinstate must restore public gallery membership';
   end if;
 
+  -- Anon Storage RLS should allow the reinstated public object again.
+  select exists (
+    select 1
+    from storage.objects
+    where bucket_id = 'media-public' and name = public_path
+  ) into anon_can_read;
+  if not anon_can_read then
+    raise exception 'anon Storage RLS must allow reinstated public object';
+  end if;
+
   set local role postgres;
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claim.role', '', true);
@@ -289,11 +322,12 @@ begin
   from storage.objects
   where bucket_id = 'media-public' and name = public_path;
   if cnt <> 1 then
-    raise exception 'reinstate must restore original Storage path';
+    raise exception 'reinstate must leave the original Storage path in place';
   end if;
 
-  -- -------- reinstate denied after purge --------
-  -- Take down again, backdate deadline, purge, then reinstate must fail.
+  -- -------- reinstate denied after purge (SQL lists + completes only) --------
+  -- Physical Storage API delete is covered by apps/web media-takedown integration.
+  -- Take down again, backdate deadline, list → complete exact event, reinstate fails.
   set local role authenticated;
   perform set_config('request.jwt.claim.sub', mod_user::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
@@ -311,18 +345,32 @@ begin
     and reinstated_at is null
     and purged_at is null;
 
+  select e.id, coalesce(e.revoked_storage_path, e.previous_storage_path)
+  into purge_event_id, recorded_path
+  from public.media_takedown_events e
+  where e.media_asset_id = public_media
+    and e.reinstated_at is null
+    and e.purged_at is null;
+  if purge_event_id is null or recorded_path is null then
+    raise exception 'expired takedown must retain the real Storage object identity for purge';
+  end if;
+  if recorded_path is distinct from public_path then
+    raise exception 'purge listing must use the original Storage path';
+  end if;
+
   select count(*) into purge_count
-  from public.purge_expired_revoked_media_storage(50);
+  from public.list_revoked_media_due_for_purge(50) due
+  where due.event_id = purge_event_id
+    and due.storage_path = recorded_path;
   if purge_count < 1 then
     raise exception 'purge must remove expired revoked Storage objects';
   end if;
 
-  select count(*) into cnt
-  from storage.objects
-  where bucket_id = 'media-public'
-    and name like (public_path || '.revoked-%');
-  if cnt <> 0 then
-    raise exception 'purge must delete revoked Storage bytes/metadata';
+  -- Simulate ops Storage API success by completing the exact listed event id.
+  -- SQL must not DELETE storage.objects (would orphan backend bytes).
+  select public.complete_revoked_media_purge(array[purge_event_id]) into cnt;
+  if cnt < 1 then
+    raise exception 'complete_revoked_media_purge must finalize the exact deleted event';
   end if;
 
   select count(*) into cnt
@@ -335,20 +383,25 @@ begin
     raise exception 'purge must keep minimal audit row without retained paths';
   end if;
 
-  -- Idempotent re-run
+  -- Listed set no longer includes the completed event (idempotent list).
   select count(*) into purge_count
-  from public.purge_expired_revoked_media_storage(50);
-  -- may be 0 or only unrelated orphans; must not error
-  if purge_count < 0 then
-    raise exception 'idempotent purge returned invalid count';
+  from public.list_revoked_media_due_for_purge(50) due
+  where due.event_id = purge_event_id;
+  if purge_count <> 0 then
+    raise exception 'completed purge events must leave the due-for-purge list';
   end if;
 
-  -- Active approved content must remain (self_media still present)
+  -- Active / non-purged content must remain (self_media still present)
   select count(*) into cnt
   from storage.objects
   where bucket_id = 'media-private' and name = self_path;
   if cnt <> 1 then
     raise exception 'purge must never delete active/non-revoked content';
+  end if;
+
+  -- No SQL helper may delete storage.objects for purge (Storage API only).
+  if to_regprocedure('public.purge_expired_revoked_media_storage(integer)') is not null then
+    raise exception 'purge must delete revoked Storage bytes/metadata via Storage API only';
   end if;
 
   set local role authenticated;
@@ -384,7 +437,7 @@ begin
 
   raised := false;
   begin
-    perform public.purge_expired_revoked_media_storage(10);
+    perform public.complete_revoked_media_purge(array[purge_event_id]);
   exception
     when others then
       raised := true;

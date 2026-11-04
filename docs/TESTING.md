@@ -33,7 +33,7 @@ Find-footage + referral API: `cd apps/web && npm run test:find-footage` (HERO-24
 
 Invite HTTP claim journey: start the web app, then `INVITE_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:invite-http` (HERO-24; needs local Supabase + Next).
 
-Media takedown + retention: `cd apps/web && npm run test:media-takedown` (HERO-19; needs local Supabase with migration applied). SQL suite: `supabase/tests/hero19_takedown_retention.sql`. Ops purge (manual): `npm run ops:purge-revoked-media`.
+Media takedown + retention: `cd apps/web && npm run test:media-takedown` (HERO-19; needs local Supabase with migration applied). HTTP content lifecycle checks run when `MEDIA_TAKEDOWN_HTTP_BASE_URL` (or `INVITE_HTTP_BASE_URL`) points at a running Next server; otherwise they skip. SQL suite: `supabase/tests/hero19_takedown_retention.sql`. Ops purge (manual): `npm run ops:purge-revoked-media`.
 
 When changing RLS, Storage, auth, media, rankings, matching, or moderation:
 
