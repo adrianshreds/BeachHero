@@ -226,10 +226,15 @@ if (!existsSync(workflow)) {
     "media_galleries_and_footage_inbox.sql",
     "rls_footage_matching.sql",
     "rls_moderation_reports.sql",
+    "identity_claims.sql",
+    "beachhero_rankings.sql",
     "hero19_takedown_retention.sql",
     "test:surfhero-rankings",
+    "test:beachhero-rankings",
     "test:media-galleries",
     "test:footage-matching",
+    "test:identity-claims",
+    "test:identity-claims-http",
     "test:find-footage",
     "test:invite-http",
     "test:moderation-reports",
@@ -788,6 +793,110 @@ if (!existsSync(surfheroHardeningMigration)) {
     }
   }
   ok("SurfHero rankings security hardening migration present");
+}
+
+const beachheroRankingsMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261103200000_beachhero_monthly_rankings.sql",
+);
+if (!existsSync(beachheroRankingsMigration)) {
+  fail("BeachHero monthly rankings migration missing");
+} else {
+  const bhSql = readFileSync(beachheroRankingsMigration, "utf8");
+  for (const needle of [
+    "capture_local_date",
+    "close_beachhero_month",
+    "beachhero_public_rankings",
+    "beachhero_public_archives",
+    "beachhero_public_winners",
+    "beachhero_public_month_closures",
+    "beachhero_own_connection_points",
+    "tied_with_previous",
+    "sort_key",
+    "grant select (month_start, closed_at)",
+    "Late reversals/corrections update",
+  ]) {
+    if (!bhSql.includes(needle)) {
+      fail(`BeachHero rankings migration missing marker: ${needle}`);
+    }
+  }
+  ok("BeachHero monthly rankings migration present");
+}
+
+const beachheroLedgerHardeningMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261103210000_beachhero_ledger_write_hardening.sql",
+);
+if (!existsSync(beachheroLedgerHardeningMigration)) {
+  fail("BeachHero ledger write hardening migration missing");
+} else {
+  const ledgerSql = readFileSync(beachheroLedgerHardeningMigration, "utf8");
+  for (const needle of [
+    "drop policy if exists beachhero_ledger_moderator_write",
+    "revoke all on public.beachhero_connection_ledger",
+    "grant select on public.beachhero_connection_ledger to authenticated",
+    "award_beachhero_point_on_claim_approval",
+    "SECURITY DEFINER",
+    "search_path = public",
+    "Manual moderator ledger corrections beyond claim transitions are a follow-up",
+  ]) {
+    if (!ledgerSql.includes(needle)) {
+      fail(`BeachHero ledger hardening migration missing marker: ${needle}`);
+    }
+  }
+  ok("BeachHero ledger write hardening migration present");
+}
+
+const beachheroRankingsTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "beachhero_rankings.sql",
+);
+if (!existsSync(beachheroRankingsTest)) {
+  fail("beachhero_rankings.sql missing");
+} else {
+  const bhTest = readFileSync(beachheroRankingsTest, "utf8");
+  for (const needle of [
+    "duplicate same-day media must not double-score",
+    "second surfer same photographer/date/beach must score independently",
+    "duplicate second-surfer same-day media must not double-score",
+    "second photographer same surfer/date/beach must score independently",
+    "duplicate second-photographer same-day media must not double-score",
+    "second beach same surfer/photographer/date must score independently",
+    "duplicate second-beach same-day media must not double-score",
+    "Photo A September boundary point expected 1",
+    "Photos B and C should share rank 2",
+    "exactly one of the tied photographers should be marked tied_with_previous",
+    "a moderator with points in the month must not close it",
+    "empty leaderboards must stay empty",
+    "ordinary users must not insert ledger rows",
+    "ordinary users must not update ledger rows",
+    "ordinary users must not delete ledger rows",
+    "moderators must not insert ledger rows",
+    "moderators must not update ledger rows",
+    "moderators must not delete ledger rows",
+    "beachhero_ledger_moderator_write must be dropped",
+    "authenticated raw",
+    "verification rollback must drop live August points",
+    "retry idempotency",
+    "archived winners must stay frozen after late corrections",
+    "cannot archive a BeachHero month before it has ended",
+    "anon must not read beachhero_month_closures.closed_by/notes",
+    "other photographer must not read private ledger detail",
+    "ordinary clients must not execute beachhero_ranked_standings",
+    "public BeachHero views must not expose private identifiers",
+    "rollback;",
+  ]) {
+    if (!bhTest.includes(needle)) {
+      fail(`beachhero_rankings.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("beachhero_rankings.sql covers ranking calculation + archives");
 }
 
 const mediaGalleriesMigration = path.join(

@@ -33,6 +33,24 @@ Find-footage + referral API: `cd apps/web && npm run test:find-footage` (HERO-24
 
 Invite HTTP claim journey: start the web app, then `INVITE_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:invite-http` (HERO-24; needs local Supabase + Next).
 
+Independent identity claims: `cd apps/web && npm run test:identity-claims` (HERO-17; needs local Supabase). Covers explicit claims, concurrent retries, evidence, participant/moderator self-review, raw writes, consent withdrawal, rejection, dispute, revocation, private audits, sibling retarget, and concurrent dual-revoke / dispute-revoke / re-approval. The matching SQL suite is `supabase/tests/identity_claims.sql`; it rolls back its fixtures.
+
+BeachHero monthly rankings: `cd apps/web && npm run test:beachhero-rankings` (HERO-18; needs local Supabase with the HERO-18 migration applied). Covers retry idempotency, duplicate same-day media, multiple beaches/days/month boundaries, dispute/revoke rollback and re-approval, archive freeze, and public/own-view privacy negatives. The SQL suite is `supabase/tests/beachhero_rankings.sql`; it rolls back its fixtures.
+
+Private claim review media + claim page ACLs: start the web app, then `CLAIMS_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:identity-claims-http`. Verifies photographer byte streaming, independent moderator access only during a dispute, denial for anonymous/other accounts, unavailable media without Storage URL disclosure, and authenticated HTML for `/app/footage/[candidateId]` → `/studio/claims/[id]` → `/mod/disputes/[id]` action surfaces. Sessions use the local password test helper (not browser OTP). The suite skips when this URL is absent; CI sets it and runs against the production build.
+
+### Browser OTP claim journey (HERO-17)
+
+Executable browser coverage (not the password HTTP suite):
+
+`CLAIMS_BROWSER_BASE_URL=http://127.0.0.1:3000 npm run test:identity-claims-browser`
+
+Requires a running Next server, local Supabase + Mailpit (`:54324`), system Playwright (resolved via `PLAYWRIGHT_MODULE` env var or a resolvable `playwright` module), and Chromium (`CLAIMS_BROWSER_CHROMIUM`, default `/usr/bin/chromium`). **Playwright is not a repo dependency** — the suite skips when the base URL or Playwright module is missing. Do not treat `test:identity-claims-http` as browser OTP proof.
+
+The browser suite signs in four synthetic users with real email OTP + onboarding, seeds narrowly owned authorized footage fixtures (service-role; not a photographer UI upload path), then exercises That’s me → photographer approve (independent evidence) → dispute → unrelated moderator resolve, photographer reject on a second capture day, anonymous redirect denial, cross-account photographer denial, participant-moderator self-review denial, and BeachHero ledger credit/reversal. OTP values are never logged. Cleanup deletes only the users/media/claims this suite creates.
+
+Optional manual follow-up still useful before product acceptance: photographer **UI** upload/authorize (the automated browser path seeds the candidate) and a human pass on provisional claim UX.
+
 Media takedown + retention: `cd apps/web && npm run test:media-takedown` (HERO-19; needs local Supabase with migration applied). HTTP content lifecycle checks run when `MEDIA_TAKEDOWN_HTTP_BASE_URL` (or `INVITE_HTTP_BASE_URL`) points at a running Next server; otherwise they skip. SQL suite: `supabase/tests/hero19_takedown_retention.sql`. Ops purge (manual): `npm run ops:purge-revoked-media`.
 
 When changing RLS, Storage, auth, media, rankings, matching, or moderation:

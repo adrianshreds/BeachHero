@@ -8,6 +8,7 @@ import { StatePanel } from "@/components/state-panel";
 import { secondaryButtonClass } from "@/components/ui-links";
 import { formatWallInTimeZone } from "@/lib/auth/beach-time";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
+import { MOD_SESSION_DETAIL_SELECT } from "@/lib/sessions/selects";
 import {
   ELIGIBILITY_NOTICE,
   eligibleMinutesForDisplay,
@@ -40,7 +41,7 @@ export default async function ModSessionDetailPage({
   const { data: session, error } = await supabase
     .from("surf_sessions")
     .select(
-      "id, beach_id, local_surf_date, start_at, end_at, duration_minutes, status, source, purpose, surfer_notes, review_notes, confirmation, confirmed_at, duration_anomaly, eligible_minutes, reviewed_at, beaches(name, timezone)",
+      MOD_SESSION_DETAIL_SELECT,
     )
     .eq("id", id)
     .maybeSingle();
