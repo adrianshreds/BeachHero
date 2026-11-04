@@ -1,18 +1,59 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import {
-  BeachHeroBoardSection,
-  SampleBadge,
+  BeachHeroLeaderboardTable,
+  BeachHeroWinnersArchive,
 } from "@/components/ranking-tables";
-import { getBeachHeroBoard, RANKINGS_SAMPLE_NOTICE } from "@/data/rankings";
+import { StatePanel } from "@/components/state-panel";
+import {
+  getBeachHeroBoard,
+  shiftMonth,
+} from "@/lib/beachhero/rankings";
 
 export const metadata: Metadata = {
   title: "BeachHero rankings",
-  description: "Monthly BeachHero photographer rankings. Sample data only.",
+  description:
+    "Monthly BeachHero photographer rankings from independently verified surfer connections.",
 };
 
-export default function BeachHeroRankingsPage() {
-  const board = getBeachHeroBoard();
+type SearchParams = Promise<{
+  month?: string | string[];
+}>;
+
+function first(value: string | string[] | undefined): string | undefined {
+  if (Array.isArray(value)) return value[0];
+  return value;
+}
+
+export default async function BeachHeroRankingsPage({
+  searchParams,
+}: {
+  searchParams: SearchParams;
+}) {
+  const params = await searchParams;
+  const month = first(params.month);
+  const board = await getBeachHeroBoard({ month });
+
+  if (!board.ok) {
+    return (
+      <div className="space-y-8">
+        <PageHeader
+          eyebrow="BeachHero · photographers"
+          title="BeachHero rankings"
+          description="Monthly standings from independently verified surfer connections."
+        />
+        <StatePanel
+          variant="error"
+          title="Rankings unavailable"
+          description={board.message}
+        />
+      </div>
+    );
+  }
+
+  const prevMonth = shiftMonth(board.monthStart, -1);
+  const nextMonth = shiftMonth(board.monthStart, 1);
 
   return (
     <div className="space-y-8">
@@ -21,15 +62,83 @@ export default function BeachHeroRankingsPage() {
         title="BeachHero rankings"
         description={
           <>
-            Monthly photographer standings from published, approved Surf Drops.
-            Public totals only. <SampleBadge />
+            Monthly standings for photographers, based on surfers they&apos;ve
+            verified in their shots.
           </>
         }
       />
-      <p className="border border-amber-300 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
-        {RANKINGS_SAMPLE_NOTICE} Scoring rules are still being finalized.
+
+      <p className="border border-zinc-200 bg-zinc-50 px-4 py-3 text-sm leading-6 text-zinc-700">
+        A photographer earns one point for each surfer they verify, per beach
+        and day. More photos of the same surfer that day don&apos;t add points.
+        Rankings only show names and totals, never who was photographed or
+        where. Past months are final once closed.
       </p>
-      <BeachHeroBoardSection board={board} />
+
+      <form
+        method="get"
+        className="flex flex-wrap items-end gap-4 border border-zinc-200 bg-white px-4 py-4"
+      >
+        <label className="flex min-w-[10rem] flex-col gap-1 text-sm">
+          <span className="font-medium text-zinc-700">Month</span>
+          <input
+            type="month"
+            name="month"
+            defaultValue={board.monthStart.slice(0, 7)}
+            className="border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900"
+          />
+        </label>
+        <button
+          type="submit"
+          className="border border-zinc-900 bg-zinc-900 px-4 py-2 text-sm font-medium text-white"
+        >
+          Update
+        </button>
+      </form>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-zinc-900">
+            {board.periodLabel}
+          </h2>
+          <p className="text-sm text-zinc-500">
+            {board.archived ? "Archived snapshot" : "Live standings"}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-3 text-sm">
+          <Link
+            href={`/rankings/beachhero?month=${prevMonth.slice(0, 7)}`}
+            className="underline underline-offset-2"
+          >
+            Previous month
+          </Link>
+          <Link
+            href={`/rankings/beachhero?month=${nextMonth.slice(0, 7)}`}
+            className="underline underline-offset-2"
+          >
+            Next month
+          </Link>
+        </div>
+      </div>
+
+      <BeachHeroLeaderboardTable
+        periodLabel={board.periodLabel}
+        entries={board.entries}
+        source={board.source}
+      />
+
+      <section className="space-y-3" aria-labelledby="beachhero-winners">
+        <h2
+          id="beachhero-winners"
+          className="text-lg font-semibold text-zinc-900"
+        >
+          Previous winners
+        </h2>
+        <p className="text-sm text-zinc-500">
+          Frozen monthly archives. Empty until months are closed.
+        </p>
+        <BeachHeroWinnersArchive winners={board.winners} />
+      </section>
     </div>
   );
 }

@@ -9,7 +9,6 @@ import {
   getBeachBySlug,
   getBeachSlugs,
 } from "../src/data/beaches.ts";
-import { getBeachHeroBoard } from "../src/data/rankings.ts";
 import {
   formatApprovedHours,
   parseMonthParam,
@@ -184,19 +183,28 @@ describe("HERO-6 auth routes exist", () => {
   });
 });
 
-describe("HERO-7 / HERO-14 ranking surfaces", () => {
-  it("keeps BeachHero sample stubs aggregate-only until HERO-18", () => {
-    const entries = getBeachHeroBoard().entries;
-    assert.ok(entries.length > 0);
-    for (const entry of entries) {
-      assert.match(entry.displayName, /^Sample /);
-      for (const key of Object.keys(entry)) {
-        assert.ok(
-          !/time|start|end|lat|lng|location|visit/i.test(key),
-          `ranking entry exposes private-looking field: ${key}`,
-        );
-      }
-    }
+describe("HERO-7 / HERO-14 / HERO-18 ranking surfaces", () => {
+  it("keeps live BeachHero ranking helpers and removes sample BeachHero boards from the page", () => {
+    assert.ok(
+      existsSync(path.join(root, "src/lib/beachhero/rankings.ts")),
+      "missing BeachHero rankings data helper",
+    );
+    const page = readFileSync(
+      path.join(root, "src/app/rankings/beachhero/page.tsx"),
+      "utf8",
+    );
+    assert.match(page, /getBeachHeroBoard/);
+    assert.doesNotMatch(
+      page,
+      /RANKINGS_SAMPLE_NOTICE|SampleBadge|published, approved Surf Drops/,
+    );
+    assert.match(page, /Previous winners/);
+    assert.match(page, /name="month"/);
+    assert.match(page, /one point for each surfer they verify, per beach\s+and day/);
+    assert.match(
+      readFileSync(path.join(root, "src/app/studio/page.tsx"), "utf8"),
+      /getOwnBeachHeroPoints/,
+    );
   });
 
   it("keeps live SurfHero ranking helpers and removes sample SurfHero boards from the page", () => {
@@ -611,6 +619,77 @@ describe("HERO-24 referral + find-footage surfaces", () => {
         ),
       ),
       "missing HERO-24 referral resolve migration",
+    );
+  });
+});
+
+describe("HERO-17 independent identity claims", () => {
+  it("keeps surfer, photographer, and moderator claim surfaces behind audited RPCs", () => {
+    const required = [
+      "src/app/actions/identity-claims.ts",
+      "src/lib/claims.ts",
+      "src/lib/media/claim-delivery.ts",
+      "src/app/api/claims/[id]/content/route.ts",
+      "src/app/app/claims/page.tsx",
+      "src/app/app/claims/[id]/page.tsx",
+      "src/app/studio/claims/page.tsx",
+      "src/app/studio/claims/[id]/page.tsx",
+      "src/app/mod/disputes/page.tsx",
+      "src/app/mod/disputes/[id]/page.tsx",
+      "src/components/claims/claim-actions.tsx",
+      "src/components/claims/claim-detail.tsx",
+      "src/components/claims/claim-list.tsx",
+      "scripts/identity-claims.integration.mts",
+      "scripts/identity-claims-http.integration.mts",
+    ];
+    for (const relative of required) {
+      assert.ok(existsSync(path.join(root, relative)), `missing: ${relative}`);
+    }
+
+    const actions = readFileSync(
+      path.join(root, "src/app/actions/identity-claims.ts"),
+      "utf8",
+    );
+    assert.match(actions, /request_identity_claim/);
+    assert.match(actions, /transition_identity_claim/);
+    assert.match(actions, /independent_verification/);
+    assert.match(actions, /recognized_details|direct_confirmation/);
+    assert.doesNotMatch(actions, /\.from\(["']identity_claims["']\)\.(insert|update)/);
+
+    const delivery = readFileSync(
+      path.join(root, "src/lib/media/claim-delivery.ts"),
+      "utf8",
+    );
+    assert.match(delivery, /loadClaimReviewContent/);
+    assert.match(delivery, /createAdminClient/);
+    assert.doesNotMatch(delivery, /createSignedUrl|getPublicUrl/);
+
+    const claimActions = readFileSync(
+      path.join(root, "src/components/claims/claim-actions.tsx"),
+      "utf8",
+    );
+    assert.match(claimActions, /independent_verification/);
+    assert.match(claimActions, /referral, time overlap/);
+
+    const footageDetail = readFileSync(
+      path.join(root, "src/app/app/footage/[candidateId]/page.tsx"),
+      "utf8",
+    );
+    assert.match(footageDetail, /requestIdentityClaimAction/);
+    assert.match(footageDetail, /That.?s me/);
+
+    assert.ok(
+      existsSync(
+        path.join(
+          root,
+          "../../supabase/migrations/20261103110000_hero17_independent_identity_claims.sql",
+        ),
+      ),
+      "missing HERO-17 identity claims migration",
+    );
+    assert.ok(
+      existsSync(path.join(root, "../../supabase/tests/identity_claims.sql")),
+      "missing HERO-17 identity claims SQL suite",
     );
   });
 });
