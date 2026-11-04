@@ -226,12 +226,14 @@ if (!existsSync(workflow)) {
     "media_galleries_and_footage_inbox.sql",
     "rls_footage_matching.sql",
     "rls_moderation_reports.sql",
+    "hero19_takedown_retention.sql",
     "test:surfhero-rankings",
     "test:media-galleries",
     "test:footage-matching",
     "test:find-footage",
     "test:invite-http",
     "test:moderation-reports",
+    "test:media-takedown",
   ]) {
     if (!wf.includes(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
@@ -1155,6 +1157,127 @@ if (!existsSync(hero24WithdrawMigration)) {
     }
   }
   ok("HERO-24 trusted candidate withdrawal migration present");
+}
+
+const hero19TakedownMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261104090000_hero19_takedown_retention.sql",
+);
+if (!existsSync(hero19TakedownMigration)) {
+  fail("HERO-19 takedown/retention migration missing");
+} else {
+  const tdSql = readFileSync(hero19TakedownMigration, "utf8");
+  for (const needle of [
+    "media_takedown_events",
+    "take_down_media_asset",
+    "reinstate_media_asset",
+    "media_takedown_appeal_days",
+    "moderators cannot take down their own media",
+    "moderators cannot reinstate their own media",
+    "purge_expired_revoked_media_storage",
+    "list_revoked_media_due_for_purge",
+    "complete_revoked_media_purge",
+    "beachhero.taking_down_media",
+    "beachhero.reinstating_media",
+    "storage.allow_delete_query",
+    "HERO-25",
+  ]) {
+    if (!tdSql.includes(needle)) {
+      fail(`HERO-19 takedown/retention migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-19 takedown + retention migration present");
+}
+
+const hero19TakedownTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "hero19_takedown_retention.sql",
+);
+if (!existsSync(hero19TakedownTest)) {
+  fail("hero19_takedown_retention.sql missing");
+} else {
+  const tdTest = readFileSync(hero19TakedownTest, "utf8");
+  for (const needle of [
+    "non-moderator must not take down media",
+    "moderator must not take down their own upload",
+    "direct moderator removed update must fail",
+    "takedown must set moderation_status=removed",
+    "taken-down media must leave public gallery",
+    "takedown must rename away the original Storage path",
+    "takedown must leave a revoked Storage rename marker",
+    "takedown must create an active audit event",
+    "media_takedown_events must not store content columns",
+    "taken-down private media must clear preview_available",
+    "reinstate must restore previous moderation_status",
+    "reinstate must restore public gallery membership",
+    "purge must remove expired revoked Storage objects",
+    "purge must delete revoked Storage bytes/metadata",
+    "purge must keep minimal audit row without retained paths",
+    "purge must never delete active/non-revoked content",
+    "reinstatement must be denied after purge",
+    "authenticated clients must not list purge candidates",
+    "authenticated clients must not purge revoked media",
+    "anon must not read media_takedown_events",
+  ]) {
+    if (!tdTest.includes(needle)) {
+      fail(`hero19_takedown_retention.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("hero19_takedown_retention.sql covers takedown + retention");
+}
+
+const mediaTakedownIntegration = path.join(
+  root,
+  "apps",
+  "web",
+  "scripts",
+  "media-takedown.integration.mts",
+);
+if (!existsSync(mediaTakedownIntegration)) {
+  fail("media-takedown.integration.mts missing");
+} else {
+  const integ = readFileSync(mediaTakedownIntegration, "utf8");
+  for (const needle of [
+    "non-moderator must not take down",
+    "self-moderator must not take down own upload",
+    "owner/original public path must fail after takedown",
+    "reinstate after purge must fail",
+    "purge must not delete active content",
+    "assertNoStorageLeak",
+  ]) {
+    if (!integ.includes(needle)) {
+      fail(`media-takedown.integration.mts missing coverage marker: ${needle}`);
+    }
+  }
+  ok("media-takedown.integration.mts covers delivery + purge authz");
+}
+
+const opsPurgeScript = path.join(
+  root,
+  "apps",
+  "web",
+  "scripts",
+  "ops-purge-revoked-media.mts",
+);
+if (!existsSync(opsPurgeScript)) {
+  fail("ops-purge-revoked-media.mts missing");
+} else {
+  const ops = readFileSync(opsPurgeScript, "utf8");
+  for (const needle of [
+    "list_revoked_media_due_for_purge",
+    "purge_expired_revoked_media_storage",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "PURGE_DRY_RUN",
+  ]) {
+    if (!ops.includes(needle)) {
+      fail(`ops-purge-revoked-media.mts missing marker: ${needle}`);
+    }
+  }
+  ok("ops purge revoked media script present");
 }
 
 if (process.exitCode) {

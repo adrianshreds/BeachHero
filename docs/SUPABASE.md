@@ -77,7 +77,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 - `referral_tokens`, `surf_drops`, `media_assets`
 - `footage_candidates`, `identity_claims`
 - `beachhero_connection_ledger`, `surfhero_monthly_standings`
-- `moderation_reports`, `moderation_actions`, `session_audit_events`
+- `moderation_reports`, `moderation_actions`, `media_takedown_events`, `session_audit_events`
 
 ## RLS summary (deny by default)
 
@@ -97,8 +97,9 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 - Approved `media_assets` provenance (`beach_id`, capture dates, storage path/bucket, drop, type, visibility) is immutable without trusted re-review.
 - Raw `profiles` are own/moderator-only; guests use `profiles_public` (no `matching_opt_in` / password UX flags).
 - `surfhero_public_rankings` uses `security_invoker=false` so eligible non-photographer surfers remain visible.
-- HERO-15: `media_public_gallery` projects display fields only (no photographer IDs or Storage paths). `footage_inbox` is status-only. Bytes stream through app proxies that re-check auth every request. `resolve_public_gallery_storage` / `resolve_footage_preview_media` are **service_role only** — authenticated clients cannot fetch raw paths (including for their own authorized previews). Public takedown renames the `media-public` object to `<path>.revoked-<uuid>` (hard DELETE blocked by Storage `protect_delete`); orphans are retained until cleanup. UPDATE reapproval / path rebind back to public gallery requires a live Storage object at `storage_path` (upload/re-key first). `submit_media_report` lets authenticated viewers of visible media file reports.
+- HERO-15: `media_public_gallery` projects display fields only (no photographer IDs or Storage paths). `footage_inbox` is status-only. Bytes stream through app proxies that re-check auth every request. `resolve_public_gallery_storage` / `resolve_footage_preview_media` are **service_role only** — authenticated clients cannot fetch raw paths (including for their own authorized previews). Public gallery leave-approved renames the `media-public` object to `<path>.revoked-<uuid>` (hard DELETE blocked by Storage `protect_delete` unless `storage.allow_delete_query`). UPDATE reapproval / path rebind back to public gallery requires a live Storage object at `storage_path` (upload/re-key first). `submit_media_report` lets authenticated viewers of visible media file reports.
 - HERO-16 path privacy: `media_assets` SELECT is photographer-owner / moderator only (no public or authorized-surfer table rows). Guests use `media_public_gallery`; surfers use `footage_inbox` + `/api/footage/.../content`. `footage_candidate_share_allowed` is **service_role / definer-internal only** (not client-executable); inbox inlines live consent checks.
+- HERO-19 **provisional** takedown/retention (see `docs/MEDIA_TAKEDOWN_RETENTION.md`): audited `take_down_media_asset` / `reinstate_media_asset` (no self-review); `media_takedown_events` audit (ids/reason/moderator/timestamps only); immediate delivery block; **30-day** reinstate window; service-role `purge_expired_revoked_media_storage` + `npm run ops:purge-revoked-media` permanently erase expired `.revoked-*` bytes (scheduling = HERO-22). Ready-media photographer withdraw/delete is a follow-up.
 
 ## Scoring rules encoded
 
@@ -158,3 +159,4 @@ Migrations (repeatable via `supabase db reset`):
 28. `20261102190000_hero16_media_path_and_consent_oracle.sql` — deny surfer/anon `media_assets` path SELECT; revoke client EXECUTE on consent oracle; inbox inlines consent
 29. `20261103100000_hero24_referral_resolve_service_role.sql` — invite resolve returns token id; grant service_role for server-side public invite landings
 30. `20261103100100_hero24_trusted_candidate_withdrawal.sql` — session-flagged trusted withdraw helpers so surfer cancel/opt-out reconcile works under JWT
+31. `20261104090000_hero19_takedown_retention.sql` — audited media takedown/reinstate, provisional 30-day retention, service-role purge of `.revoked-*` (orders after stacked HERO-17/18 timestamps)

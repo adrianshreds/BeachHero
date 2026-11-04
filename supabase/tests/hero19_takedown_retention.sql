@@ -1,0 +1,422 @@
+-- HERO-19 Part A: media takedown enforcement + retention/purge.
+-- Rolls back its own fixtures via top-level begin/rollback when run alone.
+-- When wrapped by an outer transaction for shared-DB verification, strip these.
+
+begin;
+
+create extension if not exists pgcrypto;
+
+do $$
+declare
+  photo uuid := gen_random_uuid();
+  surfer uuid := gen_random_uuid();
+  mod_user uuid := gen_random_uuid();
+  self_mod uuid := gen_random_uuid();
+  beach uuid;
+  public_media uuid := gen_random_uuid();
+  private_media uuid := gen_random_uuid();
+  self_media uuid := gen_random_uuid();
+  candidate uuid := gen_random_uuid();
+  search_id uuid := gen_random_uuid();
+  report_id uuid := gen_random_uuid();
+  public_path text;
+  private_path text;
+  self_path text;
+  revoked_path text;
+  event_id uuid;
+  cnt integer;
+  status_now public.moderation_status;
+  gallery_count integer;
+  preview_flag boolean;
+  raised boolean;
+  purge_count integer;
+  audit_reason text;
+  audit_has_content boolean;
+begin
+  select id into beach from public.beaches where slug = 'rincon' limit 1;
+  if beach is null then
+    raise exception 'seed beach rincon missing';
+  end if;
+
+  insert into auth.users (
+    id, instance_id, aud, role, email, encrypted_password,
+    email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+    created_at, updated_at
+  ) values
+    (photo, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'hero19-td-photo@example.test', crypt('not-used', gen_salt('bf')), now(),
+     '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"TD Photo"}'::jsonb, now(), now()),
+    (surfer, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'hero19-td-surfer@example.test', crypt('not-used', gen_salt('bf')), now(),
+     '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"TD Surfer"}'::jsonb, now(), now()),
+    (mod_user, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'hero19-td-mod@example.test', crypt('not-used', gen_salt('bf')), now(),
+     '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"TD Mod"}'::jsonb, now(), now()),
+    (self_mod, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'hero19-td-selfmod@example.test', crypt('not-used', gen_salt('bf')), now(),
+     '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"TD SelfMod"}'::jsonb, now(), now());
+
+  insert into public.user_roles (user_id, role) values
+    (photo, 'photographer'),
+    (surfer, 'surfer'),
+    (mod_user, 'moderator'),
+    (self_mod, 'moderator'),
+    (self_mod, 'photographer')
+  on conflict do nothing;
+
+  update public.profiles set matching_opt_in = true where id = surfer;
+
+  public_path := photo::text || '/2026/hero19-public.jpg';
+  private_path := photo::text || '/2026/hero19-private.jpg';
+  self_path := self_mod::text || '/2026/hero19-self.jpg';
+
+  insert into storage.objects (bucket_id, name, owner, owner_id, version)
+  values
+    ('media-public', public_path, photo, photo::text, 'v1'),
+    ('media-private', private_path, photo, photo::text, 'v1'),
+    ('media-private', self_path, self_mod, self_mod::text, 'v1');
+
+  insert into public.media_assets (
+    id, photographer_id, beach_id, media_type, storage_bucket, storage_path,
+    visibility, moderation_status, status, capture_local_date,
+    declared_byte_size, content_type
+  ) values
+    (public_media, photo, beach, 'photo', 'media-public', public_path,
+     'public', 'approved', 'ready', '2026-08-01', 128, 'image/jpeg'),
+    (private_media, photo, beach, 'photo', 'media-private', private_path,
+     'private', 'pending', 'ready', '2026-08-01', 128, 'image/jpeg'),
+    (self_media, self_mod, beach, 'photo', 'media-private', self_path,
+     'private', 'pending', 'ready', '2026-08-01', 128, 'image/jpeg');
+
+  insert into public.footage_search_requests (
+    id, surfer_id, beach_id, source, purpose, local_surf_date,
+    approx_start_at, approx_end_at, consent_at, status
+  ) values (
+    search_id, surfer, beach, 'self_reported', 'media_discovery', '2026-08-01',
+    '2026-08-01T15:00:00Z', '2026-08-01T17:00:00Z', now(), 'submitted'
+  );
+
+  insert into public.footage_candidates (
+    id, surfer_id, media_asset_id, search_request_id, authorization_status, match_basis
+  ) values (
+    candidate, surfer, private_media, search_id, 'visible_to_surfer', 'manual_test'
+  );
+
+  insert into public.moderation_reports (
+    id, reporter_id, target_table, target_id, reason, details, status
+  ) values (
+    report_id, surfer, 'media_assets', public_media, 'inappropriate', 'hero19 takedown', 'open'
+  );
+
+  -- -------- non-moderator cannot take down --------
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', surfer::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+
+  raised := false;
+  begin
+    perform public.take_down_media_asset(public_media, 'nope');
+  exception
+    when others then
+      raised := true;
+      if position('moderator role required' in sqlerrm) = 0 then
+        raise exception 'expected moderator role required, got: %', sqlerrm;
+      end if;
+  end;
+  if not raised then
+    raise exception 'non-moderator must not take down media';
+  end if;
+
+  -- -------- self-review blocked --------
+  perform set_config('request.jwt.claim.sub', self_mod::text, true);
+  raised := false;
+  begin
+    perform public.take_down_media_asset(self_media, 'self');
+  exception
+    when others then
+      raised := true;
+      if position('cannot take down their own media' in sqlerrm) = 0 then
+        raise exception 'expected self-takedown denial, got: %', sqlerrm;
+      end if;
+  end;
+  if not raised then
+    raise exception 'moderator must not take down their own upload';
+  end if;
+
+  -- -------- direct status→removed blocked for moderators --------
+  perform set_config('request.jwt.claim.sub', mod_user::text, true);
+  raised := false;
+  begin
+    update public.media_assets
+    set moderation_status = 'removed'
+    where id = public_media;
+  exception
+    when others then
+      raised := true;
+      if position('take_down_media_asset' in sqlerrm) = 0 then
+        raise exception 'expected RPC-only takedown guard, got: %', sqlerrm;
+      end if;
+  end;
+  if not raised then
+    raise exception 'direct moderator removed update must fail';
+  end if;
+
+  -- -------- audited public takedown --------
+  perform public.take_down_media_asset(public_media, 'public abuse', report_id);
+
+  select moderation_status into status_now
+  from public.media_assets where id = public_media;
+  if status_now is distinct from 'removed' then
+    raise exception 'takedown must set moderation_status=removed';
+  end if;
+
+  select count(*) into gallery_count
+  from public.media_public_gallery where id = public_media;
+  if gallery_count <> 0 then
+    raise exception 'taken-down media must leave public gallery';
+  end if;
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  select count(*) into cnt
+  from storage.objects
+  where bucket_id = 'media-public' and name = public_path;
+  if cnt <> 0 then
+    raise exception 'takedown must rename away the original Storage path';
+  end if;
+
+  select count(*) into cnt
+  from storage.objects
+  where bucket_id = 'media-public'
+    and name like (public_path || '.revoked-%');
+  if cnt <> 1 then
+    raise exception 'takedown must leave a revoked Storage rename marker';
+  end if;
+
+  select e.id, e.reason, e.revoked_storage_path
+  into event_id, audit_reason, revoked_path
+  from public.media_takedown_events e
+  where e.media_asset_id = public_media
+    and e.reinstated_at is null
+    and e.purged_at is null;
+  if event_id is null then
+    raise exception 'takedown must create an active audit event';
+  end if;
+  if audit_reason is distinct from 'public abuse' then
+    raise exception 'audit reason mismatch';
+  end if;
+
+  -- Audit row must not contain content-like fields / payload.
+  select exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'media_takedown_events'
+      and column_name in (
+        'bytes', 'content', 'body', 'payload', 'image', 'checksum_sha256', 'content_type'
+      )
+  ) into audit_has_content;
+  if audit_has_content then
+    raise exception 'media_takedown_events must not store content columns';
+  end if;
+
+  select count(*) into cnt
+  from public.moderation_actions
+  where target_table = 'media_assets'
+    and target_id = public_media
+    and action_type = 'media_takedown';
+  if cnt <> 1 then
+    raise exception 'takedown must write exactly one moderation_actions audit row';
+  end if;
+
+  -- -------- private media takedown blocks footage preview --------
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', surfer::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  select preview_available into preview_flag
+  from public.footage_inbox where candidate_id = candidate;
+  if preview_flag is not true then
+    raise exception 'pre-takedown authorized preview should be available';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', mod_user::text, true);
+  perform public.take_down_media_asset(private_media, 'private privacy');
+
+  perform set_config('request.jwt.claim.sub', surfer::text, true);
+  select preview_available into preview_flag
+  from public.footage_inbox where candidate_id = candidate;
+  if coalesce(preview_flag, true) then
+    raise exception 'taken-down private media must clear preview_available';
+  end if;
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+  select count(*) into cnt
+  from storage.objects
+  where bucket_id = 'media-private' and name = private_path;
+  if cnt <> 0 then
+    raise exception 'private takedown must rename away original path';
+  end if;
+
+  -- -------- reinstate within window --------
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', mod_user::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  perform public.reinstate_media_asset(public_media, 'false positive');
+
+  select moderation_status into status_now
+  from public.media_assets where id = public_media;
+  if status_now is distinct from 'approved' then
+    raise exception 'reinstate must restore previous moderation_status';
+  end if;
+
+  set local role anon;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', 'anon', true);
+  select count(*) into gallery_count
+  from public.media_public_gallery where id = public_media;
+  if gallery_count <> 1 then
+    raise exception 'reinstate must restore public gallery membership';
+  end if;
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+  select count(*) into cnt
+  from storage.objects
+  where bucket_id = 'media-public' and name = public_path;
+  if cnt <> 1 then
+    raise exception 'reinstate must restore original Storage path';
+  end if;
+
+  -- -------- reinstate denied after purge --------
+  -- Take down again, backdate deadline, purge, then reinstate must fail.
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', mod_user::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  perform public.take_down_media_asset(public_media, 'purge path');
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  update public.media_takedown_events
+  set
+    taken_down_at = now() - interval '40 days',
+    reinstate_deadline_at = now() - interval '10 days'
+  where media_asset_id = public_media
+    and reinstated_at is null
+    and purged_at is null;
+
+  select count(*) into purge_count
+  from public.purge_expired_revoked_media_storage(50);
+  if purge_count < 1 then
+    raise exception 'purge must remove expired revoked Storage objects';
+  end if;
+
+  select count(*) into cnt
+  from storage.objects
+  where bucket_id = 'media-public'
+    and name like (public_path || '.revoked-%');
+  if cnt <> 0 then
+    raise exception 'purge must delete revoked Storage bytes/metadata';
+  end if;
+
+  select count(*) into cnt
+  from public.media_takedown_events
+  where media_asset_id = public_media
+    and purged_at is not null
+    and previous_storage_path is null
+    and revoked_storage_path is null;
+  if cnt < 1 then
+    raise exception 'purge must keep minimal audit row without retained paths';
+  end if;
+
+  -- Idempotent re-run
+  select count(*) into purge_count
+  from public.purge_expired_revoked_media_storage(50);
+  -- may be 0 or only unrelated orphans; must not error
+  if purge_count < 0 then
+    raise exception 'idempotent purge returned invalid count';
+  end if;
+
+  -- Active approved content must remain (self_media still present)
+  select count(*) into cnt
+  from storage.objects
+  where bucket_id = 'media-private' and name = self_path;
+  if cnt <> 1 then
+    raise exception 'purge must never delete active/non-revoked content';
+  end if;
+
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', mod_user::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  raised := false;
+  begin
+    perform public.reinstate_media_asset(public_media, 'too late');
+  exception
+    when others then
+      raised := true;
+      if position('cannot reinstate after purge' in sqlerrm) = 0
+         and position('no active takedown event' in sqlerrm) = 0
+         and position('reinstatement window has expired' in sqlerrm) = 0 then
+        raise exception 'expected post-purge reinstate denial, got: %', sqlerrm;
+      end if;
+  end;
+  if not raised then
+    raise exception 'reinstatement must be denied after purge';
+  end if;
+
+  -- -------- client cannot call purge RPCs --------
+  raised := false;
+  begin
+    perform public.list_revoked_media_due_for_purge(10);
+  exception
+    when others then
+      raised := true;
+  end;
+  if not raised then
+    raise exception 'authenticated clients must not list purge candidates';
+  end if;
+
+  raised := false;
+  begin
+    perform public.purge_expired_revoked_media_storage(10);
+  exception
+    when others then
+      raised := true;
+  end;
+  if not raised then
+    raise exception 'authenticated clients must not purge revoked media';
+  end if;
+
+  -- -------- anon cannot read takedown events --------
+  set local role anon;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', 'anon', true);
+  begin
+    select count(*) into cnt from public.media_takedown_events;
+  exception when insufficient_privilege then
+    cnt := 0;
+  end;
+  if cnt <> 0 then
+    raise exception 'anon must not read media_takedown_events';
+  end if;
+  reset role;
+
+  -- -------- moderators never see internal Storage locations --------
+  if has_column_privilege('authenticated', 'public.media_takedown_events', 'previous_storage_path', 'SELECT')
+     or has_column_privilege('authenticated', 'public.media_takedown_events', 'revoked_storage_path', 'SELECT')
+     or has_column_privilege('authenticated', 'public.media_takedown_events', 'previous_storage_bucket', 'SELECT')
+     or has_column_privilege('authenticated', 'public.media_takedown_events', 'revoked_storage_bucket', 'SELECT') then
+    raise exception 'authenticated must not read takedown Storage locations';
+  end if;
+
+  raise notice 'HERO-19 takedown + retention checks passed';
+end;
+$$;
+
+rollback;

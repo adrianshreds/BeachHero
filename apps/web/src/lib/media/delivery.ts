@@ -1,7 +1,7 @@
 import "server-only";
 
 /**
- * Media delivery / revocation model (HERO-15):
+ * Media delivery / revocation model (HERO-15 + HERO-19):
  *
  * - Clients never receive Storage bucket/path or reusable Storage signed URLs.
  * - Path resolvers (resolve_*_storage / resolve_footage_preview_media) are
@@ -13,9 +13,12 @@ import "server-only";
  *   the signed-in caller via footage_inbox (owner + preview_available), then
  *   independently re-checks candidate ownership / visible_to_surfer / media
  *   readiness with the service role before reading Storage bytes.
- * - Moderator takedown renames the media-public object to `.revoked-<uuid>`
- *   (hard DELETE is blocked by Storage protect_delete). Orphans are retained
- *   until cleanup. Reapproval requires a live object at storage_path.
+ * - Audited `take_down_media_asset` sets moderation_status=removed and renames
+ *   Storage objects to `.revoked-<uuid>` for public and private media, blocking
+ *   gallery, `/api/media/.../content`, and `/api/footage/.../content` immediately.
+ * - Provisional 30-day reinstate window; after that, ops purge
+ *   (`npm run ops:purge-revoked-media`) deletes Storage bytes and keeps only a
+ *   minimal audit row. Reapproval/reinstate requires a live object at storage_path.
  */
 
 import { createClient } from "@/lib/supabase/server";
@@ -173,6 +176,7 @@ export async function loadFootagePreviewContent(
       asset.moderation_status === "rejected" ||
       asset.moderation_status === "removed"
     ) {
+      // Includes HERO-19 moderator takedown: removed media never streams.
       return { ok: false, status: 404, message: "Preview is not available." };
     }
 

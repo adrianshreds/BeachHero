@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { MediaTakedownForm } from "@/components/mod/media-takedown-form";
 import { ReportTriageForm } from "@/components/mod/report-triage-form";
 import { StatePanel } from "@/components/state-panel";
 import { secondaryButtonClass } from "@/components/ui-links";
@@ -42,13 +43,62 @@ export default async function ModReportDetailPage({ params }: ReportDetailProps)
     );
   }
 
-  const { data: actions } = await supabase
-    .from("moderation_actions")
-    .select("id, action_type, notes, created_at, moderator_id")
-    .eq("target_table", "moderation_reports")
-    .eq("target_id", report.id)
-    .order("created_at", { ascending: false })
-    .limit(20);
+  const [{ data: reportActions }, { data: mediaActions }] = await Promise.all([
+    supabase
+      .from("moderation_actions")
+      .select("id, action_type, notes, created_at, moderator_id")
+      .eq("target_table", "moderation_reports")
+      .eq("target_id", report.id)
+      .order("created_at", { ascending: false })
+      .limit(20),
+    report.target_table === "media_assets"
+      ? supabase
+          .from("moderation_actions")
+          .select("id, action_type, notes, created_at, moderator_id")
+          .eq("target_table", "media_assets")
+          .eq("target_id", report.target_id)
+          .order("created_at", { ascending: false })
+          .limit(20)
+      : Promise.resolve({ data: [] as Array<{
+          id: string;
+          action_type: string;
+          notes: string | null;
+          created_at: string;
+          moderator_id: string;
+        }> }),
+  ]);
+
+  const actions = [...(reportActions ?? []), ...(mediaActions ?? [])]
+    .sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+    )
+    .slice(0, 20);
+
+  let mediaTakenDown = false;
+  let canReinstate = false;
+  if (report.target_table === "media_assets") {
+    const { data: media } = await supabase
+      .from("media_assets")
+      .select("id, moderation_status")
+      .eq("id", report.target_id)
+      .maybeSingle();
+    mediaTakenDown = media?.moderation_status === "removed";
+
+    // Window enforcement is authoritative in reinstate_media_asset RPC.
+    // UI only needs an active (unpurged, unreinstated) event row.
+    const { data: takedown } = await supabase
+      .from("media_takedown_events")
+      .select("id")
+      .eq("media_asset_id", report.target_id)
+      .is("reinstated_at", null)
+      .is("purged_at", null)
+      .order("taken_down_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    canReinstate = Boolean(mediaTakenDown && takedown);
+  }
 
   return (
     <div className="space-y-8">
@@ -96,6 +146,15 @@ export default async function ModReportDetailPage({ params }: ReportDetailProps)
       </dl>
 
       <ReportTriageForm reportId={report.id} currentStatus={report.status} />
+
+      {report.target_table === "media_assets" ? (
+        <MediaTakedownForm
+          mediaId={report.target_id}
+          reportId={report.id}
+          isTakenDown={mediaTakenDown}
+          canReinstate={canReinstate}
+        />
+      ) : null}
 
       <section className="space-y-3">
         <h2 className="text-base font-semibold text-zinc-900">Audit actions</h2>

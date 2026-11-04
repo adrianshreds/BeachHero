@@ -21,7 +21,8 @@ begin
     'beachhero_connection_ledger',
     'surfhero_monthly_standings',
     'moderation_reports',
-    'moderation_actions'
+    'moderation_actions',
+    'media_takedown_events'
   ]
   loop
     if to_regclass('public.' || missing) is null then
