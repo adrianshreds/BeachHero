@@ -183,6 +183,79 @@ async function copyObjectCrossBucket(
   }
 }
 
+export type MediaStorageOp = "quarantine" | "restore" | "purge";
+
+export async function claimMediaStorageOp(
+  admin: SupabaseClient,
+  eventId: string,
+  op: MediaStorageOp,
+  ttlSeconds = 300,
+): Promise<string> {
+  const claimed = await admin.rpc("claim_media_storage_op", {
+    p_event_id: eventId,
+    p_op: op,
+    p_ttl_seconds: ttlSeconds,
+  });
+  if (claimed.error) {
+    throw new Error(`claim_media_storage_op failed: ${claimed.error.message}`);
+  }
+  if (typeof claimed.data !== "string" || !claimed.data) {
+    throw new Error("claim_media_storage_op returned no lease token");
+  }
+  return claimed.data;
+}
+
+export async function validateMediaStorageLease(
+  admin: SupabaseClient,
+  eventId: string,
+  op: MediaStorageOp,
+  leaseToken: string,
+): Promise<void> {
+  const validated = await admin.rpc("validate_media_storage_lease", {
+    p_event_id: eventId,
+    p_op: op,
+    p_lease_token: leaseToken,
+  });
+  if (validated.error) {
+    throw new Error(
+      `validate_media_storage_lease failed: ${validated.error.message}`,
+    );
+  }
+  if (validated.data !== true) {
+    throw new Error(`storage ${op} lease invalid or expired`);
+  }
+}
+
+/** Release a lease after a failed Storage step (best effort). */
+export async function releaseMediaStorageOp(
+  admin: SupabaseClient,
+  eventId: string,
+  leaseToken: string,
+): Promise<void> {
+  const released = await admin.rpc("release_media_storage_op", {
+    p_event_id: eventId,
+    p_lease_token: leaseToken,
+  });
+  if (released.error) {
+    // The lease still expires on its TTL; don't mask the original failure.
+    console.error(
+      `release_media_storage_op failed: ${released.error.message}`,
+    );
+  }
+}
+
+async function requireLease(
+  admin: SupabaseClient,
+  eventId: string,
+  op: MediaStorageOp,
+  leaseToken: string | undefined,
+): Promise<void> {
+  if (!leaseToken) {
+    return;
+  }
+  await validateMediaStorageLease(admin, eventId, op, leaseToken);
+}
+
 /**
  * Idempotent quarantine: inspect both original and quarantine locations, resume.
  * - original present, quarantine absent → move (same bucket) or copy (cross-bucket)
@@ -198,6 +271,7 @@ export async function quarantineMediaObject(
     sourcePath: string;
     quarantineBucket?: string;
     quarantinePath?: string;
+    leaseToken?: string;
     fault?: StorageFaultHook;
   },
 ): Promise<QuarantineLocation> {
@@ -237,6 +311,12 @@ export async function quarantineMediaObject(
     );
 
     if (options.sourceBucket === destBucket) {
+      await requireLease(
+        admin,
+        options.eventId,
+        "quarantine",
+        options.leaseToken,
+      );
       const moved = await admin.storage
         .from(options.sourceBucket)
         .move(options.sourcePath, destPath);
@@ -254,6 +334,12 @@ export async function quarantineMediaObject(
       return { bucket: destBucket, path: destPath };
     }
 
+    await requireLease(
+      admin,
+      options.eventId,
+      "quarantine",
+      options.leaseToken,
+    );
     await copyObjectCrossBucket(
       admin,
       options.sourceBucket,
@@ -276,6 +362,12 @@ export async function quarantineMediaObject(
       // Fall back to downloadability when list metadata omits size.
       await confirmPresent(admin, destBucket, destPath, "quarantine dest size");
     }
+    await requireLease(
+      admin,
+      options.eventId,
+      "quarantine",
+      options.leaseToken,
+    );
     const removed = await admin.storage
       .from(options.sourceBucket)
       .remove([options.sourcePath]);
@@ -298,17 +390,18 @@ export async function quarantineMediaObject(
 }
 
 /**
- * Idempotent restore: inspect quarantine and original locations, resume.
+ * Idempotent restore: always prefer quarantine bytes (overwrite original),
+ * then remove quarantine only when destination size matches.
  */
 export async function restoreQuarantinedMediaObject(
   admin: SupabaseClient,
   options: {
+    eventId?: string;
     quarantineBucket: string;
     quarantinePath: string;
     destBucket: string;
     destPath: string;
-    /** When quarantine never completed, original should still be present. */
-    allowOriginalOnly?: boolean;
+    leaseToken?: string;
     fault?: StorageFaultHook;
   },
 ): Promise<void> {
@@ -325,53 +418,63 @@ export async function restoreQuarantinedMediaObject(
 
   if (!quarantinePresent && destPresent) {
     await confirmPresent(admin, options.destBucket, options.destPath, "restore dest");
+    await confirmAbsent(
+      admin,
+      options.quarantineBucket,
+      options.quarantinePath,
+      "restore quarantine cleanup",
+    );
     return;
   }
 
   if (!quarantinePresent && !destPresent) {
-    if (options.allowOriginalOnly) {
-      throw new Error(
-        "quarantine still pending and original object is missing; reconcile quarantine before reinstate",
-      );
-    }
     throw new Error(
       `restore both absent: ${options.quarantineBucket}/${options.quarantinePath} and ${options.destBucket}/${options.destPath}`,
     );
   }
 
-  if (quarantinePresent && !destPresent) {
-    await confirmPresent(
+  // Quarantine present: copy reviewed bytes onto the original key with overwrite
+  // so any planted destination object loses to the quarantine copy.
+  await confirmPresent(
+    admin,
+    options.quarantineBucket,
+    options.quarantinePath,
+    "restore quarantine source",
+  );
+
+  if (
+    options.quarantineBucket === options.destBucket &&
+    !destPresent
+  ) {
+    if (options.eventId) {
+      await requireLease(admin, options.eventId, "restore", options.leaseToken);
+    }
+    const moved = await admin.storage
+      .from(options.quarantineBucket)
+      .move(options.quarantinePath, options.destPath);
+    if (moved.error) {
+      throw new Error(`storage restore move failed: ${moved.error.message}`);
+    }
+    maybeFault(options.fault, "after_move");
+  } else {
+    if (options.eventId) {
+      await requireLease(admin, options.eventId, "restore", options.leaseToken);
+    }
+    await copyObjectCrossBucket(
       admin,
       options.quarantineBucket,
       options.quarantinePath,
-      "restore quarantine source",
+      options.destBucket,
+      options.destPath,
+      { upsert: true },
     );
-
-    if (options.quarantineBucket === options.destBucket) {
-      const moved = await admin.storage
-        .from(options.quarantineBucket)
-        .move(options.quarantinePath, options.destPath);
-      if (moved.error) {
-        throw new Error(`storage restore move failed: ${moved.error.message}`);
-      }
-      maybeFault(options.fault, "after_move");
-    } else {
-      await copyObjectCrossBucket(
-        admin,
-        options.quarantineBucket,
-        options.quarantinePath,
-        options.destBucket,
-        options.destPath,
-        { upsert: true },
-      );
-      maybeFault(options.fault, "after_copy");
-      await confirmPresent(
-        admin,
-        options.destBucket,
-        options.destPath,
-        "restore dest",
-      );
-    }
+    maybeFault(options.fault, "after_copy");
+    await confirmPresent(
+      admin,
+      options.destBucket,
+      options.destPath,
+      "restore dest",
+    );
   }
 
   if (
@@ -382,13 +485,30 @@ export async function restoreQuarantinedMediaObject(
     )) &&
     (await storageObjectListed(admin, options.destBucket, options.destPath))
   ) {
+    const quarantineSize = await storageObjectSize(
+      admin,
+      options.quarantineBucket,
+      options.quarantinePath,
+    );
     const destSize = await storageObjectSize(
       admin,
       options.destBucket,
       options.destPath,
     );
+    if (
+      quarantineSize !== null &&
+      destSize !== null &&
+      quarantineSize !== destSize
+    ) {
+      throw new Error(
+        `restore dest size mismatch (quarantine=${quarantineSize} dest=${destSize}); refusing to delete quarantine copy`,
+      );
+    }
     if (destSize === null || destSize <= 0) {
       await confirmPresent(admin, options.destBucket, options.destPath, "restore dest");
+    }
+    if (options.eventId) {
+      await requireLease(admin, options.eventId, "restore", options.leaseToken);
     }
     const removed = await admin.storage
       .from(options.quarantineBucket)
@@ -415,11 +535,13 @@ export async function recordMediaQuarantine(
   admin: SupabaseClient,
   eventId: string,
   location: QuarantineLocation,
+  leaseToken: string,
 ): Promise<void> {
   const recorded = await admin.rpc("record_media_quarantine", {
     p_event_id: eventId,
     p_bucket: location.bucket,
     p_path: location.path,
+    p_lease_token: leaseToken,
   });
   if (recorded.error) {
     throw new Error(`record_media_quarantine failed: ${recorded.error.message}`);
@@ -432,9 +554,11 @@ export async function recordMediaQuarantine(
 export async function completeMediaReinstatement(
   admin: SupabaseClient,
   eventId: string,
+  leaseToken: string,
 ): Promise<void> {
   const completed = await admin.rpc("complete_media_reinstatement", {
     p_event_id: eventId,
+    p_lease_token: leaseToken,
   });
   if (completed.error) {
     throw new Error(
@@ -511,7 +635,8 @@ export async function loadRetentionEventById(
 
 /**
  * Quarantine original bytes for a pending retention event and record completion.
- * Leaves the event pending on any failure (caller / ops reconcile retries).
+ * Claims a Storage lease before any move/copy/remove. Leaves the event pending
+ * on any failure (caller / ops reconcile retries).
  */
 export async function completePendingQuarantine(
   admin: SupabaseClient,
@@ -522,67 +647,76 @@ export async function completePendingQuarantine(
     quarantineBucket?: string | null;
     quarantinePath?: string | null;
   },
-  options: { fault?: StorageFaultHook } = {},
+  options: { fault?: StorageFaultHook; leaseTtlSeconds?: number } = {},
 ): Promise<QuarantineLocation> {
-  const location = await quarantineMediaObject(admin, {
-    eventId: event.eventId,
-    sourceBucket: event.sourceBucket,
-    sourcePath: event.sourcePath,
-    quarantineBucket: event.quarantineBucket ?? undefined,
-    quarantinePath: event.quarantinePath ?? undefined,
-    fault: options.fault,
-  });
-  maybeFault(options.fault, "before_record");
-  await recordMediaQuarantine(admin, event.eventId, location);
-  return location;
+  const leaseToken = await claimMediaStorageOp(
+    admin,
+    event.eventId,
+    "quarantine",
+    options.leaseTtlSeconds ?? 300,
+  );
+  try {
+    const location = await quarantineMediaObject(admin, {
+      eventId: event.eventId,
+      sourceBucket: event.sourceBucket,
+      sourcePath: event.sourcePath,
+      quarantineBucket: event.quarantineBucket ?? undefined,
+      quarantinePath: event.quarantinePath ?? undefined,
+      leaseToken,
+      fault: options.fault,
+    });
+    maybeFault(options.fault, "before_record");
+    await recordMediaQuarantine(admin, event.eventId, location, leaseToken);
+    return location;
+  } catch (err) {
+    await releaseMediaStorageOp(admin, event.eventId, leaseToken);
+    throw err;
+  }
 }
 
 /**
- * After begin_media_reinstatement: idempotent Storage restore then complete RPC.
+ * After begin_media_reinstatement: claim restore lease → idempotent Storage
+ * restore (always both-location / overwrite) → complete RPC.
  * On failure the event stays restoring for ops reconcile.
  */
 export async function completeRestoringReinstatement(
   admin: SupabaseClient,
   event: RetentionEventPaths,
-  options: { fault?: StorageFaultHook } = {},
+  options: { fault?: StorageFaultHook; leaseTtlSeconds?: number } = {},
 ): Promise<void> {
-  if (event.quarantineStatus === "done") {
-    if (!event.quarantineBucket || !event.quarantinePath) {
-      throw new Error("quarantine location missing");
-    }
+  if (event.quarantineStatus !== "done") {
+    throw new Error(
+      "quarantine must complete before reinstatement; reconcile quarantine first",
+    );
+  }
+  if (!event.quarantineBucket || !event.quarantinePath) {
+    throw new Error("quarantine location missing");
+  }
+
+  const leaseToken = await claimMediaStorageOp(
+    admin,
+    event.eventId,
+    "restore",
+    options.leaseTtlSeconds ?? 300,
+  );
+
+  try {
     await restoreQuarantinedMediaObject(admin, {
+      eventId: event.eventId,
       quarantineBucket: event.quarantineBucket,
       quarantinePath: event.quarantinePath,
       destBucket: event.previousBucket,
       destPath: event.previousPath,
+      leaseToken,
       fault: options.fault,
     });
-  } else {
-    // Pending: bytes should still be at the original key (or both-location resume).
-    const destPresent = await storageObjectListed(
-      admin,
-      event.previousBucket,
-      event.previousPath,
-    );
-    if (!destPresent) {
-      if (event.quarantineBucket && event.quarantinePath) {
-        await restoreQuarantinedMediaObject(admin, {
-          quarantineBucket: event.quarantineBucket,
-          quarantinePath: event.quarantinePath,
-          destBucket: event.previousBucket,
-          destPath: event.previousPath,
-          fault: options.fault,
-        });
-      } else {
-        throw new Error(
-          "quarantine still pending and original object is missing; reconcile quarantine before reinstate",
-        );
-      }
-    }
-  }
 
-  maybeFault(options.fault, "before_complete_reinstate");
-  await completeMediaReinstatement(admin, event.eventId);
+    maybeFault(options.fault, "before_complete_reinstate");
+    await completeMediaReinstatement(admin, event.eventId, leaseToken);
+  } catch (err) {
+    await releaseMediaStorageOp(admin, event.eventId, leaseToken);
+    throw err;
+  }
 }
 
 export type PendingQuarantineRow = {
@@ -682,12 +816,28 @@ export async function reconcilePendingQuarantines(
   return { listed, completed, failures };
 }
 
+export async function abandonStaleMediaReinstatement(
+  admin: SupabaseClient,
+  eventId: string,
+): Promise<boolean> {
+  const abandoned = await admin.rpc("abandon_stale_media_reinstatement", {
+    p_event_id: eventId,
+  });
+  if (abandoned.error) {
+    throw new Error(
+      `abandon_stale_media_reinstatement failed: ${abandoned.error.message}`,
+    );
+  }
+  return abandoned.data === true;
+}
+
 export async function reconcilePendingReinstatements(
   admin: SupabaseClient,
   options: { limit?: number; dryRun?: boolean } = {},
 ): Promise<{
   listed: PendingReinstatementRow[];
   completed: string[];
+  abandoned: string[];
   failures: QuarantineReconcileFailure[];
 }> {
   const listed = await listPendingMediaReinstatements(
@@ -695,6 +845,7 @@ export async function reconcilePendingReinstatements(
     options.limit ?? 100,
   );
   const completed: string[] = [];
+  const abandoned: string[] = [];
   const failures: QuarantineReconcileFailure[] = [];
 
   for (const row of listed) {
@@ -702,6 +853,8 @@ export async function reconcilePendingReinstatements(
       continue;
     }
     try {
+      // Finish the authorized reinstatement first; only a restore that keeps
+      // failing past the stale window is abandoned.
       await completeRestoringReinstatement(admin, {
         eventId: row.event_id,
         mediaAssetId: row.media_asset_id,
@@ -716,6 +869,23 @@ export async function reconcilePendingReinstatements(
       });
       completed.push(row.event_id);
     } catch (err) {
+      try {
+        if (await abandonStaleMediaReinstatement(admin, row.event_id)) {
+          abandoned.push(row.event_id);
+          continue;
+        }
+      } catch (abandonErr) {
+        failures.push({
+          event_id: row.event_id,
+          storage_bucket: row.previous_storage_bucket,
+          storage_path: row.previous_storage_path,
+          error:
+            abandonErr instanceof Error
+              ? abandonErr.message
+              : "abandon stale reinstatement failed",
+        });
+        continue;
+      }
       failures.push({
         event_id: row.event_id,
         storage_bucket: row.previous_storage_bucket,
@@ -726,7 +896,7 @@ export async function reconcilePendingReinstatements(
     }
   }
 
-  return { listed, completed, failures };
+  return { listed, completed, abandoned, failures };
 }
 
 export type LegacyRevokedRow = {
@@ -818,6 +988,40 @@ export async function reconcileLegacyRevokedMetadata(
         throw new Error(realigned.error.message);
       }
       if (realigned.data !== true) {
+        // Already gone: realign found nothing and both names are absent.
+        const revokedGone = !(await storageObjectListed(
+          admin,
+          row.bucket_id,
+          row.revoked_name,
+        ));
+        const originalGone = !(await storageObjectListed(
+          admin,
+          row.bucket_id,
+          row.original_name,
+        ));
+        if (revokedGone && originalGone) {
+          await confirmAbsent(
+            admin,
+            row.bucket_id,
+            row.original_name,
+            "legacy already gone",
+          );
+          await confirmAbsent(
+            admin,
+            row.bucket_id,
+            row.revoked_name,
+            "legacy revoked already gone",
+          );
+          const completedGone = await admin.rpc(
+            "complete_legacy_revoked_object_cleanup",
+            { p_cleanup_id: row.cleanup_id },
+          );
+          if (completedGone.error) {
+            throw new Error(completedGone.error.message);
+          }
+          purged.push(row.original_name);
+          continue;
+        }
         throw new Error("realign returned false (row missing?)");
       }
 

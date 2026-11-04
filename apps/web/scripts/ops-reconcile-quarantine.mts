@@ -77,6 +77,9 @@ try {
 console.log(
   `Pending reinstatement: ${reinstateSummary.listed.length} event(s)${dryRun ? " (dry-run)" : ""}`,
 );
+for (const eventId of reinstateSummary.abandoned) {
+  console.log(`- abandoned stale restoring event=${eventId}`);
+}
 for (const failure of reinstateSummary.failures) {
   console.error(
     `  FAIL reinstate event=${failure.event_id}: ${failure.error}`,
@@ -84,6 +87,7 @@ for (const failure of reinstateSummary.failures) {
 }
 if (!dryRun) {
   console.log(`Reinstatement completed: ${reinstateSummary.completed.length}`);
+  console.log(`Reinstatement abandoned: ${reinstateSummary.abandoned.length}`);
 }
 
 let legacyFailures = 0;

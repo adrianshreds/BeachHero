@@ -1311,8 +1311,21 @@ if (!existsSync(hero19TakedownMigration)) {
     "owner_withdrawal",
     "Storage API",
     "Does not rename Storage objects",
-    "revoke all on function public.record_media_quarantine(uuid, text, text) from anon, authenticated",
-    "revoke all on function public.complete_media_reinstatement(uuid) from anon, authenticated",
+    "claim_media_storage_op",
+    "validate_media_storage_lease",
+    "abandon_stale_media_reinstatement",
+    "storage_lease_token",
+    "media_storage_op",
+    "quarantine must complete before reinstatement",
+    "clock_timestamp()",
+    "media_private_photographer_write",
+    "media_public_trusted_write",
+    "removed media cannot change storage_bucket, storage_path, or visibility",
+    "TEST FIXTURE ONLY",
+    "revoke all on function public.record_media_quarantine(uuid, text, text, uuid) from anon, authenticated",
+    "revoke all on function public.complete_media_reinstatement(uuid, uuid) from anon, authenticated",
+    "revoke all on function public.complete_revoked_media_purge(uuid, uuid) from anon, authenticated",
+    "revoke all on function public.claim_media_storage_op(uuid, public.media_storage_op, integer) from anon, authenticated",
     "HERO-25",
   ]) {
     if (!tdSql.includes(needle)) {
@@ -1384,10 +1397,11 @@ if (!existsSync(hero19TakedownTest)) {
     "takedown must record deterministic quarantine path before Storage",
     "reinstate must restore previous moderation_status",
     "reinstate must restore public gallery membership",
-    "purge must remove expired revoked Storage objects",
+    "purge listing must include expired revoked events with Storage paths",
+    "purge listing must never include active/non-revoked Storage paths",
     "purge must delete revoked Storage bytes/metadata via Storage API only",
     "purge must keep minimal audit row without retained paths",
-    "purge must never delete active/non-revoked content",
+    "complete_revoked_media_purge must not delete active Storage objects",
     "reinstatement must be denied after purge",
     "authenticated clients must not list purge candidates",
     "authenticated clients must not purge revoked media",
@@ -1400,6 +1414,16 @@ if (!existsSync(hero19TakedownTest)) {
     "record_media_quarantine must revoke EXECUTE from anon/authenticated",
     "complete_media_reinstatement must revoke EXECUTE from anon/authenticated",
     "begin_media_reinstatement must grant EXECUTE to authenticated",
+    "begin_media_reinstatement must require quarantine_status=done",
+    "quarantine in flight must block begin_media_reinstatement",
+    "purge listing must skip events with an unexpired Storage lease",
+    "purge holding the lease must block reinstatement",
+    "owner insert at a removed asset key must be denied",
+    "owner update at a removed asset key must be denied",
+    "removed media must reject storage_path rebind",
+    "list_pending_media_quarantine must exclude legacy_takedown",
+    "abandon_stale_media_reinstatement must clear stale restoring",
+    "seed_legacy_revoked_metadata_fixture must refuse a live path",
   ]) {
     if (!tdTest.includes(needle)) {
       fail(`hero19_takedown_retention.sql missing coverage marker: ${needle}`);
@@ -1456,6 +1480,15 @@ if (!existsSync(mediaTakedownIntegration)) {
     "authorized surfer footage before",
     "owner public after takedown",
     "anon public after reinstate",
+    "quarantine in flight blocks begin_media_reinstatement",
+    "quarantine in flight blocks purge listing",
+    "stale (expired) lease can be reclaimed",
+    "purge holding the lease blocks reinstatement",
+    "after_copy reinstate must leave the quarantine key absent",
+    "planted destination object is overwritten by the reviewed quarantine bytes",
+    "owner upload attempt after takedown is denied",
+    "abandon_stale_media_reinstatement reports abandoned",
+    "legacy already-gone",
   ]) {
     if (!integ.includes(needle)) {
       fail(`media-takedown.integration.mts missing coverage marker: ${needle}`);
@@ -1540,9 +1573,13 @@ if (!existsSync(quarantineLib)) {
     "reconcilePendingQuarantines",
     "reconcilePendingReinstatements",
     "reconcileLegacyRevokedMetadata",
+    "claimMediaStorageOp",
+    "validateMediaStorageLease",
+    "abandonStaleMediaReinstatement",
     "both absent",
     "upsert: true",
     "quarantine/",
+    "refusing to delete quarantine copy",
   ]) {
     if (!lib.includes(needle)) {
       fail(`quarantine-storage.ts missing marker: ${needle}`);
@@ -1571,6 +1608,9 @@ if (!existsSync(purgeLib)) {
     "failures",
     "refusing to delete live approved/ready media path",
     "complete_revoked_media_purge",
+    "claim_media_storage_op",
+    "validate_media_storage_lease",
+    "p_lease_token",
   ]) {
     if (!lib.includes(needle)) {
       fail(`purge-revoked-media.ts missing marker: ${needle}`);

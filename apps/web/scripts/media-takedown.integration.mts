@@ -719,7 +719,8 @@ describe("HERO-19 media takedown + retention API", () => {
     assert.ok(
       (
         await mod.client.rpc("complete_revoked_media_purge", {
-          p_event_ids: [dueBefore.data!.id],
+          p_event_id: dueBefore.data!.id,
+          p_lease_token: randomUUID(),
         })
       ).error,
       "moderator JWT must not complete purge",
@@ -1037,6 +1038,17 @@ describe("HERO-19 media takedown + retention API", () => {
         "pending",
         `quarantine failure path stays pending after ${point}`,
       );
+      assert.equal(
+        (
+          await admin
+            .from("media_takedown_events")
+            .update({
+              storage_lease_until: new Date(Date.now() - 1000).toISOString(),
+            })
+            .eq("id", seeded.eventId)
+        ).error,
+        null,
+      );
       const resumed = await reconcilePendingQuarantines(admin, { limit: 50 });
       assert.ok(
         resumed.completed.includes(seeded.eventId),
@@ -1104,6 +1116,17 @@ describe("HERO-19 media takedown + retention API", () => {
           ),
         /injected fault/,
       );
+      assert.equal(
+        (
+          await admin
+            .from("media_takedown_events")
+            .update({
+              storage_lease_until: new Date(Date.now() - 1000).toISOString(),
+            })
+            .eq("id", eventId)
+        ).error,
+        null,
+      );
       const resumed = await reconcilePendingQuarantines(admin, { limit: 50 });
       assert.ok(
         resumed.completed.includes(eventId),
@@ -1124,10 +1147,15 @@ describe("HERO-19 media takedown + retention API", () => {
       },
       { fault: { point: "before_record" } },
     ).catch(() => undefined);
-    // Leave pending with possible partial quarantine; force pending and expire.
+    // Leave pending with possible partial quarantine; force pending, clear lease, expire.
     await admin
       .from("media_takedown_events")
-      .update({ quarantine_status: "pending" })
+      .update({
+        quarantine_status: "pending",
+        storage_op: null,
+        storage_lease_token: null,
+        storage_lease_until: null,
+      })
       .eq("id", pendingSeed.eventId);
     await expireActiveTakedown(admin, pendingSeed.mediaId);
     const due = (await listRevokedMediaDueForPurge(admin, 50)).find(
@@ -1301,6 +1329,19 @@ describe("HERO-19 media takedown + retention API", () => {
       await storageObjectListed(admin, "media-public", restorePath),
       true,
       "restoring event bytes remain after purge listing skips them",
+    );
+
+    // Expire the restore lease so reconcile can reclaim and complete.
+    assert.equal(
+      (
+        await admin
+          .from("media_takedown_events")
+          .update({
+            storage_lease_until: new Date(Date.now() - 1000).toISOString(),
+          })
+          .eq("id", restoring!.eventId)
+      ).error,
+      null,
     );
 
     const resumed = await reconcilePendingReinstatements(admin, { limit: 50 });
@@ -1650,6 +1691,375 @@ describe("HERO-19 media takedown + retention API", () => {
     assert.ok(
       await storageObjectAbsent(admin, due.storage_bucket, due.storage_path),
       "owner withdrawal purged after expiry",
+    );
+  });
+
+  it("storage leases serialize ops; after_copy reinstate clears quarantine; owner cannot plant at removed keys", async () => {
+    const photo = await createSignedInTestUser({
+      label: "hero19-td-lease-photo",
+      roles: ["photographer"],
+    });
+    const mod = await createSignedInTestUser({
+      label: "hero19-td-lease-mod",
+      roles: ["moderator"],
+    });
+    const admin = createServiceClient();
+    const beach = await getBeachBySlug(admin, "rincon");
+
+    // --- after_copy → reconcile to done → reinstate → quarantine key gone ---
+    const copyId = randomUUID();
+    const copyPath = `${photo.userId}/2026/${copyId}-after-copy-reinstate.jpg`;
+    const reviewedBytes = Buffer.from("hero19-reviewed-bytes-v1");
+    assert.equal(
+      (
+        await admin.storage
+          .from("media-public")
+          .upload(copyPath, reviewedBytes, {
+            contentType: "image/jpeg",
+            upsert: false,
+          })
+      ).error,
+      null,
+    );
+    assert.equal(
+      (
+        await admin.from("media_assets").insert({
+          id: copyId,
+          photographer_id: photo.userId,
+          beach_id: beach.id,
+          media_type: "photo",
+          storage_bucket: "media-public",
+          storage_path: copyPath,
+          visibility: "public",
+          moderation_status: "approved",
+          status: "ready",
+          capture_local_date: "2026-08-10",
+          declared_byte_size: reviewedBytes.length,
+          content_type: "image/jpeg",
+        })
+      ).error,
+      null,
+    );
+    const tdCopy = await mod.client.rpc("take_down_media_asset", {
+      p_media_id: copyId,
+      p_reason: "after_copy reinstate",
+    });
+    assert.equal(tdCopy.error, null, tdCopy.error?.message);
+    const copyEventId = (tdCopy.data as { event_id: string }).event_id;
+    const copyEvent = await admin
+      .from("media_takedown_events")
+      .select(
+        "previous_storage_bucket, previous_storage_path, quarantine_storage_bucket, quarantine_storage_path",
+      )
+      .eq("id", copyEventId)
+      .single();
+    assert.equal(copyEvent.error, null, copyEvent.error?.message);
+
+    await assert.rejects(
+      () =>
+        completePendingQuarantine(
+          admin,
+          {
+            eventId: copyEventId,
+            sourceBucket: copyEvent.data!.previous_storage_bucket!,
+            sourcePath: copyEvent.data!.previous_storage_path!,
+            quarantineBucket: copyEvent.data!.quarantine_storage_bucket,
+            quarantinePath: copyEvent.data!.quarantine_storage_path,
+          },
+          { fault: { point: "after_copy" } },
+        ),
+      /injected fault/,
+    );
+    assert.equal(
+      (
+        await admin
+          .from("media_takedown_events")
+          .update({
+            storage_lease_until: new Date(Date.now() - 1000).toISOString(),
+          })
+          .eq("id", copyEventId)
+      ).error,
+      null,
+    );
+    const qDone = await reconcilePendingQuarantines(admin, { limit: 50 });
+    assert.ok(
+      qDone.completed.includes(copyEventId),
+      "reconcile completes pending quarantine after after_copy",
+    );
+
+    // Plant different bytes at the original key (service) — restore must overwrite.
+    const plantedBytes = Buffer.from("hero19-planted-hijack-bytes-XXXX");
+    assert.equal(
+      (
+        await admin.storage.from("media-public").upload(copyPath, plantedBytes, {
+          contentType: "image/jpeg",
+          upsert: true,
+        })
+      ).error,
+      null,
+    );
+
+    const beganCopy = await mod.client.rpc("begin_media_reinstatement", {
+      p_media_id: copyId,
+      p_notes: "after_copy restore",
+    });
+    assert.equal(beganCopy.error, null, beganCopy.error?.message);
+    const restoringCopy = await loadActiveRetentionEvent(admin, copyId);
+    assert.ok(restoringCopy);
+    await completeRestoringReinstatement(admin, restoringCopy!);
+    assert.equal(
+      await qListed(
+        admin,
+        copyEvent.data!.quarantine_storage_bucket!,
+        copyEvent.data!.quarantine_storage_path!,
+      ),
+      false,
+      "after_copy reinstate must leave the quarantine key absent",
+    );
+    const restoredDl = await admin.storage.from("media-public").download(copyPath);
+    assert.equal(restoredDl.error, null, restoredDl.error?.message);
+    const restoredText = Buffer.from(await restoredDl.data!.arrayBuffer()).toString(
+      "utf8",
+    );
+    assert.equal(
+      restoredText,
+      reviewedBytes.toString("utf8"),
+      "planted destination object is overwritten by the reviewed quarantine bytes on reinstatement",
+    );
+
+    // --- quarantine in flight blocks begin + purge; stale lease reclaimable ---
+    const leaseId = randomUUID();
+    const leasePath = `${photo.userId}/2026/${leaseId}-lease.jpg`;
+    const leaseBytes = Buffer.from("hero19-lease-bytes");
+    assert.equal(
+      (
+        await admin.storage
+          .from("media-private")
+          .upload(leasePath, leaseBytes, {
+            contentType: "image/jpeg",
+            upsert: false,
+          })
+      ).error,
+      null,
+    );
+    assert.equal(
+      (
+        await admin.from("media_assets").insert({
+          id: leaseId,
+          photographer_id: photo.userId,
+          beach_id: beach.id,
+          media_type: "photo",
+          storage_bucket: "media-private",
+          storage_path: leasePath,
+          visibility: "private",
+          moderation_status: "pending",
+          status: "ready",
+          capture_local_date: "2026-08-10",
+          declared_byte_size: leaseBytes.length,
+          content_type: "image/jpeg",
+        })
+      ).error,
+      null,
+    );
+    const tdLease = await mod.client.rpc("take_down_media_asset", {
+      p_media_id: leaseId,
+      p_reason: "lease serialize",
+    });
+    assert.equal(tdLease.error, null, tdLease.error?.message);
+    const leaseEventId = (tdLease.data as { event_id: string }).event_id;
+
+    const qClaim = await admin.rpc("claim_media_storage_op", {
+      p_event_id: leaseEventId,
+      p_op: "quarantine",
+      p_ttl_seconds: 300,
+    });
+    assert.equal(qClaim.error, null, qClaim.error?.message);
+
+    const beginWhileQ = await mod.client.rpc("begin_media_reinstatement", {
+      p_media_id: leaseId,
+      p_notes: "blocked",
+    });
+    assert.ok(
+      beginWhileQ.error,
+      "quarantine in flight blocks begin_media_reinstatement",
+    );
+
+    await expireActiveTakedown(admin, leaseId);
+    const dueWhileQ = (await listRevokedMediaDueForPurge(admin, 50)).find(
+      (row) => row.event_id === leaseEventId,
+    );
+    assert.equal(
+      dueWhileQ,
+      undefined,
+      "quarantine in flight blocks purge listing",
+    );
+
+    // Stale (expired) lease can be reclaimed.
+    assert.equal(
+      (
+        await admin
+          .from("media_takedown_events")
+          .update({
+            storage_lease_until: new Date(Date.now() - 1000).toISOString(),
+          })
+          .eq("id", leaseEventId)
+      ).error,
+      null,
+    );
+    const reclaim = await admin.rpc("claim_media_storage_op", {
+      p_event_id: leaseEventId,
+      p_op: "quarantine",
+      p_ttl_seconds: 60,
+    });
+    assert.equal(reclaim.error, null, reclaim.error?.message);
+    assert.ok(reclaim.data, "stale (expired) lease can be reclaimed");
+
+    // Finish quarantine under the reclaimed lease path via helpers (expire first).
+    assert.equal(
+      (
+        await admin
+          .from("media_takedown_events")
+          .update({
+            storage_op: null,
+            storage_lease_token: null,
+            storage_lease_until: null,
+            taken_down_at: new Date(Date.now() - 86400000).toISOString(),
+            reinstate_deadline_at: new Date(
+              Date.now() + 20 * 86400000,
+            ).toISOString(),
+          })
+          .eq("id", leaseEventId)
+      ).error,
+      null,
+    );
+    const leaseEvent = await admin
+      .from("media_takedown_events")
+      .select(
+        "previous_storage_bucket, previous_storage_path, quarantine_storage_bucket, quarantine_storage_path",
+      )
+      .eq("id", leaseEventId)
+      .single();
+    await completePendingQuarantine(admin, {
+      eventId: leaseEventId,
+      sourceBucket: leaseEvent.data!.previous_storage_bucket!,
+      sourcePath: leaseEvent.data!.previous_storage_path!,
+      quarantineBucket: leaseEvent.data!.quarantine_storage_bucket,
+      quarantinePath: leaseEvent.data!.quarantine_storage_path,
+    });
+
+    // Owner upload at removed original key must be denied.
+    const ownerUpload = await photo.client.storage
+      .from("media-private")
+      .upload(leasePath, Buffer.from("owner-plant"), {
+        contentType: "image/jpeg",
+        upsert: true,
+      });
+    assert.ok(
+      ownerUpload.error,
+      "owner upload attempt after takedown is denied",
+    );
+
+    // Purge holding lease blocks reinstatement (window expired for purge claim).
+    await expireActiveTakedown(admin, leaseId);
+    const purgeClaim = await admin.rpc("claim_media_storage_op", {
+      p_event_id: leaseEventId,
+      p_op: "purge",
+      p_ttl_seconds: 300,
+    });
+    assert.equal(purgeClaim.error, null, purgeClaim.error?.message);
+    const beginWhilePurge = await mod.client.rpc("begin_media_reinstatement", {
+      p_media_id: leaseId,
+      p_notes: "blocked by purge",
+    });
+    assert.ok(
+      beginWhilePurge.error,
+      "purge holding the lease blocks reinstatement",
+    );
+
+    // abandon_stale_media_reinstatement unlocks purge after stuck restoring.
+    assert.equal(
+      (
+        await admin
+          .from("media_takedown_events")
+          .update({
+            storage_op: null,
+            storage_lease_token: null,
+            storage_lease_until: null,
+            reinstate_status: "restoring",
+            reinstate_started_by: mod.userId,
+            reinstate_started_at: new Date(
+              Date.now() - 25 * 3600 * 1000,
+            ).toISOString(),
+          })
+          .eq("id", leaseEventId)
+      ).error,
+      null,
+    );
+    const abandoned = await admin.rpc("abandon_stale_media_reinstatement", {
+      p_event_id: leaseEventId,
+    });
+    assert.equal(abandoned.error, null, abandoned.error?.message);
+    assert.equal(
+      abandoned.data,
+      true,
+      "abandon_stale_media_reinstatement reports abandoned",
+    );
+    assert.equal(
+      (
+        await admin
+          .from("media_takedown_events")
+          .select("reinstate_status")
+          .eq("id", leaseEventId)
+          .single()
+      ).data?.reinstate_status,
+      "idle",
+    );
+
+    // Legacy already-gone: realign false + both absent → complete.
+    const goneOriginal = `${photo.userId}/2026/${randomUUID()}-legacy-gone.jpg`;
+    const goneBytes = Buffer.from("hero19-legacy-gone");
+    assert.equal(
+      (
+        await admin.storage
+          .from("media-private")
+          .upload(goneOriginal, goneBytes, {
+            contentType: "image/jpeg",
+            upsert: false,
+          })
+      ).error,
+      null,
+    );
+    const goneRevoked = await admin.rpc("seed_legacy_revoked_metadata_fixture", {
+      p_bucket: "media-private",
+      p_original_name: goneOriginal,
+      p_age_days: 40,
+    });
+    assert.equal(goneRevoked.error, null, goneRevoked.error?.message);
+    await reconcileLegacyRevokedMetadata(admin, { limit: 20, dryRun: true });
+    const cleanupRow = await admin
+      .from("legacy_revoked_object_cleanups")
+      .select("id, revoked_name")
+      .eq("original_name", goneOriginal)
+      .maybeSingle();
+    assert.ok(cleanupRow.data?.id);
+    await admin.storage
+      .from("media-private")
+      .remove([goneOriginal, cleanupRow.data!.revoked_name]);
+    assert.equal(
+      (
+        await admin
+          .from("legacy_revoked_object_cleanups")
+          .update({ eligible_at: new Date(Date.now() - 1000).toISOString() })
+          .eq("id", cleanupRow.data!.id)
+      ).error,
+      null,
+    );
+    const goneResult = await reconcileLegacyRevokedMetadata(admin, {
+      limit: 50,
+    });
+    assert.ok(
+      goneResult.purged.includes(goneOriginal),
+      "legacy already-gone (realign false, both absent) completes after confirm absence",
     );
   });
 });

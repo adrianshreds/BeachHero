@@ -34,6 +34,12 @@ declare
   audit_reason text;
   audit_has_content boolean;
   anon_can_read boolean;
+  restore_token uuid;
+  purge_token uuid;
+  lease_token uuid;
+  fn_sig text;
+  fn_name text;
+  auth_ok boolean;
 begin
   select id into beach from public.beaches where slug = 'rincon' limit 1;
   if beach is null then
@@ -333,7 +339,102 @@ begin
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claim.role', '', true);
 
-  -- -------- reinstate within window (begin → complete; no Storage before authz) --------
+  -- -------- reinstate requires quarantine done; lease serializes Storage --------
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', mod_user::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+
+  raised := false;
+  begin
+    perform public.begin_media_reinstatement(public_media, 'too early');
+  exception
+    when others then
+      raised := true;
+      if position('quarantine must complete before reinstatement' in sqlerrm) = 0 then
+        raise exception 'expected pending-quarantine begin denial, got: %', sqlerrm;
+      end if;
+  end;
+  if not raised then
+    raise exception 'begin_media_reinstatement must require quarantine_status=done';
+  end if;
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  -- Deterministic quarantine key recorded at takedown (before any Storage step).
+  if (
+    select e.quarantine_storage_path
+    from public.media_takedown_events e
+    where e.id = event_id
+  ) is distinct from public.media_quarantine_object_path(event_id, public_path) then
+    raise exception 'takedown must record deterministic quarantine path before Storage';
+  end if;
+
+  -- Quarantine-in-flight lease blocks begin and purge listing.
+  perform public.claim_media_storage_op(event_id, 'quarantine', 300);
+
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', mod_user::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  -- Still pending; begin must fail for quarantine-not-done (lease also blocks).
+  raised := false;
+  begin
+    perform public.begin_media_reinstatement(public_media, 'lease held');
+  exception
+    when others then
+      raised := true;
+  end;
+  if not raised then
+    raise exception 'quarantine in flight must block begin_media_reinstatement';
+  end if;
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  update public.media_takedown_events
+  set
+    taken_down_at = now() - interval '40 days',
+    reinstate_deadline_at = now() - interval '10 days',
+    storage_op = null,
+    storage_lease_token = null,
+    storage_lease_until = null
+  where id = event_id;
+
+  -- Re-claim quarantine lease and confirm purge listing skips unexpired lease.
+  perform public.claim_media_storage_op(event_id, 'quarantine', 300);
+  -- Copy the variable to avoid ambiguity with the listing's event_id column.
+  perform set_config('hero19test.cur_event', event_id::text, true);
+  select count(*) into purge_count
+  from public.list_revoked_media_due_for_purge(50) due
+  where due.event_id = current_setting('hero19test.cur_event')::uuid;
+  if purge_count <> 0 then
+    raise exception 'purge listing must skip events with an unexpired Storage lease';
+  end if;
+
+  -- Expire the quarantine lease while quarantine is still pending, and move
+  -- back inside the reinstatement window.
+  update public.media_takedown_events
+  set
+    storage_lease_until = clock_timestamp() - interval '1 second',
+    taken_down_at = now() - interval '1 day',
+    reinstate_deadline_at = now() + interval '20 days'
+  where id = event_id;
+
+  -- Stale (expired) lease can be reclaimed.
+  perform public.claim_media_storage_op(event_id, 'quarantine', 60);
+
+  -- Then simulate the quarantine finishing (release lease, mark done).
+  update public.media_takedown_events
+  set
+    quarantine_status = 'done',
+    storage_op = null,
+    storage_lease_token = null,
+    storage_lease_until = null
+  where id = event_id;
+
+  -- -------- reinstate within window (begin → claim restore → complete) --------
   set local role authenticated;
   perform set_config('request.jwt.claim.sub', mod_user::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
@@ -353,16 +454,8 @@ begin
     raise exception 'begin_media_reinstatement must set reinstate_status=restoring';
   end if;
 
-  -- Deterministic quarantine key recorded at takedown (before any Storage step).
-  if (
-    select e.quarantine_storage_path
-    from public.media_takedown_events e
-    where e.id = event_id
-  ) is distinct from public.media_quarantine_object_path(event_id, public_path) then
-    raise exception 'takedown must record deterministic quarantine path before Storage';
-  end if;
-
-  perform public.complete_media_reinstatement(event_id);
+  restore_token := public.claim_media_storage_op(event_id, 'restore', 300);
+  perform public.complete_media_reinstatement(event_id, restore_token);
 
   select moderation_status into status_now
   from public.media_assets where id = public_media;
@@ -440,13 +533,48 @@ begin
   where due.event_id = purge_event_id
     and due.storage_path = recorded_path;
   if purge_count < 1 then
-    raise exception 'purge must remove expired revoked Storage objects';
+    raise exception 'purge listing must include expired revoked events with Storage paths';
   end if;
 
-  -- Simulate ops Storage API success by completing the exact listed event id.
+  -- Active / non-revoked paths must never appear in the purge listing.
+  select count(*) into purge_count
+  from public.list_revoked_media_due_for_purge(50) due
+  where due.storage_path = self_path
+     or due.secondary_storage_path = self_path;
+  if purge_count <> 0 then
+    raise exception 'purge listing must never include active/non-revoked Storage paths';
+  end if;
+
+  -- Simulate ops Storage API success: claim purge lease then complete.
   -- SQL must not DELETE storage.objects (would orphan backend bytes).
-  select public.complete_revoked_media_purge(array[purge_event_id]) into cnt;
-  if cnt < 1 then
+  -- Mark quarantine done so listing targets the quarantine key (path still set).
+  update public.media_takedown_events
+  set quarantine_status = 'done'
+  where id = purge_event_id
+    and quarantine_status = 'pending';
+
+  purge_token := public.claim_media_storage_op(purge_event_id, 'purge', 300);
+
+  -- Purge lease blocks reinstatement begin (event is expired anyway).
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', mod_user::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  raised := false;
+  begin
+    perform public.begin_media_reinstatement(public_media, 'lease held by purge');
+  exception
+    when others then
+      raised := true;
+  end;
+  if not raised then
+    raise exception 'purge holding the lease must block reinstatement';
+  end if;
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  if not public.complete_revoked_media_purge(purge_event_id, purge_token) then
     raise exception 'complete_revoked_media_purge must finalize the exact deleted event';
   end if;
 
@@ -468,12 +596,13 @@ begin
     raise exception 'completed purge events must leave the due-for-purge list';
   end if;
 
-  -- Active / non-purged content must remain (self_media still present)
+  -- Active / non-purged content must remain (self_media still present). Completing
+  -- purge never touches storage.objects — verify the active object metadata row.
   select count(*) into cnt
   from storage.objects
   where bucket_id = 'media-private' and name = self_path;
   if cnt <> 1 then
-    raise exception 'purge must never delete active/non-revoked content';
+    raise exception 'complete_revoked_media_purge must not delete active Storage objects';
   end if;
 
   -- No SQL helper may delete storage.objects for purge (Storage API only).
@@ -500,28 +629,71 @@ begin
     raise exception 'reinstatement must be denied after purge';
   end if;
 
-  -- -------- ACL: service-only RPCs revoked from anon/authenticated --------
-  if has_function_privilege('anon', 'public.record_media_quarantine(uuid, text, text)', 'execute')
-     or has_function_privilege('authenticated', 'public.record_media_quarantine(uuid, text, text)', 'execute') then
-    raise exception 'record_media_quarantine must revoke EXECUTE from anon/authenticated';
-  end if;
-  if has_function_privilege('anon', 'public.complete_media_reinstatement(uuid)', 'execute')
-     or has_function_privilege('authenticated', 'public.complete_media_reinstatement(uuid)', 'execute') then
-    raise exception 'complete_media_reinstatement must revoke EXECUTE from anon/authenticated';
-  end if;
-  if has_function_privilege('anon', 'public.list_revoked_media_due_for_purge(integer)', 'execute')
-     or has_function_privilege('authenticated', 'public.list_revoked_media_due_for_purge(integer)', 'execute') then
-    raise exception 'list_revoked_media_due_for_purge must revoke EXECUTE from anon/authenticated';
-  end if;
-  if has_function_privilege('anon', 'public.discover_legacy_revoked_object_cleanups(integer)', 'execute')
-     or has_function_privilege('authenticated', 'public.discover_legacy_revoked_object_cleanups(integer)', 'execute') then
-    raise exception 'discover_legacy_revoked_object_cleanups must revoke EXECUTE from anon/authenticated';
-  end if;
+  -- -------- ACL: every SECURITY DEFINER non-trigger fn from this migration --------
+  for fn_sig in
+    select p.oid::regprocedure::text
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.prosecdef
+      and p.prokind = 'f'
+      and p.proname in (
+        'media_storage_path_is_live',
+        'take_down_media_asset',
+        'withdraw_own_media_asset',
+        'claim_media_storage_op',
+        'release_media_storage_op',
+        'validate_media_storage_lease',
+        'abandon_stale_media_reinstatement',
+        'record_media_quarantine',
+        'list_pending_media_quarantine',
+        'begin_media_reinstatement',
+        'complete_media_reinstatement',
+        'list_pending_media_reinstatements',
+        'list_revoked_media_due_for_purge',
+        'complete_revoked_media_purge',
+        'discover_legacy_revoked_object_cleanups',
+        'list_legacy_revoked_metadata_for_reconcile',
+        'realign_legacy_revoked_storage_metadata',
+        'complete_legacy_revoked_object_cleanup',
+        'mark_legacy_revoked_object_cleanup_failure',
+        'seed_legacy_revoked_metadata_fixture'
+      )
+  loop
+    if has_function_privilege('anon', fn_sig, 'execute') then
+      raise exception 'SECURITY DEFINER % must revoke EXECUTE from anon', fn_sig;
+    end if;
+    -- regprocedure::text omits the schema when public is on search_path.
+    fn_name := 'public.' || regexp_replace(split_part(fn_sig, '(', 1), '^public\.', '');
+    auth_ok := fn_name in (
+      'public.begin_media_reinstatement',
+      'public.take_down_media_asset',
+      'public.withdraw_own_media_asset'
+    );
+    if auth_ok then
+      if not has_function_privilege('authenticated', fn_sig, 'execute') then
+        raise exception '% must grant EXECUTE to authenticated', fn_sig;
+      end if;
+    else
+      if has_function_privilege('authenticated', fn_sig, 'execute') then
+        raise exception 'SECURITY DEFINER % must revoke EXECUTE from authenticated', fn_sig;
+      end if;
+    end if;
+  end loop;
+
   if not has_function_privilege('authenticated', 'public.begin_media_reinstatement(uuid, text)', 'execute') then
     raise exception 'begin_media_reinstatement must grant EXECUTE to authenticated';
   end if;
   if has_function_privilege('anon', 'public.begin_media_reinstatement(uuid, text)', 'execute') then
     raise exception 'begin_media_reinstatement must revoke EXECUTE from anon';
+  end if;
+  if has_function_privilege('anon', 'public.record_media_quarantine(uuid, text, text, uuid)', 'execute')
+     or has_function_privilege('authenticated', 'public.record_media_quarantine(uuid, text, text, uuid)', 'execute') then
+    raise exception 'record_media_quarantine must revoke EXECUTE from anon/authenticated';
+  end if;
+  if has_function_privilege('anon', 'public.complete_media_reinstatement(uuid, uuid)', 'execute')
+     or has_function_privilege('authenticated', 'public.complete_media_reinstatement(uuid, uuid)', 'execute') then
+    raise exception 'complete_media_reinstatement must revoke EXECUTE from anon/authenticated';
   end if;
 
   -- -------- client cannot call purge RPCs --------
@@ -538,7 +710,7 @@ begin
 
   raised := false;
   begin
-    perform public.complete_revoked_media_purge(array[purge_event_id]);
+    perform public.complete_revoked_media_purge(purge_event_id, gen_random_uuid());
   exception
     when others then
       raised := true;
@@ -707,7 +879,250 @@ begin
     raise exception 'public takedown trigger must not SQL-rename (original must remain)';
   end if;
 
+  -- Withdrawn (status = removed) media: only the HERO-19 transition guard
+  -- covers this; the owner must not rebind its Storage location.
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', photo::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  raised := false;
+  begin
+    update public.media_assets
+    set storage_path = withdraw_path || '.rebound'
+    where id = withdraw_media;
+  exception
+    when others then
+      raised := true;
+      if position('removed media cannot change storage_bucket, storage_path, or visibility' in sqlerrm) = 0 then
+        raise exception 'expected withdrawn-media rebind guard, got: %', sqlerrm;
+      end if;
+  end;
+  if not raised then
+    raise exception 'owner must not rebind storage_path of withdrawn media';
+  end if;
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
   raise notice 'HERO-19 owner withdrawal + no-rename checks passed';
+end;
+$$;
+
+-- Third DO block: leases leftovers, removed-key writes, abandon, fixture harden.
+do $$
+declare
+  photo uuid := gen_random_uuid();
+  mod_user uuid := gen_random_uuid();
+  beach uuid;
+  media_id uuid := gen_random_uuid();
+  media_path text;
+  event_id uuid;
+  lease_token uuid;
+  raised boolean;
+  cnt integer;
+  q_path text;
+begin
+  select id into beach from public.beaches where slug = 'rincon' limit 1;
+  if beach is null then
+    raise exception 'seed beach rincon missing';
+  end if;
+
+  insert into auth.users (
+    id, instance_id, aud, role, email, encrypted_password,
+    email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+    created_at, updated_at
+  ) values
+    (photo, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'hero19-td-lease-photo@example.test', crypt('not-used', gen_salt('bf')), now(),
+     '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"TD Lease Photo"}'::jsonb, now(), now()),
+    (mod_user, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'hero19-td-lease-mod@example.test', crypt('not-used', gen_salt('bf')), now(),
+     '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"TD Lease Mod"}'::jsonb, now(), now());
+
+  insert into public.user_roles (user_id, role) values
+    (photo, 'photographer'),
+    (mod_user, 'moderator')
+  on conflict do nothing;
+
+  media_path := photo::text || '/2026/hero19-lease-private.jpg';
+  insert into storage.objects (bucket_id, name, owner, owner_id, version)
+  values ('media-private', media_path, photo, photo::text, 'v1');
+
+  insert into public.media_assets (
+    id, photographer_id, beach_id, media_type, storage_bucket, storage_path,
+    visibility, moderation_status, status, capture_local_date,
+    declared_byte_size, content_type
+  ) values (
+    media_id, photo, beach, 'photo', 'media-private', media_path,
+    'private', 'pending', 'ready', '2026-08-01', 128, 'image/jpeg'
+  );
+
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', mod_user::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  perform public.take_down_media_asset(media_id, 'lease and write guards');
+
+  set local role postgres;
+  select e.id, e.quarantine_storage_path into event_id, q_path
+  from public.media_takedown_events e
+  where e.media_asset_id = media_id
+    and e.reinstated_at is null
+    and e.purged_at is null;
+  if event_id is null then
+    raise exception 'lease fixture must create an active takedown event';
+  end if;
+
+  -- Simulate quarantine move: original key empty, media_assets still removed at
+  -- that path. (Direct DELETE is blocked by storage.protect_delete; renaming the
+  -- fixture's metadata row is enough here and the whole file rolls back.)
+  update storage.objects
+  set name = 'quarantine/' || event_id::text || '/' || regexp_replace(media_path, '^.*/', '')
+  where bucket_id = 'media-private' and name = media_path;
+
+  -- Owner INSERT/UPDATE at a removed asset key must be denied.
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', photo::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+
+  raised := false;
+  begin
+    insert into storage.objects (bucket_id, name, owner, owner_id, version)
+    values ('media-private', media_path, photo, photo::text, 'v-plant');
+  exception
+    when others then
+      raised := true;
+  end;
+  if not raised then
+    raise exception 'owner insert at a removed asset key must be denied';
+  end if;
+
+  -- Re-insert as service so UPDATE denial can be checked.
+  set local role postgres;
+  insert into storage.objects (bucket_id, name, owner, owner_id, version)
+  values ('media-private', media_path, photo, photo::text, 'v1');
+
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', photo::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+
+  update storage.objects
+  set version = 'v-hijack'
+  where bucket_id = 'media-private' and name = media_path;
+
+  set local role postgres;
+  select count(*) into cnt
+  from storage.objects
+  where bucket_id = 'media-private' and name = media_path and version = 'v-hijack';
+  if cnt <> 0 then
+    raise exception 'owner update at a removed asset key must be denied';
+  end if;
+
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', photo::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+
+  -- Owner cannot rebind storage_path / bucket / visibility while removed.
+  raised := false;
+  begin
+    update public.media_assets
+    set storage_path = media_path || '.rebound'
+    where id = media_id;
+  exception
+    when others then
+      raised := true;
+      -- A moderator-taken-down ready asset is also covered by the older
+      -- provenance lock; either guard is a valid denial here. The withdrawn
+      -- (status = removed) case, which only the new guard covers, is tested
+      -- in the owner-withdrawal block.
+      if position('removed media cannot change storage_bucket, storage_path, or visibility' in sqlerrm) = 0
+         and position('prepared upload metadata is immutable' in sqlerrm) = 0 then
+        raise exception 'expected storage rebind guard, got: %', sqlerrm;
+      end if;
+  end;
+  if not raised then
+    raise exception 'removed media must reject storage_path rebind';
+  end if;
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  -- legacy_takedown excluded from pending quarantine list.
+  update public.media_takedown_events
+  set event_type = 'legacy_takedown', moderator_id = null
+  where id = event_id;
+  perform set_config('hero19test.cur_event', event_id::text, true);
+  select count(*) into cnt
+  from public.list_pending_media_quarantine(50) q
+  where q.event_id = current_setting('hero19test.cur_event')::uuid;
+  if cnt <> 0 then
+    raise exception 'list_pending_media_quarantine must exclude legacy_takedown';
+  end if;
+  -- Restore event type for remaining checks.
+  update public.media_takedown_events
+  set event_type = 'moderator_takedown', moderator_id = mod_user
+  where id = event_id;
+
+  -- abandon_stale_media_reinstatement returns stuck restoring to idle.
+  update public.media_takedown_events
+  set
+    quarantine_status = 'done',
+    reinstate_status = 'restoring',
+    reinstate_started_by = mod_user,
+    reinstate_started_at = now() - interval '25 hours',
+    storage_op = null,
+    storage_lease_token = null,
+    storage_lease_until = null
+  where id = event_id;
+
+  if not public.abandon_stale_media_reinstatement(event_id) then
+    raise exception 'abandon_stale_media_reinstatement must clear stale restoring';
+  end if;
+  if (
+    select e.reinstate_status
+    from public.media_takedown_events e
+    where e.id = event_id
+  ) is distinct from 'idle' then
+    raise exception 'abandon_stale_media_reinstatement must set reinstate_status=idle';
+  end if;
+  if (
+    select e.quarantine_status
+    from public.media_takedown_events e
+    where e.id = event_id
+  ) is distinct from 'pending' then
+    raise exception 'abandon_stale_media_reinstatement must reset quarantine to pending (bytes may be at either key)';
+  end if;
+
+  -- seed_legacy_revoked_metadata_fixture refuses a live path.
+  insert into storage.objects (bucket_id, name, owner, owner_id, version)
+  values ('media-private', photo::text || '/2026/hero19-live-fixture.jpg', photo, photo::text, 'v1');
+  insert into public.media_assets (
+    id, photographer_id, beach_id, media_type, storage_bucket, storage_path,
+    visibility, moderation_status, status, capture_local_date,
+    declared_byte_size, content_type
+  ) values (
+    gen_random_uuid(), photo, beach, 'photo', 'media-private',
+    photo::text || '/2026/hero19-live-fixture.jpg',
+    'private', 'pending', 'ready', '2026-08-01', 64, 'image/jpeg'
+  );
+  raised := false;
+  begin
+    perform public.seed_legacy_revoked_metadata_fixture(
+      'media-private',
+      photo::text || '/2026/hero19-live-fixture.jpg',
+      40
+    );
+  exception
+    when others then
+      raised := true;
+      if position('live media_assets references path' in sqlerrm) = 0 then
+        raise exception 'expected live-path fixture refusal, got: %', sqlerrm;
+      end if;
+  end;
+  if not raised then
+    raise exception 'seed_legacy_revoked_metadata_fixture must refuse a live path';
+  end if;
+
+  raise notice 'HERO-19 lease / write-guard / abandon / fixture checks passed';
 end;
 $$;
 

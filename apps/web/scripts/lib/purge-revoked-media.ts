@@ -173,10 +173,80 @@ export async function listRevokedMediaDueForPurge(
   return (listed.data ?? []) as DueRevokedMediaRow[];
 }
 
+async function claimPurgeLease(
+  admin: SupabaseClient,
+  eventId: string,
+): Promise<string> {
+  const claimed = await admin.rpc("claim_media_storage_op", {
+    p_event_id: eventId,
+    p_op: "purge",
+    p_ttl_seconds: 300,
+  });
+  if (claimed.error) {
+    throw new Error(`claim_media_storage_op(purge) failed: ${claimed.error.message}`);
+  }
+  if (typeof claimed.data !== "string" || !claimed.data) {
+    throw new Error("claim_media_storage_op(purge) returned no lease token");
+  }
+  return claimed.data;
+}
+
+async function validatePurgeLease(
+  admin: SupabaseClient,
+  eventId: string,
+  leaseToken: string,
+): Promise<void> {
+  const validated = await admin.rpc("validate_media_storage_lease", {
+    p_event_id: eventId,
+    p_op: "purge",
+    p_lease_token: leaseToken,
+  });
+  if (validated.error) {
+    throw new Error(
+      `validate_media_storage_lease(purge) failed: ${validated.error.message}`,
+    );
+  }
+  if (validated.data !== true) {
+    throw new Error("storage purge lease invalid or expired");
+  }
+}
+
+async function releasePurgeLease(
+  admin: SupabaseClient,
+  eventId: string,
+  leaseToken: string,
+): Promise<void> {
+  const released = await admin.rpc("release_media_storage_op", {
+    p_event_id: eventId,
+    p_lease_token: leaseToken,
+  });
+  if (released.error) {
+    console.error(`release_media_storage_op failed: ${released.error.message}`);
+  }
+}
+
+async function completePurgeWithLease(
+  admin: SupabaseClient,
+  eventId: string,
+  leaseToken: string,
+): Promise<boolean> {
+  const marked = await admin.rpc("complete_revoked_media_purge", {
+    p_event_id: eventId,
+    p_lease_token: leaseToken,
+  });
+  if (marked.error) {
+    throw new Error(
+      `complete_revoked_media_purge failed: ${marked.error.message}`,
+    );
+  }
+  return marked.data === true;
+}
+
 /**
- * Process one listed batch: Storage API remove of the quarantine key (or both
- * original + quarantine when not confirmed done), then complete only exact
- * successes. Never re-lists for completion. Does not mark failures complete.
+ * Process one listed batch: claim purge lease → Storage API remove of the
+ * quarantine key (or both original + quarantine when not confirmed done) with
+ * lease re-validation before each remove → complete with the matching token.
+ * Never re-lists for completion. Does not mark failures complete.
  */
 export async function purgeRevokedMediaBatch(
   admin: SupabaseClient,
@@ -188,15 +258,55 @@ export async function purgeRevokedMediaBatch(
   const completedEventIds: string[] = [];
   const failures: PurgeFailure[] = [];
   const skippedLive: DueRevokedMediaRow[] = [];
+  let completedCount = 0;
 
   for (const row of rows) {
     if (dryRun) {
       continue;
     }
 
+    if (!row.event_id) {
+      failures.push({
+        event_id: null,
+        storage_bucket: row.storage_bucket,
+        storage_path: row.storage_path,
+        source: row.source,
+        error: "purge row missing event_id",
+      });
+      continue;
+    }
+
+    let leaseToken: string;
+    try {
+      leaseToken = await claimPurgeLease(admin, row.event_id);
+    } catch (err) {
+      failures.push({
+        event_id: row.event_id,
+        storage_bucket: row.storage_bucket,
+        storage_path: row.storage_path,
+        source: row.source,
+        error: err instanceof Error ? err.message : "purge lease claim failed",
+      });
+      continue;
+    }
+
     if (!row.storage_path) {
-      if (row.event_id) {
-        completedEventIds.push(row.event_id);
+      try {
+        if (await completePurgeWithLease(admin, row.event_id, leaseToken)) {
+          completedEventIds.push(row.event_id);
+          completedCount += 1;
+        } else {
+          throw new Error("complete_revoked_media_purge returned false");
+        }
+      } catch (err) {
+        failures.push({
+          event_id: row.event_id,
+          storage_bucket: row.storage_bucket,
+          storage_path: row.storage_path,
+          source: row.source,
+          error: err instanceof Error ? err.message : "pathless purge complete failed",
+        });
+        await releasePurgeLease(admin, row.event_id, leaseToken);
       }
       continue;
     }
@@ -210,10 +320,12 @@ export async function purgeRevokedMediaBatch(
         source: row.source,
         error: "refusing to delete live approved/ready media path",
       });
+      await releasePurgeLease(admin, row.event_id, leaseToken);
       continue;
     }
 
     try {
+      await validatePurgeLease(admin, row.event_id, leaseToken);
       await removeAndConfirmAbsent(
         admin,
         row.storage_bucket,
@@ -242,6 +354,7 @@ export async function purgeRevokedMediaBatch(
             "refusing to delete live approved/ready media path (secondary)",
           );
         }
+        await validatePurgeLease(admin, row.event_id, leaseToken);
         await removeAndConfirmAbsent(
           admin,
           row.secondary_storage_bucket,
@@ -254,9 +367,11 @@ export async function purgeRevokedMediaBatch(
         });
       }
 
-      if (row.event_id) {
-        completedEventIds.push(row.event_id);
+      if (!(await completePurgeWithLease(admin, row.event_id, leaseToken))) {
+        throw new Error("complete_revoked_media_purge returned false");
       }
+      completedEventIds.push(row.event_id);
+      completedCount += 1;
     } catch (err) {
       failures.push({
         event_id: row.event_id,
@@ -265,20 +380,8 @@ export async function purgeRevokedMediaBatch(
         source: row.source,
         error: err instanceof Error ? err.message : "unknown purge failure",
       });
+      await releasePurgeLease(admin, row.event_id, leaseToken);
     }
-  }
-
-  let completedCount = 0;
-  if (!dryRun && completedEventIds.length > 0) {
-    const marked = await admin.rpc("complete_revoked_media_purge", {
-      p_event_ids: completedEventIds,
-    });
-    if (marked.error) {
-      throw new Error(
-        `complete_revoked_media_purge failed: ${marked.error.message}`,
-      );
-    }
-    completedCount = Number(marked.data ?? 0);
   }
 
   return {
