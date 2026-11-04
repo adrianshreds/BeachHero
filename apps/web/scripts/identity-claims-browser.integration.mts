@@ -86,20 +86,24 @@ const skipReason = !base
 
 async function latestOtpFromMailpit(email: string): Promise<string | null> {
   try {
-    const res = await fetch("http://127.0.0.1:54324/api/v1/messages?limit=40");
+    // Server-side recipient filter — avoid scanning the shared mailbox locally.
+    const searchUrl =
+      `http://127.0.0.1:54324/api/v1/search?${new URLSearchParams({
+        query: `to:"${email}"`,
+      }).toString()}`;
+    const res = await fetch(searchUrl);
     if (!res.ok) return null;
     const body = (await res.json()) as {
-      messages?: Array<{ ID: string; To?: Array<{ Address?: string }> }>;
+      messages?: Array<{ ID: string }>;
     };
-    const match = (body.messages ?? []).find((m) =>
-      (m.To ?? []).some((t) => (t.Address ?? "").toLowerCase() === email.toLowerCase()),
-    );
-    if (!match) return null;
+    const match = (body.messages ?? [])[0];
+    if (!match?.ID) return null;
     const detail = await fetch(`http://127.0.0.1:54324/api/v1/message/${match.ID}`);
     if (!detail.ok) return null;
     const msg = (await detail.json()) as { Text?: string; HTML?: string };
     // Prefer plain text; HTML may contain unrelated 6-digit sequences (e.g. #333333).
     // Local magic_link template: "sign-in code" / "one-time code", then {{ .Token }}.
+    // Never log OTP values or message bodies.
     return extractOtp(msg.Text) ?? extractOtp(msg.HTML);
   } catch {
     return null;
@@ -170,13 +174,25 @@ async function completeOnboarding(
   await page.waitForURL(/\/(onboarding\/find-footage|studio|app)/, { timeout: 20_000 });
 }
 
-async function seedAuthorizedCandidate(admin: ReturnType<typeof createServiceClient>, opts: {
-  surferId: string;
-  photoId: string;
-  beachId: string;
-  localDate: string;
-  title: string;
-}) {
+type FixtureTrack = {
+  dropIds: string[];
+  mediaIds: string[];
+  candidateIds: string[];
+  searchIds: string[];
+  paths: string[];
+};
+
+async function seedAuthorizedCandidate(
+  admin: ReturnType<typeof createServiceClient>,
+  opts: {
+    surferId: string;
+    photoId: string;
+    beachId: string;
+    localDate: string;
+    title: string;
+  },
+  track: FixtureTrack,
+) {
   const start = `${opts.localDate}T16:00:00.000Z`;
   const end = `${opts.localDate}T18:00:00.000Z`;
   const dropId = randomUUID();
@@ -190,7 +206,9 @@ async function seedAuthorizedCandidate(admin: ReturnType<typeof createServiceCli
     title: opts.title, capture_start_at: start, capture_end_at: end,
     capture_local_date: opts.localDate, status: "ready",
   })).error, null);
+  track.dropIds.push(dropId);
   assert.equal((await admin.storage.from("media-private").upload(path, bytes, { contentType: "image/jpeg" })).error, null);
+  track.paths.push(path);
   assert.equal((await admin.from("media_assets").insert({
     id: mediaId, photographer_id: opts.photoId, beach_id: opts.beachId,
     surf_drop_id: dropId, media_type: "photo", storage_bucket: "media-private",
@@ -198,19 +216,30 @@ async function seedAuthorizedCandidate(admin: ReturnType<typeof createServiceCli
     status: "ready", capture_local_date: opts.localDate,
     declared_byte_size: bytes.length, content_type: "image/jpeg",
   })).error, null);
+  track.mediaIds.push(mediaId);
   assert.equal((await admin.from("footage_search_requests").insert({
     id: searchId, surfer_id: opts.surferId, beach_id: opts.beachId,
     source: "self_reported", purpose: "media_discovery", local_surf_date: opts.localDate,
     approx_start_at: start, approx_end_at: end,
     consent_at: new Date().toISOString(), status: "submitted",
   })).error, null);
+  track.searchIds.push(searchId);
   assert.equal((await admin.from("footage_candidates").insert({
     id: candidateId, surfer_id: opts.surferId, media_asset_id: mediaId,
     search_request_id: searchId, match_basis: "manual_test",
     authorization_status: "visible_to_surfer",
     authorized_at: new Date().toISOString(),
   })).error, null);
+  track.candidateIds.push(candidateId);
   return { dropId, mediaId, candidateId, searchId, path };
+}
+
+function collectCleanupError(
+  errors: Error[],
+  label: string,
+  error: { message?: string } | null | undefined,
+) {
+  if (error) errors.push(new Error(`${label}: ${error.message ?? "unknown error"}`));
 }
 
 describe("HERO-17 browser OTP claim journey", { skip: Boolean(skipReason) }, () => {
@@ -225,11 +254,13 @@ describe("HERO-17 browser OTP claim journey", { skip: Boolean(skipReason) }, () 
       moderator: `hero17-browser-mod-${stamp}@example.test`,
     };
     const userIds: string[] = [];
-    const mediaIds: string[] = [];
-    const candidateIds: string[] = [];
-    const searchIds: string[] = [];
-    const dropIds: string[] = [];
-    const paths: string[] = [];
+    const track: FixtureTrack = {
+      mediaIds: [],
+      candidateIds: [],
+      searchIds: [],
+      dropIds: [],
+      paths: [],
+    };
 
     const browser = await playwright.chromium.launch({
       executablePath: chromiumPath,
@@ -242,6 +273,9 @@ describe("HERO-17 browser OTP claim journey", { skip: Boolean(skipReason) }, () 
     const modCtx = await browser.newContext();
     const anonCtx = await browser.newContext();
 
+    const closeErrors: Error[] = [];
+    const cleanupErrors: Error[] = [];
+    let testError: unknown;
     try {
       const surferPage = await surferCtx.newPage();
       const photoPage = await photoCtx.newPage();
@@ -250,30 +284,32 @@ describe("HERO-17 browser OTP claim journey", { skip: Boolean(skipReason) }, () 
       const anonPage = await anonCtx.newPage();
 
       await otpSignIn(surferPage, emails.surfer);
+      const surferId = userIdFromAuthCookie(await surferCtx.cookies());
+      userIds.push(surferId);
       await completeOnboarding(surferPage, {
         displayName: `Browser Surfer ${stamp}`,
         roles: ["surfer"],
       });
       await otpSignIn(photoPage, emails.photo);
+      const photoId = userIdFromAuthCookie(await photoCtx.cookies());
+      userIds.push(photoId);
       await completeOnboarding(photoPage, {
         displayName: `Browser Photo ${stamp}`,
         roles: ["photographer"],
       });
       await otpSignIn(otherPage, emails.other);
+      userIds.push(userIdFromAuthCookie(await otherCtx.cookies()));
       await completeOnboarding(otherPage, {
         displayName: `Browser Other ${stamp}`,
         roles: ["photographer"],
       });
       await otpSignIn(modPage, emails.moderator);
+      const modId = userIdFromAuthCookie(await modCtx.cookies());
+      userIds.push(modId);
       await completeOnboarding(modPage, {
         displayName: `Browser Mod ${stamp}`,
         roles: ["surfer"],
       });
-
-      const surferId = userIdFromAuthCookie(await surferCtx.cookies());
-      const photoId = userIdFromAuthCookie(await photoCtx.cookies());
-      const modId = userIdFromAuthCookie(await modCtx.cookies());
-      userIds.push(surferId, photoId, userIdFromAuthCookie(await otherCtx.cookies()), modId);
 
       // Moderator cannot be self-granted via onboarding UI.
       assert.equal(
@@ -290,12 +326,7 @@ describe("HERO-17 browser OTP claim journey", { skip: Boolean(skipReason) }, () 
       const fixture = await seedAuthorizedCandidate(admin, {
         surferId, photoId, beachId: beach.id, localDate,
         title: "HERO-17 browser capture",
-      });
-      dropIds.push(fixture.dropId);
-      mediaIds.push(fixture.mediaId);
-      candidateIds.push(fixture.candidateId);
-      searchIds.push(fixture.searchId);
-      paths.push(fixture.path);
+      }, track);
 
       await anonPage.goto(`${base}/app/footage/${fixture.candidateId}`, { waitUntil: "domcontentloaded" });
       await anonPage.waitForURL(/\/sign-in/, { timeout: 10_000 });
@@ -393,12 +424,7 @@ describe("HERO-17 browser OTP claim journey", { skip: Boolean(skipReason) }, () 
       const rejectFixture = await seedAuthorizedCandidate(admin, {
         surferId, photoId, beachId: beach.id, localDate: "2028-07-05",
         title: "HERO-17 browser reject capture",
-      });
-      dropIds.push(rejectFixture.dropId);
-      mediaIds.push(rejectFixture.mediaId);
-      candidateIds.push(rejectFixture.candidateId);
-      searchIds.push(rejectFixture.searchId);
-      paths.push(rejectFixture.path);
+      }, track);
 
       await surferPage.goto(`${base}/app/footage/${rejectFixture.candidateId}`, { waitUntil: "domcontentloaded" });
       await surferPage.getByRole("button", { name: "That's me" }).click();
@@ -420,25 +446,83 @@ describe("HERO-17 browser OTP claim journey", { skip: Boolean(skipReason) }, () 
         ((await admin.from("beachhero_connection_ledger").select("id").eq("claim_id", rejectClaimId).eq("status", "active")).data ?? []).length,
         0,
       );
+    } catch (err) {
+      testError = err;
     } finally {
-      await Promise.all([
-        surferCtx.close(),
-        photoCtx.close(),
-        otherCtx.close(),
-        modCtx.close(),
-        anonCtx.close(),
-        browser.close(),
-      ]);
-      if (userIds.length) {
-        await admin.from("beachhero_connection_ledger").delete().in("surfer_id", userIds);
-        await admin.from("identity_claims").delete().in("surfer_id", userIds);
+      // Close browsers separately so DB cleanup still runs if close throws.
+      try {
+        await Promise.all([
+          surferCtx.close(),
+          photoCtx.close(),
+          otherCtx.close(),
+          modCtx.close(),
+          anonCtx.close(),
+          browser.close(),
+        ]);
+      } catch (err) {
+        closeErrors.push(err instanceof Error ? err : new Error(String(err)));
       }
-      if (candidateIds.length) await admin.from("footage_candidates").delete().in("id", candidateIds);
-      if (mediaIds.length) await admin.from("media_assets").delete().in("id", mediaIds);
-      if (paths.length) await admin.storage.from("media-private").remove(paths);
-      if (dropIds.length) await admin.from("surf_drops").delete().in("id", dropIds);
-      if (searchIds.length) await admin.from("footage_search_requests").delete().in("id", searchIds);
-      for (const id of userIds) await admin.auth.admin.deleteUser(id);
+
+      try {
+        if (userIds.length) {
+          collectCleanupError(
+            cleanupErrors,
+            "beachhero_connection_ledger",
+            (await admin.from("beachhero_connection_ledger").delete().in("surfer_id", userIds)).error,
+          );
+          collectCleanupError(
+            cleanupErrors,
+            "identity_claims",
+            (await admin.from("identity_claims").delete().in("surfer_id", userIds)).error,
+          );
+        }
+        if (track.candidateIds.length) {
+          collectCleanupError(
+            cleanupErrors,
+            "footage_candidates",
+            (await admin.from("footage_candidates").delete().in("id", track.candidateIds)).error,
+          );
+        }
+        if (track.mediaIds.length) {
+          collectCleanupError(
+            cleanupErrors,
+            "media_assets",
+            (await admin.from("media_assets").delete().in("id", track.mediaIds)).error,
+          );
+        }
+        if (track.paths.length) {
+          const removed = await admin.storage.from("media-private").remove(track.paths);
+          collectCleanupError(cleanupErrors, "media-private storage", removed.error);
+        }
+        if (track.dropIds.length) {
+          collectCleanupError(
+            cleanupErrors,
+            "surf_drops",
+            (await admin.from("surf_drops").delete().in("id", track.dropIds)).error,
+          );
+        }
+        if (track.searchIds.length) {
+          collectCleanupError(
+            cleanupErrors,
+            "footage_search_requests",
+            (await admin.from("footage_search_requests").delete().in("id", track.searchIds)).error,
+          );
+        }
+        for (const id of userIds) {
+          const { error } = await admin.auth.admin.deleteUser(id);
+          collectCleanupError(cleanupErrors, `auth.users ${id}`, error);
+        }
+      } catch (err) {
+        cleanupErrors.push(err instanceof Error ? err : new Error(String(err)));
+      }
     }
+
+    if (cleanupErrors.length || closeErrors.length) {
+      throw new AggregateError(
+        [...cleanupErrors, ...closeErrors],
+        `HERO-17 browser cleanup failed (${cleanupErrors.length} cleanup, ${closeErrors.length} close)`,
+      );
+    }
+    if (testError) throw testError;
   });
 });
