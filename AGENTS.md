@@ -8,11 +8,12 @@ Read this file, `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/WORKFLOW.md`, `docs/W
 | --- | --- |
 | GitHub | https://github.com/adrianshreds/BeachHero |
 | Linear project | https://linear.app/achxvesprojects/project/beachhero-a4e0bfe8c8ce |
+| Linear project (UI/UX redesign) | https://linear.app/achxvesprojects/project/beachhero-web-uiux-redesign-fca2fe902fa6 |
 | Development order (web first) | https://linear.app/achxvesprojects/document/start-here-beachhero-web-app-first-a60dd595a40e |
 | Product requirements | https://linear.app/achxvesprojects/document/beachhero-mvp-requirements-web-first-1f66498fbeba |
 | Technical architecture | https://linear.app/achxvesprojects/document/beachhero-technical-architecture-web-first-fa07f8dd59ff |
 
-Use issues from this project only (**HERO-1 … HERO-24+**). Ignore deleted-team IDs in old PR titles. In the new team, **HERO-18** is photographer scoring — not the old web bootstrap (that was HERO-1/2).
+Use issues from these two projects only (**HERO-xx**, Beach Hero team): the MVP project, and the **Web UI/UX Redesign** project (parent **HERO-23**, sub-issues HERO-29 … HERO-38). Redesign issues are presentation-only: auth, RLS, server-action authorization, SQL and select-string changes belong in the MVP project and need security review. Ignore deleted-team IDs in old PR titles. In the new team, **HERO-18** is photographer scoring — not the old web bootstrap (that was HERO-1/2).
 
 ## Strategy — web MVP first
 
