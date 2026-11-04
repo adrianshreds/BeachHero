@@ -823,6 +823,32 @@ if (!existsSync(beachheroRankingsMigration)) {
   ok("BeachHero monthly rankings migration present");
 }
 
+const beachheroLedgerHardeningMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261103210000_beachhero_ledger_write_hardening.sql",
+);
+if (!existsSync(beachheroLedgerHardeningMigration)) {
+  fail("BeachHero ledger write hardening migration missing");
+} else {
+  const ledgerSql = readFileSync(beachheroLedgerHardeningMigration, "utf8");
+  for (const needle of [
+    "drop policy if exists beachhero_ledger_moderator_write",
+    "revoke all on public.beachhero_connection_ledger",
+    "grant select on public.beachhero_connection_ledger to authenticated",
+    "award_beachhero_point_on_claim_approval",
+    "SECURITY DEFINER",
+    "search_path = public",
+    "Manual moderator ledger corrections beyond claim transitions are a follow-up",
+  ]) {
+    if (!ledgerSql.includes(needle)) {
+      fail(`BeachHero ledger hardening migration missing marker: ${needle}`);
+    }
+  }
+  ok("BeachHero ledger write hardening migration present");
+}
+
 const beachheroRankingsTest = path.join(
   root,
   "supabase",
@@ -839,6 +865,13 @@ if (!existsSync(beachheroRankingsTest)) {
     "Photo C should be tied at rank 2",
     "empty leaderboards must stay empty",
     "ordinary users must not insert ledger rows",
+    "ordinary users must not update ledger rows",
+    "ordinary users must not delete ledger rows",
+    "moderators must not insert ledger rows",
+    "moderators must not update ledger rows",
+    "moderators must not delete ledger rows",
+    "beachhero_ledger_moderator_write must be dropped",
+    "authenticated raw",
     "verification rollback must drop live August points",
     "retry idempotency",
     "archived winners must stay frozen after late corrections",

@@ -200,16 +200,83 @@ describe("BeachHero monthly rankings via authenticated API", () => {
         .maybeSingle();
       assert.equal(augustLive.data?.connection_points, 1);
 
-      const forge = await ctx.photo.client.from("beachhero_connection_ledger").insert({
-        surfer_id: ctx.surfer.userId,
-        photographer_id: ctx.photo.userId,
-        beach_id: ctx.beach.id,
-        capture_local_date: "2025-07-20",
-        claim_id: claimA,
-        points: 1,
-        status: "active",
+      // Forge attempts must use a photographer WITHOUT moderator (fixture photo
+      // is dual-role for HERO-17 self-review negatives). Also assert moderators
+      // cannot raw INSERT/UPDATE/DELETE despite former beachhero_ledger_moderator_write.
+      const plainPhoto = await createSignedInTestUser({
+        label: "hero18-plain-photo",
+        roles: ["photographer"],
+        displayName: "Hero18 Plain Photo",
       });
-      assert.ok(forge.error, "photographer must not insert ledger rows");
+      try {
+        const forgePlain = await plainPhoto.client
+          .from("beachhero_connection_ledger")
+          .insert({
+            surfer_id: ctx.surfer.userId,
+            photographer_id: plainPhoto.userId,
+            beach_id: ctx.beach.id,
+            capture_local_date: "2025-07-20",
+            claim_id: claimA,
+            points: 1,
+            status: "active",
+          });
+        assert.ok(forgePlain.error, "photographer must not insert ledger rows");
+
+        const forgeModPhoto = await ctx.photo.client
+          .from("beachhero_connection_ledger")
+          .insert({
+            surfer_id: ctx.surfer.userId,
+            photographer_id: ctx.photo.userId,
+            beach_id: ctx.beach.id,
+            capture_local_date: "2025-07-21",
+            claim_id: claimA,
+            points: 1,
+            status: "active",
+          });
+        assert.ok(
+          forgeModPhoto.error,
+          "moderator-photographer must not insert ledger rows",
+        );
+
+        const forgeMod = await ctx.moderator.client
+          .from("beachhero_connection_ledger")
+          .insert({
+            surfer_id: ctx.surfer.userId,
+            photographer_id: ctx.photo.userId,
+            beach_id: ctx.beach.id,
+            capture_local_date: "2025-07-22",
+            claim_id: claimA,
+            points: 1,
+            status: "active",
+          });
+        assert.ok(forgeMod.error, "moderator must not insert ledger rows");
+
+        const updateMod = await ctx.moderator.client
+          .from("beachhero_connection_ledger")
+          .update({ points: 99 })
+          .eq("photographer_id", ctx.photo.userId)
+          .eq("status", "active");
+        assert.ok(updateMod.error, "moderator must not update ledger rows");
+        assert.equal(
+          (await ctx.activePoints("2025-07-10"))[0]?.points,
+          1,
+          "moderator update must not change ledger points",
+        );
+
+        const deleteMod = await ctx.moderator.client
+          .from("beachhero_connection_ledger")
+          .delete()
+          .eq("photographer_id", ctx.photo.userId)
+          .eq("capture_local_date", "2025-07-10");
+        assert.ok(deleteMod.error, "moderator must not delete ledger rows");
+        assert.equal(
+          (await ctx.activePoints("2025-07-10")).length,
+          1,
+          "moderator delete must not remove active ledger rows",
+        );
+      } finally {
+        await ctx.admin.auth.admin.deleteUser(plainPhoto.userId);
+      }
 
       const anonLedger = await guest.from("beachhero_connection_ledger").select("*");
       assert.ok(

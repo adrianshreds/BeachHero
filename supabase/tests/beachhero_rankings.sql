@@ -44,6 +44,7 @@ declare
   v_media uuid;
   v_claim uuid;
   start_at timestamptz;
+  privilege text;
 begin
   select id into rincon from public.beaches where slug = 'rincon';
   select id into trestles from public.beaches where slug = 'trestles';
@@ -241,7 +242,30 @@ begin
     raise exception 'public rankings must expose deterministic sort_key';
   end if;
 
-  -- Ordinary users must not forge ledger points.
+  -- Table grants: authenticated/anon must not hold raw write privileges.
+  foreach privilege in array array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] loop
+    if has_table_privilege('authenticated', 'public.beachhero_connection_ledger', privilege) then
+      raise exception 'authenticated raw % on beachhero_connection_ledger must be revoked', privilege;
+    end if;
+    if has_table_privilege('anon', 'public.beachhero_connection_ledger', privilege) then
+      raise exception 'anon raw % on beachhero_connection_ledger must be revoked', privilege;
+    end if;
+  end loop;
+  if has_table_privilege('anon', 'public.beachhero_connection_ledger', 'SELECT') then
+    raise exception 'anon must not SELECT raw beachhero_connection_ledger';
+  end if;
+  if not has_table_privilege('authenticated', 'public.beachhero_connection_ledger', 'SELECT') then
+    raise exception 'authenticated must retain SELECT on beachhero_connection_ledger';
+  end if;
+  if exists (
+    select 1 from pg_policy
+    where polrelid = 'public.beachhero_connection_ledger'::regclass
+      and polname = 'beachhero_ledger_moderator_write'
+  ) then
+    raise exception 'beachhero_ledger_moderator_write must be dropped';
+  end if;
+
+  -- Ordinary (non-moderator) photographers must not forge ledger points.
   perform set_config('request.jwt.claim.sub', photo_a::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
   set local role authenticated;
@@ -258,7 +282,97 @@ begin
   if not raised then
     raise exception 'ordinary users must not insert ledger rows';
   end if;
+
+  raised := false;
+  begin
+    update public.beachhero_connection_ledger
+    set points = 99
+    where photographer_id = photo_a and status = 'active';
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'ordinary users must not update ledger rows';
+  end if;
+
+  raised := false;
+  begin
+    delete from public.beachhero_connection_ledger
+    where photographer_id = photo_a;
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'ordinary users must not delete ledger rows';
+  end if;
   reset role;
+
+  -- Moderators (including dual-role photographer-moderators) also cannot raw-write.
+  -- Grant photographer A moderator for this negative only; points remain trigger-driven.
+  insert into public.user_roles (user_id, role) values (photo_a, 'moderator');
+  perform set_config('request.jwt.claim.sub', photo_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+  raised := false;
+  begin
+    insert into public.beachhero_connection_ledger (
+      surfer_id, photographer_id, beach_id, capture_local_date, claim_id, points, status
+    ) values (
+      surfer_a, photo_a, rincon, date '2025-08-21', claim_dup, 1, 'active'
+    );
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'moderators must not insert ledger rows';
+  end if;
+
+  raised := false;
+  begin
+    update public.beachhero_connection_ledger
+    set points = 99
+    where photographer_id = photo_a and status = 'active';
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'moderators must not update ledger rows';
+  end if;
+
+  raised := false;
+  begin
+    delete from public.beachhero_connection_ledger
+    where photographer_id = photo_a;
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'moderators must not delete ledger rows';
+  end if;
+  reset role;
+
+  -- Pure moderator role likewise cannot raw-write.
+  perform set_config('request.jwt.claim.sub', mod_a::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  set local role authenticated;
+  raised := false;
+  begin
+    insert into public.beachhero_connection_ledger (
+      surfer_id, photographer_id, beach_id, capture_local_date, claim_id, points, status
+    ) values (
+      surfer_a, photo_a, rincon, date '2025-08-22', claim_dup, 1, 'active'
+    );
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'moderators must not insert ledger rows';
+  end if;
+  reset role;
+
+  -- Drop the temporary dual-role so later non-moderator close checks stay valid.
+  delete from public.user_roles
+  where user_id = photo_a and role = 'moderator';
 
   -- Verification rollback via claim dispute → live points drop.
   update public.identity_claims
@@ -405,8 +519,13 @@ begin
     raise exception 'anon must read safe public month closures';
   end if;
 
-  select count(*) into cnt from public.beachhero_connection_ledger;
-  if cnt <> 0 then
+  raised := false;
+  begin
+    perform count(*) from public.beachhero_connection_ledger;
+  exception when others then
+    raised := true;
+  end;
+  if not raised then
     raise exception 'anon must not read raw beachhero_connection_ledger detail';
   end if;
   reset role;
