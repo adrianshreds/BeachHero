@@ -169,7 +169,10 @@ $$;
 
 revoke all on function public.require_pilot_adult(uuid) from public;
 -- Internal / trigger use; authenticated may call for self-checks but content paths enforce via triggers.
-grant execute on function public.require_pilot_adult(uuid) to authenticated, service_role;
+revoke execute on function public.require_pilot_adult(uuid) from anon, authenticated;
+-- Internal helper: called only from SECURITY DEFINER guards/RPCs. Clients must
+-- not probe another user's adult-confirmation status.
+grant execute on function public.require_pilot_adult(uuid) to service_role;
 
 comment on function public.require_pilot_adult(uuid) is
   'Raises BH_ADULT_REQUIRED:pilot_18_plus unless the user has adult_confirmed_at (service_role exempt).';

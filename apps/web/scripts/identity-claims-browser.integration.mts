@@ -170,6 +170,8 @@ async function completeOnboarding(
   else await surfer.uncheck();
   if (options.roles.includes("photographer")) await photographer.check();
   else await photographer.uncheck();
+  // HERO-19 pilot 18+ gate: explicit confirmation is required to continue.
+  await page.locator('input[name="adult_confirmed"]').check();
   await page.getByRole("button", { name: "Continue" }).click();
   await page.waitForURL(/\/(onboarding\/find-footage|studio|app)/, { timeout: 20_000 });
 }

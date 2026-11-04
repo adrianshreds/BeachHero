@@ -866,6 +866,12 @@ begin
     execute function public.footage_search_immediate_tombstone();
 
   reset role;
+  -- require_pilot_adult is internal: clients cannot probe another user's status.
+  if has_function_privilege('authenticated', 'public.require_pilot_adult(uuid)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.require_pilot_adult(uuid)', 'EXECUTE') then
+    raise exception 'clients must not execute require_pilot_adult';
+  end if;
+
   raise notice 'hero19_limits_age_retention ok';
 end;
 $$;
