@@ -29,7 +29,8 @@
     "test:identity-claims-browser": "node --experimental-strip-types --test scripts/identity-claims-browser.integration.mts",
     "test:surf-session-selects": "node --experimental-strip-types --test scripts/surf-session-selects.integration.mts",
     "test:media-takedown": "node --experimental-strip-types --test scripts/media-takedown.integration.mts",
-    "ops:purge-revoked-media": "node --experimental-strip-types scripts/ops-purge-revoked-media.mts"
+    "ops:purge-revoked-media": "node --experimental-strip-types scripts/ops-purge-revoked-media.mts",
+    "ops:reconcile-quarantine": "node --experimental-strip-types scripts/ops-reconcile-quarantine.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

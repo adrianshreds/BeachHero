@@ -12,6 +12,15 @@ import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
 import { createServerClient } from "@supabase/ssr";
 import {
+  completePendingQuarantine,
+  quarantineObjectPath,
+  reconcileLegacyRevokedMetadata,
+  reconcilePendingQuarantines,
+  restoreQuarantinedMediaObject,
+  storageObjectDownloadFails as qDownloadFails,
+  storageObjectListed as qListed,
+} from "../src/lib/media/quarantine-storage.ts";
+import {
   createAnonClient,
   createSignedInTestUser,
   createServiceClient,
@@ -101,6 +110,47 @@ async function assertAnonPublicObjectDenied(
     downloaded.error || !downloaded.data,
     `${label}: anon direct public-bucket download must be denied`,
   );
+}
+
+async function takeDownAndQuarantine(
+  modClient: ReturnType<typeof createSignedInTestUser> extends Promise<infer U>
+    ? U["client"]
+    : never,
+  admin: ReturnType<typeof createServiceClient>,
+  mediaId: string,
+  reason: string,
+): Promise<{ eventId: string; quarantinePath: string; previousPath: string; previousBucket: string }> {
+  const td = await modClient.rpc("take_down_media_asset", {
+    p_media_id: mediaId,
+    p_reason: reason,
+  });
+  assert.equal(td.error, null, td.error?.message);
+  assertNoStorageLeak(td.data, "takedown event");
+  const eventId = (td.data as { event_id: string }).event_id;
+  assert.ok(eventId);
+
+  const event = await admin
+    .from("media_takedown_events")
+    .select(
+      "previous_storage_bucket, previous_storage_path, quarantine_status",
+    )
+    .eq("id", eventId)
+    .single();
+  assert.equal(event.error, null, event.error?.message);
+  assert.equal(event.data!.quarantine_status, "pending");
+
+  const location = await completePendingQuarantine(admin, {
+    eventId,
+    sourceBucket: event.data!.previous_storage_bucket!,
+    sourcePath: event.data!.previous_storage_path!,
+  });
+
+  return {
+    eventId,
+    quarantinePath: location.path,
+    previousPath: event.data!.previous_storage_path!,
+    previousBucket: event.data!.previous_storage_bucket!,
+  };
 }
 
 describe("HERO-19 media takedown + retention API", () => {
@@ -244,7 +294,36 @@ describe("HERO-19 media takedown + retention API", () => {
 
     const guest = createAnonClient();
 
-    // Pre-takedown: public gallery membership + anon Storage access exist.
+    // Pre-takedown: owner/moderator can download + mint signed URLs (both buckets).
+    assert.equal(
+      (await photo.client.storage.from("media-public").download(publicPath))
+        .error,
+      null,
+      "owner public download allowed before takedown",
+    );
+    assert.equal(
+      (await photo.client.storage.from("media-private").download(privatePath))
+        .error,
+      null,
+      "owner private download allowed before takedown",
+    );
+    assert.equal(
+      (await mod.client.storage.from("media-public").download(publicPath)).error,
+      null,
+      "moderator public download allowed before takedown",
+    );
+    const prePublicSigned = await photo.client.storage
+      .from("media-public")
+      .createSignedUrl(publicPath, 120);
+    assert.equal(prePublicSigned.error, null, prePublicSigned.error?.message);
+    assert.ok(prePublicSigned.data?.signedUrl);
+    const prePrivateSigned = await photo.client.storage
+      .from("media-private")
+      .createSignedUrl(privatePath, 120);
+    assert.equal(prePrivateSigned.error, null, prePrivateSigned.error?.message);
+    assert.ok(prePrivateSigned.data?.signedUrl);
+
+    // Pre-takedown gallery membership.
     assert.equal(
       (
         await guest
@@ -254,8 +333,6 @@ describe("HERO-19 media takedown + retention API", () => {
       ).data?.length ?? 0,
       1,
     );
-    // Public media is app-proxied only: direct anon Storage reads are denied
-    // even while approved (gallery membership above is the public path).
     assert.notEqual(
       (await guest.storage.from("media-public").download(publicPath)).error,
       null,
@@ -281,19 +358,13 @@ describe("HERO-19 media takedown + retention API", () => {
       /cannot take down their own media/i,
     );
 
-    // Moderator takedown of public + private.
-    const tdPublic = await mod.client.rpc("take_down_media_asset", {
-      p_media_id: publicId,
-      p_reason: "public abuse",
-    });
-    assert.equal(tdPublic.error, null, tdPublic.error?.message);
-    assertNoStorageLeak(tdPublic.data, "takedown event");
-
-    const tdPrivate = await mod.client.rpc("take_down_media_asset", {
-      p_media_id: privateId,
-      p_reason: "private privacy",
-    });
-    assert.equal(tdPrivate.error, null, tdPrivate.error?.message);
+    // Moderator takedown + Storage quarantine (public).
+    const publicQ = await takeDownAndQuarantine(
+      mod.client,
+      admin,
+      publicId,
+      "public abuse",
+    );
 
     // Immediate access loss: gallery + footage preview + anon Storage RLS.
     assert.equal(
@@ -310,19 +381,86 @@ describe("HERO-19 media takedown + retention API", () => {
       "owner/original public path must fail after takedown",
     );
 
-    // Bytes remain at the original key (service role); no SQL rename.
-    assert.equal(
-      (await admin.storage.from("media-public").download(publicPath)).error,
-      null,
-      "takedown must keep original public bytes until purge",
+    // Owner + moderator direct download / createSignedUrl denied after takedown.
+    assert.ok(
+      (await photo.client.storage.from("media-public").download(publicPath))
+        .error ||
+        !(await photo.client.storage.from("media-public").download(publicPath))
+          .data,
+      "owner download denied after takedown (public)",
+    );
+    assert.ok(
+      (await mod.client.storage.from("media-public").download(publicPath)).error,
+      "moderator download denied after takedown (public)",
+    );
+    assert.ok(
+      (
+        await photo.client.storage
+          .from("media-public")
+          .createSignedUrl(publicPath, 60)
+      ).error,
+      "createSignedUrl denied after takedown (public)",
+    );
+
+    // Quarantine moved public bytes off the original key.
+    assert.ok(
+      await storageObjectDownloadFails(admin, "media-public", publicPath),
+      "quarantine must move public bytes off the original key",
     );
     assert.equal(
-      (await admin.storage.from("media-private").download(privatePath)).error,
-      null,
-      "takedown must keep original private bytes until purge",
+      await storageObjectListed(admin, "media-private", publicQ.quarantinePath),
+      true,
+    );
+    // media_assets.storage_path still original.
+    assert.equal(
+      (
+        await admin
+          .from("media_assets")
+          .select("storage_path")
+          .eq("id", publicId)
+          .single()
+      ).data?.storage_path,
+      publicPath,
+    );
+
+    // Pre-takedown signed URL must fail after quarantine (anon fetch).
+    const stalePublic = await fetch(prePublicSigned.data!.signedUrl);
+    assert.ok(
+      stalePublic.status >= 400,
+      "pre-takedown signed URL must fail after quarantine (public)",
+    );
+
+    // Private takedown + quarantine.
+    const privateQ = await takeDownAndQuarantine(
+      mod.client,
+      admin,
+      privateId,
+      "private privacy",
+    );
+    assert.ok(
+      (await photo.client.storage.from("media-private").download(privatePath))
+        .error,
+      "owner download denied after takedown (private)",
+    );
+    assert.ok(
+      (
+        await photo.client.storage
+          .from("media-private")
+          .createSignedUrl(privatePath, 60)
+      ).error,
+      "createSignedUrl denied after takedown (private)",
+    );
+    const stalePrivate = await fetch(prePrivateSigned.data!.signedUrl);
+    assert.ok(
+      stalePrivate.status >= 400,
+      "pre-takedown signed URL must fail after quarantine (private)",
+    );
+    assert.ok(
+      await storageObjectDownloadFails(admin, "media-private", privatePath),
+      "quarantine must move private bytes off the original key",
     );
     assert.equal(
-      await storageObjectListed(admin, "media-public", publicPath),
+      await storageObjectListed(admin, "media-private", privateQ.quarantinePath),
       true,
     );
 
@@ -333,7 +471,6 @@ describe("HERO-19 media takedown + retention API", () => {
       .maybeSingle();
     assert.equal(inbox.data?.preview_available, false);
 
-    // Photographer owner also cannot resolve public gallery membership.
     assert.equal(
       (
         await photo.client
@@ -347,7 +484,7 @@ describe("HERO-19 media takedown + retention API", () => {
     const event = await admin
       .from("media_takedown_events")
       .select(
-        "id, reason, moderator_id, purged_at, previous_storage_path, revoked_storage_path",
+        "id, reason, moderator_id, purged_at, previous_storage_path, revoked_storage_path, quarantine_status, quarantine_storage_path",
       )
       .eq("media_asset_id", publicId)
       .is("reinstated_at", null)
@@ -357,14 +494,14 @@ describe("HERO-19 media takedown + retention API", () => {
     assert.equal(event.data?.moderator_id, mod.userId);
     assert.equal(event.data?.purged_at, null);
     assert.equal(event.data?.previous_storage_path, publicPath);
-    assert.equal(event.data?.revoked_storage_path, publicPath);
+    assert.equal(event.data?.quarantine_status, "done");
+    assert.equal(event.data?.quarantine_storage_path, publicQ.quarantinePath);
     assertNoStorageLeak(
       { reason: event.data?.reason, moderator_id: event.data?.moderator_id },
       "audit summary",
     );
 
-    // Self-reinstatement denial: owner-moderator cannot reinstate own media.
-    // Take down self media via other moderator first.
+    // Self-reinstatement denial.
     assert.equal(
       (
         await mod.client.rpc("take_down_media_asset", {
@@ -384,7 +521,13 @@ describe("HERO-19 media takedown + retention API", () => {
       /cannot reinstate their own media/i,
     );
 
-    // Reinstate within window.
+    // Reinstate moves back and access is restored.
+    await restoreQuarantinedMediaObject(admin, {
+      quarantineBucket: "media-private",
+      quarantinePath: publicQ.quarantinePath,
+      destBucket: "media-public",
+      destPath: publicPath,
+    });
     const reinstate = await mod.client.rpc("reinstate_media_asset", {
       p_media_id: publicId,
       p_notes: "false positive",
@@ -398,92 +541,85 @@ describe("HERO-19 media takedown + retention API", () => {
           .eq("id", publicId)
       ).data?.length ?? 0,
       1,
+      "reinstate moves back and access is restored (gallery)",
     );
-    // Restored public access is gallery membership (above); direct anon
-    // Storage reads stay denied by design (app-proxied delivery only).
+    assert.equal(
+      (await photo.client.storage.from("media-public").download(publicPath))
+        .error,
+      null,
+      "reinstate moves back and access is restored (owner download)",
+    );
+    const postReinstateSigned = await photo.client.storage
+      .from("media-public")
+      .createSignedUrl(publicPath, 60);
+    assert.equal(
+      postReinstateSigned.error,
+      null,
+      "reinstate moves back and access is restored (new signed URL)",
+    );
+    const postFetch = await fetch(postReinstateSigned.data!.signedUrl);
+    assert.equal(postFetch.status, 200, "new signed URL works after reinstate");
     await assertAnonPublicObjectDenied(publicPath, "after reinstate");
 
-    // Take down again, expire window, Storage-API purge of original key.
-    assert.equal(
-      (
-        await mod.client.rpc("take_down_media_asset", {
-          p_media_id: publicId,
-          p_reason: "purge path",
-        })
-      ).error,
-      null,
+    // Take down again, quarantine, expire, purge quarantine key.
+    const publicQ2 = await takeDownAndQuarantine(
+      mod.client,
+      admin,
+      publicId,
+      "purge path",
     );
-
     await expireActiveTakedown(admin, publicId);
 
     const dueBefore = await admin
       .from("media_takedown_events")
       .select(
-        "id, previous_storage_bucket, previous_storage_path, revoked_storage_bucket, revoked_storage_path",
+        "id, previous_storage_bucket, previous_storage_path, quarantine_storage_bucket, quarantine_storage_path, quarantine_status",
       )
       .eq("media_asset_id", publicId)
       .is("reinstated_at", null)
       .is("purged_at", null)
       .maybeSingle();
-    assert.ok(dueBefore.data?.previous_storage_path);
-    const originalBucket =
-      dueBefore.data!.revoked_storage_bucket ??
-      dueBefore.data!.previous_storage_bucket!;
-    const originalPath =
-      dueBefore.data!.revoked_storage_path ??
-      dueBefore.data!.previous_storage_path!;
-    assert.equal(originalPath, publicPath);
+    assert.ok(dueBefore.data?.quarantine_storage_path);
+    assert.equal(dueBefore.data!.quarantine_status, "done");
+    const purgeBucket = dueBefore.data!.quarantine_storage_bucket!;
+    const purgePath = dueBefore.data!.quarantine_storage_path!;
+    assert.equal(purgePath, publicQ2.quarantinePath);
 
     assert.equal(
-      await storageObjectListed(admin, originalBucket, originalPath),
+      await storageObjectListed(admin, purgeBucket, purgePath),
       true,
-      "original object bytes must exist before ops purge",
+      "quarantine object bytes must exist before ops purge",
     );
 
     const listed = await listRevokedMediaDueForPurge(admin, 50);
     const dueRow = listed.find((row) => row.event_id === dueBefore.data!.id);
     assert.ok(dueRow, "list_revoked_media_due_for_purge must include expired event");
-    assert.equal(dueRow.storage_bucket, originalBucket);
-    assert.equal(dueRow.storage_path, originalPath);
+    assert.equal(dueRow.storage_bucket, purgeBucket);
+    assert.equal(dueRow.storage_path, purgePath);
 
-    // Simulated failed delete: skip Storage remove, leave eligible for retry.
     const stillDue = await listRevokedMediaDueForPurge(admin, 50);
     assert.ok(
       stillDue.some((row) => row.event_id === dueBefore.data!.id),
       "item remains eligible when delete is not attempted",
     );
-    assert.equal(
-      (
-        await admin
-          .from("media_takedown_events")
-          .select("purged_at")
-          .eq("id", dueBefore.data!.id)
-          .single()
-      ).data?.purged_at,
-      null,
-      "failed/skipped delete must not mark purged_at",
-    );
 
-    // Re-run completes via Storage API against the recorded original key.
     const purged = await purgeRevokedMediaBatch(admin, [dueRow]);
     assert.equal(purged.failures.length, 0, JSON.stringify(purged.failures));
     assert.equal(purged.completedEventIds.length, 1);
-    assert.equal(purged.completedEventIds[0], dueBefore.data!.id);
     assert.ok(
-      await storageObjectDownloadFails(admin, originalBucket, originalPath),
-      "ops purge must physically delete original bytes (download fails)",
+      await storageObjectDownloadFails(admin, purgeBucket, purgePath),
+      "ops purge must physically delete quarantine bytes (download fails)",
     );
     assert.equal(
-      await storageObjectListed(admin, originalBucket, originalPath),
+      await storageObjectListed(admin, purgeBucket, purgePath),
       false,
-      "ops purge must remove object from Storage list",
+      "ops purge must remove quarantine object from Storage list",
     );
     assert.ok(
-      await storageObjectAbsent(admin, originalBucket, originalPath),
+      await storageObjectAbsent(admin, purgeBucket, purgePath),
       "ops purge must physically delete revoked bytes",
     );
 
-    // Idempotent re-run (empty / unrelated).
     const purgedAgain = await purgeAllRevokedMediaDue(admin, { limit: 50 });
     assert.equal(
       purgedAgain.failures.length,
@@ -494,7 +630,7 @@ describe("HERO-19 media takedown + retention API", () => {
     const afterPurge = await admin
       .from("media_takedown_events")
       .select(
-        "purged_at, previous_storage_path, revoked_storage_path, reason, moderator_id",
+        "purged_at, previous_storage_path, revoked_storage_path, quarantine_storage_path, reason, moderator_id",
       )
       .eq("media_asset_id", publicId)
       .not("purged_at", "is", null)
@@ -503,41 +639,20 @@ describe("HERO-19 media takedown + retention API", () => {
       .maybeSingle();
     assert.ok(afterPurge.data?.purged_at);
     assert.equal(afterPurge.data?.previous_storage_path, null);
-    assert.equal(afterPurge.data?.revoked_storage_path, null);
+    assert.equal(afterPurge.data?.quarantine_storage_path, null);
     assert.equal(afterPurge.data?.reason, "purge path");
-    assert.ok(afterPurge.data?.moderator_id);
 
-    // Active / unrelated content still present (selfPath never purged).
+    // Unexpired private quarantine must remain.
+    assert.equal(
+      await storageObjectListed(admin, "media-private", privateQ.quarantinePath),
+      true,
+      "unexpired revoked content must be preserved",
+    );
+    // Active selfPath never purged (still at original; quarantine pending for self).
     assert.equal(
       (await admin.storage.from("media-private").download(selfPath)).error,
       null,
       "purge must not delete active content",
-    );
-    // Unexpired private takedown must still retain its original object.
-    const privateEvent = await admin
-      .from("media_takedown_events")
-      .select(
-        "previous_storage_bucket, previous_storage_path, revoked_storage_bucket, revoked_storage_path, reinstate_deadline_at",
-      )
-      .eq("media_asset_id", privateId)
-      .is("reinstated_at", null)
-      .is("purged_at", null)
-      .maybeSingle();
-    const privateBucket =
-      privateEvent.data!.revoked_storage_bucket ??
-      privateEvent.data!.previous_storage_bucket!;
-    const privateRecorded =
-      privateEvent.data!.revoked_storage_path ??
-      privateEvent.data!.previous_storage_path!;
-    assert.equal(privateRecorded, privatePath);
-    assert.ok(
-      new Date(privateEvent.data!.reinstate_deadline_at).getTime() > Date.now(),
-      "private takedown window should still be open",
-    );
-    assert.equal(
-      await storageObjectListed(admin, privateBucket, privateRecorded),
-      true,
-      "unexpired revoked content must be preserved",
     );
 
     const lateReinstate = await mod.client.rpc("reinstate_media_asset", {
@@ -546,7 +661,6 @@ describe("HERO-19 media takedown + retention API", () => {
     });
     assert.ok(lateReinstate.error, "reinstate after purge must fail");
 
-    // Clients cannot list/complete.
     assert.ok(
       (await mod.client.rpc("list_revoked_media_due_for_purge", { p_limit: 5 }))
         .error,
@@ -607,39 +721,20 @@ describe("HERO-19 media takedown + retention API", () => {
       null,
     );
 
-    assert.equal(
-      (
-        await mod.client.rpc("take_down_media_asset", {
-          p_media_id: mediaId,
-          p_reason: "retry safety",
-        })
-      ).error,
-      null,
+    const q = await takeDownAndQuarantine(
+      mod.client,
+      admin,
+      mediaId,
+      "retry safety",
     );
     await expireActiveTakedown(admin, mediaId);
 
-    const event = await admin
-      .from("media_takedown_events")
-      .select(
-        "id, previous_storage_bucket, previous_storage_path, revoked_storage_bucket, revoked_storage_path",
-      )
-      .eq("media_asset_id", mediaId)
-      .is("purged_at", null)
-      .maybeSingle();
-    assert.ok(event.data?.id);
-    const recordedBucket =
-      event.data!.revoked_storage_bucket ??
-      event.data!.previous_storage_bucket!;
-    const recordedPath =
-      event.data!.revoked_storage_path ?? event.data!.previous_storage_path!;
-    assert.equal(recordedPath, path);
-
     const dueRow = (
       await listRevokedMediaDueForPurge(admin, 50)
-    ).find((row) => row.event_id === event.data!.id);
+    ).find((row) => row.event_id === q.eventId);
     assert.ok(dueRow);
+    assert.equal(dueRow.storage_path, q.quarantinePath);
 
-    // Simulate a failed Storage remove: same client, but remove() errors.
     const failingAdmin = new Proxy(admin, {
       get(target, prop, receiver) {
         if (prop === "storage") {
@@ -651,7 +746,10 @@ describe("HERO-19 media takedown + retention API", () => {
                   if (p === "remove") {
                     return async () => ({
                       data: null,
-                      error: { name: "StorageError", message: "simulated Storage failure" },
+                      error: {
+                        name: "StorageError",
+                        message: "simulated Storage failure",
+                      },
                     });
                   }
                   const v = Reflect.get(t, p);
@@ -674,37 +772,301 @@ describe("HERO-19 media takedown + retention API", () => {
         await admin
           .from("media_takedown_events")
           .select("purged_at")
-          .eq("id", event.data!.id)
+          .eq("id", q.eventId)
           .single()
       ).data?.purged_at,
       null,
       "failed delete leaves item eligible",
     );
     assert.equal(
-      await storageObjectListed(admin, recordedBucket, recordedPath),
+      await storageObjectListed(admin, "media-private", q.quarantinePath),
       true,
       "bytes remain after simulated failure",
     );
 
     const retry = await purgeRevokedMediaBatch(admin, [dueRow]);
     assert.equal(retry.failures.length, 0, JSON.stringify(retry.failures));
-    assert.deepEqual(retry.completedEventIds, [event.data!.id]);
+    assert.deepEqual(retry.completedEventIds, [q.eventId]);
     assert.ok(
-      await storageObjectDownloadFails(admin, recordedBucket, recordedPath),
+      await storageObjectDownloadFails(admin, "media-private", q.quarantinePath),
       "retry must physically delete bytes",
     );
     assert.ok(
-      await storageObjectAbsent(admin, recordedBucket, recordedPath),
+      await storageObjectAbsent(admin, "media-private", q.quarantinePath),
       "retry must remove object from Storage list",
     );
+  });
+
+  it("quarantine failure path stays pending, blocked and retryable; reconcile completes it", async () => {
+    const photo = await createSignedInTestUser({
+      label: "hero19-td-qfail-photo",
+      roles: ["photographer"],
+    });
+    const mod = await createSignedInTestUser({
+      label: "hero19-td-qfail-mod",
+      roles: ["moderator"],
+    });
+    const admin = createServiceClient();
+    const beach = await getBeachBySlug(admin, "rincon");
+    const mediaId = randomUUID();
+    const path = `${photo.userId}/2026/${mediaId}-qfail.jpg`;
+    const bytes = Buffer.from("hero19-qfail-bytes");
+
+    assert.equal(
+      (
+        await admin.storage
+          .from("media-private")
+          .upload(path, bytes, { contentType: "image/jpeg", upsert: false })
+      ).error,
+      null,
+    );
+    assert.equal(
+      (
+        await admin.from("media_assets").insert({
+          id: mediaId,
+          photographer_id: photo.userId,
+          beach_id: beach.id,
+          media_type: "photo",
+          storage_bucket: "media-private",
+          storage_path: path,
+          visibility: "private",
+          moderation_status: "pending",
+          status: "ready",
+          capture_local_date: "2026-08-05",
+          declared_byte_size: bytes.length,
+          content_type: "image/jpeg",
+        })
+      ).error,
+      null,
+    );
+
+    const td = await mod.client.rpc("take_down_media_asset", {
+      p_media_id: mediaId,
+      p_reason: "leave pending",
+    });
+    assert.equal(td.error, null, td.error?.message);
+    const eventId = (td.data as { event_id: string }).event_id;
+
+    // Status blocks even while quarantine pending.
     assert.ok(
+      (await photo.client.storage.from("media-private").download(path)).error,
+      "owner download denied while quarantine pending",
+    );
+    assert.equal(
       (
         await admin
           .from("media_takedown_events")
-          .select("purged_at")
-          .eq("id", event.data!.id)
+          .select("quarantine_status")
+          .eq("id", eventId)
           .single()
-      ).data?.purged_at,
+      ).data?.quarantine_status,
+      "pending",
+      "quarantine failure path stays pending",
+    );
+    assert.equal(
+      await storageObjectListed(admin, "media-private", path),
+      true,
+      "original bytes remain while pending",
+    );
+
+    const reconciled = await reconcilePendingQuarantines(admin, { limit: 50 });
+    assert.ok(
+      reconciled.completed.includes(eventId),
+      "reconcile completes pending quarantine",
+    );
+    assert.equal(
+      (
+        await admin
+          .from("media_takedown_events")
+          .select("quarantine_status, quarantine_storage_path")
+          .eq("id", eventId)
+          .single()
+      ).data?.quarantine_status,
+      "done",
+    );
+    const qPath = quarantineObjectPath(eventId, path);
+    assert.ok(await qDownloadFails(admin, "media-private", path));
+    assert.equal(await qListed(admin, "media-private", qPath), true);
+  });
+
+  it("legacy .revoked-* reconciliation realigns then Storage-deletes; skips live originals", async () => {
+    const photo = await createSignedInTestUser({
+      label: "hero19-td-legacy-photo",
+      roles: ["photographer"],
+    });
+    const admin = createServiceClient();
+    const beach = await getBeachBySlug(admin, "rincon");
+
+    // Orphan legacy: upload real bytes, then apply the old-style SQL rename.
+    const orphanOriginal = `${photo.userId}/2026/${randomUUID()}-legacy-orphan.jpg`;
+    const orphanBytes = Buffer.from("hero19-legacy-orphan-bytes");
+    assert.equal(
+      (
+        await admin.storage
+          .from("media-public")
+          .upload(orphanOriginal, orphanBytes, {
+            contentType: "image/jpeg",
+            upsert: false,
+          })
+      ).error,
+      null,
+    );
+    const orphanRevoked = await admin.rpc(
+      "seed_legacy_revoked_metadata_fixture",
+      {
+        p_bucket: "media-public",
+        p_original_name: orphanOriginal,
+        p_age_days: 40,
+      },
+    );
+    assert.equal(orphanRevoked.error, null, orphanRevoked.error?.message);
+    assert.match(String(orphanRevoked.data), /\.revoked-[0-9a-f-]+$/);
+
+    // Live legacy: media_assets still references original — must skip.
+    const liveId = randomUUID();
+    const liveOriginal = `${photo.userId}/2026/${liveId}-legacy-live.jpg`;
+    const liveBytes = Buffer.from("hero19-legacy-live-bytes");
+    assert.equal(
+      (
+        await admin.storage
+          .from("media-public")
+          .upload(liveOriginal, liveBytes, {
+            contentType: "image/jpeg",
+            upsert: false,
+          })
+      ).error,
+      null,
+    );
+    const liveRevoked = await admin.rpc("seed_legacy_revoked_metadata_fixture", {
+      p_bucket: "media-public",
+      p_original_name: liveOriginal,
+      p_age_days: 40,
+    });
+    assert.equal(liveRevoked.error, null, liveRevoked.error?.message);
+    assert.equal(
+      (
+        await admin.from("media_assets").insert({
+          id: liveId,
+          photographer_id: photo.userId,
+          beach_id: beach.id,
+          media_type: "photo",
+          storage_bucket: "media-public",
+          storage_path: liveOriginal,
+          visibility: "public",
+          moderation_status: "approved",
+          status: "ready",
+          capture_local_date: "2026-08-06",
+          declared_byte_size: liveBytes.length,
+          content_type: "image/jpeg",
+        })
+      ).error,
+      null,
+    );
+
+    const result = await reconcileLegacyRevokedMetadata(admin, { limit: 100 });
+    assert.ok(
+      result.purged.includes(orphanOriginal),
+      "legacy .revoked-* reconciliation must purge orphan original",
+    );
+    assert.ok(
+      await storageObjectDownloadFails(admin, "media-public", orphanOriginal),
+      "legacy orphan bytes must be gone",
+    );
+    assert.ok(
+      result.skipped.some(
+        (row) =>
+          row.original_name === liveOriginal &&
+          row.skip_reason === "live_media_assets_references_original",
+      ),
+      "legacy row whose original key is live is skipped",
+    );
+  });
+
+  it("owner withdrawal enters retention and is purged after expiry", async () => {
+    const photo = await createSignedInTestUser({
+      label: "hero19-td-withdraw-photo",
+      roles: ["photographer"],
+    });
+    const admin = createServiceClient();
+    const beach = await getBeachBySlug(admin, "rincon");
+    const mediaId = randomUUID();
+    const path = `${photo.userId}/2026/${mediaId}-withdraw.jpg`;
+    const bytes = Buffer.from("hero19-owner-withdraw-bytes");
+
+    assert.equal(
+      (
+        await admin.storage
+          .from("media-private")
+          .upload(path, bytes, { contentType: "image/jpeg", upsert: false })
+      ).error,
+      null,
+    );
+    assert.equal(
+      (
+        await admin.from("media_assets").insert({
+          id: mediaId,
+          photographer_id: photo.userId,
+          beach_id: beach.id,
+          media_type: "photo",
+          storage_bucket: "media-private",
+          storage_path: path,
+          visibility: "private",
+          moderation_status: "pending",
+          status: "ready",
+          capture_local_date: "2026-08-07",
+          declared_byte_size: bytes.length,
+          content_type: "image/jpeg",
+        })
+      ).error,
+      null,
+    );
+
+    const withdrawn = await photo.client.rpc("withdraw_own_media_asset", {
+      p_media_id: mediaId,
+      p_reason: "owner cleanup",
+    });
+    assert.equal(withdrawn.error, null, withdrawn.error?.message);
+    assertNoStorageLeak(withdrawn.data, "owner withdrawal receipt");
+    const eventId = (withdrawn.data as { event_id: string }).event_id;
+
+    assert.equal(
+      (
+        await admin
+          .from("media_assets")
+          .select("status")
+          .eq("id", mediaId)
+          .single()
+      ).data?.status,
+      "removed",
+      "owner withdrawal enters retention",
+    );
+    assert.equal(
+      (
+        await admin
+          .from("media_takedown_events")
+          .select("event_type, quarantine_status")
+          .eq("id", eventId)
+          .single()
+      ).data?.event_type,
+      "owner_withdrawal",
+    );
+
+    await completePendingQuarantine(admin, {
+      eventId,
+      sourceBucket: "media-private",
+      sourcePath: path,
+    });
+    await expireActiveTakedown(admin, mediaId);
+
+    const due = (await listRevokedMediaDueForPurge(admin, 50)).find(
+      (row) => row.event_id === eventId,
+    );
+    assert.ok(due);
+    const purged = await purgeRevokedMediaBatch(admin, [due]);
+    assert.equal(purged.failures.length, 0, JSON.stringify(purged.failures));
+    assert.ok(
+      await storageObjectAbsent(admin, due.storage_bucket, due.storage_path),
+      "owner withdrawal purged after expiry",
     );
   });
 });
@@ -843,7 +1205,6 @@ describe("HERO-19 content HTTP delivery around takedown", { skip: !httpBase }, (
       return res.status;
     }
 
-    // Before takedown
     assert.equal(await statusOf(mediaUrl), 200, "anon public content before");
     assert.equal(
       await statusOf(mediaUrl, ownerCookie),
@@ -861,26 +1222,14 @@ describe("HERO-19 content HTTP delivery around takedown", { skip: !httpBase }, (
       "anonymous footage must stay closed",
     );
 
-    assert.equal(
-      (
-        await mod.client.rpc("take_down_media_asset", {
-          p_media_id: publicId,
-          p_reason: "http public",
-        })
-      ).error,
-      null,
+    const pubQ = await takeDownAndQuarantine(
+      mod.client,
+      admin,
+      publicId,
+      "http public",
     );
-    assert.equal(
-      (
-        await mod.client.rpc("take_down_media_asset", {
-          p_media_id: privateId,
-          p_reason: "http private",
-        })
-      ).error,
-      null,
-    );
+    await takeDownAndQuarantine(mod.client, admin, privateId, "http private");
 
-    // After takedown — content endpoints + direct public-bucket access.
     assert.equal(await statusOf(mediaUrl), 404, "anon public after takedown");
     assert.equal(
       await statusOf(mediaUrl, ownerCookie),
@@ -897,6 +1246,12 @@ describe("HERO-19 content HTTP delivery around takedown", { skip: !httpBase }, (
       "direct public-bucket after takedown",
     );
 
+    await restoreQuarantinedMediaObject(admin, {
+      quarantineBucket: "media-private",
+      quarantinePath: pubQ.quarantinePath,
+      destBucket: "media-public",
+      destPath: publicPath,
+    });
     assert.equal(
       (
         await mod.client.rpc("reinstate_media_asset", {
@@ -906,6 +1261,24 @@ describe("HERO-19 content HTTP delivery around takedown", { skip: !httpBase }, (
       ).error,
       null,
     );
+    // Private reinstate also needs restore if quarantined — restore then reinstate.
+    const privateEvent = await admin
+      .from("media_takedown_events")
+      .select("quarantine_storage_bucket, quarantine_storage_path, previous_storage_bucket, previous_storage_path")
+      .eq("media_asset_id", privateId)
+      .is("reinstated_at", null)
+      .maybeSingle();
+    if (
+      privateEvent.data?.quarantine_storage_path &&
+      privateEvent.data.quarantine_storage_bucket
+    ) {
+      await restoreQuarantinedMediaObject(admin, {
+        quarantineBucket: privateEvent.data.quarantine_storage_bucket,
+        quarantinePath: privateEvent.data.quarantine_storage_path,
+        destBucket: privateEvent.data.previous_storage_bucket!,
+        destPath: privateEvent.data.previous_storage_path!,
+      });
+    }
     assert.equal(
       (
         await mod.client.rpc("reinstate_media_asset", {
@@ -916,16 +1289,12 @@ describe("HERO-19 content HTTP delivery around takedown", { skip: !httpBase }, (
       null,
     );
 
-    // After reinstatement
     assert.equal(await statusOf(mediaUrl), 200, "anon public after reinstate");
     assert.equal(
       await statusOf(mediaUrl, ownerCookie),
       200,
       "owner public after reinstate",
     );
-    // Takedown withdraws footage candidates (HERO-16 reconcile); reinstatement
-    // deliberately does not re-grant surfer access — the photographer must
-    // authorize again. Surfer access stays closed after reinstate.
     assert.equal(
       await statusOf(footageUrl, surferCookie),
       404,

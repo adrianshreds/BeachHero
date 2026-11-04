@@ -326,7 +326,7 @@ begin
     raise exception 'unauthorized report must fail';
   end if;
 
-  -- -------- public takedown renames Storage object --------
+  -- -------- public removal: no SQL rename (HERO-19); gallery eligibility drops --------
   -- Inspect Storage as postgres: authenticated media_assets RLS no longer
   -- satisfies storage.objects EXISTS checks for non-owners.
   set local role postgres;
@@ -345,20 +345,21 @@ begin
   set moderation_status = 'removed'
   where id = public_media;
 
+  -- HERO-19: media_assets_public_takedown is a no-op (no SQL rename).
   select count(*) into storage_count
   from storage.objects
   where bucket_id = 'media-public'
     and name = photo_a::text || '/2026/hero15-public.jpg';
-  if storage_count <> 0 then
-    raise exception 'takedown must rename away the media-public Storage object path';
+  if storage_count <> 1 then
+    raise exception 'takedown must keep the media-public Storage object path (no SQL rename)';
   end if;
 
   select count(*) into storage_count
   from storage.objects
   where bucket_id = 'media-public'
     and name like (photo_a::text || '/2026/hero15-public.jpg.revoked-%');
-  if storage_count <> 1 then
-    raise exception 'takedown must leave a revoked Storage object rename marker';
+  if storage_count <> 0 then
+    raise exception 'takedown must not create a .revoked-* Storage rename marker';
   end if;
 
   set local role anon;
@@ -370,10 +371,15 @@ begin
     raise exception 'removed media must leave public gallery';
   end if;
 
-  -- -------- republish: stale path must fail; replacement object must succeed --------
+  -- -------- republish: missing Storage object must fail; replacement must succeed --------
   set local role postgres;
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claim.role', '', true);
+
+  -- Point at a non-existent key so reapproval guard can be exercised without SQL rename.
+  update public.media_assets
+  set storage_path = photo_a::text || '/2026/hero15-public-missing.jpg'
+  where id = public_media;
 
   raised := false;
   begin

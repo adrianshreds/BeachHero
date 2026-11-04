@@ -993,7 +993,8 @@ if (!existsSync(mediaGalleriesTest)) {
     "anon must not execute resolve_public_gallery_storage",
     "cross-surfer must not see another surfer inbox candidate",
     "withdrawn candidate must not advertise preview_available",
-    "takedown must rename away the media-public Storage object path",
+    "takedown must keep the media-public Storage object path (no SQL rename)",
+    "takedown must not create a .revoked-* Storage rename marker",
     "surfer A must not see surfer B candidates",
     "unauthorized report must fail",
     "removed media must leave public gallery",
@@ -1281,7 +1282,12 @@ if (!existsSync(hero19TakedownMigration)) {
   for (const needle of [
     "media_takedown_events",
     "take_down_media_asset",
+    "withdraw_own_media_asset",
     "reinstate_media_asset",
+    "record_media_quarantine",
+    "list_pending_media_quarantine",
+    "list_legacy_revoked_metadata_for_reconcile",
+    "realign_legacy_revoked_storage_metadata",
     "media_takedown_appeal_days",
     "moderators cannot take down their own media",
     "moderators cannot reinstate their own media",
@@ -1289,6 +1295,11 @@ if (!existsSync(hero19TakedownMigration)) {
     "complete_revoked_media_purge",
     "beachhero.taking_down_media",
     "beachhero.reinstating_media",
+    "beachhero.withdrawing_media",
+    "media_public_read_approved",
+    "media_private_owner_read",
+    "quarantine_status",
+    "owner_withdrawal",
     "Storage API",
     "Does not rename Storage objects",
     "HERO-25",
@@ -1349,11 +1360,15 @@ if (!existsSync(hero19TakedownTest)) {
     "takedown must keep the original Storage path (no SQL rename)",
     "takedown must not create a .revoked-* Storage rename marker",
     "anon Storage RLS must deny taken-down public object",
+    "owner Storage RLS must deny taken-down public object",
+    "moderator Storage RLS must deny taken-down public object",
+    "owner Storage RLS must deny taken-down private object",
     "takedown event must record the real original Storage path",
     "takedown must create an active audit event",
     "media_takedown_events must not store content columns",
     "taken-down private media must clear preview_available",
     "private takedown must keep the original Storage path (no SQL rename)",
+    "takedown must leave quarantine_status=pending",
     "reinstate must restore previous moderation_status",
     "reinstate must restore public gallery membership",
     "purge must remove expired revoked Storage objects",
@@ -1365,6 +1380,10 @@ if (!existsSync(hero19TakedownTest)) {
     "authenticated clients must not purge revoked media",
     "anon must not read media_takedown_events",
     "complete_revoked_media_purge must finalize the exact deleted event",
+    "owner withdrawal must set status=removed",
+    "owner withdrawal must create owner_withdrawal event",
+    "direct owner status=removed update must fail",
+    "public takedown trigger must not SQL-rename",
   ]) {
     if (!tdTest.includes(needle)) {
       fail(`hero19_takedown_retention.sql missing coverage marker: ${needle}`);
@@ -1389,16 +1408,25 @@ if (!existsSync(mediaTakedownIntegration)) {
     "self-moderator must not take down own upload",
     "owner/original public path must fail after takedown",
     "direct public-bucket after takedown",
-    "takedown must keep original public bytes until purge",
+    "owner download denied after takedown",
+    "moderator download denied after takedown",
+    "createSignedUrl denied after takedown",
+    "pre-takedown signed URL must fail after quarantine",
+    "quarantine must move public bytes off the original key",
+    "reinstate moves back and access is restored",
     "reinstate after purge must fail",
     "purge must not delete active content",
     "assertNoStorageLeak",
     "self-reinstatement must be denied",
     "ops purge must physically delete revoked bytes",
-    "ops purge must physically delete original bytes",
+    "ops purge must physically delete quarantine bytes",
     "unexpired revoked content must be preserved",
     "failed delete leaves item eligible",
     "retry must physically delete bytes",
+    "quarantine failure path stays pending",
+    "reconcile completes pending quarantine",
+    "legacy .revoked-* reconciliation",
+    "owner withdrawal enters retention",
     "MEDIA_TAKEDOWN_HTTP_BASE_URL",
     "authorized surfer footage before",
     "owner public after takedown",
@@ -1438,6 +1466,59 @@ if (!existsSync(opsPurgeScript)) {
     fail("ops-purge must not call SQL purge_expired_revoked_media_storage");
   }
   ok("ops purge revoked media script present");
+}
+
+const opsReconcileScript = path.join(
+  root,
+  "apps",
+  "web",
+  "scripts",
+  "ops-reconcile-quarantine.mts",
+);
+if (!existsSync(opsReconcileScript)) {
+  fail("ops-reconcile-quarantine.mts missing");
+} else {
+  const ops = readFileSync(opsReconcileScript, "utf8");
+  for (const needle of [
+    "reconcilePendingQuarantines",
+    "reconcileLegacyRevokedMetadata",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "left eligible for retry",
+  ]) {
+    if (!ops.includes(needle)) {
+      fail(`ops-reconcile-quarantine.mts missing marker: ${needle}`);
+    }
+  }
+  ok("ops reconcile quarantine script present");
+}
+
+const quarantineLib = path.join(
+  root,
+  "apps",
+  "web",
+  "src",
+  "lib",
+  "media",
+  "quarantine-storage.ts",
+);
+if (!existsSync(quarantineLib)) {
+  fail("quarantine-storage.ts missing");
+} else {
+  const lib = readFileSync(quarantineLib, "utf8");
+  for (const needle of [
+    "quarantineMediaObject",
+    "restoreQuarantinedMediaObject",
+    "recordMediaQuarantine",
+    "completePendingQuarantine",
+    "reconcilePendingQuarantines",
+    "reconcileLegacyRevokedMetadata",
+    "quarantine/",
+  ]) {
+    if (!lib.includes(needle)) {
+      fail(`quarantine-storage.ts missing marker: ${needle}`);
+    }
+  }
+  ok("quarantine-storage helper present");
 }
 
 const purgeLib = path.join(

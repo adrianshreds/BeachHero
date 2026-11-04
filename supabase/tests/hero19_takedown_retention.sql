@@ -211,6 +211,30 @@ begin
     raise exception 'anon Storage RLS must deny taken-down public object';
   end if;
 
+  -- Owner Storage RLS must deny taken-down public object (no SELECT / signed URLs).
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', photo::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  select exists (
+    select 1
+    from storage.objects
+    where bucket_id = 'media-public' and name = public_path
+  ) into anon_can_read;
+  if anon_can_read then
+    raise exception 'owner Storage RLS must deny taken-down public object';
+  end if;
+
+  -- Moderator Storage RLS must also deny (review uses the takedown record).
+  perform set_config('request.jwt.claim.sub', mod_user::text, true);
+  select exists (
+    select 1
+    from storage.objects
+    where bucket_id = 'media-public' and name = public_path
+  ) into anon_can_read;
+  if anon_can_read then
+    raise exception 'moderator Storage RLS must deny taken-down public object';
+  end if;
+
   set local role postgres;
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claim.role', '', true);
@@ -229,6 +253,14 @@ begin
   end if;
   if recorded_path is distinct from public_path then
     raise exception 'takedown event must record the real original Storage path';
+  end if;
+
+  if (
+    select e.quarantine_status
+    from public.media_takedown_events e
+    where e.id = event_id
+  ) is distinct from 'pending' then
+    raise exception 'takedown must leave quarantine_status=pending';
   end if;
 
   -- Audit row must not contain content-like fields / payload.
@@ -283,6 +315,23 @@ begin
   if cnt <> 1 then
     raise exception 'private takedown must keep the original Storage path (no SQL rename)';
   end if;
+
+  -- Owner cannot SELECT taken-down private object.
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', photo::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  select exists (
+    select 1
+    from storage.objects
+    where bucket_id = 'media-private' and name = private_path
+  ) into anon_can_read;
+  if anon_can_read then
+    raise exception 'owner Storage RLS must deny taken-down private object';
+  end if;
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
 
   -- -------- reinstate within window --------
   set local role authenticated;
@@ -467,11 +516,149 @@ begin
   if has_column_privilege('authenticated', 'public.media_takedown_events', 'previous_storage_path', 'SELECT')
      or has_column_privilege('authenticated', 'public.media_takedown_events', 'revoked_storage_path', 'SELECT')
      or has_column_privilege('authenticated', 'public.media_takedown_events', 'previous_storage_bucket', 'SELECT')
-     or has_column_privilege('authenticated', 'public.media_takedown_events', 'revoked_storage_bucket', 'SELECT') then
+     or has_column_privilege('authenticated', 'public.media_takedown_events', 'revoked_storage_bucket', 'SELECT')
+     or has_column_privilege('authenticated', 'public.media_takedown_events', 'quarantine_storage_path', 'SELECT')
+     or has_column_privilege('authenticated', 'public.media_takedown_events', 'quarantine_storage_bucket', 'SELECT') then
     raise exception 'authenticated must not read takedown Storage locations';
   end if;
 
   raise notice 'HERO-19 takedown + retention checks passed';
+end;
+$$;
+
+-- Second DO block: owner withdrawal + no-op public takedown trigger.
+do $$
+declare
+  photo uuid := gen_random_uuid();
+  beach uuid;
+  withdraw_media uuid := gen_random_uuid();
+  withdraw_path text;
+  event_id uuid;
+  event_type public.media_retention_event_type;
+  status_now public.media_asset_status;
+  raised boolean;
+  cnt integer;
+begin
+  select id into beach from public.beaches where slug = 'rincon' limit 1;
+  if beach is null then
+    raise exception 'seed beach rincon missing';
+  end if;
+
+  insert into auth.users (
+    id, instance_id, aud, role, email, encrypted_password,
+    email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+    created_at, updated_at
+  ) values (
+    photo, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+    'hero19-td-owner-withdraw@example.test', crypt('not-used', gen_salt('bf')), now(),
+    '{"provider":"email","providers":["email"]}'::jsonb,
+    '{"display_name":"TD Owner Withdraw"}'::jsonb, now(), now()
+  );
+
+  insert into public.user_roles (user_id, role) values (photo, 'photographer')
+  on conflict do nothing;
+
+  withdraw_path := photo::text || '/2026/hero19-owner-withdraw.jpg';
+  insert into storage.objects (bucket_id, name, owner, owner_id, version)
+  values ('media-private', withdraw_path, photo, photo::text, 'v1');
+
+  insert into public.media_assets (
+    id, photographer_id, beach_id, media_type, storage_bucket, storage_path,
+    visibility, moderation_status, status, capture_local_date,
+    declared_byte_size, content_type
+  ) values (
+    withdraw_media, photo, beach, 'photo', 'media-private', withdraw_path,
+    'private', 'pending', 'ready', '2026-08-01', 128, 'image/jpeg'
+  );
+
+  -- Direct status→removed must fail (RPC only).
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', photo::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  raised := false;
+  begin
+    update public.media_assets
+    set status = 'removed'
+    where id = withdraw_media;
+  exception
+    when others then
+      raised := true;
+      if position('withdraw_own_media_asset' in sqlerrm) = 0 then
+        raise exception 'expected RPC-only withdrawal guard, got: %', sqlerrm;
+      end if;
+  end;
+  if not raised then
+    raise exception 'direct owner status=removed update must fail';
+  end if;
+
+  perform public.withdraw_own_media_asset(withdraw_media, 'owner cleanup');
+
+  select status into status_now from public.media_assets where id = withdraw_media;
+  if status_now is distinct from 'removed' then
+    raise exception 'owner withdrawal must set status=removed';
+  end if;
+
+  -- Takedown events are not owner-readable (RLS); inspect as postgres.
+  set local role postgres;
+  select e.id, e.event_type into event_id, event_type
+  from public.media_takedown_events e
+  where e.media_asset_id = withdraw_media
+    and e.reinstated_at is null
+    and e.purged_at is null;
+  if event_id is null or event_type is distinct from 'owner_withdrawal' then
+    raise exception 'owner withdrawal must create owner_withdrawal event';
+  end if;
+  set local role authenticated;
+
+  -- Owner Storage RLS denies after status=removed.
+  select exists (
+    select 1 from storage.objects
+    where bucket_id = 'media-private' and name = withdraw_path
+  ) into raised;
+  if raised then
+    raise exception 'owner Storage RLS must deny withdrawn private object';
+  end if;
+
+  -- public takedown trigger must not SQL-rename on leave-gallery style updates.
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  -- Fixture: approved public gallery row; change visibility via service (no rename).
+  insert into storage.objects (bucket_id, name, owner, owner_id, version)
+  values ('media-public', photo::text || '/2026/hero19-no-rename.jpg', photo, photo::text, 'v2');
+
+  insert into public.media_assets (
+    id, photographer_id, beach_id, media_type, storage_bucket, storage_path,
+    visibility, moderation_status, status, capture_local_date,
+    declared_byte_size, content_type
+  ) values (
+    gen_random_uuid(), photo, beach, 'photo', 'media-public',
+    photo::text || '/2026/hero19-no-rename.jpg',
+    'public', 'approved', 'ready', '2026-08-01', 64, 'image/jpeg'
+  );
+
+  update public.media_assets
+  set visibility = 'private'
+  where storage_path = photo::text || '/2026/hero19-no-rename.jpg';
+
+  select count(*) into cnt
+  from storage.objects
+  where bucket_id = 'media-public'
+    and name like (photo::text || '/2026/hero19-no-rename.jpg.revoked-%');
+  if cnt <> 0 then
+    raise exception 'public takedown trigger must not SQL-rename';
+  end if;
+
+  select count(*) into cnt
+  from storage.objects
+  where bucket_id = 'media-public'
+    and name = photo::text || '/2026/hero19-no-rename.jpg';
+  if cnt <> 1 then
+    raise exception 'public takedown trigger must not SQL-rename (original must remain)';
+  end if;
+
+  raise notice 'HERO-19 owner withdrawal + no-rename checks passed';
 end;
 $$;
 

@@ -10,6 +10,10 @@ import {
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import { isSurfDropCaptureLocked } from "@/lib/media/drop-capture-lock";
 import {
+  loadRetentionPathsForEvent,
+  quarantineRetentionEvent,
+} from "@/lib/media/quarantine";
+import {
   MEDIA_PRIVATE_BUCKET,
   assertOwnedStoragePath,
   buildPrivateMediaPath,
@@ -491,4 +495,74 @@ export async function keepMediaPrivateAction(
   }
   revalidatePath("/studio/drops");
   return { ok: true, mediaId, message: "Kept private." };
+}
+
+/**
+ * Owner withdrawal of ready media into the HERO-19 retention lifecycle:
+ * status=removed (blocks Storage SELECT / delivery), quarantine via Storage API,
+ * purge after the provisional appeal window.
+ */
+export async function withdrawOwnMediaAction(
+  mediaId: string,
+  reason = "owner withdrawal",
+): Promise<StudioActionResult> {
+  const { userId } = await requirePhotographer();
+  const supabase = await createClient();
+
+  const { data: media } = await supabase
+    .from("media_assets")
+    .select("id, photographer_id, status")
+    .eq("id", mediaId)
+    .maybeSingle();
+
+  if (!media || media.photographer_id !== userId) {
+    return { ok: false, message: "Media not found for your account." };
+  }
+  if (media.status !== "ready") {
+    return {
+      ok: false,
+      message: "Only ready media can be withdrawn into retention.",
+    };
+  }
+
+  const { data: receipt, error } = await supabase.rpc("withdraw_own_media_asset", {
+    p_media_id: mediaId,
+    p_reason: reason,
+  });
+
+  if (error) {
+    const msg = error.message ?? "";
+    if (/only the media owner/i.test(msg)) {
+      return { ok: false, message: "Only the media owner may withdraw." };
+    }
+    if (/already removed|active retention/i.test(msg)) {
+      return { ok: false, message: "Media is already in the retention lifecycle." };
+    }
+    return { ok: false, message: error.message };
+  }
+
+  const eventId =
+    receipt && typeof receipt === "object" && "event_id" in receipt
+      ? String((receipt as { event_id: string }).event_id)
+      : null;
+  let message =
+    "Media withdrawn. Access is blocked. Bytes are quarantined for the provisional retention window, then eligible for purge.";
+  if (eventId) {
+    const paths = await loadRetentionPathsForEvent(eventId);
+    if (paths) {
+      const quarantined = await quarantineRetentionEvent(
+        eventId,
+        paths.sourceBucket,
+        paths.sourcePath,
+      );
+      if (!quarantined.ok) {
+        message =
+          "Media withdrawn and access is blocked. Storage quarantine is pending and will be retried by ops reconcile.";
+      }
+    }
+  }
+
+  revalidatePath("/studio/media");
+  revalidatePath("/studio/drops");
+  return { ok: true, mediaId, message };
 }

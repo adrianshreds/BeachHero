@@ -51,7 +51,7 @@ The browser suite signs in four synthetic users with real email OTP + onboarding
 
 Optional manual follow-up still useful before product acceptance: photographer **UI** upload/authorize (the automated browser path seeds the candidate) and a human pass on provisional claim UX.
 
-Media takedown + retention: `cd apps/web && npm run test:media-takedown` (HERO-19; needs local Supabase with migration applied). HTTP content lifecycle checks run when `MEDIA_TAKEDOWN_HTTP_BASE_URL` (or `INVITE_HTTP_BASE_URL`) points at a running Next server; otherwise they skip. SQL suite: `supabase/tests/hero19_takedown_retention.sql`. Ops purge (manual): `npm run ops:purge-revoked-media`.
+Media takedown + retention: `cd apps/web && npm run test:media-takedown` (HERO-19; needs local Supabase with migration applied). Covers Storage RLS denial after removed status, signed-URL invalidation after Storage API quarantine, reinstate move-back, pending quarantine reconcile, purge of quarantine keys, legacy `.revoked-*` reconcile, and owner withdrawal. HTTP content lifecycle checks run when `MEDIA_TAKEDOWN_HTTP_BASE_URL` (or `INVITE_HTTP_BASE_URL`) points at a running Next server; otherwise they skip. SQL suite: `supabase/tests/hero19_takedown_retention.sql`. Ops (manual): `npm run ops:purge-revoked-media`, `npm run ops:reconcile-quarantine`.
 
 When changing RLS, Storage, auth, media, rankings, matching, or moderation:
 

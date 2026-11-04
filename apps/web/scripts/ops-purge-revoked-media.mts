@@ -1,6 +1,8 @@
 /**
- * HERO-19 ops: purge Storage bytes for expired media takedowns (recorded original keys).
- * Legacy HERO-15 .revoked-* SQL-rename orphans are excluded (see MEDIA_TAKEDOWN_RETENTION.md).
+ * HERO-19 ops: purge Storage bytes for expired retention events.
+ * Deletes the quarantine key when quarantine completed, otherwise the original
+ * key when quarantine never finished. Legacy HERO-15 `.revoked-*` orphans are
+ * handled by `npm run ops:reconcile-quarantine` (see MEDIA_TAKEDOWN_RETENTION.md).
  *
  * Provisional policy: appeal window is 30 days. Scheduling on hosted infra is
  * out of scope (HERO-22). Run manually against local or approved environments:

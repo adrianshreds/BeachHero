@@ -2,6 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
+import {
+  loadRetentionPathsForEvent,
+  quarantineRetentionEvent,
+  restoreMediaBeforeReinstate,
+} from "@/lib/media/quarantine";
 import { createClient } from "@/lib/supabase/server";
 
 const ALLOWED_STATUS = new Set([
@@ -84,7 +89,7 @@ export async function takeDownMediaAction(
   }
 
   const supabase = await createClient();
-  const { error } = await supabase.rpc("take_down_media_asset", {
+  const { data: receipt, error } = await supabase.rpc("take_down_media_asset", {
     p_media_id: mediaId,
     p_reason: reason,
     p_report_id: reportId || null,
@@ -110,14 +115,36 @@ export async function takeDownMediaAction(
     return { ok: false, message: "Takedown failed. No incomplete audit was kept." };
   }
 
+  // Status already blocks access. Quarantine via Storage API invalidates
+  // outstanding path-bound signed URLs; failures stay pending for ops reconcile.
+  const eventId =
+    receipt && typeof receipt === "object" && "event_id" in receipt
+      ? String((receipt as { event_id: string }).event_id)
+      : null;
+  let quarantineNote =
+    "Storage bytes are quarantined for the provisional 30-day appeal window, then eligible for purge.";
+  if (eventId) {
+    const paths = await loadRetentionPathsForEvent(eventId);
+    if (paths) {
+      const quarantined = await quarantineRetentionEvent(
+        eventId,
+        paths.sourceBucket,
+        paths.sourcePath,
+      );
+      if (!quarantined.ok) {
+        quarantineNote =
+          "Access is blocked. Storage quarantine is pending and will be retried by ops reconcile.";
+      }
+    }
+  }
+
   if (reportId) {
     revalidatePath(`/mod/reports/${reportId}`);
   }
   revalidatePath("/mod/reports");
   return {
     ok: true,
-    message:
-      "Media taken down. Access is blocked immediately. Storage bytes are retained for the provisional 30-day appeal window, then eligible for purge.",
+    message: `Media taken down. Access is blocked immediately. ${quarantineNote}`,
   };
 }
 
@@ -133,6 +160,15 @@ export async function reinstateMediaAction(
 
   if (!mediaId) {
     return { ok: false, message: "Media id is required." };
+  }
+
+  // Move quarantined bytes back before restoring status. If move fails, do not reinstate.
+  const restored = await restoreMediaBeforeReinstate(mediaId);
+  if (!restored.ok) {
+    return {
+      ok: false,
+      message: `Cannot reinstate until Storage restore succeeds (${restored.error}).`,
+    };
   }
 
   const supabase = await createClient();

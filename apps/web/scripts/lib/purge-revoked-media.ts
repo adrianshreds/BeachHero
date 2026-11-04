@@ -1,7 +1,7 @@
 /**
  * HERO-19 ops helpers: list → Storage API remove → complete exact successes.
- * Physical deletes must go through the Storage API against the recorded original
- * key, never SQL on storage.objects.
+ * Physical deletes must go through the Storage API against the quarantine key
+ * (or original when quarantine never completed), never SQL on storage.objects.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -34,13 +34,19 @@ export type PurgeBatchResult = {
 
 /**
  * Refuse to delete a path that is currently approved/ready, or that belongs to
- * any non-removed media asset.
+ * any asset that is non-removed on both moderation_status and status.
+ * Quarantine keys (media-private/quarantine/…) are not media_assets paths.
  */
 async function isUnsafePurgePath(
   admin: SupabaseClient,
   bucket: string,
   path: string,
 ): Promise<boolean> {
+  // Quarantine objects are never live media_assets paths.
+  if (path.startsWith("quarantine/")) {
+    return false;
+  }
+
   const live = await admin
     .from("media_assets")
     .select("id")
@@ -62,6 +68,7 @@ async function isUnsafePurgePath(
     .eq("storage_bucket", bucket)
     .eq("storage_path", path)
     .neq("moderation_status", "removed")
+    .neq("status", "removed")
     .limit(1);
   if (nonRemoved.error) {
     throw new Error(`non-removed path guard failed: ${nonRemoved.error.message}`);
@@ -134,9 +141,9 @@ export async function listRevokedMediaDueForPurge(
 }
 
 /**
- * Process one listed batch: Storage API remove of the recorded original key,
- * then complete only exact successes. Never re-lists for completion.
- * Does not mark failures complete.
+ * Process one listed batch: Storage API remove of the quarantine key (or
+ * original when quarantine never completed), then complete only exact
+ * successes. Never re-lists for completion. Does not mark failures complete.
  */
 export async function purgeRevokedMediaBatch(
   admin: SupabaseClient,

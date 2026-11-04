@@ -13,13 +13,17 @@ import "server-only";
  *   the signed-in caller via footage_inbox (owner + preview_available), then
  *   independently re-checks candidate ownership / visible_to_surfer / media
  *   readiness with the service role before reading Storage bytes.
- * - Audited `take_down_media_asset` sets moderation_status=removed (bytes stay at
- *   the original Storage key). Gallery, `/api/media/.../content`,
- *   `/api/footage/.../content`, and Storage RLS deny access immediately.
- * - Provisional 30-day reinstate window; after that, ops purge
- *   (`npm run ops:purge-revoked-media`) deletes the recorded original key via the
- *   Storage API (SQL only lists + completes) and keeps only a minimal audit row.
- *   Reapproval/reinstate requires a live object at storage_path.
+ * - Audited `take_down_media_asset` / `withdraw_own_media_asset` set
+ *   moderation_status=removed and/or status=removed. Gallery, content proxies,
+ *   and Storage RLS deny access immediately (including owner/moderator SELECT
+ *   and signed-URL minting). The server then quarantines bytes via the Storage
+ *   API into media-private `quarantine/<event_id>/…` so outstanding path-bound
+ *   signed URLs for the original key fail. `media_assets.storage_path` keeps
+ *   the original key for reinstate.
+ * - Provisional 30-day reinstate window (moderator takedowns): restore via
+ *   Storage API move-back first, then `reinstate_media_asset`. After the window,
+ *   ops purge (`npm run ops:purge-revoked-media`) deletes the quarantine key
+ *   (or original if quarantine never completed) via the Storage API.
  */
 
 import { createClient } from "@/lib/supabase/server";

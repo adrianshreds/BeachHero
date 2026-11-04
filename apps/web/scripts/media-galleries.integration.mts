@@ -363,7 +363,8 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       .maybeSingle();
     assert.equal(withdrawnOwned.data, null, "withdrawn preview must fail ownership gate");
 
-    // Mint a Storage signed URL *before* public takedown, then verify it fails after.
+    // Mint a Storage signed URL *before* public removal, then invalidate via
+    // Storage API move (HERO-19: no SQL rename; path-bound URLs need API move).
     const priorSigned = await admin.storage
       .from("media-public")
       .createSignedUrl(publicPath, 120);
@@ -389,6 +390,22 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       .eq("id", publicId);
     assert.equal(afterRemoval.data?.length ?? 0, 0);
 
+    // Status alone does not move bytes; Storage API quarantine does.
+    assert.equal(
+      (await admin.storage.from("media-public").download(publicPath)).error,
+      null,
+      "takedown must keep original public bytes until Storage API quarantine",
+    );
+    const quarantinePath = `quarantine/hero15-gallery-test/${publicId}.jpg`;
+    assert.equal(
+      (
+        await admin.storage
+          .from("media-public")
+          .move(publicPath, quarantinePath)
+      ).error,
+      null,
+    );
+
     const afterFetch = await fetch(priorSigned.data!.signedUrl);
     assert.ok(
       afterFetch.status === 400 ||
@@ -398,7 +415,7 @@ describe("HERO-15 media galleries + footage inbox API", () => {
       `post-takedown signed URL must fail, got ${afterFetch.status}`,
     );
 
-    // Republish with stale path (object renamed away) must fail.
+    // Republish with stale path (object moved away) must fail.
     const brokenRepublish = await admin
       .from("media_assets")
       .update({ moderation_status: "approved" })
