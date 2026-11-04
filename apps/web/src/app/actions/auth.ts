@@ -18,6 +18,7 @@ import {
   appendSafeNext,
   safeRedirectPath,
 } from "@/lib/auth/safe-redirect";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
 export type AuthActionResult = {
@@ -203,10 +204,12 @@ export async function selectRolesAction(
     return displayName;
   }
 
-  // Explicit self-attestation: pass the checkbox value; RPC rejects anything but true.
-  // Timestamp is still server-assigned inside confirm_pilot_adult.
-  const { error: adultError } = await supabase.rpc("confirm_pilot_adult", {
-    p_confirm: adultConfirmed,
+  // Server-only: verify signed-in user + checkbox, then set adult_confirmed_at
+  // via service-role RPC (clients cannot call confirm_pilot_adult).
+  const admin = createAdminClient();
+  const { error: adultError } = await admin.rpc("confirm_pilot_adult", {
+    p_user_id: user.id,
+    p_confirm: true,
   });
   if (adultError) {
     return {

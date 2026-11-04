@@ -57,7 +57,7 @@ alter table public.profiles
   add column if not exists adult_confirmed_at timestamptz;
 
 comment on column public.profiles.adult_confirmed_at is
-  'PROVISIONAL pilot gate: set only via confirm_pilot_adult when the user affirms 18+. Null means not confirmed.';
+  'PROVISIONAL pilot gate: set only via service-role confirm_pilot_adult from the onboarding server path. Null means not confirmed.';
 
 create or replace function public.profiles_adult_confirmed_guard()
 returns trigger
@@ -93,27 +93,24 @@ create trigger profiles_adult_confirmed_guard
   before update of adult_confirmed_at on public.profiles
   for each row execute function public.profiles_adult_confirmed_guard();
 
--- Replace zero-arg RPC with explicit confirmation argument.
+-- Server-only onboarding RPC: user id is verified by the app server, not the client.
 drop function if exists public.confirm_pilot_adult();
+drop function if exists public.confirm_pilot_adult(boolean);
 
-create or replace function public.confirm_pilot_adult(p_confirm boolean)
+create or replace function public.confirm_pilot_adult(p_user_id uuid, p_confirm boolean)
 returns timestamptz
 language plpgsql
 security definer
 set search_path = public
 as $$
 declare
-  actor uuid := auth.uid();
   confirmed timestamptz;
 begin
-  if actor is null then
+  if p_user_id is null then
     raise exception 'BH_ADULT_REQUIRED:authentication required'
       using errcode = 'P0001';
   end if;
 
-  -- Self-attestation of the caller's own age: an authenticated RPC that requires
-  -- an explicit true is enough. A service-only path adds nothing — the user is
-  -- affirming their own status, not an admin asserting someone else's.
   if p_confirm is not true then
     raise exception 'BH_ADULT_REQUIRED:explicit_confirmation_required'
       using errcode = 'P0001';
@@ -124,7 +121,7 @@ begin
   update public.profiles
   set adult_confirmed_at = coalesce(adult_confirmed_at, now()),
       updated_at = now()
-  where id = actor
+  where id = p_user_id
   returning adult_confirmed_at into confirmed;
 
   if confirmed is null then
@@ -136,11 +133,12 @@ begin
 end;
 $$;
 
-revoke all on function public.confirm_pilot_adult(boolean) from public;
-grant execute on function public.confirm_pilot_adult(boolean) to authenticated;
+revoke all on function public.confirm_pilot_adult(uuid, boolean) from public;
+revoke execute on function public.confirm_pilot_adult(uuid, boolean) from public, anon, authenticated;
+grant execute on function public.confirm_pilot_adult(uuid, boolean) to service_role;
 
-comment on function public.confirm_pilot_adult(boolean) is
-  'Onboarding path: requires p_confirm=true self-attestation, then sets profiles.adult_confirmed_at = now() (idempotent). Callable by the signed-in user; not client-updatable otherwise.';
+comment on function public.confirm_pilot_adult(uuid, boolean) is
+  'Server-only onboarding path: requires p_confirm=true, then sets profiles.adult_confirmed_at = now() (idempotent) for p_user_id. Callable by service_role only; not client-updatable otherwise.';
 
 create or replace function public.require_pilot_adult(p_user_id uuid default auth.uid())
 returns void
@@ -503,54 +501,15 @@ alter table public.footage_search_requests
 alter table public.footage_search_requests
   alter column consent_at drop not null;
 
+-- Drop pre-HERO-19 detail constraints before backfill can null cancelled rows.
+-- Re-add the tombstone-aware versions only after existing cancelled searches are
+-- redacted; otherwise hosted DBs with legacy cancelled rows fail validation.
 alter table public.footage_search_requests
   drop constraint if exists footage_search_time_order;
-
-alter table public.footage_search_requests
-  add constraint footage_search_time_order check (
-    (
-      approx_start_at is null
-      and approx_end_at is null
-      and beach_id is null
-      and local_surf_date is null
-      and tombstoned_at is not null
-    )
-    or (
-      approx_start_at is not null
-      and approx_end_at is not null
-      and beach_id is not null
-      and local_surf_date is not null
-      and approx_end_at > approx_start_at
-      and tombstoned_at is null
-    )
-  );
-
 alter table public.footage_search_requests
   drop constraint if exists footage_search_live_consent;
-
-alter table public.footage_search_requests
-  add constraint footage_search_live_consent check (
-    tombstoned_at is not null or consent_at is not null
-  );
-
 alter table public.footage_search_requests
   drop constraint if exists footage_search_cancelled_tombstoned;
-
-alter table public.footage_search_requests
-  add constraint footage_search_cancelled_tombstoned check (
-    status is distinct from 'cancelled'
-    or (
-      tombstoned_at is not null
-      and beach_id is null
-      and local_surf_date is null
-      and approx_start_at is null
-      and approx_end_at is null
-      and consent_at is null
-      and referral_token_id is null
-      and surf_drop_id is null
-      and surf_session_id is null
-    )
-  );
 
 -- Withdrawn candidates may drop session linkage; keep ids/status/timestamps only.
 alter table public.footage_candidates
@@ -562,14 +521,6 @@ alter table public.footage_candidates
     or surf_session_id is not null
     or authorization_status = 'withdrawn'
   );
-
-drop index if exists public.footage_search_matchable_idx;
-create index footage_search_matchable_idx
-  on public.footage_search_requests (beach_id, status, consent_at)
-  where purpose = 'media_discovery'
-    and source = 'self_reported'
-    and tombstoned_at is null
-    and beach_id is not null;
 
 create or replace function public.tombstone_footage_search_request(p_search_request_id uuid)
 returns boolean
@@ -673,6 +624,99 @@ $$;
 
 revoke all on function public.redact_withdrawn_footage_candidate(uuid) from public;
 grant execute on function public.redact_withdrawn_footage_candidate(uuid) to service_role;
+
+-- Upgrade helper: tombstone every legacy cancelled search the same way the
+-- cancel path does (withdraw + redact candidates). Safe to re-run.
+create or replace function public.backfill_cancelled_footage_search_tombstones()
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  sid uuid;
+  n integer := 0;
+begin
+  for sid in
+    select r.id
+    from public.footage_search_requests r
+    where r.status = 'cancelled'
+      and (
+        r.tombstoned_at is null
+        or r.beach_id is not null
+        or r.local_surf_date is not null
+        or r.approx_start_at is not null
+        or r.approx_end_at is not null
+        or r.consent_at is not null
+        or r.referral_token_id is not null
+        or r.surf_drop_id is not null
+        or r.surf_session_id is not null
+      )
+  loop
+    if public.tombstone_footage_search_request(sid) then
+      n := n + 1;
+    end if;
+  end loop;
+  return n;
+end;
+$$;
+
+revoke all on function public.backfill_cancelled_footage_search_tombstones() from public;
+grant execute on function public.backfill_cancelled_footage_search_tombstones() to service_role;
+
+comment on function public.backfill_cancelled_footage_search_tombstones() is
+  'Idempotent upgrade helper: tombstone/redact existing cancelled footage_search_requests before enforcing cancelled⇒tombstoned.';
+
+-- Backfill before constraints/triggers so populated hosted DBs can upgrade.
+select public.backfill_cancelled_footage_search_tombstones();
+
+alter table public.footage_search_requests
+  add constraint footage_search_time_order check (
+    (
+      approx_start_at is null
+      and approx_end_at is null
+      and beach_id is null
+      and local_surf_date is null
+      and tombstoned_at is not null
+    )
+    or (
+      approx_start_at is not null
+      and approx_end_at is not null
+      and beach_id is not null
+      and local_surf_date is not null
+      and approx_end_at > approx_start_at
+      and tombstoned_at is null
+    )
+  );
+
+alter table public.footage_search_requests
+  add constraint footage_search_live_consent check (
+    tombstoned_at is not null or consent_at is not null
+  );
+
+alter table public.footage_search_requests
+  add constraint footage_search_cancelled_tombstoned check (
+    status is distinct from 'cancelled'
+    or (
+      tombstoned_at is not null
+      and beach_id is null
+      and local_surf_date is null
+      and approx_start_at is null
+      and approx_end_at is null
+      and consent_at is null
+      and referral_token_id is null
+      and surf_drop_id is null
+      and surf_session_id is null
+    )
+  );
+
+drop index if exists public.footage_search_matchable_idx;
+create index footage_search_matchable_idx
+  on public.footage_search_requests (beach_id, status, consent_at)
+  where purpose = 'media_discovery'
+    and source = 'self_reported'
+    and tombstoned_at is null
+    and beach_id is not null;
 
 -- Enforce cancelled ⇒ tombstoned+redacted on every insert/update, and reject
 -- non-service resurrection of an existing tombstone.

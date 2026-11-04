@@ -163,10 +163,30 @@ begin
     raise exception 'client must not self-set adult_confirmed_at';
   end if;
 
-  -- confirm_pilot_adult requires explicit true
+  -- confirm_pilot_adult is service_role only
+  if has_function_privilege(
+    'authenticated',
+    'public.confirm_pilot_adult(uuid, boolean)',
+    'execute'
+  ) then
+    raise exception 'authenticated must not execute confirm_pilot_adult';
+  end if;
+  if has_function_privilege(
+    'anon',
+    'public.confirm_pilot_adult(uuid, boolean)',
+    'execute'
+  ) then
+    raise exception 'anon must not execute confirm_pilot_adult';
+  end if;
+
+  reset role;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  -- Service-role path requires explicit true
   raised := false;
   begin
-    perform public.confirm_pilot_adult(false);
+    perform public.confirm_pilot_adult(unconfirmed, false);
   exception
     when others then
       raised := true;
@@ -181,7 +201,7 @@ begin
 
   raised := false;
   begin
-    perform public.confirm_pilot_adult(null);
+    perform public.confirm_pilot_adult(unconfirmed, null);
   exception
     when others then
       raised := true;
@@ -195,6 +215,10 @@ begin
   end if;
 
   -- Raw profile update still rejected after failed confirms
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', unconfirmed::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+
   raised := false;
   begin
     update public.profiles
@@ -212,7 +236,11 @@ begin
     raise exception 'client must not self-set adult_confirmed_at';
   end if;
 
-  perform public.confirm_pilot_adult(true);
+  reset role;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  perform public.confirm_pilot_adult(unconfirmed, true);
   if (select adult_confirmed_at from public.profiles where id = unconfirmed) is null then
     raise exception 'confirm_pilot_adult must set adult_confirmed_at';
   end if;
@@ -739,6 +767,103 @@ begin
   if not raised then
     raise exception 'authenticated must not insert rate_limit_events';
   end if;
+
+  ------------------------------------------------------------------
+  -- Upgrade regression: legacy cancelled row → backfill → constraint
+  ------------------------------------------------------------------
+  reset role;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  search_id := gen_random_uuid();
+  media_id := gen_random_uuid();
+  candidate_id := gen_random_uuid();
+
+  insert into public.media_assets (
+    id, photographer_id, beach_id, media_type, storage_bucket, storage_path,
+    visibility, moderation_status, status, capture_local_date,
+    declared_byte_size, content_type
+  ) values (
+    media_id, photo, beach, 'photo', 'media-private',
+    photo::text || '/legacy-cancel.jpg', 'private', 'pending', 'ready', current_date,
+    10, 'image/jpeg'
+  );
+
+  -- Simulate pre-migration cancelled row (detail present, tombstoned_at null).
+  -- Drop the cancelled⇒tombstoned check and the tombstone triggers so the
+  -- legacy shape can exist long enough to exercise the backfill helper.
+  -- (session_replication_role needs superuser, which CI's postgres lacks.)
+  alter table public.footage_search_requests
+    drop constraint if exists footage_search_cancelled_tombstoned;
+  drop trigger if exists footage_search_tombstone_invariant on public.footage_search_requests;
+  drop trigger if exists footage_search_cancel_tombstone on public.footage_search_requests;
+
+  insert into public.footage_search_requests (
+    id, surfer_id, beach_id, source, purpose, local_surf_date,
+    approx_start_at, approx_end_at, consent_at, status, tombstoned_at
+  ) values (
+    search_id, surfer, beach, 'self_reported', 'media_discovery', current_date,
+    now() - interval '3 hours', now() - interval '1 hour', now(), 'cancelled', null
+  );
+
+  insert into public.footage_candidates (
+    id, surfer_id, media_asset_id, search_request_id, authorization_status, match_basis
+  ) values (
+    candidate_id, surfer, media_id, search_id, 'pending_auth', 'beach_time_overlap'
+  );
+
+
+  if (select tombstoned_at from public.footage_search_requests where id = search_id) is not null then
+    raise exception 'legacy cancelled fixture must start with tombstoned_at null';
+  end if;
+  if (select beach_id from public.footage_search_requests where id = search_id) is null then
+    raise exception 'legacy cancelled fixture must retain beach detail before backfill';
+  end if;
+
+  if public.backfill_cancelled_footage_search_tombstones() < 1 then
+    raise exception 'backfill must tombstone the legacy cancelled search';
+  end if;
+
+  if (select tombstoned_at is null from public.footage_search_requests where id = search_id) then
+    raise exception 'backfill must set tombstoned_at on legacy cancelled search';
+  end if;
+  if (select beach_id from public.footage_search_requests where id = search_id) is not null
+     or (select consent_at from public.footage_search_requests where id = search_id) is not null
+     or (select approx_start_at from public.footage_search_requests where id = search_id) is not null then
+    raise exception 'backfill must redact legacy cancelled search detail';
+  end if;
+  if (select authorization_status::text from public.footage_candidates where id = candidate_id)
+     <> 'withdrawn' then
+    raise exception 'backfill must withdraw legacy cancelled candidates';
+  end if;
+  if (select match_basis from public.footage_candidates where id = candidate_id) <> 'redacted' then
+    raise exception 'backfill must redact withdrawn candidate extras';
+  end if;
+
+  alter table public.footage_search_requests
+    add constraint footage_search_cancelled_tombstoned check (
+      status is distinct from 'cancelled'
+      or (
+        tombstoned_at is not null
+        and beach_id is null
+        and local_surf_date is null
+        and approx_start_at is null
+        and approx_end_at is null
+        and consent_at is null
+        and referral_token_id is null
+        and surf_drop_id is null
+        and surf_session_id is null
+      )
+    );
+
+  create trigger footage_search_tombstone_invariant
+    before insert or update on public.footage_search_requests
+    for each row execute function public.footage_search_tombstone_invariant();
+  create trigger footage_search_cancel_tombstone
+    after insert or update of status on public.footage_search_requests
+    for each row
+    when (new.status = 'cancelled')
+    execute function public.footage_search_immediate_tombstone();
 
   reset role;
   raise notice 'hero19_limits_age_retention ok';

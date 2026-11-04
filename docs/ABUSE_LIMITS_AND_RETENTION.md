@@ -26,8 +26,7 @@ Untrusted inserts also force server-assigned `created_at := now()` and reject cl
 
 - Onboarding `/onboarding/role` requires an explicit “I’m 18 or older” confirmation.
 - Stored as `profiles.adult_confirmed_at` (timestamptz). No birthdate is collected.
-- Set only via `confirm_pilot_adult(p_confirm boolean)` (security definer) with **`p_confirm = true`**. Calls with `false`/`null` raise `BH_ADULT_REQUIRED:explicit_confirmation_required`. Raw client updates are rejected (`BH_ADULT_REQUIRED:adult_confirmed_at is not client-editable`).
-- **Why authenticated (not service-only):** this is a self-attestation of the signed-in user’s own age. The RPC already binds to `auth.uid()` and requires an explicit true from the onboarding checkbox; routing it through service_role would not add integrity—only move the same attestation behind a server key. Defense against spoofing someone else’s age is the JWT subject, not hiding the RPC.
+- Set only via the onboarding **server** path: `selectRolesAction` verifies `supabase.auth.getUser()` and the checkbox, then calls `confirm_pilot_adult(p_user_id uuid, p_confirm boolean)` with the verified user id through the service-role admin client. The RPC requires **`p_confirm = true`** (otherwise `BH_ADULT_REQUIRED:explicit_confirmation_required`) and assigns `adult_confirmed_at = now()` server-side. Execute is granted to **`service_role` only** (`anon` / `authenticated` denied). Raw client profile updates are rejected (`BH_ADULT_REQUIRED:adult_confirmed_at is not client-editable`).
 - Users without confirmation (including existing accounts) are routed back to onboarding before `/app`, `/studio`, or `/mod`.
 - Content-creating inserts (upload reservations, footage searches, moderation reports) also reject unconfirmed users at the database with `BH_ADULT_REQUIRED:pilot_18_plus`.
 

@@ -1283,7 +1283,10 @@ if (!existsSync(hero19LimitsMigration)) {
     "footage_search_retention_days",
     "adult_confirmed_at",
     "confirm_pilot_adult",
+    "p_user_id uuid",
     "p_confirm boolean",
+    "grant execute on function public.confirm_pilot_adult(uuid, boolean) to service_role",
+    "revoke execute on function public.confirm_pilot_adult(uuid, boolean) from public, anon, authenticated",
     "BH_ADULT_REQUIRED:explicit_confirmation_required",
     "rate_limit_events",
     "enforce_and_record_rate_limit",
@@ -1300,12 +1303,41 @@ if (!existsSync(hero19LimitsMigration)) {
     "footage_search_cancelled_tombstoned",
     "footage_search_tombstone_invariant",
     "tombstone_footage_search_request",
+    "backfill_cancelled_footage_search_tombstones",
     "purge_footage_search_retention",
     "request_tombstoned",
   ]) {
     if (!hero19Sql.includes(needle)) {
       fail(`HERO-19 limits migration missing marker: ${needle}`);
     }
+  }
+  const tombstoneHelperIdx = hero19Sql.indexOf(
+    "create or replace function public.tombstone_footage_search_request",
+  );
+  const backfillFnIdx = hero19Sql.indexOf(
+    "create or replace function public.backfill_cancelled_footage_search_tombstones",
+  );
+  const backfillCallIdx = hero19Sql.indexOf(
+    "select public.backfill_cancelled_footage_search_tombstones()",
+  );
+  const cancelledConstraintIdx = hero19Sql.indexOf(
+    "add constraint footage_search_cancelled_tombstoned",
+  );
+  const tombstoneTriggerIdx = hero19Sql.indexOf(
+    "create trigger footage_search_tombstone_invariant",
+  );
+  if (
+    !(
+      tombstoneHelperIdx >= 0 &&
+      backfillFnIdx > tombstoneHelperIdx &&
+      backfillCallIdx > backfillFnIdx &&
+      cancelledConstraintIdx > backfillCallIdx &&
+      tombstoneTriggerIdx > cancelledConstraintIdx
+    )
+  ) {
+    fail(
+      "HERO-19 migration must order tombstone helpers → backfill → cancelled constraint → guard triggers",
+    );
   }
   ok("HERO-19 limits/age/retention migration present");
 }
@@ -1327,7 +1359,10 @@ if (!existsSync(hero19LimitsTest)) {
     "media reserve/delete/retry must not bypass rate limit",
     "unconfirmed adult must not reserve media uploads",
     "client must not self-set adult_confirmed_at",
+    "authenticated must not execute confirm_pilot_adult",
+    "anon must not execute confirm_pilot_adult",
     "confirm_pilot_adult without true must be rejected",
+    "confirm_pilot_adult must set adult_confirmed_at",
     "media backdated created_at must be forced to server now()",
     "client must not update media created_at",
     "client must not update report created_at",
@@ -1341,6 +1376,12 @@ if (!existsSync(hero19LimitsTest)) {
     "second purge should tombstone 0 additional searches",
     "authenticated must not execute purge_footage_search_retention",
     "authenticated must not insert rate_limit_events",
+    "legacy cancelled fixture must start with tombstoned_at null",
+    "backfill must tombstone the legacy cancelled search",
+    "backfill must set tombstoned_at on legacy cancelled search",
+    "backfill must redact legacy cancelled search detail",
+    "backfill must withdraw legacy cancelled candidates",
+    "backfill_cancelled_footage_search_tombstones",
   ]) {
     if (!hero19Test.includes(needle)) {
       fail(`hero19_limits_age_retention.sql missing coverage marker: ${needle}`);

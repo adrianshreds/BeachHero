@@ -118,12 +118,26 @@ describe("HERO-19 abuse limits + adult gate + retention", () => {
       "client must not set adult_confirmed_at",
     );
 
-    const deniedConfirm = await unconfirmed.client.rpc("confirm_pilot_adult", {
+    const deniedDirect = await unconfirmed.client.rpc("confirm_pilot_adult", {
+      p_user_id: unconfirmed.userId,
+      p_confirm: true,
+    });
+    assert.ok(
+      deniedDirect.error,
+      "authenticated must not execute confirm_pilot_adult",
+    );
+    assert.match(
+      deniedDirect.error!.message,
+      /permission denied|not authorized|42501/i,
+    );
+
+    const deniedFalse = await admin.rpc("confirm_pilot_adult", {
+      p_user_id: unconfirmed.userId,
       p_confirm: false,
     });
-    assert.ok(deniedConfirm.error, "confirm_pilot_adult(false) must be rejected");
+    assert.ok(deniedFalse.error, "confirm_pilot_adult(false) must be rejected");
     assert.match(
-      deniedConfirm.error!.message,
+      deniedFalse.error!.message,
       /BH_ADULT_REQUIRED:explicit_confirmation_required/,
     );
 
@@ -137,7 +151,8 @@ describe("HERO-19 abuse limits + adult gate + retention", () => {
       "raw adult_confirmed_at update must still be rejected",
     );
 
-    const confirmed = await unconfirmed.client.rpc("confirm_pilot_adult", {
+    const confirmed = await admin.rpc("confirm_pilot_adult", {
+      p_user_id: unconfirmed.userId,
       p_confirm: true,
     });
     assert.equal(confirmed.error, null, confirmed.error?.message);
