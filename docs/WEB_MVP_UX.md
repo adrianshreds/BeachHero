@@ -466,7 +466,7 @@ Capture window ≠ upload timestamp.
 
 Auth-independent shells now exist in `apps/web`; they load **no private data** and do not guard access (guards and roles arrive with HERO-6).
 
-- Public: `/rankings` (redirects), `/rankings/surfhero`, `/rankings/beachhero` (typed **sample** data in `src/data/rankings.ts`), `/privacy`
+- Public: `/rankings` (redirects), `/rankings/surfhero`, `/rankings/beachhero` (live ledger-backed standings via `@/lib/beachhero/rankings`), `/privacy`
 - Surfer `/app`: `/app`, `/app/sessions`, `/app/sessions/new`, `/app/footage`, `/app/claims`
 - Photographer `/studio`: `/studio`, `/studio/upload`, `/studio/drops`
 - Moderator: `/mod` (access-messaging stub)

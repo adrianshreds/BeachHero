@@ -20,7 +20,9 @@ const NESTED = [
   "/studio",
   "/studio/upload",
   "/studio/drops",
+  "/studio/claims",
   "/mod",
+  "/mod/disputes",
 ] as const;
 
 describe("HTTP anonymous route access", { skip: !base }, () => {
