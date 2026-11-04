@@ -872,6 +872,57 @@ begin
     raise exception 'clients must not execute require_pilot_adult';
   end if;
 
+  -- Service-only/internal SECURITY DEFINER helpers: no direct client EXECUTE.
+  if exists (
+    select 1
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.prosecdef
+      and p.proname in (
+        'tombstone_footage_search_request',
+        'redact_withdrawn_footage_candidate',
+        'backfill_cancelled_footage_search_tombstones',
+        'purge_footage_search_retention',
+        'enforce_and_record_rate_limit',
+        'confirm_pilot_adult',
+        'require_pilot_adult'
+      )
+      and (has_function_privilege('anon', p.oid, 'EXECUTE')
+           or has_function_privilege('authenticated', p.oid, 'EXECUTE'))
+  ) then
+    raise exception 'clients must not execute HERO-19 service-only helpers';
+  end if;
+
+  -- Cross-user: an authenticated client cannot tombstone another user's search.
+  declare
+    victim_search uuid := gen_random_uuid();
+    denied boolean := false;
+  begin
+    insert into public.footage_search_requests (
+      id, surfer_id, beach_id, source, purpose, local_surf_date,
+      approx_start_at, approx_end_at, consent_at, status
+    ) values (
+      victim_search, surfer, beach, 'self_reported', 'media_discovery', current_date,
+      now() - interval '3 hours', now() - interval '1 hour', now(), 'submitted'
+    );
+    set local role authenticated;
+    perform set_config('request.jwt.claim.sub', gen_random_uuid()::text, true);
+    perform set_config('request.jwt.claim.role', 'authenticated', true);
+    begin
+      perform public.tombstone_footage_search_request(victim_search);
+    exception when insufficient_privilege then
+      denied := true;
+    end;
+    reset role;
+    if not denied then
+      raise exception 'authenticated must not tombstone another user''s search';
+    end if;
+    if (select tombstoned_at from public.footage_search_requests where id = victim_search) is not null then
+      raise exception 'victim search must remain intact after denied tombstone';
+    end if;
+  end;
+
   raise notice 'hero19_limits_age_retention ok';
 end;
 $$;

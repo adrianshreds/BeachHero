@@ -1383,6 +1383,8 @@ if (!existsSync(hero19LimitsTest)) {
     "backfill must withdraw legacy cancelled candidates",
     "backfill_cancelled_footage_search_tombstones",
     "clients must not execute require_pilot_adult",
+    "clients must not execute HERO-19 service-only helpers",
+    "authenticated must not tombstone another user''s search",
   ]) {
     if (!hero19Test.includes(needle)) {
       fail(`hero19_limits_age_retention.sql missing coverage marker: ${needle}`);

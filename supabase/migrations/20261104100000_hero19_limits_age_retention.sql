@@ -1282,3 +1282,45 @@ grant execute on function public.purge_footage_search_retention(timestamptz) to 
 
 comment on function public.purge_footage_search_retention(timestamptz) is
   'Service-role idempotent retention job: tombstone aged/cancelled searches, redact withdrawn candidates, prune old rate_limit_events. Hosted schedule is HERO-22.';
+
+-- ---------------------------------------------------------------------------
+-- Least privilege for HERO-19 B1 SECURITY DEFINER helpers.
+-- Supabase default privileges grant EXECUTE on new public functions to anon
+-- and authenticated directly, so "revoke ... from public" alone is not
+-- enough. Only submit_media_report is a client RPC; everything else is
+-- internal (called from SECURITY DEFINER triggers/RPCs) or service-only.
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  fn regprocedure;
+begin
+  for fn in
+    select p.oid::regprocedure
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.prosecdef
+      and p.proname = any (array[
+        'backfill_cancelled_footage_search_tombstones',
+        'confirm_pilot_adult',
+        'enforce_and_record_rate_limit',
+        'footage_candidates_guard',
+        'footage_candidates_withdraw_redact',
+        'footage_search_immediate_tombstone',
+        'footage_search_requests_abuse_guard',
+        'footage_search_surf_session_link_guard',
+        'footage_search_tombstone_invariant',
+        'force_server_created_at',
+        'media_assets_abuse_guard',
+        'moderation_reports_abuse_guard',
+        'profiles_adult_confirmed_guard',
+        'purge_footage_search_retention',
+        'redact_withdrawn_footage_candidate',
+        'require_pilot_adult',
+        'tombstone_footage_search_request'
+      ])
+  loop
+    execute format('revoke execute on function %s from public, anon, authenticated', fn);
+  end loop;
+end;
+$$;
