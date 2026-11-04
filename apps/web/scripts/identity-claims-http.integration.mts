@@ -79,8 +79,9 @@ describe("HERO-17 private claim review media", { skip: !base }, () => {
   });
 
   it("exposes surfer → photographer → moderator claim pages with the right actions", async () => {
-    // Cookie sessions here use the local password fixture helper. There is no Playwright
-    // harness for a true browser OTP → claim journey; see docs/TESTING.md manual steps.
+    // Cookie sessions here use the local password fixture helper. Browser OTP coverage is
+    // `npm run test:identity-claims-browser` (system Playwright); do not treat this HTTP
+    // suite as OTP E2E proof.
     const ctx = await createClaimsContext();
     try {
       const fixture = await ctx.candidate();

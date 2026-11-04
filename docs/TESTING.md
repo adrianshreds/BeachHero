@@ -37,21 +37,17 @@ Independent identity claims: `cd apps/web && npm run test:identity-claims` (HERO
 
 Private claim review media + claim page ACLs: start the web app, then `CLAIMS_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:identity-claims-http`. Verifies photographer byte streaming, independent moderator access only during a dispute, denial for anonymous/other accounts, unavailable media without Storage URL disclosure, and authenticated HTML for `/app/footage/[candidateId]` → `/studio/claims/[id]` → `/mod/disputes/[id]` action surfaces. Sessions use the local password test helper (not browser OTP). The suite skips when this URL is absent; CI sets it and runs against the production build.
 
-### Manual browser gap — OTP → claim (not automated)
+### Browser OTP claim journey (HERO-17)
 
-There is **no Playwright/Cypress harness** in this repo. Cover the missing browser OTP path manually before accepting HERO-17:
+Executable browser coverage (not the password HTTP suite):
 
-1. `supabase start` + `supabase db reset`, then `cd apps/web && npm run dev` (or production `npm run build && npm start`).
-2. In a clean browser profile, open `/sign-in`, enter a new surfer email, complete the email OTP from Mailpit (`http://127.0.0.1:54324`), finish onboarding as **surfer**.
-3. In a second profile, OTP sign-in as a photographer, create a drop/upload with a known beach + capture day, authorize a footage candidate for the surfer (or use a referral/find-footage path that yields `visible_to_surfer`).
-4. As the surfer: open `/app/footage/[candidateId]`, confirm private preview, submit **That’s me** with a short message → lands on `/app/claims/[id]` as `requested`.
-5. As the photographer: open `/studio/claims/[id]`, confirm private preview, approve with independent method + note + checkbox (reject path once in a separate fixture).
-6. As the surfer: dispute the approval from `/app/claims/[id]`.
-7. As a third OTP user with **moderator** (not a participant): open `/mod/disputes/[id]`, confirm preview, resolve approved or rejected with independent evidence.
-8. Confirm BeachHero: one active ledger point only while a qualifying approval exists; dispute/revoke clears it when no sibling approval remains.
-9. Negative checks: anonymous `/app/footage/...` redirects to sign-in; a non-participant photographer cannot open the claim; a participant-moderator cannot resolve their own dispute.
+`CLAIMS_BROWSER_BASE_URL=http://127.0.0.1:3000 npm run test:identity-claims-browser`
 
-Keep this gap listed on the PR until a real browser E2E exists.
+Requires a running Next server, local Supabase + Mailpit (`:54324`), system Playwright (resolved via `PLAYWRIGHT_MODULE` env var or a resolvable `playwright` module), and Chromium (`CLAIMS_BROWSER_CHROMIUM`, default `/usr/bin/chromium`). **Playwright is not a repo dependency** — the suite skips when the base URL or Playwright module is missing. Do not treat `test:identity-claims-http` as browser OTP proof.
+
+The browser suite signs in four synthetic users with real email OTP + onboarding, seeds narrowly owned authorized footage fixtures (service-role; not a photographer UI upload path), then exercises That’s me → photographer approve (independent evidence) → dispute → unrelated moderator resolve, photographer reject on a second capture day, anonymous redirect denial, cross-account photographer denial, participant-moderator self-review denial, and BeachHero ledger credit/reversal. OTP values are never logged. Cleanup deletes only the users/media/claims this suite creates.
+
+Optional manual follow-up still useful before product acceptance: photographer **UI** upload/authorize (the automated browser path seeds the candidate) and a human pass on provisional claim UX.
 
 When changing RLS, Storage, auth, media, rankings, matching, or moderation:
 
