@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
 import { uploadPrivateMediaFile } from "@/lib/media/upload-client";
+import { todayInTimeZone } from "@/lib/auth/beach-time";
 import {
   MEDIA_ALLOWED_MIME,
   MEDIA_MAX_BYTES,
@@ -40,12 +41,10 @@ export function SingleUploadForm({
   const [lastMediaId, setLastMediaId] = useState<string | null>(null);
   const [retryFile, setRetryFile] = useState<File | null>(null);
 
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: beaches[0]?.timezone ?? "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+  const defaultTimezone =
+    beaches.find((b) => b.id === defaultBeachId)?.timezone ??
+    beaches[0]?.timezone;
+  const today = defaultTimezone ? todayInTimeZone(defaultTimezone) : "";
 
   async function runUpload(form: HTMLFormElement, file: File) {
     const formData = new FormData(form);
@@ -145,7 +144,7 @@ export function SingleUploadForm({
 
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium text-zinc-800">Capture date (beach local)</span>
+          <span className="font-medium text-zinc-800">Capture date (local time at the beach)</span>
           <input
             type="date"
             name="capture_local_date"
@@ -155,7 +154,7 @@ export function SingleUploadForm({
           />
         </label>
         <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium text-zinc-800">Capture time (beach local)</span>
+          <span className="font-medium text-zinc-800">Capture time (local time at the beach)</span>
           <input
             type="time"
             name="capture_taken_local"

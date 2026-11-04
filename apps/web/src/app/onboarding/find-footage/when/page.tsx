@@ -58,7 +58,7 @@ export default async function FindFootageWhenPage({
         Date and time
       </h1>
       <p className="mt-2 text-sm text-zinc-500">
-        {beach.name} · {beach.timezone}
+        {beach.name} · local time at the beach ({beach.timezone})
       </p>
 
       <form

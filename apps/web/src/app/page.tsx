@@ -71,11 +71,11 @@ export default function HomePage() {
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h2 className="text-2xl font-semibold tracking-tight text-zinc-900">
-                Supported sample beaches
+                Supported beaches
               </h2>
               <p className="mt-1 text-sm text-zinc-500">
-                Development sample catalog for layout and routing. Not a live
-                production directory.
+                Costa Ballena spots and other supported beaches for browsing and
+                routing.
               </p>
             </div>
             <Link

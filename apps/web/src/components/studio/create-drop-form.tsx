@@ -7,6 +7,7 @@ import {
   type StudioActionResult,
 } from "@/app/actions/studio";
 import { primaryButtonClass } from "@/components/ui-links";
+import { todayInTimeZone } from "@/lib/auth/beach-time";
 import type { BeachOption } from "./single-upload-form";
 
 type CreateDropFormProps = {
@@ -25,12 +26,9 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
     }
   }, [state, router]);
 
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: beaches[0]?.timezone ?? "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+  const today = beaches[0]
+    ? todayInTimeZone(beaches[0].timezone)
+    : "";
 
   return (
     <form action={action} className="space-y-5">
@@ -65,7 +63,7 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
       </label>
 
       <label className="flex flex-col gap-1 text-sm">
-        <span className="font-medium text-zinc-800">Capture date (beach local)</span>
+        <span className="font-medium text-zinc-800">Capture date (local time at the beach)</span>
         <input
           type="date"
           name="capture_local_date"
@@ -77,7 +75,7 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
 
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium text-zinc-800">Window start (local)</span>
+          <span className="font-medium text-zinc-800">Window start (local time at the beach)</span>
           <input
             type="time"
             name="capture_start_local"
@@ -87,7 +85,7 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
           />
         </label>
         <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium text-zinc-800">Window end (local)</span>
+          <span className="font-medium text-zinc-800">Window end (local time at the beach)</span>
           <input
             type="time"
             name="capture_end_local"

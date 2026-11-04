@@ -7,7 +7,7 @@ export default function BeachNotFound() {
         Beach not found
       </h1>
       <p className="mt-3 max-w-xl text-base leading-7 text-zinc-600">
-        That spot is not in the current sample directory. Browse supported
+        That spot is not in the current beach directory. Browse supported
         beaches or return home.
       </p>
       <div className="mt-8 flex flex-col gap-3 sm:flex-row">

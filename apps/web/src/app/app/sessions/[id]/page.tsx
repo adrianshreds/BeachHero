@@ -72,7 +72,21 @@ export default async function SessionDetailPage({ params }: SessionDetailProps) 
   const beach = Array.isArray(session.beaches)
     ? session.beaches[0]
     : session.beaches;
-  const timezone = beach?.timezone ?? "America/Los_Angeles";
+  const timezone = beach?.timezone;
+  if (!timezone) {
+    return (
+      <StatePanel
+        variant="error"
+        title="Beach timezone missing"
+        description="This session’s beach has no timezone configured, so local times cannot be shown safely."
+        action={
+          <Link href="/app/sessions" className={secondaryButtonClass}>
+            Back to sessions
+          </Link>
+        }
+      />
+    );
+  }
   const startWall = formatWallInTimeZone(new Date(session.start_at), timezone);
   const endWall = formatWallInTimeZone(new Date(session.end_at), timezone);
   const presentation = presentSessionStatus(session.status);
@@ -151,7 +165,7 @@ export default async function SessionDetailPage({ params }: SessionDetailProps) 
           </dd>
         </div>
         <div>
-          <dt className="text-zinc-500">Beach-local window</dt>
+          <dt className="text-zinc-500">Local time at the beach</dt>
           <dd className="font-medium text-zinc-900">
             {startWall.replace("T", " ")} → {endWall.replace("T", " ")} ({timezone})
           </dd>

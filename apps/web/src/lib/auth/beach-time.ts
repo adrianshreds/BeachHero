@@ -167,6 +167,11 @@ export function formatDateInTimeZone(instant: Date, timeZone: string): string {
   return dtf.format(instant);
 }
 
+/** Today's calendar date (`YYYY-MM-DD`) in the given beach IANA zone. */
+export function todayInTimeZone(timeZone: string): string {
+  return formatDateInTimeZone(new Date(), timeZone);
+}
+
 export type BeachLocalRange = {
   startUtc: Date;
   endUtc: Date;

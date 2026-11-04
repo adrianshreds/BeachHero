@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,20 @@ import {
 } from "../src/lib/surfhero/format.ts";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function listSourceFiles(dir: string): string[] {
+  const entries = readdirSync(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listSourceFiles(full));
+    } else if (/\.(ts|tsx)$/.test(entry.name)) {
+      files.push(full);
+    }
+  }
+  return files;
+}
 
 describe("testing docs and helpers", () => {
   it("keeps the testing guide and shared Supabase test helper", () => {
@@ -47,10 +61,30 @@ describe("beach sample data", () => {
     for (const beach of beaches) {
       assert.ok(beach.name.trim().length > 0);
       assert.ok(beach.summary.trim().length > 0);
+      assert.ok(beach.timezone.trim().length > 0);
       assert.match(beach.slug, /^[a-z0-9-]+$/);
       assert.ok(!("visits" in beach));
       assert.ok(!("attendees" in beach));
     }
+  });
+
+  it("lists Costa Ballena pilot beaches first with Costa Rica timezones", () => {
+    const beaches = getAllBeaches();
+    assert.equal(beaches[0]?.slug, "playa-hermosa-osa");
+    assert.equal(beaches[1]?.slug, "playa-chaman");
+    assert.equal(beaches[2]?.slug, "dominical");
+    for (const slug of [
+      "playa-hermosa-osa",
+      "playa-chaman",
+      "dominical",
+    ]) {
+      const beach = getBeachBySlug(slug);
+      assert.ok(beach);
+      assert.equal(beach.country, "Costa Rica");
+      assert.equal(beach.timezone, "America/Costa_Rica");
+    }
+    assert.ok(getBeachBySlug("rincon"), "California fixtures remain for tests");
+    assert.ok(getBeachBySlug("trestles"), "California fixtures remain for tests");
   });
 
   it("resolves beaches by slug", () => {
@@ -60,6 +94,24 @@ describe("beach sample data", () => {
       assert.equal(beach.slug, slug);
     }
     assert.equal(getBeachBySlug("not-a-real-beach"), undefined);
+  });
+
+  it("does not hardcode America/Los_Angeles outside static beach sample data", () => {
+    const srcRoot = path.join(root, "src");
+    const allowed = path.normalize(path.join(srcRoot, "data/beaches.ts"));
+    const offenders: string[] = [];
+    for (const file of listSourceFiles(srcRoot)) {
+      if (path.normalize(file) === allowed) continue;
+      const source = readFileSync(file, "utf8");
+      if (source.includes("America/Los_Angeles")) {
+        offenders.push(path.relative(root, file));
+      }
+    }
+    assert.deepEqual(
+      offenders,
+      [],
+      `hardcoded America/Los_Angeles remains in: ${offenders.join(", ")}`,
+    );
   });
 });
 

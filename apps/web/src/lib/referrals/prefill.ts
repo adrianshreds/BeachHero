@@ -68,7 +68,7 @@ async function toPrefill(
     beachId: row.beach_id,
     beachSlug: row.beach_slug,
     beachName: beach?.name ?? row.beach_slug,
-    beachTimezone: beach?.timezone ?? "America/Los_Angeles",
+    beachTimezone: beach?.timezone ?? "",
     surfDropId: row.surf_drop_id,
     prefillLocalDate: row.prefill_local_date,
     photographerDisplayName:

@@ -21,6 +21,14 @@ describe("beach-local time conversion", () => {
     );
   });
 
+  it("converts Costa Rica 2026-11-04 06:30 local to 12:30Z", () => {
+    const utc = zonedWallTimeToUtc(
+      "2026-11-04T06:30",
+      "America/Costa_Rica",
+    );
+    assert.equal(utc.toISOString(), "2026-11-04T12:30:00.000Z");
+  });
+
   it("differs from treating the same wall clock as UTC", () => {
     const costa = zonedWallTimeToUtc(
       "2026-03-15T08:00",

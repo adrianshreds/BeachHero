@@ -60,7 +60,7 @@ export function EditDropForm({
         />
       </label>
       <label className="flex flex-col gap-1 text-sm">
-        <span className="font-medium text-zinc-800">Capture date (beach local)</span>
+        <span className="font-medium text-zinc-800">Capture date (local time at the beach)</span>
         <input
           type="date"
           name="capture_local_date"
@@ -73,7 +73,7 @@ export function EditDropForm({
       </label>
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium text-zinc-800">Window start</span>
+          <span className="font-medium text-zinc-800">Window start (local time at the beach)</span>
           <input
             type="time"
             name="capture_start_local"
@@ -85,7 +85,7 @@ export function EditDropForm({
           />
         </label>
         <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium text-zinc-800">Window end</span>
+          <span className="font-medium text-zinc-800">Window end (local time at the beach)</span>
           <input
             type="time"
             name="capture_end_local"

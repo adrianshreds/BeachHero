@@ -5,8 +5,7 @@ import { getAllBeaches } from "@/data/beaches";
 
 export const metadata: Metadata = {
   title: "Beaches",
-  description:
-    "Directory of BeachHero-supported surf spots. Sample public data only.",
+  description: "Directory of BeachHero-supported surf spots.",
 };
 
 export default function BeachesPage() {
@@ -19,9 +18,9 @@ export default function BeachesPage() {
           Surf beach directory
         </h1>
         <p className="text-base leading-7 text-zinc-600">
-          Supported spots for BeachHero development. This list is static sample
-          data for layout and routing — not a live production directory. It never
-          includes private visits, GPS trails, or real-time attendance.
+          Supported spots for BeachHero, including Costa Ballena beaches on
+          Costa Rica’s south Pacific coast. This directory never includes
+          private visits, GPS trails, or real-time attendance.
         </p>
       </div>
 
@@ -29,7 +28,7 @@ export default function BeachesPage() {
         <div className="mt-10">
           <EmptyState
             title="No beaches listed"
-            description="The sample catalog is empty. Add temporary beach records in src/data/beaches.ts while building."
+            description="No beaches are configured yet."
           />
         </div>
       ) : (

@@ -55,22 +55,32 @@ export default async function NewSessionPage({ searchParams }: NewSessionPagePro
         const beach = Array.isArray(discovery.beaches)
           ? discovery.beaches[0]
           : discovery.beaches;
-        const tz = beach?.timezone ?? "America/Los_Angeles";
-        defaults = {
-          beachId: discovery.beach_id,
-          localSurfDate: discovery.local_surf_date,
-          startLocal: formatWallInTimeZone(
-            new Date(discovery.approx_start_at),
-            tz,
-          ).slice(11),
-          endLocal: formatWallInTimeZone(
-            new Date(discovery.approx_end_at),
-            tz,
-          ).slice(11),
-          footageSearchId: discovery.id,
-          notes:
-            "Prefill from private footage-discovery request. Submitting creates a separate SurfHero hours session.",
-        };
+        const tz = beach?.timezone;
+        if (!tz) {
+          defaults = {
+            beachId: discovery.beach_id,
+            localSurfDate: discovery.local_surf_date,
+            footageSearchId: discovery.id,
+            notes:
+              "Prefill from private footage-discovery request. Submitting creates a separate SurfHero hours session.",
+          };
+        } else {
+          defaults = {
+            beachId: discovery.beach_id,
+            localSurfDate: discovery.local_surf_date,
+            startLocal: formatWallInTimeZone(
+              new Date(discovery.approx_start_at),
+              tz,
+            ).slice(11),
+            endLocal: formatWallInTimeZone(
+              new Date(discovery.approx_end_at),
+              tz,
+            ).slice(11),
+            footageSearchId: discovery.id,
+            notes:
+              "Prefill from private footage-discovery request. Submitting creates a separate SurfHero hours session.",
+          };
+        }
       }
     }
   }

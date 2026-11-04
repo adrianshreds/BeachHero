@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
+import { todayInTimeZone } from "@/lib/auth/beach-time";
 import { runBulkUploadJobs } from "@/lib/media/bulk-queue";
 import { uploadPrivateMediaFile } from "@/lib/media/upload-client";
 import {
@@ -40,12 +41,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
   const [surfDropId, setSurfDropId] = useState("");
   const [captureLocalDate, setCaptureLocalDate] = useState(
     drops[0]?.capture_local_date ??
-      new Intl.DateTimeFormat("en-CA", {
-        timeZone: beaches[0]?.timezone ?? "America/Los_Angeles",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).format(new Date()),
+      (beaches[0] ? todayInTimeZone(beaches[0].timezone) : ""),
   );
   const [captureTakenLocal, setCaptureTakenLocal] = useState("09:00");
   const [submitForPublic, setSubmitForPublic] = useState(false);
@@ -194,7 +190,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
           </select>
         </label>
         <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium text-zinc-800">Capture date (beach local)</span>
+          <span className="font-medium text-zinc-800">Capture date (local time at the beach)</span>
           <input
             type="date"
             value={captureLocalDate}
@@ -203,7 +199,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
           />
         </label>
         <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium text-zinc-800">Capture time (beach local)</span>
+          <span className="font-medium text-zinc-800">Capture time (local time at the beach)</span>
           <input
             type="time"
             value={captureTakenLocal}

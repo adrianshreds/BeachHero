@@ -9,6 +9,7 @@ import {
   type SessionActionResult,
 } from "@/app/actions/sessions";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
+import { todayInTimeZone } from "@/lib/auth/beach-time";
 import { SELF_REPORTED_NOTICE } from "@/lib/sessions/status";
 
 export type SessionBeachOption = {
@@ -60,14 +61,10 @@ export function SessionForm({
     }
   }, [state, deleteState, router]);
 
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: beaches.find((b) => b.id === defaults?.beachId)?.timezone
-      ?? beaches[0]?.timezone
-      ?? "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+  const defaultTimezone =
+    beaches.find((b) => b.id === defaults?.beachId)?.timezone ??
+    beaches[0]?.timezone;
+  const today = defaultTimezone ? todayInTimeZone(defaultTimezone) : "";
 
   const message = deleteState?.message ?? state?.message;
   const ok = deleteState?.message ? deleteState.ok : state?.ok;
@@ -111,7 +108,7 @@ export function SessionForm({
         </label>
 
         <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium text-zinc-800">Surf date (beach local)</span>
+          <span className="font-medium text-zinc-800">Surf date (local time at the beach)</span>
           <input
             type="date"
             name="local_surf_date"
@@ -124,7 +121,7 @@ export function SessionForm({
 
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium text-zinc-800">Approx start (local)</span>
+            <span className="font-medium text-zinc-800">Approx start (local time at the beach)</span>
             <input
               type="time"
               name="start_local"
@@ -135,7 +132,7 @@ export function SessionForm({
             />
           </label>
           <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium text-zinc-800">Approx end (local)</span>
+            <span className="font-medium text-zinc-800">Approx end (local time at the beach)</span>
             <input
               type="time"
               name="end_local"
@@ -147,9 +144,9 @@ export function SessionForm({
           </label>
         </div>
         <p className="text-xs text-zinc-500">
-          Times use the beach timezone, including daylight-saving rules. If end
-          is earlier than start, it is treated as the next local morning
-          (overnight session).
+          Times are local time at the selected beach (including daylight-saving
+          rules where they apply). If end is earlier than start, it is treated
+          as the next local morning (overnight session).
         </p>
 
         <label className="flex flex-col gap-1 text-sm">
