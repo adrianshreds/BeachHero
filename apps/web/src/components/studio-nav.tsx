@@ -6,9 +6,8 @@ export const STUDIO_NAV_ITEMS: readonly ShellNavItem[] = [
   { href: "/studio/upload/bulk", label: "Bulk" },
   { href: "/studio/drops", label: "Drops" },
   { href: "/studio/media", label: "Media" },
+  { href: "/studio/claims", label: "Claims" },
 ];
-
-
 
 /** Photographer shell navigation (`/studio/*`). */
 export function StudioNav() {
