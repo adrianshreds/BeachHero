@@ -18,7 +18,9 @@ declare
   search_a uuid := 'ffffffff-ffff-ffff-ffff-fffffffffff1';
   private_media uuid := '99999999-9999-9999-9999-999999999901';
   public_media uuid := '99999999-9999-9999-9999-999999999902';
-  v_claim_id uuid := '77777777-7777-7777-7777-777777777701';
+  v_claim_id uuid;
+  v_claim_candidate uuid := gen_random_uuid();
+  v_claim_drop uuid := gen_random_uuid();
   v_token_id uuid := '66666666-6666-6666-6666-666666666601';
   v_candidate_id uuid := '88888888-8888-8888-8888-888888888801';
   forged_candidate uuid := '88888888-8888-8888-8888-888888888802';
@@ -124,12 +126,17 @@ begin
   )
   on conflict (id) do nothing;
 
-  insert into public.identity_claims (
-    id, surfer_id, photographer_id, media_asset_id, candidate_id, status, surfer_message
+  -- Independent claim fixture; preserve the pending private candidate below.
+  insert into public.surf_drops (
+    id, photographer_id, beach_id, title, capture_start_at, capture_end_at, capture_local_date, status
   ) values (
-    v_claim_id, surfer_a, photo_p, private_media, v_candidate_id, 'requested', 'that is me'
-  )
-  on conflict (id) do nothing;
+    v_claim_drop, photo_p, beach_id, 'Claim verification fixture',
+    now() - interval '3 hours', now() - interval '2 hours', current_date, 'ready'
+  );
+  update public.media_assets set surf_drop_id = v_claim_drop where id = public_media;
+  insert into public.footage_candidates (
+    id, surfer_id, media_asset_id, search_request_id, authorization_status, authorized_at, match_basis
+  ) values (v_claim_candidate, surfer_a, public_media, search_a, 'visible_to_surfer', now(), 'manual_test');
 
   insert into public.referral_tokens (
     id, token_hash, photographer_id, beach_id, prefill_local_date, status, expires_at
@@ -145,6 +152,8 @@ begin
   perform set_config('request.jwt.claim.sub', surfer_a::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
   set local role authenticated;
+
+  v_claim_id := public.request_identity_claim(v_claim_candidate, 'that is me');
 
   raised := false;
   begin
@@ -185,15 +194,15 @@ begin
     raise exception 'NEG: claim photographer_id must match media owner';
   end if;
 
-  -- Photographer can approve
+  -- Photographer can approve only through the audited evidence RPC
   reset role;
   perform set_config('request.jwt.claim.sub', photo_p::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
   set local role authenticated;
 
-  update public.identity_claims
-  set status = 'approved', photographer_note = 'confirmed'
-  where id = v_claim_id;
+  perform public.transition_identity_claim(
+    v_claim_id, 'approve', 'Recognized board markings in my original capture', 'recognized_details'
+  );
 
   select count(*) into cnt
   from public.beachhero_connection_ledger l
@@ -429,8 +438,13 @@ begin
   perform set_config('request.jwt.claim.role', 'anon', true);
   set local role anon;
 
-  -- Ensure no anonymous read of raw ledger
-  select count(*) into cnt from public.beachhero_connection_ledger;
+  -- Ensure no anonymous read of raw ledger (HERO-18: anon SELECT privilege revoked;
+  -- an empty RLS result is also acceptable on older schemas).
+  begin
+    select count(*) into cnt from public.beachhero_connection_ledger;
+  exception when insufficient_privilege then
+    cnt := 0;
+  end;
   if cnt <> 0 then
     raise exception 'NEG: anon must not read raw BeachHero ledger';
   end if;
