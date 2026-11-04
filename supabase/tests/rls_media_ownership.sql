@@ -46,6 +46,12 @@ begin
     (photo_q, 'photographer')
   on conflict do nothing;
 
+  -- HERO-19: SQL fixtures are treated as pilot-confirmed adults.
+  update public.profiles
+  set adult_confirmed_at = now()
+  where id in (photo_p, photo_q)
+    and adult_confirmed_at is null;
+
   private_path := photo_p::text || '/2026/hero9-private-' || gen_random_uuid()::text || '.jpg';
   uploading_path := photo_p::text || '/2026/hero9-uploading-' || gen_random_uuid()::text || '.jpg';
 

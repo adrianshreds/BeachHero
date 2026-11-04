@@ -22,6 +22,14 @@ export async function requireRolesOrRedirect(
   }
 
   const roles = await fetchUserRoles(supabase, user.id);
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("adult_confirmed_at")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (!profile?.adult_confirmed_at) {
+    redirect("/onboarding/role");
+  }
   if (!allowed.some((role) => roles.includes(role))) {
     if (roles.length === 0) {
       redirect("/onboarding/role");

@@ -58,6 +58,7 @@ export async function proxy(request: NextRequest) {
   }
 
   let roles: AppRole[] = [];
+  let adultConfirmed = false;
   if (user && supabase) {
     const { data } = await supabase
       .from("user_roles")
@@ -70,12 +71,20 @@ export async function proxy(request: NextRequest) {
         (role): role is AppRole =>
           typeof role === "string" && isAppRole(role),
       );
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("adult_confirmed_at")
+      .eq("id", user.id)
+      .maybeSingle();
+    adultConfirmed = Boolean(profile?.adult_confirmed_at);
   }
 
   const decision = resolveProtectedAccess({
     pathname,
     hasUser: Boolean(user),
     roles,
+    adultConfirmed,
   });
 
   if (decision.type === "redirect") {

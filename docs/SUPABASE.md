@@ -112,6 +112,7 @@ Local `psql` URLs above are the default Supabase CLI demo credentials for Docker
 - HERO-9: photographer uploads go to `media-private` first; capture times are beach-local form input (not EXIF proof); public gallery requires moderator approval.
 - HERO-16 matching: `match_footage_search_request` is **service_role only**. It matches consented `media_discovery` requests (`matching_opt_in`, `consent_at`, status submitted/searching) to ready Surf Drop capture windows with half-open UTC overlap, and inserts only `pending_auth` / `beach_time_overlap` candidates. Photographers authorize via opaque `authorize_footage_candidate` / `footage_share_queue` (no raw `surfer_id` / search IDs). `withdrawn` is terminal for photographer reauth; live consent is required for pending→visible and for inbox/delivery preview. Cancellation / opt-out / media removal / drop removal / beach-time provenance edits withdraw related candidates (including previously authorized previews). Authorized surfers never SELECT `media_assets` Storage paths; `footage_candidate_share_allowed` is not client-callable.
 - HERO-24: resolve referral by hashing presented token server-side; prefill only. Surfer cancel/opt-out withdrawals use a `beachhero.withdrawing_candidate` session flag so security-definer reconcile can set `withdrawn` under an end-user JWT.
+- HERO-19 B1 (**provisional**): DB-enforced abuse limits (200 media reservations/hour/photographer; 10 reports/24h/user; 20 find-footage searches/24h/surfer), pilot `profiles.adult_confirmed_at` via `confirm_pilot_adult()` only, and 90-day / cancel tombstones for `footage_search_requests` with `purge_footage_search_retention` (service_role). Claim limits stay with HERO-17. Details: [`docs/ABUSE_LIMITS_AND_RETENTION.md`](./ABUSE_LIMITS_AND_RETENTION.md).
 
 ## Acceptance (HERO-5)
 
@@ -158,3 +159,4 @@ Migrations (repeatable via `supabase db reset`):
 28. `20261102190000_hero16_media_path_and_consent_oracle.sql` — deny surfer/anon `media_assets` path SELECT; revoke client EXECUTE on consent oracle; inbox inlines consent
 29. `20261103100000_hero24_referral_resolve_service_role.sql` — invite resolve returns token id; grant service_role for server-side public invite landings
 30. `20261103100100_hero24_trusted_candidate_withdrawal.sql` — session-flagged trusted withdraw helpers so surfer cancel/opt-out reconcile works under JWT
+31. `20261104100000_hero19_limits_age_retention.sql` — provisional abuse rate limits, pilot 18+ gate, search retention tombstones + purge

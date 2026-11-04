@@ -58,6 +58,12 @@ begin
     (surfer_b, 'surfer')
   on conflict do nothing;
 
+  -- HERO-19: SQL fixtures are treated as pilot-confirmed adults.
+  update public.profiles
+  set adult_confirmed_at = now()
+  where id in (surfer_a, surfer_b)
+    and adult_confirmed_at is null;
+
   -- Build beach-local morning window for a fixed date.
   local_date := date '2026-10-10';
   start_ts := (local_date::text || ' 08:00:00')::timestamp at time zone beach_tz;

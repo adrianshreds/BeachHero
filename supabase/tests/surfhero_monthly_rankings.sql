@@ -104,6 +104,12 @@ begin
     (mod_a, 'surfer')
   on conflict do nothing;
 
+  -- HERO-19: SQL fixtures are treated as pilot-confirmed adults.
+  update public.profiles
+  set adult_confirmed_at = now()
+  where id in (surfer_a, surfer_b, surfer_c, mod_a)
+    and adult_confirmed_at is null;
+
   -- ========================================================================
   -- Month attribution helpers (DST + midnight boundaries)
   -- ========================================================================

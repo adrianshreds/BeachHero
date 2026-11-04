@@ -33,6 +33,12 @@ begin
     (mod_user, 'moderator')
   on conflict do nothing;
 
+  -- HERO-19: SQL fixtures are treated as pilot-confirmed adults.
+  update public.profiles
+  set adult_confirmed_at = now()
+  where id in (reporter, other_user, mod_user)
+    and adult_confirmed_at is null;
+
   set local role authenticated;
   perform set_config('request.jwt.claim.sub', reporter::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);

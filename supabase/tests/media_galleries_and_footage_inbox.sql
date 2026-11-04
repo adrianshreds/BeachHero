@@ -66,6 +66,12 @@ begin
     (surfer_b, 'surfer')
   on conflict do nothing;
 
+  -- HERO-19: SQL fixtures are treated as pilot-confirmed adults.
+  update public.profiles
+  set adult_confirmed_at = now()
+  where id in (photo_a, photo_b, surfer_a, surfer_b)
+    and adult_confirmed_at is null;
+
   insert into public.footage_search_requests (
     id, surfer_id, beach_id, source, purpose, local_surf_date,
     approx_start_at, approx_end_at, consent_at, status

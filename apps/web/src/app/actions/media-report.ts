@@ -1,5 +1,6 @@
 "use server";
 
+import { mapAbuseOrAdultError } from "@/lib/auth/abuse-errors";
 import { createClient } from "@/lib/supabase/server";
 
 export type MediaReportState = {
@@ -40,10 +41,12 @@ export async function submitMediaReportAction(
     if (error) {
       return {
         ok: false,
-        message:
+        message: mapAbuseOrAdultError(
+          error.message,
           error.message.includes("authentication")
             ? "Sign in to report media."
             : "Report could not be submitted. The media may no longer be available.",
+        ),
       };
     }
 

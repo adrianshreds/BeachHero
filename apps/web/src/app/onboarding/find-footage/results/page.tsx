@@ -122,7 +122,9 @@ export default async function FindFootageResultsPage({
           {title}
         </h1>
         <p className="text-sm text-zinc-600">
-          {beach?.name ?? "Beach"} · {request.local_surf_date}
+          {request.status === "cancelled" && !request.beach_id
+            ? "Search details were cleared for privacy."
+            : `${beach?.name ?? "Beach"} · ${request.local_surf_date ?? "—"}`}
         </p>
       </header>
 

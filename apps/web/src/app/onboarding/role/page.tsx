@@ -93,6 +93,24 @@ export default async function OnboardingRolePage({ searchParams }: RolePageProps
               </span>
             </label>
           </fieldset>
+          <label className="mt-2 flex items-start gap-3 rounded-md border border-zinc-200 p-3">
+            <input
+              type="checkbox"
+              name="adult_confirmed"
+              value="true"
+              required
+              className="mt-1"
+            />
+            <span>
+              <span className="block font-medium text-zinc-900">
+                I am 18 or older
+              </span>
+              <span className="text-sm text-zinc-600">
+                The BeachHero pilot is for adults 18+. We do not collect a
+                birthdate.
+              </span>
+            </span>
+          </label>
         </AuthForm>
       </div>
     </main>

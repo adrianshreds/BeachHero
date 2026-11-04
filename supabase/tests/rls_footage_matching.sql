@@ -82,6 +82,12 @@ begin
     (surfer_b, 'surfer')
   on conflict do nothing;
 
+  -- HERO-19: SQL fixtures are treated as pilot-confirmed adults.
+  update public.profiles
+  set adult_confirmed_at = now()
+  where id in (photo_a, photo_b, surfer_a, surfer_b)
+    and adult_confirmed_at is null;
+
   if has_function_privilege('anon', 'public.match_footage_search_request(uuid, integer)', 'execute') then
     raise exception 'anon must not execute match_footage_search_request';
   end if;

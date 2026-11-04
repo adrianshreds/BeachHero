@@ -15,6 +15,7 @@ import {
   buildPrivateMediaPath,
   validateMediaFile,
 } from "@/lib/media/upload-rules";
+import { mapAbuseOrAdultError } from "@/lib/auth/abuse-errors";
 import { createClient } from "@/lib/supabase/server";
 
 
@@ -223,7 +224,10 @@ export async function prepareMediaUploadAction(input: {
   if (error) {
     return {
       ok: false,
-      message: error.message || "Could not reserve media upload.",
+      message: mapAbuseOrAdultError(
+        error.message,
+        error.message || "Could not reserve media upload.",
+      ),
     };
   }
 

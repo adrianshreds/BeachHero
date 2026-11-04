@@ -11,6 +11,7 @@ import {
   clearInvitePrefill,
   readLiveInvitePrefill,
 } from "@/lib/referrals/prefill";
+import { mapAbuseOrAdultError } from "@/lib/auth/abuse-errors";
 import { createClient } from "@/lib/supabase/server";
 
 export type OnboardingResult = {
@@ -127,7 +128,10 @@ export async function createFindFootageDraftAction(
   if (error || !inserted?.id) {
     return {
       ok: false,
-      message: "Could not save your search. Check times and try again.",
+      message: mapAbuseOrAdultError(
+        error?.message,
+        "Could not save your search. Check times and try again.",
+      ),
     };
   }
 

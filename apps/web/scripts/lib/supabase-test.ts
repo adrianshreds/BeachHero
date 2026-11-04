@@ -36,6 +36,8 @@ export async function createSignedInTestUser(options: {
   roles: TestAppRole[];
   displayName?: string;
   password?: string;
+  /** Default true so existing suites stay pilot-eligible. Opt out for 18+ negatives. */
+  confirmAdult?: boolean;
 }): Promise<{
   admin: SupabaseClient;
   client: SupabaseClient;
@@ -61,10 +63,18 @@ export async function createSignedInTestUser(options: {
     assert.equal(roleInsert.error, null, roleInsert.error?.message);
   }
 
+  const confirmAdult = options.confirmAdult !== false;
+  const profilePatch: Record<string, string | null> = {};
   if (options.displayName) {
+    profilePatch.display_name = options.displayName;
+  }
+  if (confirmAdult) {
+    profilePatch.adult_confirmed_at = new Date().toISOString();
+  }
+  if (Object.keys(profilePatch).length > 0) {
     const profile = await admin
       .from("profiles")
-      .update({ display_name: options.displayName })
+      .update(profilePatch)
       .eq("id", userId);
     assert.equal(profile.error, null, profile.error?.message);
   }

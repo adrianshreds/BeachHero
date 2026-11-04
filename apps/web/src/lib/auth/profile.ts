@@ -9,6 +9,7 @@ export type ProfileRow = {
   primary_role: AppRole | null;
   password_prompt_dismissed_at: string | null;
   matching_opt_in: boolean;
+  adult_confirmed_at: string | null;
 };
 
 export async function fetchUserRoles(
@@ -36,7 +37,7 @@ export async function fetchProfile(
   const { data, error } = await supabase
     .from("profiles")
     .select(
-      "id, display_name, primary_role, password_prompt_dismissed_at, matching_opt_in",
+      "id, display_name, primary_role, password_prompt_dismissed_at, matching_opt_in, adult_confirmed_at",
     )
     .eq("id", userId)
     .maybeSingle();
@@ -53,7 +54,8 @@ export async function resolvePostAuthPath(
   user: User,
 ): Promise<string> {
   const roles = await fetchUserRoles(supabase, user.id);
-  if (roles.length === 0) {
+  const profile = await fetchProfile(supabase, user.id);
+  if (roles.length === 0 || !profile?.adult_confirmed_at) {
     return "/onboarding/role";
   }
   return homePathForRoles(roles);

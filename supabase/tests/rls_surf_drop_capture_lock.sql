@@ -40,6 +40,12 @@ begin
   insert into public.user_roles (user_id, role) values (photo_p, 'photographer')
   on conflict do nothing;
 
+  -- HERO-19: SQL fixtures are treated as pilot-confirmed adults.
+  update public.profiles
+  set adult_confirmed_at = now()
+  where id in (photo_p)
+    and adult_confirmed_at is null;
+
   insert into public.surf_drops (
     id, photographer_id, beach_id, title,
     capture_start_at, capture_end_at, capture_local_date, default_visibility, status

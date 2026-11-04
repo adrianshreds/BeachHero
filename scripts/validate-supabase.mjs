@@ -1157,6 +1157,66 @@ if (!existsSync(hero24WithdrawMigration)) {
   ok("HERO-24 trusted candidate withdrawal migration present");
 }
 
+const hero19LimitsMigration = path.join(
+  root,
+  "supabase",
+  "migrations",
+  "20261104100000_hero19_limits_age_retention.sql",
+);
+if (!existsSync(hero19LimitsMigration)) {
+  fail("HERO-19 limits/age/retention migration missing");
+} else {
+  const hero19Sql = readFileSync(hero19LimitsMigration, "utf8");
+  for (const needle of [
+    "media_upload_reservation_limit_per_hour",
+    "moderation_report_limit_per_day",
+    "footage_search_request_limit_per_day",
+    "footage_search_retention_days",
+    "adult_confirmed_at",
+    "confirm_pilot_adult",
+    "raise_rate_limit('media_upload_reservations')",
+    "raise_rate_limit('moderation_reports')",
+    "raise_rate_limit('footage_search_requests')",
+    "BH_ADULT_REQUIRED:pilot_18_plus",
+    "tombstone_footage_search_request",
+    "purge_footage_search_retention",
+    "request_tombstoned",
+  ]) {
+    if (!hero19Sql.includes(needle)) {
+      fail(`HERO-19 limits migration missing marker: ${needle}`);
+    }
+  }
+  ok("HERO-19 limits/age/retention migration present");
+}
+
+const hero19LimitsTest = path.join(
+  root,
+  "supabase",
+  "tests",
+  "hero19_limits_age_retention.sql",
+);
+if (!existsSync(hero19LimitsTest)) {
+  fail("hero19_limits_age_retention.sql missing");
+} else {
+  const hero19Test = readFileSync(hero19LimitsTest, "utf8");
+  for (const needle of [
+    "media upload limit must trip at N+1",
+    "moderation report limit must trip at N+1",
+    "footage search limit must trip at N+1",
+    "unconfirmed adult must not reserve media uploads",
+    "client must not self-set adult_confirmed_at",
+    "cancelled search must be tombstoned immediately",
+    "matching must ignore tombstones",
+    "second purge should tombstone 0 additional searches",
+    "authenticated must not execute purge_footage_search_retention",
+  ]) {
+    if (!hero19Test.includes(needle)) {
+      fail(`hero19_limits_age_retention.sql missing coverage marker: ${needle}`);
+    }
+  }
+  ok("hero19_limits_age_retention.sql covers limits + adult + retention");
+}
+
 if (process.exitCode) {
   console.error("Supabase validation failed");
   process.exit(process.exitCode);

@@ -75,6 +75,12 @@ begin
     (mod_m, 'moderator')
   on conflict do nothing;
 
+  -- HERO-19: SQL fixtures are treated as pilot-confirmed adults.
+  update public.profiles
+  set adult_confirmed_at = now()
+  where id in (surfer_a, surfer_b, photo_p, mod_m)
+    and adult_confirmed_at is null;
+
   update public.profiles
   set matching_opt_in = true,
       password_prompt_dismissed_at = now(),

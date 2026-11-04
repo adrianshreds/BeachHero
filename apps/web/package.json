@@ -22,7 +22,9 @@
     "test:footage-matching": "node --experimental-strip-types --test scripts/footage-matching.integration.mts",
     "test:public-routes": "node --experimental-strip-types --test scripts/public-routes.http.mts",
     "test:helpers": "node --experimental-strip-types --test scripts/supabase-test-helpers.test.mts",
-    "test:moderation-reports": "node --experimental-strip-types --test scripts/moderation-reports.integration.mts"
+    "test:moderation-reports": "node --experimental-strip-types --test scripts/moderation-reports.integration.mts",
+    "test:abuse-limits": "node --experimental-strip-types --test scripts/abuse-limits.integration.mts",
+    "ops:purge-search-retention": "node --experimental-strip-types scripts/purge-search-retention.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

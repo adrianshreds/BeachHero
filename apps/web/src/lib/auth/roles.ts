@@ -64,14 +64,17 @@ export type ProtectedAccessDecision =
 
 /**
  * Pure route-access decision for middleware / tests.
- * Anonymous users are sent to sign-in; wrong-role sessions to onboarding.
+ * Anonymous users are sent to sign-in; wrong-role / unconfirmed adults to onboarding.
  */
 export function resolveProtectedAccess(input: {
   pathname: string;
   hasUser: boolean;
   roles: AppRole[];
+  /** Pilot 18+ confirmation. Defaults true for unit tests that omit it. */
+  adultConfirmed?: boolean;
 }): ProtectedAccessDecision {
   const { pathname, hasUser, roles } = input;
+  const adultConfirmed = input.adultConfirmed !== false;
 
   if (!isProtectedPath(pathname)) {
     return { type: "allow" };
@@ -89,7 +92,7 @@ export function resolveProtectedAccess(input: {
     return { type: "allow" };
   }
 
-  if (roles.length === 0) {
+  if (roles.length === 0 || !adultConfirmed) {
     return { type: "redirect", pathname: "/onboarding/role" };
   }
 

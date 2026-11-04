@@ -20,7 +20,7 @@ Run checks from the directory that owns the script. There is **no root `package.
 `apps/web/scripts/lib/supabase-test.ts` provides:
 
 - Local URL / anon / service-role defaults (override with env)
-- `createSignedInTestUser({ label, roles, displayName? })`
+- `createSignedInTestUser({ label, roles, displayName?, confirmAdult? })` — confirms pilot adults by default via service role (`confirmAdult: false` for 18+ negatives)
 - `getBeachBySlug(client, slug)`
 
 Prefer these helpers for new authenticated API tests so fixtures stay consistent and cleanup stays explicit.
@@ -30,6 +30,8 @@ Prefer these helpers for new authenticated API tests so fixtures stay consistent
 Authenticated matching API: `cd apps/web && npm run test:footage-matching` (HERO-16; needs local Supabase).
 
 Find-footage + referral API: `cd apps/web && npm run test:find-footage` (HERO-24; needs local Supabase).
+
+Abuse limits + adult gate + retention: `cd apps/web && npm run test:abuse-limits` (HERO-19 B1; needs local Supabase). Ops purge: `npm run ops:purge-search-retention` (service role only).
 
 Invite HTTP claim journey: start the web app, then `INVITE_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:invite-http` (HERO-24; needs local Supabase + Next).
 

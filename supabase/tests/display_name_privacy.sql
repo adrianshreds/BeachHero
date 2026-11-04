@@ -33,6 +33,12 @@ begin
   insert into public.user_roles (user_id, role) values (uid, 'surfer')
   on conflict do nothing;
 
+  -- HERO-19: SQL fixtures are treated as pilot-confirmed adults.
+  update public.profiles
+  set adult_confirmed_at = now()
+  where id in (uid)
+    and adult_confirmed_at is null;
+
   insert into public.surfhero_monthly_standings (
     beach_id, month_start, surfer_id, eligible_minutes
   )

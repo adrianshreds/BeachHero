@@ -102,6 +102,21 @@ describe("protected nested route access matrix", () => {
     });
   });
 
+  it("sends users without pilot 18+ confirmation back to onboarding", () => {
+    for (const pathname of NESTED_ROUTES) {
+      const decision = resolveProtectedAccess({
+        pathname,
+        hasUser: true,
+        roles: ["surfer", "photographer", "moderator"],
+        adultConfirmed: false,
+      });
+      assert.deepEqual(decision, {
+        type: "redirect",
+        pathname: "/onboarding/role",
+      });
+    }
+  });
+
   it("leaves public and non-role-gated protected paths alone once signed in", () => {
     assert.deepEqual(
       redirectOf("/beaches", false, []),

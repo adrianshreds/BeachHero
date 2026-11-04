@@ -86,6 +86,7 @@ export async function runOwnedFootageMatch(options: {
     if (
       !match.ok &&
       (match.reason === "request_not_matchable" ||
+        match.reason === "request_tombstoned" ||
         match.reason === "matching_opt_out")
     ) {
       return {

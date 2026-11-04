@@ -170,11 +170,22 @@ export async function selectRolesAction(
   const selected = formData.getAll("roles").map(String).filter(isAppRole);
   const roles = selected.filter((role) => role !== "moderator");
   const displayNameRaw = String(formData.get("display_name") ?? "");
+  const adultConfirmed =
+    formData.get("adult_confirmed") === "on" ||
+    formData.get("adult_confirmed") === "true" ||
+    formData.get("adult_confirmed") === "1";
 
   if (roles.length === 0) {
     return {
       ok: false,
       message: "Choose surfer, photographer, or both.",
+    };
+  }
+
+  if (!adultConfirmed) {
+    return {
+      ok: false,
+      message: "Confirm that you are 18 or older to use the BeachHero pilot.",
     };
   }
 
@@ -190,6 +201,15 @@ export async function selectRolesAction(
   const displayName = normalizeDisplayName(displayNameRaw, user.email);
   if (!displayName.ok) {
     return displayName;
+  }
+
+  // Server-only adult timestamp: never accept a client-supplied past timestamptz.
+  const { error: adultError } = await supabase.rpc("confirm_pilot_adult");
+  if (adultError) {
+    return {
+      ok: false,
+      message: "Could not save your adult confirmation. Try again.",
+    };
   }
 
   const primaryRole: AppRole = roles.includes("surfer")

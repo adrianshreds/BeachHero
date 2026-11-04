@@ -453,7 +453,12 @@ describe("HERO-24 photographer referral + find-footage matching", () => {
     });
     assert.equal(afterCancelA.error, null, afterCancelA.error?.message);
     assert.equal(afterCancelA.data?.ok, false);
-    assert.equal(afterCancelA.data?.reason, "request_not_matchable");
+    // Cancel immediately tombstones detail (HERO-19 B1); no rematch/resurrection.
+    assert.ok(
+      afterCancelA.data?.reason === "request_tombstoned" ||
+        afterCancelA.data?.reason === "request_not_matchable",
+      `unexpected match reason after cancel: ${afterCancelA.data?.reason}`,
+    );
 
     // Sibling remains matchable while account opt-in stays true.
     const matchB = await admin.rpc("match_footage_search_request", {
