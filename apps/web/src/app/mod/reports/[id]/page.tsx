@@ -85,7 +85,7 @@ export default async function ModReportDetailPage({ params }: ReportDetailProps)
       .maybeSingle();
     mediaTakenDown = media?.moderation_status === "removed";
 
-    // Window enforcement is authoritative in reinstate_media_asset RPC.
+    // Window enforcement is authoritative in begin_media_reinstatement RPC.
     // UI only needs an active (unpurged, unreinstated) event row.
     const { data: takedown } = await supabase
       .from("media_takedown_events")

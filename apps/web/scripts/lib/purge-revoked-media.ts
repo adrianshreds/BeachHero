@@ -1,7 +1,8 @@
 /**
  * HERO-19 ops helpers: list → Storage API remove → complete exact successes.
  * Physical deletes must go through the Storage API against the quarantine key
- * (or original when quarantine never completed), never SQL on storage.objects.
+ * (or both original + quarantine when quarantine never completed), never SQL
+ * on storage.objects.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -10,6 +11,9 @@ export type DueRevokedMediaRow = {
   media_asset_id: string | null;
   storage_bucket: string;
   storage_path: string;
+  secondary_storage_bucket: string | null;
+  secondary_storage_path: string | null;
+  quarantine_status: "pending" | "done" | null;
   taken_down_at: string;
   reinstate_deadline_at: string;
   source: string;
@@ -42,7 +46,6 @@ async function isUnsafePurgePath(
   bucket: string,
   path: string,
 ): Promise<boolean> {
-  // Quarantine objects are never live media_assets paths.
   if (path.startsWith("quarantine/")) {
     return false;
   }
@@ -90,7 +93,7 @@ export async function storageObjectListed(
   bucket: string,
   path: string,
 ): Promise<boolean> {
-  const { parent, name } = splitObjectPath(path);
+  const { parent, name } = splitObjectPath(path); // used by list/absent helpers
   const listed = await admin.storage.from(bucket).list(parent, {
     search: name,
     limit: 100,
@@ -125,6 +128,36 @@ export async function storageObjectDownloadFails(
   return Boolean(downloaded.error) || !downloaded.data;
 }
 
+async function removeAndConfirmAbsent(
+  admin: SupabaseClient,
+  bucket: string,
+  path: string,
+): Promise<void> {
+  if (!(await storageObjectListed(admin, bucket, path))) {
+    const gone = await storageObjectDownloadFails(admin, bucket, path);
+    if (gone) {
+      return;
+    }
+  }
+
+  const del = await admin.storage.from(bucket).remove([path]);
+  if (del.error) {
+    throw new Error(del.error.message);
+  }
+
+  const stillListed = await storageObjectListed(admin, bucket, path);
+  const downloadStillWorks = !(await storageObjectDownloadFails(
+    admin,
+    bucket,
+    path,
+  ));
+  if (stillListed || downloadStillWorks) {
+    throw new Error(
+      "storage remove left object present (list or download still succeeds)",
+    );
+  }
+}
+
 export async function listRevokedMediaDueForPurge(
   admin: SupabaseClient,
   limit: number,
@@ -141,8 +174,8 @@ export async function listRevokedMediaDueForPurge(
 }
 
 /**
- * Process one listed batch: Storage API remove of the quarantine key (or
- * original when quarantine never completed), then complete only exact
+ * Process one listed batch: Storage API remove of the quarantine key (or both
+ * original + quarantine when not confirmed done), then complete only exact
  * successes. Never re-lists for completion. Does not mark failures complete.
  */
 export async function purgeRevokedMediaBatch(
@@ -161,7 +194,6 @@ export async function purgeRevokedMediaBatch(
       continue;
     }
 
-    // Pathless overdue events: no Storage object identity to delete.
     if (!row.storage_path) {
       if (row.event_id) {
         completedEventIds.push(row.event_id);
@@ -181,59 +213,58 @@ export async function purgeRevokedMediaBatch(
       continue;
     }
 
-    const del = await admin.storage
-      .from(row.storage_bucket)
-      .remove([row.storage_path]);
+    try {
+      await removeAndConfirmAbsent(
+        admin,
+        row.storage_bucket,
+        row.storage_path,
+      );
+      removedPaths.push({
+        bucket: row.storage_bucket,
+        path: row.storage_path,
+        event_id: row.event_id,
+      });
 
-    if (del.error) {
+      // Pending quarantine: also delete the predetermined quarantine key.
+      if (
+        row.quarantine_status !== "done" &&
+        row.secondary_storage_bucket &&
+        row.secondary_storage_path
+      ) {
+        if (
+          await isUnsafePurgePath(
+            admin,
+            row.secondary_storage_bucket,
+            row.secondary_storage_path,
+          )
+        ) {
+          throw new Error(
+            "refusing to delete live approved/ready media path (secondary)",
+          );
+        }
+        await removeAndConfirmAbsent(
+          admin,
+          row.secondary_storage_bucket,
+          row.secondary_storage_path,
+        );
+        removedPaths.push({
+          bucket: row.secondary_storage_bucket,
+          path: row.secondary_storage_path,
+          event_id: row.event_id,
+        });
+      }
+
+      if (row.event_id) {
+        completedEventIds.push(row.event_id);
+      }
+    } catch (err) {
       failures.push({
         event_id: row.event_id,
         storage_bucket: row.storage_bucket,
         storage_path: row.storage_path,
         source: row.source,
-        error: del.error.message,
+        error: err instanceof Error ? err.message : "unknown purge failure",
       });
-      continue;
-    }
-
-    const removedNames = new Set(
-      (del.data ?? []).map((obj) => obj.name),
-    );
-    const { name: baseName } = splitObjectPath(row.storage_path);
-    const reportedRemoved =
-      removedNames.has(row.storage_path) || removedNames.has(baseName);
-
-    const stillListed = await storageObjectListed(
-      admin,
-      row.storage_bucket,
-      row.storage_path,
-    );
-    const downloadStillWorks = !(await storageObjectDownloadFails(
-      admin,
-      row.storage_bucket,
-      row.storage_path,
-    ));
-
-    if (stillListed || downloadStillWorks) {
-      failures.push({
-        event_id: row.event_id,
-        storage_bucket: row.storage_bucket,
-        storage_path: row.storage_path,
-        source: row.source,
-        error: reportedRemoved
-          ? "storage remove reported success but object is still present"
-          : "storage remove left object present (no deleted entry returned)",
-      });
-      continue;
-    }
-
-    removedPaths.push({
-      bucket: row.storage_bucket,
-      path: row.storage_path,
-      event_id: row.event_id,
-    });
-    if (row.event_id) {
-      completedEventIds.push(row.event_id);
     }
   }
 
@@ -296,7 +327,6 @@ export async function purgeAllRevokedMediaDue(
     if (options.dryRun) {
       break;
     }
-    // If every listed row failed, stop to avoid tight loops.
     if (result.removedPaths.length === 0 && result.failures.length > 0) {
       break;
     }

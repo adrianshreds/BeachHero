@@ -1,28 +1,21 @@
 -- HERO-19 Part A: audited media takedown + provisional 30-day retention/purge.
 --
--- Provisional policy (Adrian-approved defaults; changeable later):
--- * Moderator takedown / owner withdrawal blocks access immediately via
---   moderation_status = 'removed' and/or status = 'removed' (gallery, app
---   content proxies, Storage RLS). Owners and moderators cannot SELECT or mint
---   signed URLs for removed objects (service_role only).
--- * After status block, the app quarantines bytes via the Storage API (move, or
---   copy+remove across buckets) into media-private quarantine/<event_id>/…
---   Outstanding path-bound signed URLs for the original key then fail. SQL must
---   never UPDATE storage.objects.name for live takedown (metadata/backend
---   divergence). media_assets.storage_path keeps the original key for reinstate.
--- * 30-day appeal/reinstatement window; reinstate moves bytes back via Storage
---   API first, then restores prior visibility/moderation only via normal rules.
--- * After 30 days, ops purge deletes the quarantine key (or original when
---   quarantine never completed) via the Storage API, confirms absence, then
---   records completion. SQL only lists + completes.
--- * Moderators cannot take down or reinstate media they uploaded (self-review).
--- * Report triage remains separate from media takedown.
--- * Legacy HERO-15 `.revoked-*` SQL-rename orphans are reconciled by realigning
---   metadata to the original key (the one permitted SQL metadata edit), then
---   deleting via the Storage API.
+-- Durable Storage state machines (authorize/record → idempotent Storage → complete):
+-- * Takedown / withdrawal: status blocks access; event stores a deterministic
+--   quarantine key before any Storage step; quarantine inspects both locations
+--   and is retry-safe; record_media_quarantine marks done.
+-- * Reinstate: begin_media_reinstatement (authz + reinstate_status=restoring) →
+--   idempotent Storage restore (both locations) → complete_media_reinstatement
+--   (service_role). Purge skips restoring events.
+-- * Purge: Storage API delete; pending (not done) deletes both original and
+--   quarantine keys; never SQL DELETE storage.objects.
+-- * Legacy HERO-15 `.revoked-*`: discovery inserts durable cleanup rows before
+--   any metadata edit; processing retries from those rows. Live =
+--   media_assets referencing the key with moderation_status <> removed AND
+--   status <> removed. Terminal removed assets enter legacy_takedown events
+--   and purge only after the retention window.
 --
--- HERO-25 reuse: a future hide_media_pending_review RPC can follow the same
--- audited security-definer + beachhero.* session-flag pattern without purging.
+-- HERO-25 reuse: audited security-definer + beachhero.* session-flag pattern.
 
 -- ---------------------------------------------------------------------------
 -- Appeal window (provisional)
@@ -37,6 +30,7 @@ as $$
 $$;
 
 revoke all on function public.media_takedown_appeal_days() from public;
+revoke all on function public.media_takedown_appeal_days() from anon, authenticated;
 grant execute on function public.media_takedown_appeal_days() to authenticated, service_role;
 
 comment on function public.media_takedown_appeal_days() is
@@ -48,10 +42,21 @@ comment on function public.media_takedown_appeal_days() is
 
 create type public.media_retention_event_type as enum (
   'moderator_takedown',
-  'owner_withdrawal'
+  'owner_withdrawal',
+  'legacy_takedown'
 );
 
 create type public.media_quarantine_status as enum (
+  'pending',
+  'done'
+);
+
+create type public.media_reinstate_status as enum (
+  'idle',
+  'restoring'
+);
+
+create type public.legacy_cleanup_status as enum (
   'pending',
   'done'
 );
@@ -76,6 +81,10 @@ create table public.media_takedown_events (
   quarantine_storage_path text,
   taken_down_at timestamptz not null default now(),
   reinstate_deadline_at timestamptz not null,
+  reinstate_status public.media_reinstate_status not null default 'idle',
+  reinstate_started_by uuid references public.profiles (id),
+  reinstate_started_at timestamptz,
+  reinstate_notes text,
   reinstated_at timestamptz,
   reinstated_by uuid references public.profiles (id),
   purged_at timestamptz,
@@ -92,6 +101,7 @@ create table public.media_takedown_events (
   constraint media_takedown_actor_by_type check (
     (event_type = 'moderator_takedown' and moderator_id is not null)
     or (event_type = 'owner_withdrawal' and moderator_id is null)
+    or (event_type = 'legacy_takedown' and moderator_id is null)
   ),
   constraint media_takedown_quarantine_done_has_path check (
     quarantine_status = 'pending'
@@ -100,6 +110,13 @@ create table public.media_takedown_events (
     or (
       quarantine_storage_bucket is not null
       and quarantine_storage_path is not null
+    )
+  ),
+  constraint media_takedown_restoring_fields check (
+    reinstate_status = 'idle'
+    or (
+      reinstate_started_by is not null
+      and reinstate_started_at is not null
     )
   )
 );
@@ -121,8 +138,14 @@ create index media_takedown_events_quarantine_pending_idx
     and reinstated_at is null
     and purged_at is null;
 
+create index media_takedown_events_reinstate_restoring_idx
+  on public.media_takedown_events (reinstate_started_at)
+  where reinstate_status = 'restoring'
+    and reinstated_at is null
+    and purged_at is null;
+
 comment on table public.media_takedown_events is
-  'HERO-19 media retention audit (moderator takedown + owner withdrawal). Stores ids/reason/actor/timestamps, original Storage key, and service-only quarantine location — never media bytes. Provisional 30-day reinstate window then purge.';
+  'HERO-19 media retention audit. Stores ids/reason/actor/timestamps, original Storage key, deterministic quarantine key (set before Storage steps), and reinstate_status for durable restore. Never media bytes. Provisional 30-day reinstate window then purge.';
 
 alter table public.media_takedown_events enable row level security;
 alter table public.media_takedown_events force row level security;
@@ -131,18 +154,48 @@ create policy media_takedown_events_moderator_select
   on public.media_takedown_events for select
   using (public.is_moderator());
 
--- Moderators read the audit trail through RLS, but never internal Storage
--- locations (column-level grant). Anon gets nothing.
--- No INSERT/UPDATE/DELETE for clients: mutations go through security-definer RPCs only.
 revoke all on table public.media_takedown_events from anon, authenticated;
 grant select (
   id, media_asset_id, event_type, moderator_id, reason, report_id,
   previous_visibility, previous_moderation_status, previous_status,
-  quarantine_status,
+  quarantine_status, reinstate_status,
   taken_down_at, reinstate_deadline_at, reinstated_at, reinstated_by,
   purged_at, created_at
 ) on public.media_takedown_events to authenticated;
 grant all on table public.media_takedown_events to service_role;
+
+-- Durable legacy `.revoked-*` cleanup rows (service_role only).
+create table public.legacy_revoked_object_cleanups (
+  id uuid primary key default gen_random_uuid(),
+  bucket text not null,
+  revoked_name text not null,
+  original_name text not null,
+  media_asset_id uuid references public.media_assets (id) on delete set null,
+  takedown_event_id uuid references public.media_takedown_events (id) on delete set null,
+  status public.legacy_cleanup_status not null default 'pending',
+  attempts integer not null default 0,
+  last_error text,
+  eligible_at timestamptz not null,
+  created_at timestamptz not null default now(),
+  completed_at timestamptz,
+  constraint legacy_revoked_cleanup_names check (
+    revoked_name is distinct from original_name
+    and revoked_name like (original_name || '.revoked-%')
+  ),
+  constraint legacy_revoked_cleanup_unique unique (bucket, revoked_name)
+);
+
+create index legacy_revoked_object_cleanups_pending_idx
+  on public.legacy_revoked_object_cleanups (eligible_at)
+  where status = 'pending';
+
+comment on table public.legacy_revoked_object_cleanups is
+  'HERO-19 service-only durable targets for legacy HERO-15 `.revoked-*` metadata cleanup. Inserted before any metadata edit so retries survive rename.';
+
+alter table public.legacy_revoked_object_cleanups enable row level security;
+alter table public.legacy_revoked_object_cleanups force row level security;
+revoke all on table public.legacy_revoked_object_cleanups from anon, authenticated;
+grant all on table public.legacy_revoked_object_cleanups to service_role;
 
 -- ---------------------------------------------------------------------------
 -- Storage SELECT: no non-service role may read removed objects (incl. owner/mod)
@@ -183,7 +236,6 @@ create policy media_private_owner_read
   on storage.objects for select
   using (
     bucket_id = 'media-private'
-    -- Quarantine keys are service-role only (folder is not an owner uuid).
     and (storage.foldername(name))[1] is distinct from 'quarantine'
     and not exists (
       select 1
@@ -198,9 +250,6 @@ create policy media_private_owner_read
     and (
       auth.uid()::text = (storage.foldername(name))[1]
       or public.is_moderator()
-      -- Authorized surfers receive bytes via app proxies with service role after
-      -- footage_candidates.authorization_status = visible_to_surfer. Direct
-      -- Storage RLS does not expose private objects to surfers.
     )
   );
 
@@ -243,7 +292,7 @@ begin
   if old.moderation_status = 'removed'
      and new.moderation_status is distinct from 'removed'
      and reinstating is distinct from '1' then
-    raise exception 'media reinstate may only change via reinstate_media_asset';
+    raise exception 'media reinstate may only change via complete_media_reinstatement';
   end if;
 
   if new.status = 'removed'
@@ -256,7 +305,7 @@ begin
   if old.status = 'removed'
      and new.status is distinct from 'removed'
      and reinstating is distinct from '1' then
-    raise exception 'media reinstate may only change via reinstate_media_asset';
+    raise exception 'media reinstate may only change via complete_media_reinstatement';
   end if;
 
   return new;
@@ -270,16 +319,8 @@ create trigger media_assets_takedown_transition_guard
   execute function public.media_assets_takedown_transition_guard();
 
 comment on function public.media_assets_takedown_transition_guard() is
-  'Requires audited take_down_media_asset / withdraw_own_media_asset / reinstate_media_asset for removed transitions (service_role/postgres exempt for fixtures).';
+  'Requires audited take_down_media_asset / withdraw_own_media_asset / complete_media_reinstatement for removed transitions (service_role/postgres exempt for fixtures).';
 
--- HERO-15 SQL metadata rename removed. Access is blocked by moderation_status /
--- status + Storage RLS. Outstanding signed URLs are invalidated by Storage API
--- quarantine on audited server paths (take_down / withdraw). Non-audited
--- leave-gallery transitions (e.g. moderator reject of approved public media with
--- no dedicated server quarantine path) rely on gallery eligibility + RLS; they
--- no longer SQL-rename. Documented residual: path-bound signed URLs minted
--- before a non-removed leave-gallery change are not moved unless a server path
--- quarantines them.
 create or replace function public.media_assets_public_takedown()
 returns trigger
 language plpgsql
@@ -295,11 +336,55 @@ $$;
 comment on function public.media_assets_public_takedown() is
   'HERO-19: formerly HERO-15 SQL-renamed media-public objects on leave-gallery. Now a no-op — access blocking is status/RLS; Storage API quarantine is performed by audited server paths (take_down_media_asset / withdraw_own_media_asset). Does not rename Storage objects.';
 
+create or replace function public.media_quarantine_object_path(
+  p_event_id uuid,
+  p_original_path text
+)
+returns text
+language sql
+immutable
+as $$
+  select 'quarantine/' || p_event_id::text || '/' ||
+    case
+      when strpos(coalesce(p_original_path, ''), '/') > 0
+        then regexp_replace(p_original_path, '^.*/', '')
+      else coalesce(p_original_path, '')
+    end;
+$$;
+
+revoke all on function public.media_quarantine_object_path(uuid, text) from public;
+revoke all on function public.media_quarantine_object_path(uuid, text) from anon, authenticated;
+grant execute on function public.media_quarantine_object_path(uuid, text) to authenticated, service_role;
+
+-- Live = references bucket+path and is non-removed on BOTH axes.
+create or replace function public.media_storage_path_is_live(
+  p_bucket text,
+  p_path text
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.media_assets m
+    where m.storage_bucket = p_bucket
+      and m.storage_path = p_path
+      and m.moderation_status is distinct from 'removed'
+      and m.status is distinct from 'removed'
+  );
+$$;
+
+revoke all on function public.media_storage_path_is_live(text, text) from public;
+revoke all on function public.media_storage_path_is_live(text, text) from anon, authenticated;
+grant execute on function public.media_storage_path_is_live(text, text) to service_role;
+
 -- ---------------------------------------------------------------------------
 -- take_down_media_asset
 -- ---------------------------------------------------------------------------
 
--- Client-facing result of takedown/reinstate/withdraw RPCs: no Storage locations.
 create type public.media_takedown_receipt as (
   event_id uuid,
   media_asset_id uuid,
@@ -332,6 +417,8 @@ declare
   report public.moderation_reports%rowtype;
   appeal_days integer := public.media_takedown_appeal_days();
   taken_at timestamptz := now();
+  new_event_id uuid := gen_random_uuid();
+  q_path text;
 begin
   if actor is null then
     raise exception 'authentication required';
@@ -389,6 +476,7 @@ begin
   prev_status := media.status;
   prev_bucket := media.storage_bucket;
   prev_path := media.storage_path;
+  q_path := public.media_quarantine_object_path(new_event_id, prev_path);
 
   -- Status blocks gallery + proxies + Storage RLS. Keep media_assets.storage_path
   -- at the original key; Storage API quarantine follows in the server action.
@@ -398,11 +486,11 @@ begin
   set moderation_status = 'removed'
   where id = p_media_id;
 
-  -- Scope the bypass flag to this single update (transaction-local GUCs
-  -- would otherwise stay set for later statements in the same transaction).
+  -- Scope the bypass flag to this single update.
   perform set_config('beachhero.taking_down_media', '', true);
 
   insert into public.media_takedown_events (
+    id,
     media_asset_id,
     event_type,
     moderator_id,
@@ -416,9 +504,12 @@ begin
     revoked_storage_bucket,
     revoked_storage_path,
     quarantine_status,
+    quarantine_storage_bucket,
+    quarantine_storage_path,
     taken_down_at,
     reinstate_deadline_at
   ) values (
+    new_event_id,
     p_media_id,
     'moderator_takedown',
     actor,
@@ -429,10 +520,13 @@ begin
     prev_status,
     prev_bucket,
     prev_path,
-    -- Until quarantine completes, purge targets the original key.
+    -- Until quarantine completes, purge targets the original key (and the
+    -- predetermined quarantine key when not confirmed done).
     prev_bucket,
     prev_path,
     'pending',
+    'media-private',
+    q_path,
     taken_at,
     taken_at + make_interval(days => appeal_days)
   )
@@ -456,7 +550,6 @@ begin
     )
   );
 
-  -- Return a receipt only: never hand internal Storage locations to the client.
   return row(
     event.id, event.media_asset_id, event.taken_down_at,
     event.reinstate_deadline_at, event.reinstated_at, event.purged_at
@@ -465,13 +558,14 @@ end;
 $$;
 
 revoke all on function public.take_down_media_asset(uuid, text, uuid) from public;
+revoke all on function public.take_down_media_asset(uuid, text, uuid) from anon, authenticated;
 grant execute on function public.take_down_media_asset(uuid, text, uuid) to authenticated;
 
 comment on function public.take_down_media_asset(uuid, text, uuid) is
-  'Moderator-only audited media takedown. Sets moderation_status=removed (blocks delivery via gallery/proxies/RLS), records the original Storage bucket/path, sets quarantine_status=pending for Storage API quarantine. Does not rename Storage objects. No self-review. Reusable pattern for HERO-25 hide RPC.';
+  'Moderator-only audited media takedown. Sets moderation_status=removed, records the original Storage key and a deterministic quarantine/<event_id>/… path before any Storage step (quarantine_status=pending). Does not rename Storage objects. No self-review. Reusable pattern for HERO-25 hide RPC.';
 
 -- ---------------------------------------------------------------------------
--- withdraw_own_media_asset (owner ready → removed retention lifecycle)
+-- withdraw_own_media_asset
 -- ---------------------------------------------------------------------------
 
 create or replace function public.withdraw_own_media_asset(
@@ -490,6 +584,8 @@ declare
   event public.media_takedown_events%rowtype;
   appeal_days integer := public.media_takedown_appeal_days();
   taken_at timestamptz := now();
+  new_event_id uuid := gen_random_uuid();
+  q_path text;
 begin
   if actor is null then
     raise exception 'authentication required';
@@ -529,6 +625,8 @@ begin
     raise exception 'media already has an active retention event';
   end if;
 
+  q_path := public.media_quarantine_object_path(new_event_id, media.storage_path);
+
   perform set_config('beachhero.withdrawing_media', '1', true);
 
   update public.media_assets
@@ -538,6 +636,7 @@ begin
   perform set_config('beachhero.withdrawing_media', '', true);
 
   insert into public.media_takedown_events (
+    id,
     media_asset_id,
     event_type,
     moderator_id,
@@ -550,9 +649,12 @@ begin
     revoked_storage_bucket,
     revoked_storage_path,
     quarantine_status,
+    quarantine_storage_bucket,
+    quarantine_storage_path,
     taken_down_at,
     reinstate_deadline_at
   ) values (
+    new_event_id,
     p_media_id,
     'owner_withdrawal',
     null,
@@ -565,6 +667,8 @@ begin
     media.storage_bucket,
     media.storage_path,
     'pending',
+    'media-private',
+    q_path,
     taken_at,
     taken_at + make_interval(days => appeal_days)
   )
@@ -578,10 +682,11 @@ end;
 $$;
 
 revoke all on function public.withdraw_own_media_asset(uuid, text) from public;
+revoke all on function public.withdraw_own_media_asset(uuid, text) from anon, authenticated;
 grant execute on function public.withdraw_own_media_asset(uuid, text) to authenticated;
 
 comment on function public.withdraw_own_media_asset(uuid, text) is
-  'Owner-only withdrawal of ready media into the HERO-19 retention lifecycle. Sets status=removed (blocks Storage SELECT / delivery), records owner_withdrawal event with quarantine_status=pending. Storage API quarantine follows in the server action. Does not rename Storage objects.';
+  'Owner-only withdrawal of ready media into the HERO-19 retention lifecycle. Sets status=removed, records owner_withdrawal event with deterministic quarantine key and quarantine_status=pending. Storage API quarantine follows in the server action. Does not rename Storage objects.';
 
 -- ---------------------------------------------------------------------------
 -- record_media_quarantine (service_role only)
@@ -620,7 +725,10 @@ begin
   where e.id = p_event_id
     and e.reinstated_at is null
     and e.purged_at is null
-    and e.quarantine_status = 'pending';
+    and e.quarantine_status = 'pending'
+    and e.reinstate_status = 'idle'
+    and e.quarantine_storage_bucket is not distinct from btrim(p_bucket)
+    and e.quarantine_storage_path is not distinct from btrim(p_path);
 
   get diagnostics updated = row_count;
   return updated > 0;
@@ -628,10 +736,11 @@ end;
 $$;
 
 revoke all on function public.record_media_quarantine(uuid, text, text) from public;
+revoke all on function public.record_media_quarantine(uuid, text, text) from anon, authenticated;
 grant execute on function public.record_media_quarantine(uuid, text, text) to service_role;
 
 comment on function public.record_media_quarantine(uuid, text, text) is
-  'Service-role only. Records Storage API quarantine location and sets quarantine_status=done. media_assets.storage_path stays on the original key.';
+  'Service-role only. Marks quarantine_status=done for a pending event only when the deterministic quarantine bucket/path already recorded at takedown match. media_assets.storage_path stays on the original key.';
 
 -- ---------------------------------------------------------------------------
 -- list_pending_media_quarantine (service_role / ops reconcile)
@@ -646,6 +755,8 @@ returns table (
   event_type public.media_retention_event_type,
   storage_bucket text,
   storage_path text,
+  quarantine_bucket text,
+  quarantine_path text,
   taken_down_at timestamptz
 )
 language plpgsql
@@ -667,29 +778,35 @@ begin
     e.event_type,
     e.previous_storage_bucket as storage_bucket,
     e.previous_storage_path as storage_path,
+    e.quarantine_storage_bucket as quarantine_bucket,
+    e.quarantine_storage_path as quarantine_path,
     e.taken_down_at
   from public.media_takedown_events e
   where e.quarantine_status = 'pending'
     and e.reinstated_at is null
     and e.purged_at is null
+    and e.reinstate_status = 'idle'
     and e.previous_storage_path is not null
     and e.previous_storage_bucket is not null
+    and e.quarantine_storage_path is not null
+    and e.quarantine_storage_bucket is not null
   order by e.taken_down_at asc
   limit lim;
 end;
 $$;
 
 revoke all on function public.list_pending_media_quarantine(integer) from public;
+revoke all on function public.list_pending_media_quarantine(integer) from anon, authenticated;
 grant execute on function public.list_pending_media_quarantine(integer) to service_role;
 
 comment on function public.list_pending_media_quarantine(integer) is
-  'Service-role only. Lists retention events still awaiting Storage API quarantine for ops reconcile.';
+  'Service-role only. Lists retention events awaiting Storage API quarantine, including the deterministic quarantine destination recorded at takedown.';
 
 -- ---------------------------------------------------------------------------
--- reinstate_media_asset
+-- begin_media_reinstatement / complete_media_reinstatement
 -- ---------------------------------------------------------------------------
 
-create or replace function public.reinstate_media_asset(
+create or replace function public.begin_media_reinstatement(
   p_media_id uuid,
   p_notes text default null
 )
@@ -753,43 +870,27 @@ begin
     raise exception 'media is not in taken-down state';
   end if;
 
-  -- App must Storage API move bytes back to previous_storage_path before calling
-  -- when quarantine_status = done. Public reapproval still needs a live object.
-  perform set_config('beachhero.reinstating_media', '1', true);
+  -- Idempotent resume: already restoring by this moderator (or any) stays restoring.
+  if event.reinstate_status = 'restoring' then
+    return row(
+      event.id, event.media_asset_id, event.taken_down_at,
+      event.reinstate_deadline_at, event.reinstated_at, event.purged_at
+    )::public.media_takedown_receipt;
+  end if;
 
-  update public.media_assets
-  set
-    moderation_status = event.previous_moderation_status,
-    visibility = event.previous_visibility,
-    status = event.previous_status
-  where id = p_media_id;
-
-  perform set_config('beachhero.reinstating_media', '', true);
+  if event.quarantine_status is distinct from 'done'
+     and event.quarantine_status is distinct from 'pending' then
+    raise exception 'quarantine state does not allow reinstatement';
+  end if;
 
   update public.media_takedown_events
   set
-    reinstated_at = now(),
-    reinstated_by = actor,
-    revoked_storage_bucket = null,
-    revoked_storage_path = null,
-    quarantine_storage_bucket = null,
-    quarantine_storage_path = null,
-    quarantine_status = 'done'
+    reinstate_status = 'restoring',
+    reinstate_started_by = actor,
+    reinstate_started_at = now(),
+    reinstate_notes = notes_clean
   where id = event.id
   returning * into event;
-
-  insert into public.moderation_actions (
-    moderator_id, action_type, target_table, target_id, notes
-  ) values (
-    actor,
-    'media_reinstate',
-    'media_assets',
-    p_media_id,
-    coalesce(
-      notes_clean,
-      format('reinstate event %s within provisional appeal window', event.id::text)
-    )
-  );
 
   return row(
     event.id, event.media_asset_id, event.taken_down_at,
@@ -798,11 +899,165 @@ begin
 end;
 $$;
 
-revoke all on function public.reinstate_media_asset(uuid, text) from public;
-grant execute on function public.reinstate_media_asset(uuid, text) to authenticated;
+revoke all on function public.begin_media_reinstatement(uuid, text) from public;
+revoke all on function public.begin_media_reinstatement(uuid, text) from anon, authenticated;
+grant execute on function public.begin_media_reinstatement(uuid, text) to authenticated;
 
-comment on function public.reinstate_media_asset(uuid, text) is
-  'Moderator-only reinstatement within the provisional 30-day window. Call only after Storage API move back to the original key when quarantined. Restores prior visibility/moderation/status only; never bypasses gallery reapproval rules. Denied after purge, deadline, or for owner_withdrawal events.';
+comment on function public.begin_media_reinstatement(uuid, text) is
+  'Moderator-only. Authorizes reinstatement (no self-review, moderator_takedown only, deadline, not purged) and sets reinstate_status=restoring before any Storage restore. Idempotent when already restoring. No Storage side effects.';
+
+create or replace function public.complete_media_reinstatement(
+  p_event_id uuid
+)
+returns public.media_takedown_receipt
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  event public.media_takedown_events%rowtype;
+  media public.media_assets%rowtype;
+  actor uuid;
+begin
+  if not public.is_service_or_postgres() then
+    raise exception 'complete_media_reinstatement requires service role';
+  end if;
+
+  select * into event
+  from public.media_takedown_events
+  where id = p_event_id
+  for update;
+
+  if not found then
+    raise exception 'takedown event not found';
+  end if;
+
+  if event.reinstate_status is distinct from 'restoring' then
+    raise exception 'event is not restoring';
+  end if;
+
+  if event.reinstated_at is not null then
+    raise exception 'event already reinstated';
+  end if;
+
+  if event.purged_at is not null then
+    raise exception 'cannot reinstate after purge';
+  end if;
+
+  select * into media
+  from public.media_assets
+  where id = event.media_asset_id
+  for update;
+
+  if not found then
+    raise exception 'media not found';
+  end if;
+
+  actor := event.reinstate_started_by;
+
+  perform set_config('beachhero.reinstating_media', '1', true);
+
+  update public.media_assets
+  set
+    moderation_status = event.previous_moderation_status,
+    visibility = event.previous_visibility,
+    status = event.previous_status
+  where id = event.media_asset_id;
+
+  perform set_config('beachhero.reinstating_media', '', true);
+
+  update public.media_takedown_events
+  set
+    reinstated_at = now(),
+    reinstated_by = actor,
+    reinstate_status = 'idle',
+    revoked_storage_bucket = null,
+    revoked_storage_path = null,
+    quarantine_storage_bucket = null,
+    quarantine_storage_path = null,
+    quarantine_status = 'done'
+  where id = event.id
+  returning * into event;
+
+  if actor is not null then
+    insert into public.moderation_actions (
+      moderator_id, action_type, target_table, target_id, notes
+    ) values (
+      actor,
+      'media_reinstate',
+      'media_assets',
+      event.media_asset_id,
+      coalesce(
+        event.reinstate_notes,
+        format('reinstate event %s within provisional appeal window', event.id::text)
+      )
+    );
+  end if;
+
+  return row(
+    event.id, event.media_asset_id, event.taken_down_at,
+    event.reinstate_deadline_at, event.reinstated_at, event.purged_at
+  )::public.media_takedown_receipt;
+end;
+$$;
+
+revoke all on function public.complete_media_reinstatement(uuid) from public;
+revoke all on function public.complete_media_reinstatement(uuid) from anon, authenticated;
+grant execute on function public.complete_media_reinstatement(uuid) to service_role;
+
+comment on function public.complete_media_reinstatement(uuid) is
+  'Service-role only. Completes a restoring reinstatement: restores prior visibility/moderation/status under the transition guard, sets reinstated_at. Succeeds only when reinstate_status=restoring. Call after idempotent Storage restore.';
+
+create or replace function public.list_pending_media_reinstatements(
+  p_limit integer default 100
+)
+returns table (
+  event_id uuid,
+  media_asset_id uuid,
+  quarantine_status public.media_quarantine_status,
+  previous_storage_bucket text,
+  previous_storage_path text,
+  quarantine_storage_bucket text,
+  quarantine_storage_path text,
+  reinstate_started_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+#variable_conflict use_column
+declare
+  lim integer := greatest(1, least(coalesce(p_limit, 100), 500));
+begin
+  if not public.is_service_or_postgres() then
+    raise exception 'pending reinstatement listing requires service role';
+  end if;
+
+  return query
+  select
+    e.id as event_id,
+    e.media_asset_id,
+    e.quarantine_status,
+    e.previous_storage_bucket,
+    e.previous_storage_path,
+    e.quarantine_storage_bucket,
+    e.quarantine_storage_path,
+    e.reinstate_started_at
+  from public.media_takedown_events e
+  where e.reinstate_status = 'restoring'
+    and e.reinstated_at is null
+    and e.purged_at is null
+  order by e.reinstate_started_at asc nulls first
+  limit lim;
+end;
+$$;
+
+revoke all on function public.list_pending_media_reinstatements(integer) from public;
+revoke all on function public.list_pending_media_reinstatements(integer) from anon, authenticated;
+grant execute on function public.list_pending_media_reinstatements(integer) to service_role;
+
+comment on function public.list_pending_media_reinstatements(integer) is
+  'Service-role only. Lists reinstate_status=restoring events for ops reconcile resume after Storage restore or complete_media_reinstatement failure.';
 
 -- ---------------------------------------------------------------------------
 -- Purge helpers (service_role / postgres only)
@@ -816,6 +1071,9 @@ returns table (
   media_asset_id uuid,
   storage_bucket text,
   storage_path text,
+  secondary_storage_bucket text,
+  secondary_storage_path text,
+  quarantine_status public.media_quarantine_status,
   taken_down_at timestamptz,
   reinstate_deadline_at timestamptz,
   source text
@@ -838,46 +1096,62 @@ begin
     due.media_asset_id,
     due.storage_bucket,
     due.storage_path,
+    due.secondary_storage_bucket,
+    due.secondary_storage_path,
+    due.quarantine_status,
     due.taken_down_at,
     due.reinstate_deadline_at,
     due.source
   from (
-    -- Expired retention events: purge quarantine key when done, else original.
     select
       e.id as event_id,
       e.media_asset_id,
       case
         when e.quarantine_status = 'done'
           then coalesce(e.quarantine_storage_bucket, e.revoked_storage_bucket)
-        else coalesce(e.revoked_storage_bucket, e.previous_storage_bucket)
+        else coalesce(e.previous_storage_bucket, e.revoked_storage_bucket)
       end as storage_bucket,
       case
         when e.quarantine_status = 'done'
           then coalesce(e.quarantine_storage_path, e.revoked_storage_path)
-        else coalesce(e.revoked_storage_path, e.previous_storage_path)
+        else coalesce(e.previous_storage_path, e.revoked_storage_path)
       end as storage_path,
+      case
+        when e.quarantine_status = 'done' then null::text
+        else e.quarantine_storage_bucket
+      end as secondary_storage_bucket,
+      case
+        when e.quarantine_status = 'done' then null::text
+        else e.quarantine_storage_path
+      end as secondary_storage_path,
+      e.quarantine_status,
       e.taken_down_at,
       e.reinstate_deadline_at,
       case
         when e.event_type = 'owner_withdrawal' then 'owner_withdrawal'
+        when e.event_type = 'legacy_takedown' then 'legacy_takedown'
         when e.quarantine_status = 'done' then 'quarantined_takedown_event'
         else 'takedown_event'
       end::text as source
     from public.media_takedown_events e
     where e.reinstated_at is null
       and e.purged_at is null
+      and e.reinstate_status is distinct from 'restoring'
       and e.reinstate_deadline_at <= now()
       and case
             when e.quarantine_status = 'done'
               then coalesce(e.quarantine_storage_path, e.revoked_storage_path)
-            else coalesce(e.revoked_storage_path, e.previous_storage_path)
+            else coalesce(e.previous_storage_path, e.revoked_storage_path)
           end is not null
       and case
             when e.quarantine_status = 'done'
               then coalesce(e.quarantine_storage_bucket, e.revoked_storage_bucket)
-            else coalesce(e.revoked_storage_bucket, e.previous_storage_bucket)
+            else coalesce(e.previous_storage_bucket, e.revoked_storage_bucket)
           end is not null
-      -- Never list a path that is currently live approved/ready.
+      and not public.media_storage_path_is_live(
+        e.previous_storage_bucket,
+        e.previous_storage_path
+      )
       and not exists (
         select 1
         from public.media_assets m
@@ -886,30 +1160,24 @@ begin
           and m.moderation_status = 'approved'
           and m.status = 'ready'
       )
-      -- Never list when the asset is still non-removed on both axes.
-      and not exists (
-        select 1
-        from public.media_assets m
-        where m.storage_bucket = e.previous_storage_bucket
-          and m.storage_path = e.previous_storage_path
-          and m.moderation_status is distinct from 'removed'
-          and m.status is distinct from 'removed'
-      )
 
     union all
 
-    -- Expired events with no Storage path recorded (nothing to delete).
     select
       e.id as event_id,
       e.media_asset_id,
       coalesce(e.previous_storage_bucket, '') as storage_bucket,
       ''::text as storage_path,
+      null::text as secondary_storage_bucket,
+      null::text as secondary_storage_path,
+      e.quarantine_status,
       e.taken_down_at,
       e.reinstate_deadline_at,
       'pathless_takedown_event'::text as source
     from public.media_takedown_events e
     where e.reinstated_at is null
       and e.purged_at is null
+      and e.reinstate_status is distinct from 'restoring'
       and e.reinstate_deadline_at <= now()
       and e.previous_storage_path is null
       and e.quarantine_storage_path is null
@@ -920,10 +1188,11 @@ end;
 $$;
 
 revoke all on function public.list_revoked_media_due_for_purge(integer) from public;
+revoke all on function public.list_revoked_media_due_for_purge(integer) from anon, authenticated;
 grant execute on function public.list_revoked_media_due_for_purge(integer) to service_role;
 
 comment on function public.list_revoked_media_due_for_purge(integer) is
-  'Service-role only. Lists expired retention events with quarantine key (when done) or original key (when pending) for Storage API purge. Excludes live/non-removed paths. Never returns media content.';
+  'Service-role only. Lists expired retention events for Storage API purge. Skips reinstate_status=restoring. When quarantine is not done, secondary_* carries the predetermined quarantine key so both locations are deleted. Excludes live paths. Never returns media content.';
 
 create or replace function public.complete_revoked_media_purge(
   p_event_ids uuid[]
@@ -954,6 +1223,7 @@ begin
     quarantine_storage_path = null
   where e.id = any (p_event_ids)
     and e.reinstated_at is null
+    and e.reinstate_status is distinct from 'restoring'
     and e.reinstate_deadline_at <= now();
 
   get diagnostics updated = row_count;
@@ -962,29 +1232,242 @@ end;
 $$;
 
 revoke all on function public.complete_revoked_media_purge(uuid[]) from public;
+revoke all on function public.complete_revoked_media_purge(uuid[]) from anon, authenticated;
 grant execute on function public.complete_revoked_media_purge(uuid[]) to service_role;
 
 comment on function public.complete_revoked_media_purge(uuid[]) is
-  'Service-role only. Marks retention events purged and clears retained Storage path fields for an exact event-id list after Storage API delete succeeded. Idempotent.';
-
--- Physical bytes MUST be deleted via the Storage API (storage.from(bucket).remove)
--- against the quarantine key (or original when quarantine never completed). Do not
--- remove Storage rows with SQL — that orphans backend objects.
--- Ops: apps/web `npm run ops:purge-revoked-media` lists via
--- list_revoked_media_due_for_purge, removes via Storage API, then calls
--- complete_revoked_media_purge for the exact successfully deleted event ids.
+  'Service-role only. Marks retention events purged and clears retained Storage path fields after Storage API delete succeeded. Refuses restoring events. Idempotent.';
 
 -- ---------------------------------------------------------------------------
--- Legacy HERO-15 `.revoked-*` metadata reconciliation (service_role)
+-- Legacy HERO-15 `.revoked-*` durable cleanup
 -- ---------------------------------------------------------------------------
 
+create or replace function public.discover_legacy_revoked_object_cleanups(
+  p_limit integer default 100
+)
+returns table (
+  cleanup_id uuid,
+  bucket_id text,
+  revoked_name text,
+  original_name text,
+  media_asset_id uuid,
+  takedown_event_id uuid,
+  skip_reason text,
+  inserted boolean
+)
+language plpgsql
+security definer
+set search_path = public, storage
+as $$
+#variable_conflict use_column
+declare
+  lim integer := greatest(1, least(coalesce(p_limit, 100), 500));
+  appeal_days integer := public.media_takedown_appeal_days();
+  rec record;
+  live boolean;
+  removed_asset_id uuid;
+  removed_visibility public.media_visibility;
+  removed_moderation public.moderation_status;
+  removed_status public.media_asset_status;
+  cleanup public.legacy_revoked_object_cleanups%rowtype;
+  linked_event_id uuid;
+  linked_deadline timestamptz;
+  taken_at timestamptz;
+  q_path text;
+  new_event_id uuid;
+  did_insert boolean;
+  cleanup_exists boolean;
+begin
+  if not public.is_service_or_postgres() then
+    raise exception 'legacy revoked discovery requires service role';
+  end if;
+
+  for rec in
+    select
+      o.bucket_id::text as bucket_id,
+      o.name::text as revoked_name,
+      regexp_replace(o.name, '\.revoked-[0-9a-f-]+$', '')::text as original_name,
+      coalesce(o.updated_at, o.created_at, now()) as object_updated_at,
+      o.created_at as object_created_at
+    from storage.objects o
+    where o.name ~ '\.revoked-[0-9a-f-]+$'
+    order by o.created_at asc
+    limit lim
+  loop
+    live := public.media_storage_path_is_live(rec.bucket_id, rec.original_name);
+
+    if live then
+      cleanup_id := null;
+      bucket_id := rec.bucket_id;
+      revoked_name := rec.revoked_name;
+      original_name := rec.original_name;
+      media_asset_id := null;
+      takedown_event_id := null;
+      skip_reason := 'live_media_assets_references_original';
+      inserted := false;
+      return next;
+      continue;
+    end if;
+
+    if exists (
+      select 1
+      from storage.objects o2
+      where o2.bucket_id = rec.bucket_id
+        and o2.name = rec.original_name
+    ) then
+      cleanup_id := null;
+      bucket_id := rec.bucket_id;
+      revoked_name := rec.revoked_name;
+      original_name := rec.original_name;
+      media_asset_id := null;
+      takedown_event_id := null;
+      skip_reason := 'original_metadata_row_exists';
+      inserted := false;
+      return next;
+      continue;
+    end if;
+
+    removed_asset_id := null;
+    removed_visibility := null;
+    removed_moderation := null;
+    removed_status := null;
+    select m.id, m.visibility, m.moderation_status, m.status
+    into removed_asset_id, removed_visibility, removed_moderation, removed_status
+    from public.media_assets m
+    where m.storage_bucket = rec.bucket_id
+      and m.storage_path = rec.original_name
+      and (
+        m.moderation_status = 'removed'
+        or m.status = 'removed'
+      )
+    order by m.created_at asc
+    limit 1;
+
+    select * into cleanup
+    from public.legacy_revoked_object_cleanups c
+    where c.bucket = rec.bucket_id
+      and c.revoked_name = rec.revoked_name;
+    cleanup_exists := found;
+    did_insert := false;
+
+    if not cleanup_exists then
+      taken_at := rec.object_updated_at;
+      linked_event_id := null;
+      linked_deadline := null;
+
+      if removed_asset_id is not null then
+        select e.id, e.reinstate_deadline_at
+        into linked_event_id, linked_deadline
+        from public.media_takedown_events e
+        where e.media_asset_id = removed_asset_id
+          and e.reinstated_at is null
+          and e.purged_at is null
+        order by e.taken_down_at desc
+        limit 1;
+
+        if linked_event_id is null then
+          new_event_id := gen_random_uuid();
+          q_path := public.media_quarantine_object_path(
+            new_event_id,
+            rec.original_name
+          );
+          insert into public.media_takedown_events (
+            id,
+            media_asset_id,
+            event_type,
+            moderator_id,
+            reason,
+            previous_visibility,
+            previous_moderation_status,
+            previous_status,
+            previous_storage_bucket,
+            previous_storage_path,
+            revoked_storage_bucket,
+            revoked_storage_path,
+            quarantine_status,
+            quarantine_storage_bucket,
+            quarantine_storage_path,
+            taken_down_at,
+            reinstate_deadline_at
+          ) values (
+            new_event_id,
+            removed_asset_id,
+            'legacy_takedown',
+            null,
+            'legacy HERO-15 revoked metadata cleanup',
+            removed_visibility,
+            removed_moderation,
+            removed_status,
+            rec.bucket_id,
+            rec.original_name,
+            rec.bucket_id,
+            rec.original_name,
+            'pending',
+            'media-private',
+            q_path,
+            taken_at,
+            taken_at + make_interval(days => appeal_days)
+          )
+          returning id, reinstate_deadline_at
+          into linked_event_id, linked_deadline;
+        end if;
+      end if;
+
+      insert into public.legacy_revoked_object_cleanups (
+        bucket,
+        revoked_name,
+        original_name,
+        media_asset_id,
+        takedown_event_id,
+        status,
+        eligible_at
+      ) values (
+        rec.bucket_id,
+        rec.revoked_name,
+        rec.original_name,
+        removed_asset_id,
+        linked_event_id,
+        'pending',
+        coalesce(
+          linked_deadline,
+          rec.object_created_at + make_interval(days => appeal_days)
+        )
+      )
+      returning * into cleanup;
+      did_insert := true;
+    end if;
+
+    cleanup_id := cleanup.id;
+    bucket_id := cleanup.bucket;
+    revoked_name := cleanup.revoked_name;
+    original_name := cleanup.original_name;
+    media_asset_id := cleanup.media_asset_id;
+    takedown_event_id := cleanup.takedown_event_id;
+    skip_reason := null;
+    inserted := did_insert;
+    return next;
+  end loop;
+end;
+$$;
+
+revoke all on function public.discover_legacy_revoked_object_cleanups(integer) from public;
+revoke all on function public.discover_legacy_revoked_object_cleanups(integer) from anon, authenticated;
+grant execute on function public.discover_legacy_revoked_object_cleanups(integer) to service_role;
+
+comment on function public.discover_legacy_revoked_object_cleanups(integer) is
+  'Service-role only. Discovers HERO-15 `.revoked-*` metadata and inserts durable cleanup rows BEFORE any metadata edit. Skips live (non-removed) originals. Terminal removed assets get a legacy_takedown event; purge waits for eligible_at.';
+
+-- Compat listing used by ops / tests: pending cleanups that are eligible now.
 create or replace function public.list_legacy_revoked_metadata_for_reconcile(
   p_limit integer default 100
 )
 returns table (
+  cleanup_id uuid,
   bucket_id text,
   revoked_name text,
   original_name text,
+  media_asset_id uuid,
+  takedown_event_id uuid,
   object_created_at timestamptz,
   skip_reason text
 )
@@ -995,49 +1478,58 @@ as $$
 #variable_conflict use_column
 declare
   lim integer := greatest(1, least(coalesce(p_limit, 100), 500));
-  appeal_days integer := public.media_takedown_appeal_days();
 begin
   if not public.is_service_or_postgres() then
     raise exception 'legacy revoked reconcile listing requires service role';
   end if;
 
+  -- Ensure discovery has run so retries have durable rows. Discovery never
+  -- records live originals (or ones whose original metadata row still exists),
+  -- so report those skips here too, so callers can see they were left alone.
   return query
   select
-    o.bucket_id::text,
-    o.name::text as revoked_name,
-    regexp_replace(o.name, '\.revoked-[0-9a-f-]+$', '')::text as original_name,
-    o.created_at as object_created_at,
+    d.cleanup_id,
+    d.bucket_id,
+    d.revoked_name,
+    d.original_name,
+    d.media_asset_id,
+    d.takedown_event_id,
+    null::timestamptz as object_created_at,
+    d.skip_reason
+  from public.discover_legacy_revoked_object_cleanups(lim) d
+  where d.cleanup_id is null
+    and d.skip_reason is not null;
+
+  return query
+  select
+    c.id as cleanup_id,
+    c.bucket as bucket_id,
+    c.revoked_name,
+    c.original_name,
+    c.media_asset_id,
+    c.takedown_event_id,
+    c.created_at as object_created_at,
     case
-      when exists (
-        select 1
-        from public.media_assets m
-        where m.storage_bucket = o.bucket_id
-          and m.storage_path = regexp_replace(o.name, '\.revoked-[0-9a-f-]+$', '')
-      ) then 'live_media_assets_references_original'
-      when exists (
-        select 1
-        from storage.objects o2
-        where o2.bucket_id = o.bucket_id
-          and o2.name = regexp_replace(o.name, '\.revoked-[0-9a-f-]+$', '')
-      ) then 'original_metadata_row_exists'
+      when public.media_storage_path_is_live(c.bucket, c.original_name)
+        then 'live_media_assets_references_original'
+      when c.eligible_at > now()
+        then 'retention_window_not_elapsed'
       else null
     end::text as skip_reason
-  from storage.objects o
-  where o.name ~ '\.revoked-[0-9a-f-]+$'
-    and o.created_at <= now() - make_interval(days => appeal_days)
-  order by o.created_at asc
+  from public.legacy_revoked_object_cleanups c
+  where c.status = 'pending'
+  order by c.eligible_at asc
   limit lim;
 end;
 $$;
 
 revoke all on function public.list_legacy_revoked_metadata_for_reconcile(integer) from public;
+revoke all on function public.list_legacy_revoked_metadata_for_reconcile(integer) from anon, authenticated;
 grant execute on function public.list_legacy_revoked_metadata_for_reconcile(integer) to service_role;
 
 comment on function public.list_legacy_revoked_metadata_for_reconcile(integer) is
-  'Service-role only. Lists HERO-15 `.revoked-*` metadata rows older than the retention window. skip_reason set when a live media_assets row or original metadata name exists (ops must skip).';
+  'Service-role only. Lists pending legacy_revoked_object_cleanups (after discovery insert). skip_reason set for live originals or unexpired retention. Processing works from cleanup rows even after `.revoked-*` rename is gone.';
 
--- The one permitted SQL metadata edit: inverse of the buggy HERO-15 rename so
--- Storage API remove targets the backend bytes key.
 create or replace function public.realign_legacy_revoked_storage_metadata(
   p_bucket text,
   p_revoked_name text,
@@ -1068,17 +1560,26 @@ begin
     raise exception 'revoked name must be original with .revoked-<uuid> suffix';
   end if;
 
-  -- Refuse if a live asset still references the original key.
-  if exists (
-    select 1
-    from public.media_assets m
-    where m.storage_bucket = p_bucket
-      and m.storage_path = p_original_name
-  ) then
-    raise exception 'refusing to realign: media_assets references original path';
+  -- Refuse if a live (non-removed) asset still references the original key.
+  if public.media_storage_path_is_live(p_bucket, p_original_name) then
+    raise exception 'refusing to realign: live media_assets references original path';
   end if;
 
-  -- Refuse if original metadata already exists (would collide).
+  -- Already realigned: treat as success (retry after partial progress).
+  if exists (
+    select 1
+    from storage.objects o
+    where o.bucket_id = p_bucket
+      and o.name = p_original_name
+  ) and not exists (
+    select 1
+    from storage.objects o
+    where o.bucket_id = p_bucket
+      and o.name = p_revoked_name
+  ) then
+    return true;
+  end if;
+
   if exists (
     select 1
     from storage.objects o
@@ -1099,13 +1600,86 @@ end;
 $$;
 
 revoke all on function public.realign_legacy_revoked_storage_metadata(text, text, text) from public;
+revoke all on function public.realign_legacy_revoked_storage_metadata(text, text, text) from anon, authenticated;
 grant execute on function public.realign_legacy_revoked_storage_metadata(text, text, text) to service_role;
 
 comment on function public.realign_legacy_revoked_storage_metadata(text, text, text) is
-  'Service-role only. Permitted SQL metadata edit: renames `.revoked-*` storage.objects.name back to the original key so Storage API remove deletes backend bytes. Limited to legacy HERO-15 orphans.';
+  'Service-role only. Permitted SQL metadata edit: renames `.revoked-*` storage.objects.name back to the original key so Storage API remove deletes backend bytes. Refuses live (non-removed) assets. Idempotent when already realigned.';
 
--- Fixture helper: reproduce the buggy HERO-15 SQL rename (metadata only) and
--- age the row past the retention window for reconcile tests/ops drills.
+create or replace function public.complete_legacy_revoked_object_cleanup(
+  p_cleanup_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  updated integer := 0;
+  cleanup public.legacy_revoked_object_cleanups%rowtype;
+begin
+  if not public.is_service_or_postgres() then
+    raise exception 'legacy cleanup completion requires service role';
+  end if;
+
+  update public.legacy_revoked_object_cleanups c
+  set
+    status = 'done',
+    completed_at = coalesce(c.completed_at, now()),
+    last_error = null
+  where c.id = p_cleanup_id
+    and c.status = 'pending'
+  returning * into cleanup;
+
+  get diagnostics updated = row_count;
+  if updated = 0 then
+    return false;
+  end if;
+
+  if cleanup.takedown_event_id is not null then
+    perform public.complete_revoked_media_purge(array[cleanup.takedown_event_id]);
+  end if;
+
+  return true;
+end;
+$$;
+
+revoke all on function public.complete_legacy_revoked_object_cleanup(uuid) from public;
+revoke all on function public.complete_legacy_revoked_object_cleanup(uuid) from anon, authenticated;
+grant execute on function public.complete_legacy_revoked_object_cleanup(uuid) to service_role;
+
+create or replace function public.mark_legacy_revoked_object_cleanup_failure(
+  p_cleanup_id uuid,
+  p_error text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  updated integer := 0;
+begin
+  if not public.is_service_or_postgres() then
+    raise exception 'legacy cleanup failure mark requires service role';
+  end if;
+
+  update public.legacy_revoked_object_cleanups c
+  set
+    attempts = c.attempts + 1,
+    last_error = left(btrim(coalesce(p_error, 'unknown')), 2000)
+  where c.id = p_cleanup_id
+    and c.status = 'pending';
+
+  get diagnostics updated = row_count;
+  return updated > 0;
+end;
+$$;
+
+revoke all on function public.mark_legacy_revoked_object_cleanup_failure(uuid, text) from public;
+revoke all on function public.mark_legacy_revoked_object_cleanup_failure(uuid, text) from anon, authenticated;
+grant execute on function public.mark_legacy_revoked_object_cleanup_failure(uuid, text) to service_role;
+
 create or replace function public.seed_legacy_revoked_metadata_fixture(
   p_bucket text,
   p_original_name text,
@@ -1118,7 +1692,7 @@ set search_path = public, storage
 as $$
 declare
   new_name text;
-  age_days integer := greatest(coalesce(p_age_days, 40), public.media_takedown_appeal_days());
+  age_days integer := greatest(coalesce(p_age_days, 40), 0);
 begin
   if not public.is_service_or_postgres() then
     raise exception 'legacy revoked fixture seed requires service role';
@@ -1129,7 +1703,8 @@ begin
   update storage.objects o
   set
     name = new_name,
-    created_at = now() - make_interval(days => age_days)
+    created_at = now() - make_interval(days => age_days),
+    updated_at = now() - make_interval(days => age_days)
   where o.bucket_id = p_bucket
     and o.name = p_original_name;
 
@@ -1142,7 +1717,8 @@ end;
 $$;
 
 revoke all on function public.seed_legacy_revoked_metadata_fixture(text, text, integer) from public;
+revoke all on function public.seed_legacy_revoked_metadata_fixture(text, text, integer) from anon, authenticated;
 grant execute on function public.seed_legacy_revoked_metadata_fixture(text, text, integer) to service_role;
 
 comment on function public.seed_legacy_revoked_metadata_fixture(text, text, integer) is
-  'Service-role only. Applies the old HERO-15 SQL metadata rename (bytes stay under original) and ages created_at for reconcile testing. Not used by product paths.';
+  'Service-role only. Applies the old HERO-15 SQL metadata rename (bytes stay under original) and ages created_at/updated_at for reconcile testing. Not used by product paths.';

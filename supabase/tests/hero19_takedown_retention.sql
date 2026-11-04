@@ -333,11 +333,36 @@ begin
   perform set_config('request.jwt.claim.sub', '', true);
   perform set_config('request.jwt.claim.role', '', true);
 
-  -- -------- reinstate within window --------
+  -- -------- reinstate within window (begin → complete; no Storage before authz) --------
   set local role authenticated;
   perform set_config('request.jwt.claim.sub', mod_user::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
-  perform public.reinstate_media_asset(public_media, 'false positive');
+  perform public.begin_media_reinstatement(public_media, 'false positive');
+
+  set local role postgres;
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', '', true);
+
+  if (
+    select e.reinstate_status
+    from public.media_takedown_events e
+    where e.media_asset_id = public_media
+      and e.reinstated_at is null
+      and e.purged_at is null
+  ) is distinct from 'restoring' then
+    raise exception 'begin_media_reinstatement must set reinstate_status=restoring';
+  end if;
+
+  -- Deterministic quarantine key recorded at takedown (before any Storage step).
+  if (
+    select e.quarantine_storage_path
+    from public.media_takedown_events e
+    where e.id = event_id
+  ) is distinct from public.media_quarantine_object_path(event_id, public_path) then
+    raise exception 'takedown must record deterministic quarantine path before Storage';
+  end if;
+
+  perform public.complete_media_reinstatement(event_id);
 
   select moderation_status into status_now
   from public.media_assets where id = public_media;
@@ -461,7 +486,7 @@ begin
   perform set_config('request.jwt.claim.role', 'authenticated', true);
   raised := false;
   begin
-    perform public.reinstate_media_asset(public_media, 'too late');
+    perform public.begin_media_reinstatement(public_media, 'too late');
   exception
     when others then
       raised := true;
@@ -473,6 +498,30 @@ begin
   end;
   if not raised then
     raise exception 'reinstatement must be denied after purge';
+  end if;
+
+  -- -------- ACL: service-only RPCs revoked from anon/authenticated --------
+  if has_function_privilege('anon', 'public.record_media_quarantine(uuid, text, text)', 'execute')
+     or has_function_privilege('authenticated', 'public.record_media_quarantine(uuid, text, text)', 'execute') then
+    raise exception 'record_media_quarantine must revoke EXECUTE from anon/authenticated';
+  end if;
+  if has_function_privilege('anon', 'public.complete_media_reinstatement(uuid)', 'execute')
+     or has_function_privilege('authenticated', 'public.complete_media_reinstatement(uuid)', 'execute') then
+    raise exception 'complete_media_reinstatement must revoke EXECUTE from anon/authenticated';
+  end if;
+  if has_function_privilege('anon', 'public.list_revoked_media_due_for_purge(integer)', 'execute')
+     or has_function_privilege('authenticated', 'public.list_revoked_media_due_for_purge(integer)', 'execute') then
+    raise exception 'list_revoked_media_due_for_purge must revoke EXECUTE from anon/authenticated';
+  end if;
+  if has_function_privilege('anon', 'public.discover_legacy_revoked_object_cleanups(integer)', 'execute')
+     or has_function_privilege('authenticated', 'public.discover_legacy_revoked_object_cleanups(integer)', 'execute') then
+    raise exception 'discover_legacy_revoked_object_cleanups must revoke EXECUTE from anon/authenticated';
+  end if;
+  if not has_function_privilege('authenticated', 'public.begin_media_reinstatement(uuid, text)', 'execute') then
+    raise exception 'begin_media_reinstatement must grant EXECUTE to authenticated';
+  end if;
+  if has_function_privilege('anon', 'public.begin_media_reinstatement(uuid, text)', 'execute') then
+    raise exception 'begin_media_reinstatement must revoke EXECUTE from anon';
   end if;
 
   -- -------- client cannot call purge RPCs --------

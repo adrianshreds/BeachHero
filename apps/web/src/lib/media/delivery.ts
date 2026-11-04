@@ -20,10 +20,11 @@ import "server-only";
  *   API into media-private `quarantine/<event_id>/…` so outstanding path-bound
  *   signed URLs for the original key fail. `media_assets.storage_path` keeps
  *   the original key for reinstate.
- * - Provisional 30-day reinstate window (moderator takedowns): restore via
- *   Storage API move-back first, then `reinstate_media_asset`. After the window,
- *   ops purge (`npm run ops:purge-revoked-media`) deletes the quarantine key
- *   (or original if quarantine never completed) via the Storage API.
+ * - Provisional 30-day reinstate window (moderator takedowns):
+ *   `begin_media_reinstatement` (authz) → idempotent Storage restore →
+ *   `complete_media_reinstatement`. After the window, ops purge
+ *   (`npm run ops:purge-revoked-media`) deletes the quarantine key
+ *   (or both original + quarantine if quarantine never completed) via the Storage API.
  */
 
 import { createClient } from "@/lib/supabase/server";

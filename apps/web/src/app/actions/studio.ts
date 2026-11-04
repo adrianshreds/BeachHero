@@ -554,6 +554,8 @@ export async function withdrawOwnMediaAction(
         eventId,
         paths.sourceBucket,
         paths.sourcePath,
+        paths.quarantineBucket,
+        paths.quarantinePath,
       );
       if (!quarantined.ok) {
         message =

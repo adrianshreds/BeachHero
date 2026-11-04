@@ -1283,11 +1283,20 @@ if (!existsSync(hero19TakedownMigration)) {
     "media_takedown_events",
     "take_down_media_asset",
     "withdraw_own_media_asset",
-    "reinstate_media_asset",
+    "begin_media_reinstatement",
+    "complete_media_reinstatement",
+    "list_pending_media_reinstatements",
     "record_media_quarantine",
     "list_pending_media_quarantine",
+    "legacy_revoked_object_cleanups",
+    "discover_legacy_revoked_object_cleanups",
     "list_legacy_revoked_metadata_for_reconcile",
     "realign_legacy_revoked_storage_metadata",
+    "complete_legacy_revoked_object_cleanup",
+    "media_storage_path_is_live",
+    "legacy_takedown",
+    "reinstate_status",
+    "restoring",
     "media_takedown_appeal_days",
     "moderators cannot take down their own media",
     "moderators cannot reinstate their own media",
@@ -1302,6 +1311,8 @@ if (!existsSync(hero19TakedownMigration)) {
     "owner_withdrawal",
     "Storage API",
     "Does not rename Storage objects",
+    "revoke all on function public.record_media_quarantine(uuid, text, text) from anon, authenticated",
+    "revoke all on function public.complete_media_reinstatement(uuid) from anon, authenticated",
     "HERO-25",
   ]) {
     if (!tdSql.includes(needle)) {
@@ -1326,17 +1337,17 @@ if (!existsSync(hero19TakedownMigration)) {
   // take_down / reinstate must not SQL-rename storage.objects (backend divergence).
   const takeDownFn = tdSql.slice(
     tdSql.indexOf("create or replace function public.take_down_media_asset"),
-    tdSql.indexOf("create or replace function public.reinstate_media_asset"),
+    tdSql.indexOf("create or replace function public.begin_media_reinstatement"),
   );
   const reinstateFn = tdSql.slice(
-    tdSql.indexOf("create or replace function public.reinstate_media_asset"),
+    tdSql.indexOf("create or replace function public.begin_media_reinstatement"),
     tdSql.indexOf("create or replace function public.list_revoked_media_due_for_purge"),
   );
   if (/update\s+storage\.objects/i.test(takeDownFn)) {
     fail("take_down_media_asset must not UPDATE storage.objects (no SQL rename)");
   }
   if (/update\s+storage\.objects/i.test(reinstateFn)) {
-    fail("reinstate_media_asset must not UPDATE storage.objects (no SQL rename)");
+    fail("begin/complete media reinstatement must not UPDATE storage.objects (no SQL rename)");
   }
   ok("HERO-19 takedown + retention migration present");
 }
@@ -1369,6 +1380,8 @@ if (!existsSync(hero19TakedownTest)) {
     "taken-down private media must clear preview_available",
     "private takedown must keep the original Storage path (no SQL rename)",
     "takedown must leave quarantine_status=pending",
+    "begin_media_reinstatement must set reinstate_status=restoring",
+    "takedown must record deterministic quarantine path before Storage",
     "reinstate must restore previous moderation_status",
     "reinstate must restore public gallery membership",
     "purge must remove expired revoked Storage objects",
@@ -1384,6 +1397,9 @@ if (!existsSync(hero19TakedownTest)) {
     "owner withdrawal must create owner_withdrawal event",
     "direct owner status=removed update must fail",
     "public takedown trigger must not SQL-rename",
+    "record_media_quarantine must revoke EXECUTE from anon/authenticated",
+    "complete_media_reinstatement must revoke EXECUTE from anon/authenticated",
+    "begin_media_reinstatement must grant EXECUTE to authenticated",
   ]) {
     if (!tdTest.includes(needle)) {
       fail(`hero19_takedown_retention.sql missing coverage marker: ${needle}`);
@@ -1418,6 +1434,10 @@ if (!existsSync(mediaTakedownIntegration)) {
     "purge must not delete active content",
     "assertNoStorageLeak",
     "self-reinstatement must be denied",
+    "rejected self-reinstatement leaves bytes at the quarantine key",
+    "expired reinstatement leaves bytes at the quarantine key",
+    "failure after a successful move is resumed by reconcile",
+    "purge never deletes a restoring event's bytes",
     "ops purge must physically delete revoked bytes",
     "ops purge must physically delete quarantine bytes",
     "unexpired revoked content must be preserved",
@@ -1425,7 +1445,12 @@ if (!existsSync(mediaTakedownIntegration)) {
     "retry must physically delete bytes",
     "quarantine failure path stays pending",
     "reconcile completes pending quarantine",
+    "purge leaves nothing behind at quarantine",
     "legacy .revoked-* reconciliation",
+    "simulated delete failure after realignment",
+    "legacy removed asset referencing its original key gets cleaned after expiry",
+    "a live (approved) asset's key is never touched",
+    "an unexpired legacy item is preserved",
     "owner withdrawal enters retention",
     "MEDIA_TAKEDOWN_HTTP_BASE_URL",
     "authorized surfer footage before",
@@ -1481,6 +1506,7 @@ if (!existsSync(opsReconcileScript)) {
   const ops = readFileSync(opsReconcileScript, "utf8");
   for (const needle of [
     "reconcilePendingQuarantines",
+    "reconcilePendingReinstatements",
     "reconcileLegacyRevokedMetadata",
     "SUPABASE_SERVICE_ROLE_KEY",
     "left eligible for retry",
@@ -1510,8 +1536,12 @@ if (!existsSync(quarantineLib)) {
     "restoreQuarantinedMediaObject",
     "recordMediaQuarantine",
     "completePendingQuarantine",
+    "completeRestoringReinstatement",
     "reconcilePendingQuarantines",
+    "reconcilePendingReinstatements",
     "reconcileLegacyRevokedMetadata",
+    "both absent",
+    "upsert: true",
     "quarantine/",
   ]) {
     if (!lib.includes(needle)) {

@@ -3,9 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import {
+  finishMediaReinstatement,
   loadRetentionPathsForEvent,
   quarantineRetentionEvent,
-  restoreMediaBeforeReinstate,
 } from "@/lib/media/quarantine";
 import { createClient } from "@/lib/supabase/server";
 
@@ -130,6 +130,8 @@ export async function takeDownMediaAction(
         eventId,
         paths.sourceBucket,
         paths.sourcePath,
+        paths.quarantineBucket,
+        paths.quarantinePath,
       );
       if (!quarantined.ok) {
         quarantineNote =
@@ -162,20 +164,15 @@ export async function reinstateMediaAction(
     return { ok: false, message: "Media id is required." };
   }
 
-  // Move quarantined bytes back before restoring status. If move fails, do not reinstate.
-  const restored = await restoreMediaBeforeReinstate(mediaId);
-  if (!restored.ok) {
-    return {
-      ok: false,
-      message: `Cannot reinstate until Storage restore succeeds (${restored.error}).`,
-    };
-  }
-
+  // Authorize first (begin RPC). No Storage operation happens if begin fails.
   const supabase = await createClient();
-  const { error } = await supabase.rpc("reinstate_media_asset", {
-    p_media_id: mediaId,
-    p_notes: notes || null,
-  });
+  const { data: beginReceipt, error } = await supabase.rpc(
+    "begin_media_reinstatement",
+    {
+      p_media_id: mediaId,
+      p_notes: notes || null,
+    },
+  );
 
   if (error) {
     const msg = error.message ?? "";
@@ -195,6 +192,23 @@ export async function reinstateMediaAction(
       return { ok: false, message: "Moderator access required." };
     }
     return { ok: false, message: "Reinstate failed." };
+  }
+
+  const eventId =
+    beginReceipt && typeof beginReceipt === "object" && "event_id" in beginReceipt
+      ? String((beginReceipt as { event_id: string }).event_id)
+      : null;
+  if (!eventId) {
+    return { ok: false, message: "Reinstate authorization did not return an event id." };
+  }
+
+  // Idempotent Storage restore → complete. Failures leave reinstate_status=restoring.
+  const finished = await finishMediaReinstatement(eventId);
+  if (!finished.ok) {
+    return {
+      ok: false,
+      message: `Reinstatement authorized and left restoring; Storage restore/complete will be retried by ops reconcile (${finished.error}).`,
+    };
   }
 
   if (reportId) {

@@ -1,6 +1,6 @@
 /**
- * HERO-19 ops: retry pending Storage API quarantines and reconcile legacy
- * HERO-15 `.revoked-*` SQL-rename metadata orphans.
+ * HERO-19 ops: retry pending Storage API quarantines, resume restoring
+ * reinstatements, and reconcile legacy HERO-15 `.revoked-*` cleanup rows.
  *
  *   cd apps/web && npm run ops:reconcile-quarantine
  *
@@ -11,6 +11,7 @@ import { createClient } from "@supabase/supabase-js";
 import {
   reconcileLegacyRevokedMetadata,
   reconcilePendingQuarantines,
+  reconcilePendingReinstatements,
 } from "../src/lib/media/quarantine-storage.ts";
 
 const url =
@@ -60,6 +61,31 @@ if (!dryRun) {
   console.log(`Quarantine completed: ${pendingSummary.completed.length}`);
 }
 
+let reinstateSummary;
+try {
+  reinstateSummary = await reconcilePendingReinstatements(admin, {
+    limit: Number.isFinite(limit) ? limit : 100,
+    dryRun,
+  });
+} catch (err) {
+  console.error(
+    err instanceof Error ? err.message : "reinstatement reconcile failed",
+  );
+  process.exit(1);
+}
+
+console.log(
+  `Pending reinstatement: ${reinstateSummary.listed.length} event(s)${dryRun ? " (dry-run)" : ""}`,
+);
+for (const failure of reinstateSummary.failures) {
+  console.error(
+    `  FAIL reinstate event=${failure.event_id}: ${failure.error}`,
+  );
+}
+if (!dryRun) {
+  console.log(`Reinstatement completed: ${reinstateSummary.completed.length}`);
+}
+
 let legacyFailures = 0;
 if (!skipLegacy) {
   let legacySummary;
@@ -100,7 +126,9 @@ if (dryRun) {
 }
 
 const failed =
-  pendingSummary.failures.length + legacyFailures;
+  pendingSummary.failures.length +
+  reinstateSummary.failures.length +
+  legacyFailures;
 if (failed > 0) {
   console.error(
     `Reconcile incomplete: ${failed} failure(s) left eligible for retry.`,
