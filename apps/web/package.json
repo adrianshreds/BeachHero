@@ -26,7 +26,8 @@
     "test:moderation-reports": "node --experimental-strip-types --test scripts/moderation-reports.integration.mts",
     "test:identity-claims": "node --experimental-strip-types --test scripts/identity-claims.integration.mts",
     "test:identity-claims-http": "node --experimental-strip-types --test scripts/identity-claims-http.integration.mts",
-    "test:identity-claims-browser": "node --experimental-strip-types --test scripts/identity-claims-browser.integration.mts"
+    "test:identity-claims-browser": "node --experimental-strip-types --test scripts/identity-claims-browser.integration.mts",
+    "test:surf-session-selects": "node --experimental-strip-types --test scripts/surf-session-selects.integration.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

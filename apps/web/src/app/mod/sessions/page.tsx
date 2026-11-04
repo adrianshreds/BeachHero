@@ -5,6 +5,7 @@ import { SessionStatusBadge } from "@/components/sessions/session-status-badge";
 import { StatePanel } from "@/components/state-panel";
 import { secondaryButtonClass } from "@/components/ui-links";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
+import { MOD_SESSION_QUEUE_SELECT } from "@/lib/sessions/selects";
 import {
   ELIGIBILITY_NOTICE,
   presentSessionConfirmation,
@@ -31,7 +32,7 @@ export default async function ModSessionsPage() {
   const { data: queue, error } = await supabase
     .from("surf_sessions")
     .select(
-      "id, local_surf_date, duration_minutes, status, confirmation, duration_anomaly, eligible_minutes, source, beaches(name)",
+      MOD_SESSION_QUEUE_SELECT,
     )
     .in("status", ["submitted", "needs_review", "corrected"])
     .order("local_surf_date", { ascending: false })
