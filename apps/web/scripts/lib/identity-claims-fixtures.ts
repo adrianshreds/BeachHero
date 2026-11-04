@@ -41,12 +41,14 @@ export async function createClaimsContext() {
     consent?: boolean;
     surferId?: string;
     photographerId?: string;
+    beachId?: string;
     mediaStatus?: "ready" | "uploading";
     localDate?: string;
     authorizedAt?: string | null;
   } = {}) {
     const surferId = options.surferId ?? surfer.userId;
     const photographerId = options.photographerId ?? photo.userId;
+    const beachId = options.beachId ?? beach.id;
     // Concurrent sibling trials create many fixtures; use ordinal calendar days
     // instead of a single month so dates never overflow (2028-06-31, etc.).
     const localDate = options.localDate ?? new Date(Date.UTC(2028, 0, ++sequence)).toISOString().slice(0, 10);
@@ -59,7 +61,7 @@ export async function createClaimsContext() {
     const path = `${photographerId}/2028/${mediaId}.jpg`;
     const bytes = Buffer.from("hero17-private-fixture-image");
     assertSuccess(await admin.from("surf_drops").insert({
-      id: dropId, photographer_id: photographerId, beach_id: beach.id,
+      id: dropId, photographer_id: photographerId, beach_id: beachId,
       title: "HERO-17 test capture", capture_start_at: start, capture_end_at: end,
       capture_local_date: localDate, status: "ready",
     }));
@@ -67,7 +69,7 @@ export async function createClaimsContext() {
     assertSuccess(await admin.storage.from("media-private").upload(path, bytes, { contentType: "image/jpeg" }));
     paths.push(path);
     assertSuccess(await admin.from("media_assets").insert({
-      id: mediaId, photographer_id: photographerId, beach_id: beach.id,
+      id: mediaId, photographer_id: photographerId, beach_id: beachId,
       surf_drop_id: dropId, media_type: "photo", storage_bucket: "media-private",
       storage_path: path, visibility: "private", moderation_status: "pending",
       status: options.mediaStatus ?? "ready", capture_local_date: localDate,
@@ -76,7 +78,7 @@ export async function createClaimsContext() {
     mediaIds.push(mediaId);
     // consent_at is NOT NULL; model withdrawn discovery consent as a cancelled request.
     assertSuccess(await admin.from("footage_search_requests").insert({
-      id: searchId, surfer_id: surferId, beach_id: beach.id,
+      id: searchId, surfer_id: surferId, beach_id: beachId,
       source: "self_reported", purpose: "media_discovery", local_surf_date: localDate,
       approx_start_at: start, approx_end_at: end,
       consent_at: new Date().toISOString(),
@@ -90,7 +92,7 @@ export async function createClaimsContext() {
       authorized_at: options.authorizedAt === undefined ? new Date().toISOString() : options.authorizedAt,
     }));
     candidateIds.push(candidateId);
-    return { candidateId, mediaId, searchId, dropId, localDate, path, bytes };
+    return { candidateId, mediaId, searchId, dropId, localDate, path, bytes, beachId };
   }
 
   async function request(candidateId: string) {

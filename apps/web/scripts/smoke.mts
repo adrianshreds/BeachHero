@@ -9,7 +9,6 @@ import {
   getBeachBySlug,
   getBeachSlugs,
 } from "../src/data/beaches.ts";
-import { getBeachHeroBoard } from "../src/data/rankings.ts";
 import {
   formatApprovedHours,
   parseMonthParam,
@@ -184,19 +183,28 @@ describe("HERO-6 auth routes exist", () => {
   });
 });
 
-describe("HERO-7 / HERO-14 ranking surfaces", () => {
-  it("keeps BeachHero sample stubs aggregate-only until HERO-18", () => {
-    const entries = getBeachHeroBoard().entries;
-    assert.ok(entries.length > 0);
-    for (const entry of entries) {
-      assert.match(entry.displayName, /^Sample /);
-      for (const key of Object.keys(entry)) {
-        assert.ok(
-          !/time|start|end|lat|lng|location|visit/i.test(key),
-          `ranking entry exposes private-looking field: ${key}`,
-        );
-      }
-    }
+describe("HERO-7 / HERO-14 / HERO-18 ranking surfaces", () => {
+  it("keeps live BeachHero ranking helpers and removes sample BeachHero boards from the page", () => {
+    assert.ok(
+      existsSync(path.join(root, "src/lib/beachhero/rankings.ts")),
+      "missing BeachHero rankings data helper",
+    );
+    const page = readFileSync(
+      path.join(root, "src/app/rankings/beachhero/page.tsx"),
+      "utf8",
+    );
+    assert.match(page, /getBeachHeroBoard/);
+    assert.doesNotMatch(
+      page,
+      /RANKINGS_SAMPLE_NOTICE|SampleBadge|published, approved Surf Drops/,
+    );
+    assert.match(page, /Previous winners/);
+    assert.match(page, /name="month"/);
+    assert.match(page, /One point per unique surfer/);
+    assert.match(
+      readFileSync(path.join(root, "src/app/studio/page.tsx"), "utf8"),
+      /getOwnBeachHeroPoints/,
+    );
   });
 
   it("keeps live SurfHero ranking helpers and removes sample SurfHero boards from the page", () => {

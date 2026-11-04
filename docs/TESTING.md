@@ -35,6 +35,8 @@ Invite HTTP claim journey: start the web app, then `INVITE_HTTP_BASE_URL=http://
 
 Independent identity claims: `cd apps/web && npm run test:identity-claims` (HERO-17; needs local Supabase). Covers explicit claims, concurrent retries, evidence, participant/moderator self-review, raw writes, consent withdrawal, rejection, dispute, revocation, private audits, sibling retarget, and concurrent dual-revoke / dispute-revoke / re-approval. The matching SQL suite is `supabase/tests/identity_claims.sql`; it rolls back its fixtures.
 
+BeachHero monthly rankings: `cd apps/web && npm run test:beachhero-rankings` (HERO-18; needs local Supabase with the HERO-18 migration applied). Covers retry idempotency, duplicate same-day media, multiple beaches/days/month boundaries, dispute/revoke rollback and re-approval, archive freeze, and public/own-view privacy negatives. The SQL suite is `supabase/tests/beachhero_rankings.sql`; it rolls back its fixtures.
+
 Private claim review media + claim page ACLs: start the web app, then `CLAIMS_HTTP_BASE_URL=http://127.0.0.1:3000 npm run test:identity-claims-http`. Verifies photographer byte streaming, independent moderator access only during a dispute, denial for anonymous/other accounts, unavailable media without Storage URL disclosure, and authenticated HTML for `/app/footage/[candidateId]` → `/studio/claims/[id]` → `/mod/disputes/[id]` action surfaces. Sessions use the local password test helper (not browser OTP). The suite skips when this URL is absent; CI sets it and runs against the production build.
 
 ### Browser OTP claim journey (HERO-17)

@@ -1,6 +1,9 @@
 import { StatePanel } from "@/components/state-panel";
-import type { BeachHeroBoard } from "@/data/rankings";
 import { formatApprovedHours } from "@/lib/surfhero/format";
+import type {
+  BeachHeroRankingEntry,
+  BeachHeroWinner,
+} from "@/lib/beachhero/rankings";
 import type {
   SurfHeroRankingEntry,
   SurfHeroWinner,
@@ -9,14 +12,6 @@ import type {
 const thClass =
   "px-4 py-2 text-left text-xs font-semibold uppercase tracking-wide text-zinc-500";
 const tdClass = "px-4 py-3 text-sm text-zinc-800";
-
-export function SampleBadge() {
-  return (
-    <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-900">
-      Sample · provisional
-    </span>
-  );
-}
 
 export function SurfHeroLeaderboardTable({
   beachName,
@@ -144,13 +139,25 @@ export function SurfHeroWinnersArchive({
   );
 }
 
-export function BeachHeroBoardSection({ board }: { board: BeachHeroBoard }) {
-  if (board.entries.length === 0) {
+export function BeachHeroLeaderboardTable({
+  periodLabel,
+  entries,
+  source,
+}: {
+  periodLabel: string;
+  entries: readonly BeachHeroRankingEntry[];
+  source: "live" | "archive";
+}) {
+  if (entries.length === 0) {
     return (
       <StatePanel
         variant="empty"
         title="No ranked photographers yet"
-        description="Rankings appear once photographers publish approved Surf Drops."
+        description={
+          source === "archive"
+            ? "This archived month has no verified BeachHero connections."
+            : "Rankings appear once photographers earn verified surfer connections for this month."
+        }
       />
     );
   }
@@ -159,7 +166,7 @@ export function BeachHeroBoardSection({ board }: { board: BeachHeroBoard }) {
     <div className="overflow-x-auto border border-zinc-200 bg-white">
       <table className="min-w-full divide-y divide-zinc-200">
         <caption className="sr-only">
-          Sample BeachHero photographer ranking, {board.periodLabel}
+          BeachHero photographer ranking, {periodLabel}
         </caption>
         <thead className="bg-zinc-50">
           <tr>
@@ -170,20 +177,84 @@ export function BeachHeroBoardSection({ board }: { board: BeachHeroBoard }) {
               Photographer
             </th>
             <th scope="col" className={thClass}>
-              Points (sample)
-            </th>
-            <th scope="col" className={thClass}>
-              Published drops
+              Connection points
             </th>
           </tr>
         </thead>
         <tbody className="divide-y divide-zinc-100">
-          {board.entries.map((entry) => (
-            <tr key={entry.rank}>
-              <td className={tdClass}>{entry.rank}</td>
+          {entries.map((entry) => (
+            <tr key={`${entry.sortKey}-${entry.displayName}`}>
+              <td className={tdClass}>
+                <span className="tabular-nums">{entry.rank}</span>
+                {entry.tiedWithPrevious ? (
+                  <span className="ml-2 text-xs font-medium uppercase tracking-wide text-zinc-500">
+                    Tie
+                  </span>
+                ) : null}
+              </td>
               <td className={tdClass}>{entry.displayName}</td>
-              <td className={tdClass}>{entry.points}</td>
-              <td className={tdClass}>{entry.publishedDrops}</td>
+              <td className={`${tdClass} tabular-nums`}>
+                {entry.connectionPoints}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function BeachHeroWinnersArchive({
+  winners,
+}: {
+  winners: readonly BeachHeroWinner[];
+}) {
+  if (winners.length === 0) {
+    return (
+      <StatePanel
+        variant="empty"
+        title="No archived winners yet"
+        description="Previous monthly winners appear after a moderator closes that calendar month."
+      />
+    );
+  }
+
+  return (
+    <div className="overflow-x-auto border border-zinc-200 bg-white">
+      <table className="min-w-full divide-y divide-zinc-200">
+        <caption className="sr-only">
+          Archived BeachHero monthly winners
+        </caption>
+        <thead className="bg-zinc-50">
+          <tr>
+            <th scope="col" className={thClass}>
+              Month
+            </th>
+            <th scope="col" className={thClass}>
+              Winner
+            </th>
+            <th scope="col" className={thClass}>
+              Connection points
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-zinc-100">
+          {winners.map((winner) => (
+            <tr
+              key={`${winner.monthStart}-${winner.sortKey}-${winner.displayName}`}
+            >
+              <td className={tdClass}>{winner.monthStart.slice(0, 7)}</td>
+              <td className={tdClass}>
+                {winner.displayName}
+                {winner.tiedWithPrevious ? (
+                  <span className="ml-2 text-xs font-medium uppercase tracking-wide text-zinc-500">
+                    Co-winner
+                  </span>
+                ) : null}
+              </td>
+              <td className={`${tdClass} tabular-nums`}>
+                {winner.connectionPoints}
+              </td>
             </tr>
           ))}
         </tbody>

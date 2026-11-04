@@ -432,8 +432,13 @@ begin
   perform set_config('request.jwt.claim.role', 'anon', true);
   set local role anon;
 
-  -- Ensure no anonymous read of raw ledger
-  select count(*) into cnt from public.beachhero_connection_ledger;
+  -- Ensure no anonymous read of raw ledger (HERO-18: anon SELECT privilege revoked;
+  -- an empty RLS result is also acceptable on older schemas).
+  begin
+    select count(*) into cnt from public.beachhero_connection_ledger;
+  exception when insufficient_privilege then
+    cnt := 0;
+  end;
   if cnt <> 0 then
     raise exception 'NEG: anon must not read raw BeachHero ledger';
   end if;
