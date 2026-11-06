@@ -22,6 +22,8 @@ const NESTED_ROUTES = [
   "/mod/disputes",
 ] as const;
 
+const SETTINGS_ROUTES = ["/settings", "/settings/security"] as const;
+
 function redirectOf(
   pathname: string,
   hasUser: boolean,
@@ -117,5 +119,58 @@ describe("protected nested route access matrix", () => {
       redirectOf("/onboarding/role", true, []),
       { type: "allow" },
     );
+  });
+
+  it("protects shared Settings without imposing a role requirement", () => {
+    const signedInRoleSets: AppRole[][] = [
+      [],
+      ["surfer"],
+      ["photographer"],
+      ["moderator"],
+      ["surfer", "photographer"],
+      ["surfer", "photographer", "moderator"],
+    ];
+
+    for (const pathname of SETTINGS_ROUTES) {
+      assert.deepEqual(redirectOf(pathname, false, []), {
+        type: "redirect",
+        pathname: "/sign-in",
+        search: { next: pathname },
+      });
+
+      for (const roles of signedInRoleSets) {
+        assert.deepEqual(redirectOf(pathname, true, roles), { type: "allow" });
+      }
+    }
+  });
+
+  it("applies the studio role matrix to Studio settings", () => {
+    assert.deepEqual(redirectOf("/studio/settings", false, []), {
+      type: "redirect",
+      pathname: "/sign-in",
+      search: { next: "/studio/settings" },
+    });
+    assert.deepEqual(redirectOf("/studio/settings", true, []), {
+      type: "redirect",
+      pathname: "/onboarding/role",
+    });
+    assert.deepEqual(redirectOf("/studio/settings", true, ["surfer"]), {
+      type: "redirect",
+      pathname: "/onboarding/role",
+      search: { error: "wrong-role" },
+    });
+
+    for (const roles of [
+      ["photographer"],
+      ["moderator"],
+      ["surfer", "photographer"],
+      ["surfer", "moderator"],
+      ["photographer", "moderator"],
+      ["surfer", "photographer", "moderator"],
+    ] satisfies AppRole[][]) {
+      assert.deepEqual(redirectOf("/studio/settings", true, roles), {
+        type: "allow",
+      });
+    }
   });
 });

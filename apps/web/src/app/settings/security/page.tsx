@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth/profile";
 import { userHasPasswordEnabled } from "@/lib/auth/password";
 import { createClient } from "@/lib/supabase/server";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 
 export default async function SecuritySettingsPage() {
@@ -27,6 +28,12 @@ export default async function SecuritySettingsPage() {
 
   return (
     <main className="mx-auto flex w-full max-w-lg flex-1 flex-col px-4 py-12 sm:px-6">
+      <Link
+        href="/settings"
+        className="mb-5 w-fit rounded-md text-sm font-medium text-zinc-700 underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-zinc-900"
+      >
+        Back to Settings
+      </Link>
       <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">
         Account &amp; security
       </h1>
