@@ -1,7 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useActionState, useEffect } from "react";
+import { useActionState, useEffect, useId, type FormEvent } from "react";
+import { getCurrentConnectivityHint, useConnectivityHint } from "@/components/offline-notice";
 import {
   createSurfSessionAction,
   deleteSurfSessionDraftAction,
@@ -35,6 +36,10 @@ type SessionFormProps = {
 
 const initial: SessionActionResult | null = null;
 
+function preventOfflineSessionSubmit(event: FormEvent<HTMLFormElement>) {
+  if (getCurrentConnectivityHint() === "offline") event.preventDefault();
+}
+
 export function SessionForm({
   beaches,
   mode,
@@ -44,6 +49,8 @@ export function SessionForm({
   editable = true,
 }: SessionFormProps) {
   const router = useRouter();
+  const offline = useConnectivityHint() === "offline";
+  const offlineReasonId = useId();
   const action = mode === "create" ? createSurfSessionAction : updateSurfSessionAction;
   const [state, formAction, pending] = useActionState(action, initial);
   const [deleteState, deleteAction, deletePending] = useActionState(
@@ -78,7 +85,13 @@ export function SessionForm({
         {SELF_REPORTED_NOTICE}
       </p>
 
-      <form action={formAction} className="space-y-5">
+      <p id={offlineReasonId} hidden={!offline} className="text-sm text-amber-950">
+        Save, submit and delete are unavailable while your device appears offline.{" "}
+        {editable ? "You can keep editing these fields. " : null}
+        Check your connection before trying again.
+      </p>
+
+      <form action={formAction} onSubmit={preventOfflineSessionSubmit} aria-describedby={offline ? offlineReasonId : undefined} className="space-y-5">
         {mode === "edit" && sessionId ? (
           <input type="hidden" name="session_id" value={sessionId} />
         ) : null}
@@ -172,7 +185,8 @@ export function SessionForm({
               name="intent"
               value="draft"
               className={secondaryButtonClass}
-              disabled={pending}
+              disabled={pending || offline}
+              aria-describedby={offline ? offlineReasonId : undefined}
             >
               {pending ? "Saving…" : status === "draft" || mode === "create" ? "Save draft" : "Save changes"}
             </button>
@@ -181,7 +195,8 @@ export function SessionForm({
               name="intent"
               value="submit"
               className={primaryButtonClass}
-              disabled={pending}
+              disabled={pending || offline}
+              aria-describedby={offline ? offlineReasonId : undefined}
             >
               {pending ? "Submitting…" : "Submit for confirmation"}
             </button>
@@ -195,12 +210,13 @@ export function SessionForm({
       </form>
 
       {mode === "edit" && status === "draft" && sessionId && editable ? (
-        <form action={deleteAction}>
+        <form action={deleteAction} onSubmit={preventOfflineSessionSubmit} aria-describedby={offline ? offlineReasonId : undefined}>
           <input type="hidden" name="session_id" value={sessionId} />
           <button
             type="submit"
             className="text-sm font-medium text-red-700 underline-offset-2 hover:underline"
-            disabled={deletePending}
+            disabled={deletePending || offline}
+            aria-describedby={offline ? offlineReasonId : undefined}
           >
             {deletePending ? "Deleting…" : "Delete draft"}
           </button>
