@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Suspense } from "react";
+import { OfflineNotice } from "@/components/offline-notice";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import "./globals.css";
@@ -39,6 +40,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <Suspense fallback={<header className="border-b border-zinc-200 bg-zinc-50 h-14" />}>
           <SiteHeader />
         </Suspense>
+        <OfflineNotice />
         <div className="flex flex-1 flex-col">{children}</div>
 
         <SiteFooter />
