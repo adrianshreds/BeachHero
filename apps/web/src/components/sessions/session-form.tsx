@@ -1,8 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useActionState, useEffect, useId, type FormEvent } from "react";
-import { getCurrentConnectivityHint, useConnectivityHint } from "@/components/offline-notice";
+import { useActionState, useEffect, useId } from "react";
+import { preventOfflineSubmit, useConnectivityHint } from "@/components/offline-notice";
 import {
   createSurfSessionAction,
   deleteSurfSessionDraftAction,
@@ -35,10 +35,6 @@ type SessionFormProps = {
 };
 
 const initial: SessionActionResult | null = null;
-
-function preventOfflineSessionSubmit(event: FormEvent<HTMLFormElement>) {
-  if (getCurrentConnectivityHint() === "offline") event.preventDefault();
-}
 
 export function SessionForm({
   beaches,
@@ -91,7 +87,7 @@ export function SessionForm({
         Check your connection before trying again.
       </p>
 
-      <form action={formAction} onSubmit={preventOfflineSessionSubmit} aria-describedby={offline ? offlineReasonId : undefined} className="space-y-5">
+      <form action={formAction} onSubmit={preventOfflineSubmit} aria-describedby={offline ? offlineReasonId : undefined} className="space-y-5">
         {mode === "edit" && sessionId ? (
           <input type="hidden" name="session_id" value={sessionId} />
         ) : null}
@@ -210,7 +206,7 @@ export function SessionForm({
       </form>
 
       {mode === "edit" && status === "draft" && sessionId && editable ? (
-        <form action={deleteAction} onSubmit={preventOfflineSessionSubmit} aria-describedby={offline ? offlineReasonId : undefined}>
+        <form action={deleteAction} onSubmit={preventOfflineSubmit} aria-describedby={offline ? offlineReasonId : undefined}>
           <input type="hidden" name="session_id" value={sessionId} />
           <button
             type="submit"
