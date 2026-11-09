@@ -60,9 +60,19 @@ export function createConnectivityStore(getSource: () => ConnectivitySource | nu
 type ConnectivityStore = ReturnType<typeof createConnectivityStore>;
 const browserConnectivity = createConnectivityStore();
 
+/** Read at the submission event, not from an earlier rendered snapshot. */
+export function getCurrentConnectivityHint() {
+  return browserConnectivity.getSnapshot();
+}
+
+/** Shared with forms; the default store is also the banner's store. */
+export function useConnectivityHint(store: ConnectivityStore = browserConnectivity) {
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
+}
+
 /** A sibling of route content, never a conditional parent of forms or layouts. */
 export function OfflineNotice({ store = browserConnectivity }: { store?: ConnectivityStore } = {}) {
-  const hint = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
+  const hint = useConnectivityHint(store);
   return (
     <div role="status" aria-live="polite" aria-atomic="true">
       {hint === "offline" ? (
