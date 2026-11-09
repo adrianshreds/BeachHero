@@ -65,6 +65,11 @@ export function getCurrentConnectivityHint() {
   return browserConnectivity.getSnapshot();
 }
 
+/** Synchronous client submit gate; does not infer the result of prior work. */
+export function preventOfflineSubmit(event: { preventDefault(): void }) {
+  if (getCurrentConnectivityHint() === "offline") event.preventDefault();
+}
+
 /** Shared with forms; the default store is also the banner's store. */
 export function useConnectivityHint(store: ConnectivityStore = browserConnectivity) {
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);

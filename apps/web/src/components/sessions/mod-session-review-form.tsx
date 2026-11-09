@@ -1,7 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useActionState, useEffect } from "react";
+import { useActionState, useEffect, useId } from "react";
+import { preventOfflineSubmit, useConnectivityHint } from "@/components/offline-notice";
 import {
   reviewSurfSessionEligibilityAction,
   type ModSessionActionResult,
@@ -31,6 +32,8 @@ export function ModSessionReviewForm({
   confirmation,
 }: ModSessionReviewFormProps) {
   const router = useRouter();
+  const offline = useConnectivityHint() === "offline";
+  const offlineReasonId = useId();
   const [state, formAction, pending] = useActionState(
     reviewSurfSessionEligibilityAction,
     initial,
@@ -64,7 +67,10 @@ export function ModSessionReviewForm({
         ) : null}
       </div>
 
-      <form action={formAction} className="space-y-4">
+      <p id={offlineReasonId} hidden={!offline} className="text-sm text-amber-950">
+        Your device appears offline. Check your connection before submitting.
+      </p>
+      <form action={formAction} onSubmit={preventOfflineSubmit} aria-describedby={offline ? offlineReasonId : undefined} className="space-y-4">
         <input type="hidden" name="session_id" value={sessionId} />
         <input type="hidden" name="local_surf_date" value={localSurfDate} />
         <input type="hidden" name="beach_timezone" value={beachTimezone} />
@@ -111,7 +117,8 @@ export function ModSessionReviewForm({
             name="decision"
             value="eligible"
             className={primaryButtonClass}
-            disabled={pending || !canApprove}
+            disabled={pending || !canApprove || offline}
+            aria-describedby={offline ? offlineReasonId : undefined}
           >
             {pending ? "Saving…" : "Mark eligible"}
           </button>
@@ -120,7 +127,8 @@ export function ModSessionReviewForm({
             name="decision"
             value="rejected"
             className={secondaryButtonClass}
-            disabled={pending}
+            disabled={pending || offline}
+            aria-describedby={offline ? offlineReasonId : undefined}
           >
             Reject
           </button>
@@ -129,7 +137,8 @@ export function ModSessionReviewForm({
             name="decision"
             value="corrected"
             className={secondaryButtonClass}
-            disabled={pending}
+            disabled={pending || offline}
+            aria-describedby={offline ? offlineReasonId : undefined}
           >
             Apply time correction
           </button>
@@ -138,7 +147,8 @@ export function ModSessionReviewForm({
             name="decision"
             value="needs_review"
             className={secondaryButtonClass}
-            disabled={pending}
+            disabled={pending || offline}
+            aria-describedby={offline ? offlineReasonId : undefined}
           >
             Keep in review
           </button>

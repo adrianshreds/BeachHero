@@ -1,7 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useActionState, useEffect } from "react";
+import { useActionState, useEffect, useId } from "react";
+import { preventOfflineSubmit, useConnectivityHint } from "@/components/offline-notice";
 import {
   confirmSurfSessionAction,
   type SessionActionResult,
@@ -32,6 +33,8 @@ export function SessionConfirmForm({
   notes,
 }: SessionConfirmFormProps) {
   const router = useRouter();
+  const offline = useConnectivityHint() === "offline";
+  const offlineReasonId = useId();
   const [state, formAction, pending] = useActionState(
     confirmSurfSessionAction,
     initial,
@@ -57,7 +60,10 @@ export function SessionConfirmForm({
         <p className="mt-1 text-sm text-zinc-600">{ELIGIBILITY_NOTICE}</p>
       </div>
 
-      <form action={formAction} className="space-y-4">
+      <p id={offlineReasonId} hidden={!offline} className="text-sm text-amber-950">
+        Your device appears offline. Check your connection before submitting.
+      </p>
+      <form action={formAction} onSubmit={preventOfflineSubmit} aria-describedby={offline ? offlineReasonId : undefined} className="space-y-4">
         <input type="hidden" name="session_id" value={sessionId} />
         <input type="hidden" name="beach_id" value={beachId} />
         <input type="hidden" name="local_surf_date" value={localSurfDate} />
@@ -102,7 +108,8 @@ export function SessionConfirmForm({
             name="response"
             value="yes"
             className={primaryButtonClass}
-            disabled={pending}
+            disabled={pending || offline}
+            aria-describedby={offline ? offlineReasonId : undefined}
           >
             {pending ? "Saving…" : "Yes, I surfed"}
           </button>
@@ -111,7 +118,8 @@ export function SessionConfirmForm({
             name="response"
             value="no"
             className={secondaryButtonClass}
-            disabled={pending}
+            disabled={pending || offline}
+            aria-describedby={offline ? offlineReasonId : undefined}
           >
             No, I did not surf
           </button>
@@ -120,7 +128,8 @@ export function SessionConfirmForm({
             name="response"
             value="skipped"
             className={secondaryButtonClass}
-            disabled={pending}
+            disabled={pending || offline}
+            aria-describedby={offline ? offlineReasonId : undefined}
           >
             Skip for now
           </button>
