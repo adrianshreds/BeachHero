@@ -5,7 +5,7 @@ import { requireRolesOrRedirect } from "@/lib/auth/guards";
 export default async function StudioLayout({
   children,
 }: LayoutProps<"/studio">) {
-  await requireRolesOrRedirect(["photographer", "moderator"], {
+  await requireRolesOrRedirect("signed-in-account", {
     nextPath: "/studio",
   });
 

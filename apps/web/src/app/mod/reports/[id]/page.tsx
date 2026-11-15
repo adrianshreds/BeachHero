@@ -1,128 +1,64 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import { ReportTriageForm } from "@/components/mod/report-triage-form";
 import { StatePanel } from "@/components/state-panel";
-import { secondaryButtonClass } from "@/components/ui-links";
-import { requireRolesOrRedirect } from "@/lib/auth/guards";
-import { createClient } from "@/lib/supabase/server";
+import { loadReportDetail } from "@/lib/media/report-queue";
 
-export const metadata: Metadata = { title: "Report detail" };
-
-type ReportDetailProps = {
-  params: Promise<{ id: string }>;
-};
-
-export default async function ModReportDetailPage({ params }: ReportDetailProps) {
-  const { id } = await params;
-  await requireRolesOrRedirect(["moderator"], {
-    nextPath: `/mod/reports/${id}`,
-  });
-  const supabase = await createClient();
-
-  const { data: report, error } = await supabase
-    .from("moderation_reports")
-    .select(
-      "id, reporter_id, target_table, target_id, reason, details, status, created_at, updated_at",
-    )
-    .eq("id", id)
-    .maybeSingle();
-
-  if (error || !report) {
-    return (
-      <div className="space-y-6">
-        <Link href="/mod/reports" className="text-sm text-zinc-600 hover:underline">
-          ← Reports
-        </Link>
-        <StatePanel
-          variant="error"
-          title="Report not found"
-          description="This report is missing or you are not authorized to view it."
-        />
-      </div>
-    );
-  }
-
-  const { data: actions } = await supabase
-    .from("moderation_actions")
-    .select("id, action_type, notes, created_at, moderator_id")
-    .eq("target_table", "moderation_reports")
-    .eq("target_id", report.id)
-    .order("created_at", { ascending: false })
-    .limit(20);
-
-  return (
-    <div className="space-y-8">
-      <div className="space-y-2">
-        <Link href="/mod/reports" className="text-sm text-zinc-600 hover:underline">
-          ← Reports
-        </Link>
-        <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">
-          {report.reason}
-        </h1>
-        <p className="text-sm text-zinc-600">
-          Status <span className="font-medium">{report.status}</span>
-          <span aria-hidden className="mx-2">
-            ·
-          </span>
-          {report.target_table} / {report.target_id}
-        </p>
-      </div>
-
-      <dl className="grid gap-3 border border-zinc-200 bg-white p-4 text-sm sm:grid-cols-2">
-        <div>
-          <dt className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-            Reporter
-          </dt>
-          <dd className="mt-1 font-mono text-xs text-zinc-800">
-            {report.reporter_id ?? "—"}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-            Created
-          </dt>
-          <dd className="mt-1 text-zinc-800">
-            {new Date(report.created_at).toLocaleString()}
-          </dd>
-        </div>
-        <div className="sm:col-span-2">
-          <dt className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-            Details
-          </dt>
-          <dd className="mt-1 whitespace-pre-wrap text-zinc-700">
-            {report.details?.trim() || "No additional details."}
-          </dd>
-        </div>
+export default async function ModReportDetailPage({params,searchParams}:{
+  params:Promise<{id:string}>;searchParams:Promise<{after?:string}>;
+}) {
+  const {id}=await params, {after}=await searchParams;
+  const result=await loadReportDetail(id,typeof after==="string"?after:"");
+  if(!result.ok) return <StatePanel variant="error" title="Reports unavailable" description={result.message}/>;
+  const media=result.media;
+  return <div className="space-y-8">
+    <Link href="/mod/reports" className="underline">← Report groups</Link>
+    <h1 className="text-2xl font-semibold">Reports for this target</h1>
+    <p className="break-all text-sm">{result.targetTable} · {result.targetId} · {result.totalReports} reports in this scan</p>
+    {media ? <section className="space-y-3" aria-label="Reported media">
+      <h2 className="font-semibold">Footage and upload details</h2>
+      {result.previewState === "public" ? (media.media_type==="video"
+        ? <video src={`/api/media/${media.id}/content`} controls playsInline preload="metadata" aria-label="Reported video" className="max-h-96 w-full"/>
+        // Existing public proxy rechecks access on each request.
+        // eslint-disable-next-line @next/next/no-img-element
+        : <img src={`/api/media/${media.id}/content`} alt="Reported photograph" className="max-h-96 max-w-full object-contain"/>)
+        : result.previewState === "check_failed"
+          ? <p role="alert">Could not check whether this media is public. Preview withheld. <a href={`/mod/reports/${id}`} className="underline">Refresh this report to retry</a>.</p>
+          : <p role="status">Footage preview unavailable: this item is not currently public. Private moderator preview is not implemented here.</p>}
+      <p className="text-xs">If the preview fails, refresh to check current availability. No direct Storage link is exposed.</p>
+      <dl className="grid gap-3 border p-4 text-sm sm:grid-cols-2">
+        {Object.entries({"Uploader ID":media.photographer_id,"Beach ID":media.beach_id,"Drop ID":media.surf_drop_id??"None",
+          "Capture date":media.capture_local_date,"Capture time":media.capture_taken_at??"Not recorded","Uploaded at":media.uploaded_at,
+          "Type":media.content_type??media.media_type,"Declared bytes":media.declared_byte_size??"Not recorded",
+          "Upload status":media.status,"Moderation status":media.moderation_status,"Visibility":media.visibility,
+        }).map(([label,value])=><div key={label}><dt className="font-medium">{label}</dt><dd className="break-all">{String(value)}</dd></div>)}
       </dl>
-
-      <ReportTriageForm reportId={report.id} currentStatus={report.status} />
-
-      <section className="space-y-3">
-        <h2 className="text-base font-semibold text-zinc-900">Audit actions</h2>
-        {!actions || actions.length === 0 ? (
-          <p className="text-sm text-zinc-500">No triage actions recorded yet.</p>
-        ) : (
-          <ul className="space-y-2 border border-zinc-200 bg-white">
-            {actions.map((action) => (
-              <li key={action.id} className="border-b border-zinc-100 px-4 py-3 last:border-0">
-                <p className="text-sm font-medium text-zinc-900">
-                  {action.action_type}
-                </p>
-                <p className="text-xs text-zinc-500">
-                  {new Date(action.created_at).toLocaleString()}
-                </p>
-                {action.notes ? (
-                  <p className="mt-1 text-sm text-zinc-600">{action.notes}</p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <Link href="/mod/sessions" className={secondaryButtonClass}>
-        Session eligibility queue
-      </Link>
-    </div>
-  );
+    </section>:<p role="status">Upload details unavailable for this target. <a href={`/mod/reports/${id}`} className="underline">Refresh this report to retry</a>.</p>}
+    <section className="space-y-3" aria-label="Related reports">
+      <h2 className="font-semibold">Related reports</h2>
+      <p className="text-sm">Dismiss reports individually using audited triage. Resolving or dismissing does not remove footage. Reporter identities are omitted; explanations and internal notes stay in this moderator view.</p>
+      <Link href={`/mod/reports/${id}`} className="underline">First reports / refresh</Link>
+      {result.reports.map(report=><article key={report.id} className="space-y-3 border p-4">
+        <h3 className="font-medium">{report.reason} · {report.status}</h3>
+        <p className="text-xs">{report.created_at} · Report {report.id}</p>
+        <p className="whitespace-pre-wrap text-sm">{report.details?.trim()||"No optional explanation provided."}</p>
+        <ReportTriageForm reportId={report.id} currentStatus={report.status}/>
+      </article>)}
+      {result.nextCursor?<Link className="underline" href={`/mod/reports/${id}?after=${encodeURIComponent(result.nextCursor)}`}>Next reports for this target</Link>:null}
+    </section>
+    <section className="space-y-3" aria-label="Private triage audit">
+      <h2 className="font-semibold">Private triage audit for displayed reports</h2>
+      {result.actions===null?<p role="alert">Audit history unavailable. This is not evidence of an empty history.</p>
+        :!result.actions.length?<p>No triage actions recorded for these reports.</p>
+        :<ul className="space-y-3">{result.actions.map(action=><li key={action.id} className="border p-3 text-sm">
+          <p>{action.action_type} · {action.created_at}</p>
+          <p className="break-all text-xs">Report {action.target_id} · Moderator {action.moderator_id}</p>
+          <p className="whitespace-pre-wrap">{action.notes}</p>
+        </li>)}</ul>}
+      {result.auditTruncated?<p>Showing the latest 100 audit entries for displayed reports; older entries are not shown.</p>:null}
+    </section>
+    <section className="space-y-2 border p-4">
+      <h2 className="font-semibold">Media removal unavailable</h2>
+      <p className="text-sm">Removal requires a recorded verified policy violation and an audited backend that revokes media access. That operation is not available here. Report counts and triage status do not prove a violation or deleted bytes. Owner unpublication is not takedown.</p>
+    </section>
+  </div>;
 }

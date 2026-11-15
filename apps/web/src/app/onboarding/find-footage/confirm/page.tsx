@@ -83,7 +83,7 @@ export default async function FindFootageConfirmPage({
             <input type="checkbox" name="consent" required className="mt-1" />
             <span>
               Use this beach and time privately for possible footage matches. Not
-              identity proof or SurfHero hours.
+              identity proof.
             </span>
           </label>
           <label className="flex items-start gap-2 text-sm text-zinc-500">

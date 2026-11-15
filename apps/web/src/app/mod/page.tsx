@@ -11,37 +11,9 @@ export default function ModHomePage() {
       <PageHeader
         eyebrow="Moderators"
         title="Moderation"
-        description="Review session eligibility, abuse reports, and disputed identity claims."
+        description="Review authenticated abuse reports."
       />
       <ul className="grid gap-4 md:grid-cols-2">
-        <li className="border border-zinc-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-zinc-900">
-            <Link href="/mod/disputes" className="hover:underline">
-              Claim disputes
-            </Link>
-          </h2>
-          <p className="mt-2 text-sm leading-6 text-zinc-600">
-            Review contested “That’s me” claims. Participants cannot resolve
-            their own disputes.
-          </p>
-          <Link href="/mod/disputes" className={`${secondaryButtonClass} mt-4 inline-flex`}>
-            Open disputes
-          </Link>
-        </li>
-        <li className="border border-zinc-200 bg-white p-5">
-          <h2 className="text-lg font-semibold text-zinc-900">
-            <Link href="/mod/sessions" className="hover:underline">
-              Session eligibility
-            </Link>
-          </h2>
-          <p className="mt-2 text-sm leading-6 text-zinc-600">
-            Review self-reported surf sessions. Only moderator-approved eligible
-            minutes can contribute to SurfHero.
-          </p>
-          <Link href="/mod/sessions" className={`${secondaryButtonClass} mt-4 inline-flex`}>
-            Open queue
-          </Link>
-        </li>
         <li className="border border-zinc-200 bg-white p-5">
           <h2 className="text-lg font-semibold text-zinc-900">
             <Link href="/mod/reports" className="hover:underline">

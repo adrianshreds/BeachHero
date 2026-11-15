@@ -35,6 +35,17 @@ describe("testing docs and helpers", () => {
 });
 
 describe("beach sample data", () => {
+  it("beach cards invite browsing published media without guarantees (copy repair c1)", () => {
+    for (const beach of getAllBeaches()) {
+      assert.doesNotMatch(beach.summary, /opted-in Surf Drop media later/, beach.slug);
+      assert.doesNotMatch(beach.summary, /moderated approved media/, beach.slug);
+      assert.doesNotMatch(beach.summary, /chose to publish/, beach.slug);
+    }
+    assert.match(getBeachBySlug("trestles")!.summary, /Browse published photos and videos\.$/);
+    assert.match(getBeachBySlug("steamer-lane")!.summary, /Browse published photos and videos\.$/);
+    assert.match(getBeachBySlug("huntington-beach")!.summary, /Sample data only/);
+  });
+
   it("exposes unique slugs and stable ids", () => {
     const beaches = getAllBeaches();
     assert.ok(beaches.length >= 3, "expected a usable sample directory");
@@ -86,8 +97,8 @@ describe("public routes exist", () => {
   it("keeps homepage copy accurate for the web MVP", () => {
     const home = readFileSync(path.join(root, "src/app/page.tsx"), "utf8");
     assert.ok(
-      /self-reported|manually/i.test(home),
-      "home must describe manual/self-reported sessions",
+      /Browse published/i.test(home),
+      "home must promote published media browsing",
     );
     assert.ok(
       !/earn SurfHero hours with opt-in native tracking/i.test(home),
@@ -184,7 +195,7 @@ describe("HERO-6 auth routes exist", () => {
 });
 
 describe("HERO-7 / HERO-14 / HERO-18 ranking surfaces", () => {
-  it("keeps live BeachHero ranking helpers and removes sample BeachHero boards from the page", () => {
+  it("fences retired BeachHero scoring instead of showing live or sample boards", () => {
     assert.ok(
       existsSync(path.join(root, "src/lib/beachhero/rankings.ts")),
       "missing BeachHero rankings data helper",
@@ -193,21 +204,18 @@ describe("HERO-7 / HERO-14 / HERO-18 ranking surfaces", () => {
       path.join(root, "src/app/rankings/beachhero/page.tsx"),
       "utf8",
     );
-    assert.match(page, /getBeachHeroBoard/);
+    assert.match(page, /unavailable/);
     assert.doesNotMatch(
       page,
-      /RANKINGS_SAMPLE_NOTICE|SampleBadge|published, approved Surf Drops/,
+      /getBeachHeroBoard|RANKINGS_SAMPLE_NOTICE|SampleBadge|Previous winners|name="month"|One point per unique surfer/,
     );
-    assert.match(page, /Previous winners/);
-    assert.match(page, /name="month"/);
-    assert.match(page, /One point per unique surfer/);
-    assert.match(
+    assert.doesNotMatch(
       readFileSync(path.join(root, "src/app/studio/page.tsx"), "utf8"),
-      /getOwnBeachHeroPoints/,
+      /getOwnBeachHeroPoints|own-beachhero-points|\/rankings\/beachhero/,
     );
   });
 
-  it("keeps live SurfHero ranking helpers and removes sample SurfHero boards from the page", () => {
+  it("retains historical helpers but retires the SurfHero page without queries", () => {
     assert.ok(
       existsSync(path.join(root, "src/lib/surfhero/rankings.ts")),
       "missing SurfHero rankings data helper",
@@ -216,11 +224,11 @@ describe("HERO-7 / HERO-14 / HERO-18 ranking surfaces", () => {
       path.join(root, "src/app/rankings/surfhero/page.tsx"),
       "utf8",
     );
-    assert.match(page, /getSurfHeroBoard/);
+    assert.doesNotMatch(page, /getSurfHeroBoard/);
     assert.doesNotMatch(page, /getSurfHeroBoards|RANKINGS_SAMPLE_NOTICE|SampleBadge/);
-    assert.match(page, /Previous winners/);
-    assert.match(page, /name="beach"/);
-    assert.match(page, /name="month"/);
+    assert.match(page, /not available in this MVP/);
+    assert.doesNotMatch(page, /name="beach"/);
+    assert.doesNotMatch(page, /name="month"/);
   });
 
   it("formats SurfHero month helpers deterministically", () => {
@@ -345,7 +353,7 @@ describe("HERO-9 photographer upload surfaces", () => {
 });
 
 describe("HERO-13 manual surf session logging", () => {
-  it("keeps session list, create/edit forms, and self-reported labeling", () => {
+  it("retires session pages/actions while preserving historical schema and status labels", () => {
     const required = [
       "src/app/actions/sessions.ts",
       "src/components/sessions/session-form.tsx",
@@ -364,13 +372,13 @@ describe("HERO-13 manual surf session logging", () => {
     );
     assert.match(actions, /createSurfSessionAction/);
     assert.match(actions, /updateSurfSessionAction/);
-    assert.match(actions, /self_reported/);
-    assert.match(actions, /surf_hours/);
-    assert.match(actions, /beachLocalDateAndTimesToUtc/);
-    assert.match(actions, /link_discovery_to_surf_session/);
-    assert.match(actions, /create_surf_session_from_discovery/);
-    assert.match(actions, /correct_linked_discovery_session/);
-    assert.match(actions, /while linked/);
+    assert.doesNotMatch(actions, /self_reported/);
+    assert.doesNotMatch(actions, /surf_hours/);
+    assert.doesNotMatch(actions, /beachLocalDateAndTimesToUtc/);
+    assert.doesNotMatch(actions, /link_discovery_to_surf_session/);
+    assert.doesNotMatch(actions, /create_surf_session_from_discovery/);
+    assert.doesNotMatch(actions, /correct_linked_discovery_session/);
+    assert.doesNotMatch(actions, /while linked/);
     assert.ok(
       existsSync(
         path.join(
@@ -393,8 +401,8 @@ describe("HERO-13 manual surf session logging", () => {
       path.join(root, "src/app/app/sessions/page.tsx"),
       "utf8",
     );
-    assert.match(list, /SELF_REPORTED_NOTICE/);
-    assert.match(list, /Media discovery/);
+    assert.match(list, /not available in this MVP/);
+    assert.doesNotMatch(list, /createClient|surf_sessions|SessionForm/);
     const statusCopy = readFileSync(
       path.join(root, "src/lib/sessions/status.ts"),
       "utf8",
@@ -453,13 +461,14 @@ describe("HERO-12 confirmation and eligibility", () => {
       "utf8",
     );
     assert.match(actions, /confirmSurfSessionAction/);
-    assert.match(actions, /confirm_surf_session/);
+    assert.doesNotMatch(actions, /confirm_surf_session/);
     const modActions = readFileSync(
       path.join(root, "src/app/actions/moderation-sessions.ts"),
       "utf8",
     );
     assert.match(modActions, /reviewSurfSessionEligibilityAction/);
-    assert.match(modActions, /review_surf_session_eligibility/);
+    assert.doesNotMatch(modActions, /review_surf_session_eligibility/);
+    assert.match(modActions, /not available in this MVP/);
     const statusCopy = readFileSync(
       path.join(root, "src/lib/sessions/status.ts"),
       "utf8",
@@ -622,8 +631,8 @@ describe("HERO-24 referral + find-footage surfaces", () => {
   });
 });
 
-describe("HERO-17 independent identity claims", () => {
-  it("keeps surfer, photographer, and moderator claim surfaces behind audited RPCs", () => {
+describe("HERO-17 retired identity claim app boundary", () => {
+  it("keeps no-data retired routes and fences actions and private claim delivery", () => {
     const required = [
       "src/app/actions/identity-claims.ts",
       "src/lib/claims.ts",
@@ -649,10 +658,8 @@ describe("HERO-17 independent identity claims", () => {
       path.join(root, "src/app/actions/identity-claims.ts"),
       "utf8",
     );
-    assert.match(actions, /request_identity_claim/);
-    assert.match(actions, /transition_identity_claim/);
-    assert.match(actions, /independent_verification/);
-    assert.match(actions, /recognized_details|direct_confirmation/);
+    assert.match(actions, /Identity claims have been retired\./);
+    assert.doesNotMatch(actions, /createClient|\.rpc\(|revalidatePath|redirectTo:\s*[`"']/);
     assert.doesNotMatch(actions, /\.from\(["']identity_claims["']\)\.(insert|update)/);
 
     const delivery = readFileSync(
@@ -660,22 +667,27 @@ describe("HERO-17 independent identity claims", () => {
       "utf8",
     );
     assert.match(delivery, /loadClaimReviewContent/);
-    assert.match(delivery, /createAdminClient/);
+    assert.match(delivery, /Identity claims have been retired\./);
+    assert.doesNotMatch(delivery, /createAdminClient|createClient|\.storage|\.from\(/);
     assert.doesNotMatch(delivery, /createSignedUrl|getPublicUrl/);
 
-    const claimActions = readFileSync(
-      path.join(root, "src/components/claims/claim-actions.tsx"),
-      "utf8",
-    );
-    assert.match(claimActions, /independent_verification/);
-    assert.match(claimActions, /referral, time overlap/);
+    for (const route of ["app/claims", "studio/claims", "mod/disputes"]) {
+      for (const suffix of ["", "/[id]"]) {
+        const page = readFileSync(path.join(root, `src/app/${route}${suffix}/page.tsx`), "utf8");
+        assert.match(page, /notFound\(\)/);
+        assert.doesNotMatch(page, /ClaimList|ClaimDetail|getClaim|listClaims|createClient|params/);
+      }
+    }
 
     const footageDetail = readFileSync(
       path.join(root, "src/app/app/footage/[candidateId]/page.tsx"),
       "utf8",
     );
-    assert.match(footageDetail, /requestIdentityClaimAction/);
-    assert.match(footageDetail, /That.?s me/);
+    assert.doesNotMatch(footageDetail, /requestIdentityClaimAction|That.?s me|\/app\/claims/);
+    assert.match(footageDetail, /getFootageCandidateDetail/);
+    assert.match(footageDetail, /Awaiting photographer authorization/);
+    assert.match(footageDetail, /Access withdrawn/);
+    assert.match(footageDetail, /Public beach gallery/);
 
     assert.ok(
       existsSync(
@@ -748,7 +760,6 @@ describe("HERO-10 bulk upload and drop management", () => {
     assert.match(edit, /captureLocked/);
   });
 });
-
 
 
 

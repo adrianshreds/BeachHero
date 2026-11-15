@@ -1,5 +1,27 @@
 # BeachHero — Batched development and review workflow
 
+## Current operating contract
+
+The foreground coordinator releases explicit scoped stages in one assigned isolated worktree, one writer per checkout. Builder → independent exact-candidate Reviewer → QA → coordinator acceptance. CLOCK IN/OUT and blockers stay in the assigned Engineering group; handoff does not auto-release another worker. Preserve dirty work and complete candidate hashes, including inherited uncommitted sources.
+
+Active product direction: capture/upload with beach-local metadata → moderated public beach/time discovery, plus optional consented and explicitly authorized private preview. HERO-44 removes session/hour tracking and SurfHero rankings from the MVP; historical records remain separate and untouched. **No identity claim/review/dispute or claim-based BeachHero scoring work remains in the roadmap.** Shakas are proposed recognition only, not implemented or replacement points. Reports/copyright/takedown, media ownership/credit and JWT claims are not removed.
+
+The old Wave 4 HERO-17/18 dependency chain is superseded; do not “finish claims first.” Remaining retirement stages are exact-source review, separately scoped runtime/CI/alias migration and authorized historical disposition—not revival of legacy success fixtures. See [PRODUCT.md](./PRODUCT.md#retirement-status-and-remaining-gates) and [TESTING.md](./TESTING.md) for current status and unrun gates. CI/alias replacement is still pending.
+
+### Delivery gates
+
+1. Require task ID, owner, scope, acceptance, input/output contract and assigned branch/base/worktree. Read current criteria and repository guidance; explicit retirement supersedes old identity-success goals.
+2. Freeze inherited hashes before edits. Run scoped offline tests, smoke, typecheck, lint and diff checks; preserve RED/failure/final evidence and full union manifest. Do not run build/services/DB/browser or old harnesses without explicit separate authority.
+3. Hand off exact source identity for independent review and QA. A source PASS or successful model turn is not deployed/runtime product acceptance. Budgets and historical holds remain attached to their lineages.
+4. No spending, production access, credentials, policy changes, shared-service resets, commits/pushes/merges, tracker edits or deploys without explicit task authority. DB/Storage work additionally requires endpoint/fixture/cleanup/failure scope. Current access/takedown holds remain; stale runtime bindings must not execute.
+
+Native background GPS is canceled by HERO-43. Session/hour entry is retired by HERO-44; manual photographer capture metadata remains. Approved Figma work is separate; preserve established accessible mobile-first styles. Historical PRs/completion records below are provenance, not new permissions.
+
+<details>
+<summary>Original batch workflow and wave plan — superseded historical process</summary>
+
+The former autonomous Cursor/ChatGPT workflow, Wave 1 handoff, claim-scoring roadmap and merge automation advice below are historical only. They do not override current scoped authority, review gates or retirement direction.
+
 **Active for the new [Beach Hero Linear project](https://linear.app/achxvesprojects/project/beachhero-a4e0bfe8c8ce).** This workflow replaces the stop-after-every-issue habit, but does **not** authorize unreviewed changes to authentication, data permissions, uploads, ranking/scoring, moderation or production deployments.
 
 ## Roles and single source of truth
@@ -50,3 +72,5 @@ The `PR Gate` file classification is advisory: it is **not** a semantic security
 ## Definition of done for each issue
 
 Acceptance criteria met, documented tests passed on final commit, appropriate privacy/security review completed, PR safely merged to `main`, follow-up recorded, Linear issue marked Done. Figma polish, phone geofencing and hosted Supabase deploy are separate future activities.
+
+</details>

@@ -114,7 +114,7 @@ export async function listFootageInbox(): Promise<FootageInboxResult> {
       ok: true,
       items: (data ?? []).map(mapRow),
       matchingNote:
-        "Private candidates appear after consented find-footage matching and photographer authorization. Beach/time overlap alone never unlocks private media or awards SurfHero hours.",
+        "Private candidates appear after consented find-footage matching and photographer authorization. Beach/time overlap alone never unlocks private media.",
     };
   } catch {
     return {

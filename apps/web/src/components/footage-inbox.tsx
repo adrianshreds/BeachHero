@@ -44,8 +44,8 @@ export function FootageInboxList({ result }: FootageInboxProps) {
           title="No footage found yet"
           description="Nothing shareable is in your inbox yet. After you consent to find-footage, pending candidates wait for photographer authorization — overlap alone never unlocks private media."
           action={
-            <Link href="/onboarding/find-footage" className="text-sm font-medium underline">
-              Find my last surf footage
+            <Link href="/beaches" className="text-sm font-medium underline">
+              Search public media by beach and date
             </Link>
           }
         />

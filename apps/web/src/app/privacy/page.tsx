@@ -22,16 +22,16 @@ export default function PrivacyPage() {
         <ul className="list-disc space-y-2 pl-5 text-sm leading-6 text-zinc-600">
           <li>No live attendance, real-time location, or public GPS trails.</li>
           <li>
-            Web surf sessions are manual and self-reported. The web app does
-            not track you in the background.
+            Session logging and hour tracking are not part of this MVP. The web
+            app does not track you in the background.
           </li>
           <li>
             Private visit evidence and private media match candidates are never
             published.
           </li>
           <li>
-            Public rankings show aggregate fields only, never individual
-            session times.
+            SurfHero rankings are not part of this MVP. Historical private
+            session records are not displayed.
           </li>
           <li>Footage matching is opt-in and claims need independent review.</li>
         </ul>
@@ -43,7 +43,7 @@ export default function PrivacyPage() {
         <p className="text-sm leading-6 text-zinc-600">
           Account, data retention, and deletion details will be finalized
           before any pilot. The public beach directory still uses development
-          sample spots; rankings and studio beaches come from live Supabase
+          sample spots; studio beaches come from live Supabase
           where configured.
         </p>
       </section>

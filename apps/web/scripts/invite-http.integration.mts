@@ -17,6 +17,7 @@ import {
   localAnonKey,
   localSupabaseUrl,
 } from "./lib/supabase-test.ts";
+import { resolveSameOriginRedirect } from "./lib/same-origin-redirect.ts";
 
 const base = process.env.INVITE_HTTP_BASE_URL?.replace(/\/$/, "");
 
@@ -290,7 +291,12 @@ describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
           `${testCase.name} unexpected redirect ${loc.pathname}`,
         );
         if (loc.pathname === "/api/invite/clear") {
-          const clearedFollow = await fetch(loc.toString(), {
+          // Validate same-origin BEFORE forwarding the auth cookie.
+          const safeClear = resolveSameOriginRedirect(
+            onboard.headers.get("location"),
+            base,
+          );
+          const clearedFollow = await fetch(safeClear.toString(), {
             redirect: "manual",
             headers: {
               Accept: "text/html",
@@ -303,7 +309,12 @@ describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
             base,
           );
           assert.equal(followLoc.pathname, "/onboarding/find-footage");
-          onboard = await fetch(followLoc.toString(), {
+          // Validate same-origin BEFORE forwarding the auth cookie.
+          const safeFollow = resolveSameOriginRedirect(
+            clearedFollow.headers.get("location"),
+            base,
+          );
+          onboard = await fetch(safeFollow.toString(), {
             redirect: "manual",
             headers: {
               Accept: "text/html",

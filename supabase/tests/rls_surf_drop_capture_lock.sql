@@ -57,17 +57,17 @@ begin
   insert into public.media_assets (
     id, photographer_id, beach_id, surf_drop_id, media_type,
     storage_bucket, storage_path, visibility, moderation_status, status,
-    capture_local_date, declared_byte_size, content_type
+    capture_local_date, capture_taken_at, declared_byte_size, content_type
   ) values
     (
       media_private, photo_p, v_beach_id, drop_open, 'photo',
       'media-private', photo_p::text || '/2026/open.jpg',
-      'private', 'pending', 'ready', '2026-07-01', 100, 'image/jpeg'
+      'private', 'pending', 'ready', '2026-07-01', '2026-07-01T16:00:00Z', 100, 'image/jpeg'
     ),
     (
       media_public, photo_p, v_beach_id, drop_locked, 'photo',
       'media-private', photo_p::text || '/2026/locked.jpg',
-      'public', 'pending', 'ready', '2026-07-02', 100, 'image/jpeg'
+      'public', 'pending', 'ready', '2026-07-02', '2026-07-02T16:00:00Z', 100, 'image/jpeg'
     );
 
   perform set_config('request.jwt.claim.sub', photo_p::text, true);

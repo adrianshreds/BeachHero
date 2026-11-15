@@ -1,5 +1,42 @@
 # BeachHero testing guide
 
+## Current retirement verification
+
+Run offline web commands from `apps/web` (no root package.json):
+
+```bash
+npm run smoke
+npm run typecheck
+```
+
+Use scoped ESLint and `git diff --check` for changed files. Do not start services, build into a running `.next`, install packages, read credentials or run DB/Auth/Storage/browser checks without a separate explicit release. Local generated route types are not an application build or runtime proof.
+
+`npm run smoke` currently includes `scripts/claims-retirement.test.mts` and `scripts/claims-navigation-retirement.test.mts`: actual transpiled action/loader/GET/HEAD fences, no-data legacy pages, rendered navigation and surviving private-preview permission states. Existing route-access tests preserve anonymous/wrong-role redirects and authorized-role deep-link gates. Render/VM tests do not prove whole-request no-Auth behavior, native HTTP status/cache, browser behavior, RLS or byte delivery.
+
+### Required negatives and surviving controls
+
+- `supabase/tests/identity_claims_retirement.sql` is authored for direct privileges/stubs/guards and retained-history checks; **not executed**. SQL role simulation is not genuine JWT proof. A TAP-aware runner must fail on `not ok`, and error paths must settle rollback/sessions.
+- `supabase/tests/rls_security_negatives.sql` has a source-only retirement-negative update; preserve its unrelated security controls. It remains a stateful fixture, not safe on shared/nonempty historical targets.
+- Separately released runtime work must cover direct RPC/table/view denials, stale privileged writes, nonempty historical invariance, concurrent cutoff/timeout rollback and exact fixture cleanup. Old runtime49bindings are obsolete and must not execute.
+- Retain public gallery and authorized private preview positives; pending/withdrawn/foreign denial; upload/finalize, search/live consent, report/takedown, session eligibility and independent SurfHero checks. Matching/discovery must not create identity claims or points.
+
+### CI and aliases — source-wired; runtime PENDING
+
+The workflow `.github/workflows/supabase.yml` now unregisters the legacy identity-success and BeachHero-ranking SQL/API/claim-HTTP commands. The four package aliases `test:identity-claims`, `test:identity-claims-http`, `test:identity-claims-browser`, `test:beachhero-rankings` are removed, not redirected. Their source and historical schema/security markers remain for provenance; matching's no-claims/no-points negatives remain active.
+
+CI source registers `node scripts/run-retirement-tap.mjs` for the unchanged `supabase/tests/identity_claims_retirement.sql`, plus offline `node --test scripts/retirement-ci.test.mjs`. The runner requires explicit `RETIREMENT_DATABASE_URL` (no fallback), disables psql rc/password prompts, uses stop-on-error and bounded subprocess output/time, and does not wrap the SQL's own transaction. It requires one nonzero matching TAP plan and consecutive passing assertions; not-ok, bailout, skip/TODO, missing/duplicate/mismatched plans, malformed output and subprocess failures all fail closed. Raw SQL diagnostics/connection values are not printed. Nonempty stderr also fails closed; inspect any future runner failure under separately scoped sanitized evidence handling. A client timeout/kill does **not** establish backend rollback, session quiescence or safe destructive cleanup; parent-owned failure settlement remains mandatory before a separately released runtime.
+
+Invite HTTP, public/private media, matching, reports, sessions and independent SurfHero registrations remain. The invite-only owned Next child now has an EXIT cleanup trap, explicit readiness failure and wait/reap on exit; this is source authoring, not executed cleanup proof. Existing CI connection values are reused without introducing a default local target. No extension install, SQL edit or permission change was made to satisfy the runner.
+
+**No workflow, SQL, DB/Auth/Storage, build, native HTTP or browser execution occurred in this wiring stage.** Installed pgTAP/operator prerequisites, rollback/session settlement, historical invariance/concurrency and surviving runtime controls remain blocked/pending separate review and release. Offline parser tests use synthetic TAP/transport results, not invented database acceptance.
+
+Current status/holds: [PRODUCT.md](./PRODUCT.md#retirement-status-and-remaining-gates). Independent exact-candidate review then QA and coordinator acceptance remain mandatory; successful offline checks are not merge/deploy authority.
+
+<details>
+<summary>Historical pre-retirement test catalog — superseded, not commands to execute for current acceptance</summary>
+
+The catalog below records the old identity-success contract and original tooling requirements. It is retained for provenance, not a claim those workflows remain product goals or that CI has been migrated. Defaults/ports and fixture cleanup in this history are not an execution grant.
+
 Run checks from the directory that owns the script. There is **no root `package.json`** — web commands live in `apps/web`.
 
 ## Quick local matrix
@@ -65,3 +102,5 @@ Do **not** weaken RLS to make a test pass. Do **not** treat green CI as a substi
 - **PR Gate** runs on every PR.
 - **Web** workflow covers app checks.
 - **Supabase** workflow is path-filtered to `supabase/**`, validator, and docs — run SQL suites locally when your PR only touches `apps/web` but still depends on schema assumptions.
+
+</details>

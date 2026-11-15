@@ -1,9 +1,18 @@
-import { loadClaimReviewContent } from "@/lib/media/claim-delivery";
+// Do not inspect params, load historical claims, or acquire a media client.
+function retiredResponse() {
+  return new Response(null, {
+    status: 410,
+    headers: {
+      "Cache-Control": "private, no-store, max-age=0",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
 
-export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
-  const { id } = await context.params;
-  const result = await loadClaimReviewContent(id);
-  const headers = { "Cache-Control": "private, no-store, max-age=0", "X-Content-Type-Options": "nosniff" };
-  if (!result.ok) return new Response(result.message, { status: result.status, headers });
-  return new Response(result.bytes, { headers: { ...headers, "Content-Type": result.contentType } });
+export async function GET() {
+  return retiredResponse();
+}
+
+export async function HEAD() {
+  return retiredResponse();
 }

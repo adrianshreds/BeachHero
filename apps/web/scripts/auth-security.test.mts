@@ -38,9 +38,9 @@ describe("role routing guards", () => {
   it("maps roles to homes and blocks cross-role paths", () => {
     assert.equal(homePathForRoles(["surfer"]), "/app");
     assert.equal(homePathForRoles(["photographer"]), "/studio");
-    assert.equal(homePathForRoles([]), "/onboarding/role");
+    assert.equal(homePathForRoles([]), "/studio");
     assert.equal(canAccessPath("/app", ["surfer"]), true);
-    assert.equal(canAccessPath("/studio", ["surfer"]), false);
+    assert.equal(canAccessPath("/studio", ["surfer"]), true);
     assert.equal(canAccessPath("/mod", ["photographer"]), false);
     assert.equal(canAccessPath("/mod", ["moderator"]), true);
     assert.equal(isAppRole("surfer"), true);
@@ -51,7 +51,7 @@ describe("role routing guards", () => {
     assert.equal(canAccessPath("/app/footage", ["surfer"]), true);
     assert.equal(canAccessPath("/app/sessions/new", ["photographer"]), false);
     assert.equal(canAccessPath("/studio/upload", ["photographer"]), true);
-    assert.equal(canAccessPath("/studio/drops", ["surfer"]), false);
+    assert.equal(canAccessPath("/studio/drops", ["surfer"]), true);
     assert.equal(canAccessPath("/mod", ["moderator"]), true);
   });
 });

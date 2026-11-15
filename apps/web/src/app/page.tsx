@@ -20,11 +20,9 @@ export default function HomePage() {
             Find your surf media. Photographers keep the credit.
           </h1>
           <p className="max-w-2xl text-base leading-7 text-zinc-600 sm:text-lg">
-            BeachHero connects local surfers and surf photographers. On the web
-            MVP, surfers log sessions manually — self-reported, not
-            GPS-verified. Photographers manage Surf Drops and uploads; private
-            footage stays private until explicitly authorized. Native geofencing
-            is a future option, not available here.
+            BeachHero connects local surfers and surf photographers. Browse published
+            photos and videos by beach and capture time. Photographers enter capture
+            metadata manually; private footage stays private until explicitly authorized.
           </p>
           <div className="flex flex-col gap-3 sm:flex-row">
             <Link
@@ -47,10 +45,8 @@ export default function HomePage() {
         <div className="space-y-3">
           <h2 className="text-xl font-semibold text-zinc-900">For surfers</h2>
           <p className="text-sm leading-6 text-zinc-600">
-            Log self-reported surf sessions in the browser, then confirm whether
-            you surfed. SurfHero hours only count after moderator eligibility
-            review — never from a find-footage request alone. Private Your
-            Footage candidates appear only after photographer authorization.
+            Browse published surf photos and videos without logging a session.
+            Private Your Footage candidates appear only after photographer authorization.
           </p>
         </div>
         <div className="space-y-3">

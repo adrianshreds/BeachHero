@@ -14,10 +14,35 @@ export function homePathForRoles(roles: AppRole[]): string {
   if (roles.includes("surfer")) {
     return "/app";
   }
-  if (roles.includes("photographer")) {
-    return "/studio";
+  // HERO-45 single normal account: a signed-in account with no chosen role
+  // lands on its own-media studio instead of being forced to pick a role.
+  return "/studio";
+}
+
+/**
+ * Any signed-in account; no surfer/photographer choice. Anonymous Supabase
+ * sessions are refused at the DB by public.can_manage_own_media().
+ */
+export const SIGNED_IN_ACCOUNT = "signed-in-account" as const;
+
+export type AccessRequirement = readonly AppRole[] | typeof SIGNED_IN_ACCOUNT;
+
+export function satisfiesRequirement(
+  requirement: AccessRequirement,
+  roles: readonly AppRole[],
+): boolean {
+  if (requirement === SIGNED_IN_ACCOUNT) {
+    return true;
   }
-  return "/onboarding/role";
+  return requirement.some((role) => roles.includes(role));
+}
+
+/**
+ * Referral sharing belongs to optional private discovery and stays on the
+ * existing photographer/moderator roles (isolated product choice, HERO-45).
+ */
+function isReferralSharePath(pathname: string): boolean {
+  return /^\/studio\/drops\/[^/]+\/share(?:\/|$)/.test(pathname);
 }
 
 export function canAccessPath(pathname: string, roles: AppRole[]): boolean {
@@ -25,7 +50,12 @@ export function canAccessPath(pathname: string, roles: AppRole[]): boolean {
     return roles.includes("moderator");
   }
   if (pathname.startsWith("/studio")) {
-    return roles.includes("photographer") || roles.includes("moderator");
+    if (isReferralSharePath(pathname)) {
+      return roles.includes("photographer") || roles.includes("moderator");
+    }
+    // Own-media upload/management: any signed-in account (ownership is
+    // enforced by RLS on photographer_id / storage folder).
+    return true;
   }
   if (pathname.startsWith("/app")) {
     return roles.includes("surfer") || roles.includes("moderator");
@@ -89,18 +119,18 @@ export function resolveProtectedAccess(input: {
     return { type: "allow" };
   }
 
+  if (canAccessPath(pathname, roles)) {
+    return { type: "allow" };
+  }
+
   if (roles.length === 0) {
     return { type: "redirect", pathname: "/onboarding/role" };
   }
 
-  if (!canAccessPath(pathname, roles)) {
-    return {
-      type: "redirect",
-      pathname: "/onboarding/role",
-      search: { error: "wrong-role" },
-    };
-  }
-
-  return { type: "allow" };
+  return {
+    type: "redirect",
+    pathname: "/onboarding/role",
+    search: { error: "wrong-role" },
+  };
 }
 

@@ -2,13 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useId, useState } from "react";
+import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { BrandMark } from "@/components/brand-mark";
 
 const NAV_LINKS = [
   { href: "/", label: "Home", match: "/" },
   { href: "/beaches", label: "Beaches", match: "/beaches" },
-  { href: "/rankings/surfhero", label: "Rankings", match: "/rankings" },
   { href: "/photographers", label: "Photographers", match: "/photographers" },
 ] as const;
 
@@ -27,6 +26,16 @@ export function SiteHeader() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const menuId = useId();
+  const toggleRef = useRef<HTMLButtonElement>(null);
+
+  // Escape closes the open mobile menu and returns focus to its toggle.
+  // Scoped to keydowns inside this header; ignores already-handled events.
+  function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (!open || event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    setOpen(false);
+    toggleRef.current?.focus();
+  }
 
   function isActive(href: string) {
     if (href === "/") {
@@ -36,7 +45,10 @@ export function SiteHeader() {
   }
 
   return (
-    <header className="border-b border-zinc-200 bg-zinc-50">
+    <header
+      className="border-b border-zinc-200 bg-zinc-50"
+      onKeyDown={handleKeyDown}
+    >
       <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
         <Link
           href="/"
@@ -74,6 +86,7 @@ export function SiteHeader() {
         </nav>
 
         <button
+          ref={toggleRef}
           type="button"
           className="inline-flex items-center rounded-md border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-800 md:hidden"
           aria-expanded={open}

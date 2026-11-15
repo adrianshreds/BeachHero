@@ -1,5 +1,14 @@
 # Wave 4 technical planning notes
 
+> **SUPERSEDED HISTORICAL PLAN — not the active work ledger.** The original HERO-17 identity verification and HERO-18 claim-scoring dependency chain is retired. Do not follow the archived “finish claim flow first” instruction. Existing base/PR numbers, proposals and observations below are preserved as historical evidence, not current status or acceptance.
+
+Current direction is capture/upload → moderated beach/time public discovery, with optional separately authorized private preview. Matching/consent and private access controls remain; overlap does not establish identity or grant bytes. SurfHero eligible-hours ranking, media credit/ownership, copyright reports and takedown are independent. Shakas are proposed recognition only, not implemented or point scoring.
+
+Use [PRODUCT.md](./PRODUCT.md), [WEB_MVP_UX.md](./WEB_MVP_UX.md), [TESTING.md](./TESTING.md) and the foreground coordinator's explicit stage release. Local retirement source is authored/reviewed, DB migration unexecuted, candidate unmerged/undeployed; runtime/CI/alias migration and backend access/takedown holds remain. No new execution authority or repair budget follows from this archive.
+
+<details>
+<summary>Original Wave 4 plan — historical, including superseded claim/scoring proposals</summary>
+
 **Base:** `main` @ `8e6fd6757600c829b16a833c3f09a12fe83eefba` (HERO-14 merged)  
 **Dependency order:** HERO-15 → HERO-16 → HERO-24 → HERO-17 → HERO-18  
 **Rule:** Do not implement matching/referral/claims scoring on unreviewed HERO-15 foundations.
@@ -73,3 +82,5 @@
 - Consent revocation + data export/deletion policy (needs product/legal input)
 - Claim disputes UI
 - Minor / sensitive-activity safeguards beyond current bans
+
+</details>

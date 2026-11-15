@@ -1,16 +1,19 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { PublicMediaPreview } from "@/components/public-media-preview";
 import { notFound } from "next/navigation";
 import { MediaReportForm } from "@/components/media-report-form";
 import { StatePanel } from "@/components/state-panel";
 import { secondaryButtonClass } from "@/components/ui-links";
 import { getBeachBySlug } from "@/data/beaches";
 import { getPublicGalleryItem } from "@/lib/media/gallery";
+import { publicMediaNavigation } from "@/lib/media/public-navigation";
+import { appendSafeNext, safeRedirectPath } from "@/lib/auth/safe-redirect";
 import { createClient } from "@/lib/supabase/server";
 
 type MediaDetailProps = {
   params: Promise<{ slug: string; id: string }>;
-  searchParams: Promise<{ report?: string }>;
+  searchParams: Promise<{ report?: string | string[]; captureDate?: string | string[] }>;
 };
 
 export async function generateMetadata({
@@ -24,7 +27,7 @@ export async function generateMetadata({
   }
   return {
     title: `${result.item.mediaType === "video" ? "Video" : "Photo"} · ${beach.name}`,
-    description: `Approved public media at ${beach.name} by ${result.item.photographerDisplayName}.`,
+    description: `Published public media at ${beach.name} by ${result.item.photographerDisplayName}.`,
   };
 }
 
@@ -45,19 +48,20 @@ export default async function PublicMediaDetailPage({
 }: MediaDetailProps) {
   const { slug, id } = await params;
   const query = await searchParams;
+  const navigation = publicMediaNavigation(slug, id, query.captureDate);
   const beach = getBeachBySlug(slug);
   if (!beach) notFound();
 
   const result = await getPublicGalleryItem(id);
   if (!result.ok) {
     return (
-      <main className="mx-auto w-full max-w-3xl space-y-6 px-4 py-10 sm:px-6 sm:py-14">
+      <main className="mx-auto w-full min-w-0 max-w-3xl break-words space-y-6 px-4 py-10 sm:px-6 sm:py-14">
         <p className="text-sm text-zinc-500">
-          <Link href={`/beaches/${slug}`} className="hover:underline">
+          <Link href={navigation.beachHref} className="inline-flex min-h-11 items-center hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900">
             ← {beach.name}
           </Link>
         </p>
-        <StatePanel variant="error" title="Media unavailable" description={result.message} />
+        <StatePanel variant="error" titleAs="h1" title="Media unavailable" description={result.message} />
       </main>
     );
   }
@@ -72,18 +76,18 @@ export default async function PublicMediaDetailPage({
     data: { user },
   } = await supabase.auth.getUser();
   const showReport = query.report === "1";
-  const returnTo = `/beaches/${slug}/media/${id}`;
+  const returnTo = navigation.detailHref;
 
   return (
-    <main className="mx-auto w-full max-w-3xl space-y-8 px-4 py-10 sm:px-6 sm:py-14">
+    <main className="mx-auto w-full min-w-0 max-w-3xl break-words space-y-8 px-4 py-10 sm:px-6 sm:py-14">
       <p className="text-sm text-zinc-500">
-        <Link href="/beaches" className="hover:underline">
+        <Link href="/beaches" className="inline-flex min-h-11 items-center hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900">
           Beaches
         </Link>
         <span aria-hidden className="mx-2">
           /
         </span>
-        <Link href={`/beaches/${slug}`} className="hover:underline">
+        <Link href={navigation.beachHref} className="inline-flex min-h-11 items-center hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900">
           {beach.name}
         </Link>
         <span aria-hidden className="mx-2">
@@ -94,13 +98,13 @@ export default async function PublicMediaDetailPage({
 
       <header className="space-y-2 border-b border-zinc-200 pb-6">
         <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">
-          Approved public {item.mediaType}
+          Published public {item.mediaType}
         </p>
         <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl">
           {beach.name}
         </h1>
         <p className="text-sm text-zinc-600">
-          Photo credit:{" "}
+          {item.mediaType === "video" ? "Video credit:" : "Photo credit:"}{" "}
           <span className="font-medium text-zinc-900">
             {item.photographerDisplayName}
           </span>
@@ -111,38 +115,27 @@ export default async function PublicMediaDetailPage({
         </p>
       </header>
 
-      <figure className="overflow-hidden border border-zinc-200 bg-zinc-100">
-        {item.mediaType === "video" ? (
-          <video
-            src={item.publicUrl}
-            controls
-            className="max-h-[70vh] w-full bg-black"
-            preload="metadata"
-          >
-            Your browser does not support video playback.
-          </video>
-        ) : (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={item.publicUrl}
-            alt={`Approved public photo at ${beach.name} by ${item.photographerDisplayName}`}
-            className="mx-auto max-h-[70vh] w-full object-contain"
-          />
-        )}
+      <figure className="min-w-0 max-w-full overflow-hidden border border-zinc-200 bg-zinc-100">
+        <PublicMediaPreview
+          key={`${item.id}:${item.mediaType}:${item.publicUrl}`}
+          src={item.publicUrl}
+          mediaType={item.mediaType}
+          description={`Published public ${item.mediaType} at ${beach.name} by ${item.photographerDisplayName} on ${formatCaptureDate(item.captureLocalDate)}`}
+        />
         <figcaption className="border-t border-zinc-200 bg-white px-4 py-3 text-xs text-zinc-500">
-          Moderated public gallery item. Private inbox candidates are never shown
+          Published public gallery item. Private inbox candidates are never shown
           on this page.
         </figcaption>
       </figure>
 
       <div className="flex flex-wrap gap-3">
-        <Link href={`/beaches/${slug}`} className={secondaryButtonClass}>
+        <Link href={navigation.beachHref} className={secondaryButtonClass}>
           Back to beach
         </Link>
         {user ? (
           showReport ? null : (
             <Link
-              href={`${returnTo}?report=1`}
+              href={navigation.reportHref}
               className={secondaryButtonClass}
             >
               Report content
@@ -150,7 +143,7 @@ export default async function PublicMediaDetailPage({
           )
         ) : (
           <Link
-            href={`/sign-in?next=${encodeURIComponent(`${returnTo}?report=1`)}`}
+            href={appendSafeNext("/sign-in", safeRedirectPath(navigation.reportHref))}
             className={secondaryButtonClass}
           >
             Sign in to report

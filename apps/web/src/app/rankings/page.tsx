@@ -1,5 +1,6 @@
-import { redirect } from "next/navigation";
+import { PageHeader } from "@/components/page-header";
 
-export default function RankingsIndexPage() {
-  redirect("/rankings/surfhero");
+// Retired page: parent access gates remain; do not fetch private history.
+export default function RetiredPage() {
+  return <PageHeader title="Rankings unavailable" description="Session logging, hour confirmation and SurfHero rankings are not available in this MVP." />;
 }

@@ -214,6 +214,40 @@ if (!existsSync(workflow)) {
   fail(".github/workflows/supabase.yml missing");
 } else {
   const wf = readFileSync(workflow, "utf8");
+  // Deliberately support this workflow's explicit named-step/run shape, not a
+  // substring oracle or general shell/YAML interpreter. Unknown conditions fail
+  // closed for required gates. Commands must match actual executable argv lines.
+  const enabledBlocks = wf.split(/(?=^      - name: )/m).slice(1).filter((block) => {
+    const prefix = wf.slice(0, wf.indexOf(block));
+    const job = prefix.split(/(?=^  [A-Za-z_][\w-]*:)/m).at(-1);
+    const jobCondition = /^    if:\s*(.*)$/m.exec(job)?.[1];
+    const condition = /^        if:\s*(.*)$/m.exec(block)?.[1];
+    const enabled = (value) => value === undefined || value.trim() === "true" || value.trim() === "always()";
+    return enabled(condition) && enabled(jobCondition);
+  });
+  const executable = enabledBlocks.flatMap((block) => {
+    const run = /^        run: ([^\n]*)\n?/m.exec(block);
+    if (!run) return [];
+    const lines = [run[1], ...block.slice(run.index + run[0].length).split("\n").filter((line) => line.startsWith("          ")).map((line) => line.slice(10))];
+    return lines.map((line) => {
+      let quote = "";
+      for (let i = 0; i < line.length; i++) {
+        const char = line[i];
+        if (char.charCodeAt(0) === 92) { i++; continue; }
+        if (quote) { if (char === quote) quote = ""; }
+        else if (char === "'" || char === '"') quote = char;
+        else if (char === "#") return line.slice(0, i).trim();
+      }
+      return line.trim();
+    });
+  });
+  function registered(needle) {
+    if (needle === "RETIREMENT_DATABASE_URL:") return enabledBlocks.some((block) => /^          RETIREMENT_DATABASE_URL:\s*\S/m.test(block));
+    if (needle.endsWith(".sql")) return executable.includes(`-f supabase/tests/${needle}`);
+    if (needle === "test:invite-http") return executable.includes("python3 - <<'PY'") && executable.includes('test_child = subprocess.Popen(shlex.split("npm run test:invite-http"))');
+    if (needle.startsWith("test:")) return executable.includes(`npm run ${needle}`);
+    return executable.includes(needle);
+  }
   for (const needle of [
     "supabase db reset",
     "rls_access.sql",
@@ -226,23 +260,44 @@ if (!existsSync(workflow)) {
     "media_galleries_and_footage_inbox.sql",
     "rls_footage_matching.sql",
     "rls_moderation_reports.sql",
-    "identity_claims.sql",
-    "beachhero_rankings.sql",
+    "node scripts/run-retirement-tap.mjs",
+    "RETIREMENT_DATABASE_URL:",
+    "node --test scripts/retirement-ci.test.mjs",
     "test:surfhero-rankings",
-    "test:beachhero-rankings",
     "test:media-galleries",
     "test:footage-matching",
-    "test:identity-claims",
-    "test:identity-claims-http",
+
     "test:find-footage",
     "test:invite-http",
     "test:moderation-reports",
   ]) {
-    if (!wf.includes(needle)) {
+    if (!registered(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
     }
   }
-  ok("supabase workflow runs migrations and executable RLS tests");
+  const retiredAliases = [
+    "test:beachhero-rankings", "test:identity-claims",
+    "test:identity-claims-http", "test:identity-claims-browser",
+  ];
+  const pkg = JSON.parse(readFileSync(path.join(root, "apps/web/package.json"), "utf8"));
+  for (const alias of retiredAliases) {
+    if (alias in pkg.scripts || wf.includes(alias)) fail(`retired success alias still registered: ${alias}`);
+  }
+  for (const filename of ["identity_claims.sql", "beachhero_rankings.sql"]) {
+    if (wf.includes(filename)) fail(`retired success SQL still registered: ${filename}`);
+  }
+  for (const filename of ["run-retirement-tap.mjs", "retirement-ci.test.mjs"]) {
+    if (!existsSync(path.join(root, "scripts", filename))) fail(`retirement runner/test missing: ${filename}`);
+  }
+  const retirementRunner = path.join(root, "scripts/run-retirement-tap.mjs");
+  if (existsSync(retirementRunner)) {
+    const source = readFileSync(retirementRunner, "utf8");
+    for (const marker of ["identity_claims_retirement.sql", "parseRetirementTap", "ON_ERROR_STOP=1", "--no-password"]) {
+      if (!source.includes(marker)) fail(`retirement runner contract marker missing: ${marker}`);
+    }
+  }
+  if (!existsSync(path.join(root, "supabase/tests/identity_claims_retirement.sql"))) fail("retirement SQL missing");
+  ok("supabase workflow source registers retirement TAP and surviving RLS tests; runtime NOT verified");
 }
 
 const mediaOwnershipTest = path.join(

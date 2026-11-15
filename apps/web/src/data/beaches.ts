@@ -36,7 +36,7 @@ export const SAMPLE_BEACHES: readonly Beach[] = [
     region: "San Clemente, CA",
     country: "USA",
     summary:
-      "World-class peak with multiple named sections. Public gallery will surface opted-in Surf Drop media later.",
+      "World-class peak with multiple named sections. Browse published photos and videos.",
     highlights: ["High-performance peaks", "Consistent sandbars", "Popular contest venue"],
     status: "active",
   },
@@ -47,7 +47,7 @@ export const SAMPLE_BEACHES: readonly Beach[] = [
     region: "Malibu, CA",
     country: "USA",
     summary:
-      "Iconic right-hand point. Sample beach for development routing — web sessions are logged manually.",
+      "Iconic right-hand point. Sample beach for development routing.",
     highlights: ["Long walls", "Crowd-managed lineup", "Easy beach access"],
     status: "active",
   },
@@ -69,7 +69,7 @@ export const SAMPLE_BEACHES: readonly Beach[] = [
     region: "Santa Cruz, CA",
     country: "USA",
     summary:
-      "Cliffside reef/point with elevated photographer angles. Public galleries only show moderated approved media.",
+      "Cliffside reef/point with elevated photographer angles. Browse published photos and videos.",
     highlights: ["Cliff vantage", "Reef sections", "Year-round swell"],
     status: "active",
   },

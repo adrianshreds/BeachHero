@@ -1,12 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import * as beachTime from "@/lib/auth/beach-time";
 import {
   BeachTimeError,
   beachLocalRangeToUtc,
-  formatDateInTimeZone,
-  zonedWallTimeToUtc,
 } from "@/lib/auth/beach-time";
+import { parseCaptureFacts } from "@/lib/media/capture-time";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import { isSurfDropCaptureLocked } from "@/lib/media/drop-capture-lock";
 import {
@@ -20,6 +20,15 @@ import { createClient } from "@/lib/supabase/server";
 
 
 
+type CaptureDropRow = {
+  id: string;
+  photographer_id: string;
+  beach_id: string;
+  capture_local_date: string;
+  capture_start_at: string;
+  capture_end_at: string;
+};
+
 export type StudioActionResult = {
   ok: boolean;
   message?: string;
@@ -31,7 +40,7 @@ export type StudioActionResult = {
 };
 
 async function requirePhotographer() {
-  return requireRolesOrRedirect(["photographer", "moderator"], {
+  return requireRolesOrRedirect("signed-in-account", {
     nextPath: "/studio",
   });
 }
@@ -134,7 +143,8 @@ export async function prepareMediaUploadAction(input: {
   surfDropId?: string | null;
   mimeType: string;
   sizeBytes: number;
-  captureTakenLocal: string;
+  /** Optional beach-local HH:mm; blank means the exact time is unknown. */
+  captureTakenLocal?: string | null;
   captureLocalDate: string;
   intendedVisibility?: "private" | "public";
 }): Promise<StudioActionResult> {
@@ -154,33 +164,16 @@ export async function prepareMediaUploadAction(input: {
     return { ok: false, message: "Choose a valid public beach." };
   }
 
-  let captureTakenAt: string;
-  try {
-    const wall = input.captureTakenLocal.includes("T")
-      ? input.captureTakenLocal
-      : `${input.captureLocalDate}T${input.captureTakenLocal}`;
-    const instant = zonedWallTimeToUtc(wall, beach.timezone);
-    if (formatDateInTimeZone(instant, beach.timezone) !== input.captureLocalDate) {
-      return {
-        ok: false,
-        message: "Capture date must match the beach-local capture time.",
-      };
-    }
-    captureTakenAt = instant.toISOString();
-  } catch (error) {
-    const message =
-      error instanceof BeachTimeError
-        ? error.message
-        : "Invalid beach-local capture time.";
-    return { ok: false, message };
-  }
-
+  // Beach + beach-local date are required; exact time is optional and an
+  // unknown time is stored as NULL (never midnight, now, or upload time).
+  let drop: CaptureDropRow | null = null;
   if (input.surfDropId) {
-    const { data: drop } = await supabase
+    const { data } = await supabase
       .from("surf_drops")
-      .select("id, photographer_id, beach_id")
+      .select("id, photographer_id, beach_id, capture_local_date, capture_start_at, capture_end_at")
       .eq("id", input.surfDropId)
       .maybeSingle();
+    drop = data;
     if (!drop || drop.photographer_id !== userId) {
       return { ok: false, message: "Surf Drop not found for your account." };
     }
@@ -190,6 +183,23 @@ export async function prepareMediaUploadAction(input: {
         message: "Media beach must match the Surf Drop beach.",
       };
     }
+  }
+
+  const facts = parseCaptureFacts({
+    captureLocalDate: input.captureLocalDate,
+    captureTakenLocal: input.captureTakenLocal,
+    timeZone: beach.timezone,
+    beachTime,
+    drop: drop
+      ? {
+          captureLocalDate: drop.capture_local_date,
+          captureStartAt: drop.capture_start_at,
+          captureEndAt: drop.capture_end_at,
+        }
+      : null,
+  });
+  if (!facts.ok) {
+    return { ok: false, message: facts.message };
   }
 
   const mediaId = crypto.randomUUID();
@@ -213,8 +223,8 @@ export async function prepareMediaUploadAction(input: {
     visibility,
     moderation_status: "pending",
     status: "uploading",
-    capture_taken_at: captureTakenAt,
-    capture_local_date: input.captureLocalDate,
+    capture_taken_at: facts.captureTakenAt,
+    capture_local_date: facts.captureLocalDate,
     declared_byte_size: input.sizeBytes,
     content_type: validated.mime,
   });
@@ -306,43 +316,19 @@ export async function markMediaUploadFailedAction(
 export async function requestMediaPublicationAction(
   mediaId: string,
 ): Promise<StudioActionResult> {
-  const { userId } = await requirePhotographer();
+  await requirePhotographer();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(mediaId)) {
+    return { ok: false, message: "Invalid media id." };
+  }
   const supabase = await createClient();
-
-  const { data: media } = await supabase
-    .from("media_assets")
-    .select("id, photographer_id, status, moderation_status")
-    .eq("id", mediaId)
-    .maybeSingle();
-
-  if (!media || media.photographer_id !== userId) {
-    return { ok: false, message: "Media not found for your account." };
+  const { data, error } = await supabase.rpc("publish_owned_media", { p_media_id: mediaId });
+  if (error || data !== mediaId) {
+    return { ok: false, message: error?.message || "Publication was not confirmed." };
   }
-  if (media.status !== "ready") {
-    return { ok: false, message: "Finish the upload before requesting publication." };
-  }
-  if (media.moderation_status === "approved") {
-    return { ok: false, message: "Already approved by moderation." };
-  }
-
-  // Visibility may become public while moderation stays pending — gallery still hidden.
-  const { error } = await supabase
-    .from("media_assets")
-    .update({ visibility: "public" })
-    .eq("id", mediaId)
-    .eq("photographer_id", userId);
-
-  if (error) {
-    return { ok: false, message: error.message };
-  }
-
   revalidatePath("/studio/drops");
-  return {
-    ok: true,
-    mediaId,
-    message:
-      "Submitted for public gallery review. It stays private until a moderator approves.",
-  };
+  revalidatePath("/studio/media");
+  revalidatePath("/beaches");
+  return { ok: true, mediaId, message: "Published publicly. Reports and takedowns still apply." };
 }
 
 export async function updateSurfDropAction(
@@ -472,23 +458,14 @@ export async function updateSurfDropAction(
   };
 }
 
-export async function keepMediaPrivateAction(
-  mediaId: string,
-): Promise<StudioActionResult> {
-
-  const { userId } = await requirePhotographer();
+export async function keepMediaPrivateAction(mediaId: string): Promise<StudioActionResult> {
+  await requirePhotographer();
+  if (!/^[0-9a-f-]{36}$/i.test(mediaId)) return { ok: false, message: "Invalid media id." };
   const supabase = await createClient();
-
-  const { error } = await supabase
-    .from("media_assets")
-    .update({ visibility: "private" })
-    .eq("id", mediaId)
-    .eq("photographer_id", userId)
-    .neq("moderation_status", "approved");
-
-  if (error) {
-    return { ok: false, message: error.message };
-  }
+  const { data, error } = await supabase.rpc("withdraw_owned_media_publication", { p_media_id: mediaId });
+  if (error || data !== mediaId) return { ok: false, message: error?.message || "Withdrawal was not confirmed." };
   revalidatePath("/studio/drops");
-  return { ok: true, mediaId, message: "Kept private." };
+  revalidatePath("/studio/media");
+  revalidatePath("/beaches");
+  return { ok: true, mediaId, message: "Owner publication withdrawn. Legacy moderator publication is unchanged." };
 }

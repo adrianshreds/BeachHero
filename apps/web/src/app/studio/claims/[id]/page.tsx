@@ -1,9 +1,6 @@
-import type { Metadata } from "next";
-import { ClaimDetail } from "@/components/claims/claim-detail";
+import { notFound } from "next/navigation";
 
-export const metadata: Metadata = { title: "Review claim" };
-
-export default async function PhotographerClaimDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  return <ClaimDetail id={id} role="photographer" />;
+/** Retired identity workflow. Never inspect or load historical identifiers. */
+export default function RetiredPage() {
+  notFound();
 }

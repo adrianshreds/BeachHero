@@ -10,14 +10,14 @@ import { createClient } from "@/lib/supabase/server";
 export const metadata: Metadata = { title: "Media library" };
 
 export default async function StudioMediaLibraryPage() {
-  const { userId } = await requireRolesOrRedirect(["photographer", "moderator"], {
+  const { userId } = await requireRolesOrRedirect("signed-in-account", {
     nextPath: "/studio/media",
   });
   const supabase = await createClient();
   const { data: media } = await supabase
     .from("media_assets")
     .select(
-      "id, media_type, visibility, moderation_status, status, capture_local_date, uploaded_at, storage_bucket, surf_drop_id, beaches(name)",
+      "id, media_type, visibility, moderation_status, status, capture_local_date, uploaded_at, storage_bucket, surf_drop_id, beaches(name), owner_media_publications(published_at,withdrawn_at,blocked)",
     )
     .eq("photographer_id", userId)
     .order("uploaded_at", { ascending: false })
@@ -27,7 +27,7 @@ export default async function StudioMediaLibraryPage() {
     <div className="space-y-8">
       <PageHeader
         title="Media library"
-        description="Your private media only. Listing is ownership-scoped by RLS; other photographers cannot see these rows."
+        description="Your media and publication controls. This management listing is ownership-scoped by RLS."
         actions={
           <>
             <Link href="/studio/upload/bulk" className={primaryButtonClass}>
@@ -78,6 +78,8 @@ export default async function StudioMediaLibraryPage() {
                 </div>
                 <MediaModerationControls
                   mediaId={item.id}
+                  storageBucket={item.storage_bucket}
+                  ownerPublication={item.owner_media_publications}
                   visibility={item.visibility}
                   moderationStatus={item.moderation_status}
                   status={item.status}

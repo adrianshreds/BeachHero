@@ -3,7 +3,7 @@ import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { primaryButtonClass } from "@/components/ui-links";
 import { fetchUserRoles } from "@/lib/auth/profile";
-import { getOwnBeachHeroPoints } from "@/lib/beachhero/rankings";
+
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = { title: "Studio" };
@@ -38,11 +38,7 @@ export default async function StudioHomePage() {
     data: { user },
   } = await supabase.auth.getUser();
   const roles = user ? await fetchUserRoles(supabase, user.id) : [];
-  const ownPoints = user ? await getOwnBeachHeroPoints() : null;
-  const activeOwn =
-    ownPoints?.ok
-      ? ownPoints.points.filter((row) => row.status === "active")
-      : [];
+
 
   return (
     <div className="space-y-8">
@@ -71,43 +67,6 @@ export default async function StudioHomePage() {
         ))}
       </ul>
 
-      <section className="space-y-3" aria-labelledby="own-beachhero-points">
-        <h2
-          id="own-beachhero-points"
-          className="text-lg font-semibold text-zinc-900"
-        >
-          Your BeachHero points
-        </h2>
-        <p className="text-sm text-zinc-500">
-          One point per unique verified surfer × beach × capture day. Beach and
-          date only — no surfer identities here.
-        </p>
-        {ownPoints && !ownPoints.ok ? (
-          <p className="text-sm text-zinc-600">{ownPoints.message}</p>
-        ) : activeOwn.length === 0 ? (
-          <p className="text-sm text-zinc-600">
-            No active connection points yet. Points appear after you independently
-            verify a surfer claim.
-          </p>
-        ) : (
-          <ul className="divide-y divide-zinc-100 border border-zinc-200 bg-white text-sm">
-            {activeOwn.slice(0, 8).map((row) => (
-              <li
-                key={row.id}
-                className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-3 text-zinc-800"
-              >
-                <span>
-                  {row.beachName}
-                  <span className="text-zinc-500"> · {row.captureLocalDate}</span>
-                </span>
-                <span className="tabular-nums text-zinc-500">
-                  {row.monthStart.slice(0, 7)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
 
       <ul className="flex flex-col gap-2 text-sm text-zinc-600">
         <li>
@@ -123,13 +82,7 @@ export default async function StudioHomePage() {
           </li>
         ) : null}
       </ul>
-      <p className="text-sm text-zinc-500">
-        See the public{" "}
-        <Link href="/rankings/beachhero" className="underline underline-offset-2">
-          BeachHero rankings
-        </Link>
-        .
-      </p>
+
     </div>
   );
 }

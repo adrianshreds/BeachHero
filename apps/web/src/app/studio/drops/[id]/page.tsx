@@ -9,7 +9,9 @@ import { SingleUploadForm } from "@/components/studio/single-upload-form";
 import { StatePanel } from "@/components/state-panel";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
+import { formatWallInTimeZone } from "@/lib/auth/beach-time";
 import { listStudioBeaches } from "@/lib/media/beaches";
+import { formatCaptureTime } from "@/lib/media/capture-time";
 import { isSurfDropCaptureLocked } from "@/lib/media/drop-capture-lock";
 import { createClient } from "@/lib/supabase/server";
 
@@ -24,7 +26,7 @@ export const instant = false;
 
 export default async function SurfDropDetailPage({ params }: DropPageProps) {
   const { id } = await params;
-  const { userId } = await requireRolesOrRedirect(["photographer", "moderator"], {
+  const { userId } = await requireRolesOrRedirect("signed-in-account", {
     nextPath: `/studio/drops/${id}`,
   });
   const supabase = await createClient();
@@ -48,7 +50,7 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
   const { data: media } = await supabase
     .from("media_assets")
     .select(
-      "id, media_type, visibility, moderation_status, status, capture_local_date, capture_taken_at, uploaded_at, storage_bucket",
+      "id, media_type, visibility, moderation_status, status, capture_local_date, capture_taken_at, uploaded_at, storage_bucket, owner_media_publications(published_at,withdrawn_at,blocked)",
     )
     .eq("surf_drop_id", id)
     .eq("photographer_id", userId)
@@ -121,7 +123,7 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
           <StatePanel
             variant="empty"
             title="No media yet"
-            description="Upload stays in media-private. Nothing here is public until a moderator approves."
+            description="Uploads stay private until you explicitly publish. Reports and takedowns still apply."
           />
         ) : (
           <ul className="divide-y divide-zinc-200 border border-zinc-200 bg-white">
@@ -130,20 +132,20 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <p className="font-medium text-zinc-900">
-                      {item.media_type} · {item.capture_local_date}
+                      {item.media_type} · {item.capture_local_date} ·{" "}
+                      {formatCaptureTime(item.capture_taken_at, timeZone, formatWallInTimeZone)}
                     </p>
                     <p className="text-xs text-zinc-500">
                       Bucket {item.storage_bucket} · uploaded{" "}
                       {new Date(item.uploaded_at).toISOString()}
-                      {item.capture_taken_at
-                        ? ` · capture ${item.capture_taken_at}`
-                        : ""}
                     </p>
                   </div>
                   <span className="text-sm text-zinc-600">{item.status}</span>
                 </div>
                 <MediaModerationControls
                   mediaId={item.id}
+                  storageBucket={item.storage_bucket}
+                  ownerPublication={item.owner_media_publications}
                   visibility={item.visibility}
                   moderationStatus={item.moderation_status}
                   status={item.status}

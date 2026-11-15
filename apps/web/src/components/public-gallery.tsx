@@ -1,11 +1,15 @@
 import Link from "next/link";
+import { PublicMediaPreview } from "@/components/public-media-preview";
 import { EmptyState } from "@/components/empty-state";
 import { StatePanel } from "@/components/state-panel";
 import type { PublicGalleryItem } from "@/lib/media/gallery";
+import { publicMediaNavigation } from "@/lib/media/public-navigation";
 
 type PublicGalleryProps = {
   beachName: string;
   beachSlug: string;
+  /** Selected public capture-date filter; omitted for the legacy beach-wide gallery. */
+  captureLocalDate?: string;
   result:
     | { ok: true; items: PublicGalleryItem[] }
     | { ok: false; items: []; message: string };
@@ -25,10 +29,11 @@ function formatCaptureDate(isoDate: string): string {
 export function PublicGallery({
   beachName,
   beachSlug,
+  captureLocalDate,
   result,
 }: PublicGalleryProps) {
   return (
-    <section aria-labelledby="gallery-heading" className="space-y-4">
+    <section aria-labelledby="gallery-heading" className="min-w-0 space-y-4 break-words">
       <div>
         <h2
           id="gallery-heading"
@@ -37,7 +42,7 @@ export function PublicGallery({
           Public gallery
         </h2>
         <p className="mt-1 text-sm text-zinc-500">
-          Moderated, photographer-approved photos and videos for {beachName}.
+          Published public photos and videos for {beachName}.
           Private match candidates and unpublished uploads never appear here.
         </p>
       </div>
@@ -50,37 +55,28 @@ export function PublicGallery({
         />
       ) : result.items.length === 0 ? (
         <EmptyState
-          title="No public media yet"
-          description={`Nothing approved for ${beachName} has been published. Check back after photographers publish Surf Drops and moderators approve them.`}
+          title={captureLocalDate ? "No public media for this date" : "No public media yet"}
+          description={captureLocalDate
+            ? `No public media published for ${beachName} on ${captureLocalDate}. Try another date or clear the date filter.`
+            : `No public media has been published for ${beachName} yet. Check back after photographers publish footage.`}
         />
       ) : (
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
           {result.items.map((item) => (
-            <li key={item.id}>
+            <li key={item.id} className="min-w-0">
               <Link
-                href={`/beaches/${beachSlug}/media/${item.id}`}
-                className="group block overflow-hidden border border-zinc-200 bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                href={publicMediaNavigation(beachSlug, item.id, captureLocalDate).detailHref}
+                aria-label={`View ${item.mediaType} at ${beachName} by ${item.photographerDisplayName} on ${formatCaptureDate(item.captureLocalDate)}`}
+                className="group block min-w-0 overflow-hidden border border-zinc-200 bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
               >
                 <div className="relative aspect-square">
-                  {item.mediaType === "video" ? (
-                    <video
-                      src={item.publicUrl}
-                      className="h-full w-full object-cover"
-                      muted
-                      playsInline
-                      preload="metadata"
-                      aria-label={`Video by ${item.photographerDisplayName}`}
-                    />
-                  ) : (
-                    // Signed URL is short-lived; detail page remints on open.
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={item.publicUrl}
-                      alt={`Photo by ${item.photographerDisplayName}`}
-                      className="h-full w-full object-cover transition group-hover:opacity-95"
-                      loading="lazy"
-                    />
-                  )}
+                  <PublicMediaPreview
+                    key={`${item.id}:${item.mediaType}:${item.publicUrl}`}
+                    src={item.publicUrl}
+                    mediaType={item.mediaType}
+                    description={`${item.mediaType === "video" ? "Video" : "Photo"} at ${beachName} by ${item.photographerDisplayName}`}
+                    thumbnail
+                  />
                   {item.mediaType === "video" ? (
                     <span className="absolute bottom-2 left-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-white">
                       Video

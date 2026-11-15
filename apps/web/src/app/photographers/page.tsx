@@ -19,10 +19,10 @@ export default function PhotographersPage() {
           Studio entry
         </h1>
         <p className="text-base leading-7 text-zinc-600">
-          Photographers sign in with an email one-time code, then manage Surf
-          Drops and uploads in Studio. Media starts private; public galleries
-          only show moderated, approved publishes. This product is still in
-          development — not a public production launch.
+          Sign in with an email one-time code, then manage Surf Drops and
+          uploads in Studio. Media starts private; choose Publish to share your
+          uploads publicly. This product is still in development — not a public
+          production launch.
         </p>
       </div>
 
@@ -30,17 +30,16 @@ export default function PhotographersPage() {
         <article className="border border-zinc-200 bg-white p-5">
           <h2 className="text-lg font-semibold text-zinc-900">Available now</h2>
           <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-zinc-600">
-            <li>Email-code sign-in and photographer role onboarding</li>
+            <li>Email-code sign-in with one account (no role choice)</li>
             <li>Surf Drop create/edit and private media uploads</li>
+            <li>Manually entered capture beach and date (time optional), separate from upload time</li>
             <li>Bulk upload queue for larger capture sets</li>
           </ul>
         </article>
         <article className="border border-zinc-200 bg-white p-5">
           <h2 className="text-lg font-semibold text-zinc-900">Not on web yet</h2>
           <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-zinc-600">
-            <li>Background GPS / beach geofencing (deferred native work)</li>
             <li>Automatic footage matching engine</li>
-            <li>Payments and claim checkout</li>
           </ul>
         </article>
       </section>
@@ -55,8 +54,12 @@ export default function PhotographersPage() {
       </div>
 
       <p className="mt-6 max-w-2xl text-sm leading-6 text-zinc-500">
-        Private media never becomes public from beach/time overlap alone.
-        Surfers only see authorized Your Footage candidates after you share.
+        Owner-controlled publication is the intended rule; legacy publication
+        paths still need enforcement updates. You can withdraw publications
+        made through Studio; full media removal is not yet available.
+        Signed-in users can report public media. A report alone does not
+        remove it. Moderator takedown should require a verified policy
+        violation; that enforcement is not yet implemented.
       </p>
     </main>
   );

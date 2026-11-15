@@ -12,8 +12,7 @@ import {
   fetchUserRoles,
   resolvePostAuthPath,
 } from "@/lib/auth/profile";
-import type { AppRole } from "@/lib/auth/roles";
-import { canAccessPath, isAppRole } from "@/lib/auth/roles";
+import { canAccessPath } from "@/lib/auth/roles";
 import {
   appendSafeNext,
   safeRedirectPath,
@@ -36,10 +35,6 @@ async function redirectAfterAuth(
   requestedNext: string | null,
 ): Promise<string> {
   const roles = await fetchUserRoles(supabase, user.id);
-  if (roles.length === 0) {
-    return "/onboarding/role";
-  }
-
   const safeNext = safeRedirectPath(requestedNext);
   if (safeNext && canAccessPath(safeNext, roles)) {
     return safeNext;
@@ -163,27 +158,37 @@ export async function signOutAction(): Promise<void> {
   redirect("/");
 }
 
+/**
+ * Retired (HERO-45 single normal account): surfer/photographer selection no
+ * longer exists. Stale form posts are refused before any data access and never
+ * grant or change roles. Existing role rows and history are left untouched.
+ */
 export async function selectRolesAction(
+  _prev: AuthActionResult | null,
+  _formData: FormData,
+): Promise<AuthActionResult> {
+  void _prev;
+  void _formData;
+  return {
+    ok: false,
+    message:
+      "Role selection is no longer needed. Your account can already upload and manage media in Studio.",
+  };
+}
+
+/** Profile setup: saves only the public display name (no roles). */
+export async function saveDisplayNameAction(
   _prev: AuthActionResult | null,
   formData: FormData,
 ): Promise<AuthActionResult> {
-  const selected = formData.getAll("roles").map(String).filter(isAppRole);
-  const roles = selected.filter((role) => role !== "moderator");
   const displayNameRaw = String(formData.get("display_name") ?? "");
-
-  if (roles.length === 0) {
-    return {
-      ok: false,
-      message: "Choose surfer, photographer, or both.",
-    };
-  }
 
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user) {
+  if (!user || user.is_anonymous === true) {
     return { ok: false, message: "Sign in again to continue." };
   }
 
@@ -192,40 +197,27 @@ export async function selectRolesAction(
     return displayName;
   }
 
-  const primaryRole: AppRole = roles.includes("surfer")
-    ? "surfer"
-    : "photographer";
-
-  const { error: profileError } = await supabase
+  // A zero-row update is not an error in PostgREST, so require the caller's
+  // own row back. Never insert a profile or touch roles here.
+  const { data: updated, error } = await supabase
     .from("profiles")
-    .update({
-      primary_role: primaryRole,
-      display_name: displayName.value,
-    })
-    .eq("id", user.id);
+    .update({ display_name: displayName.value })
+    .eq("id", user.id)
+    .select("id")
+    .maybeSingle();
 
-  if (profileError) {
-    return { ok: false, message: "Could not save your profile role." };
+  if (error) {
+    return { ok: false, message: "Could not save your display name." };
   }
-
-  const { error: roleError } = await supabase.from("user_roles").upsert(
-    roles.map((role) => ({
-      user_id: user.id,
-      role,
-    })),
-    { onConflict: "user_id,role" },
-  );
-
-  if (roleError) {
-    return { ok: false, message: "Could not save your roles." };
+  if (!updated || updated.id !== user.id) {
+    return {
+      ok: false,
+      message:
+        "We couldn't find your BeachHero profile. Sign in again or contact support.",
+    };
   }
 
   revalidatePath("/", "layout");
-
-  if (roles.includes("surfer")) {
-    return { ok: true, redirectTo: "/onboarding/find-footage" };
-  }
-
   return { ok: true, redirectTo: "/studio" };
 }
 
@@ -295,5 +287,6 @@ export async function setOptionalPasswordAction(
 }
 
 export async function skipFindFootageAction(): Promise<void> {
-  redirect("/app");
+  // HERO-45: public beach/date browsing, not role-gated /app.
+  redirect("/beaches");
 }

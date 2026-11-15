@@ -1,6 +1,5 @@
-export type BulkJobResult =
-  | { ok: true; mediaId: string }
-  | { ok: false; message: string };
+import type { UploadClientResult } from "./upload-client";
+export type BulkJobResult = UploadClientResult;
 
 export type BulkUploadJob = {
   id: string;

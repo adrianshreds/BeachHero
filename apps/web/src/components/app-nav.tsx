@@ -2,9 +2,9 @@ import { ShellNav, type ShellNavItem } from "@/components/shell-nav";
 
 export const APP_NAV_ITEMS: readonly ShellNavItem[] = [
   { href: "/app", label: "Home", exact: true },
-  { href: "/app/sessions", label: "Sessions" },
   { href: "/app/footage", label: "Your Footage" },
-  { href: "/app/claims", label: "Claims" },
+  // HERO-45: every signed-in account can upload/manage its own media.
+  { href: "/studio", label: "Studio" },
 ];
 
 /** Surfer shell navigation (`/app/*`). */

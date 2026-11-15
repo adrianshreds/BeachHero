@@ -19,6 +19,7 @@ declare
   private_media uuid := '99999999-9999-9999-9999-999999999901';
   public_media uuid := '99999999-9999-9999-9999-999999999902';
   v_claim_id uuid;
+  v_retirement_snapshot jsonb;
   v_claim_candidate uuid := gen_random_uuid();
   v_claim_drop uuid := gen_random_uuid();
   v_token_id uuid := '66666666-6666-6666-6666-666666666601';
@@ -101,15 +102,15 @@ begin
 
   insert into public.media_assets (
     id, photographer_id, beach_id, media_type, storage_bucket, storage_path,
-    visibility, moderation_status, status, capture_local_date
+    visibility, moderation_status, status, capture_local_date, capture_taken_at
   ) values
     (
       private_media, photo_p, beach_id, 'photo', 'media-private',
-      photo_p::text || '/2026/private-neg.jpg', 'private', 'pending', 'ready', current_date
+      photo_p::text || '/2026/private-neg.jpg', 'private', 'pending', 'ready', current_date, null
     ),
     (
       public_media, photo_p, beach_id, 'photo', 'media-public',
-      photo_p::text || '/2026/public-neg.jpg', 'public', 'approved', 'ready', current_date
+      photo_p::text || '/2026/public-neg.jpg', 'public', 'approved', 'ready', current_date, now() - interval '150 minutes'
     )
   on conflict (id) do nothing;
 
@@ -141,13 +142,27 @@ begin
   on conflict (id) do nothing;
 
   -- ========================================================================
-  -- 1. Surfer cannot self-approve identity claim / rebind media owner
+  -- 1. Retired claims deny RPC/raw writes; no new identity/audit/point rows
   -- ========================================================================
+  v_claim_id := gen_random_uuid(); -- No manufactured post-retirement claim.
+  select jsonb_build_array(
+    (select coalesce(jsonb_agg(to_jsonb(c) order by c.id),'[]'::jsonb) from public.identity_claims c),
+    (select coalesce(jsonb_agg(to_jsonb(e) order by e.id),'[]'::jsonb) from public.identity_claim_events e),
+    (select coalesce(jsonb_agg(to_jsonb(l) order by l.id),'[]'::jsonb) from public.beachhero_connection_ledger l)
+  ) into v_retirement_snapshot;
   perform set_config('request.jwt.claim.sub', surfer_a::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
   set local role authenticated;
 
-  v_claim_id := public.request_identity_claim(v_claim_candidate, 'that is me');
+  raised := false;
+  begin
+    perform public.request_identity_claim(v_claim_candidate, 'that is me');
+  exception when insufficient_privilege then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'NEG: retired claim request RPC must be denied';
+  end if;
 
   raised := false;
   begin
@@ -188,21 +203,30 @@ begin
     raise exception 'NEG: claim photographer_id must match media owner';
   end if;
 
-  -- Photographer can approve only through the audited evidence RPC
+  -- Even the owning photographer cannot use the retired transition RPC.
   reset role;
   perform set_config('request.jwt.claim.sub', photo_p::text, true);
   perform set_config('request.jwt.claim.role', 'authenticated', true);
   set local role authenticated;
 
-  perform public.transition_identity_claim(
-    v_claim_id, 'approve', 'Recognized board markings in my original capture', 'recognized_details'
-  );
-
-  select count(*) into cnt
-  from public.beachhero_connection_ledger l
-  where l.claim_id = v_claim_id and l.status = 'active';
-  if cnt <> 1 then
-    raise exception 'NEG: photographer approval should create BeachHero ledger point';
+  raised := false;
+  begin
+    perform public.transition_identity_claim(
+      v_claim_id, 'approve', 'Synthetic stale submission', 'recognized_details'
+    );
+  exception when insufficient_privilege then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'NEG: retired transition RPC must be denied';
+  end if;
+  reset role;
+  if v_retirement_snapshot is distinct from jsonb_build_array(
+    (select coalesce(jsonb_agg(to_jsonb(c) order by c.id),'[]'::jsonb) from public.identity_claims c),
+    (select coalesce(jsonb_agg(to_jsonb(e) order by e.id),'[]'::jsonb) from public.identity_claim_events e),
+    (select coalesce(jsonb_agg(to_jsonb(l) order by l.id),'[]'::jsonb) from public.beachhero_connection_ledger l)
+  ) then
+    raise exception 'NEG: retired submissions must preserve claims/events/ledger';
   end if;
 
   -- ========================================================================
@@ -367,9 +391,14 @@ begin
   perform set_config('request.jwt.claim.role', 'authenticated', true);
   set local role authenticated;
 
-  select count(*) into cnt from public.beachhero_connection_ledger;
-  if cnt <> 0 then
-    raise exception 'NEG: unrelated authenticated user must not read raw BeachHero ledger';
+  raised := false;
+  begin
+    select count(*) into cnt from public.beachhero_connection_ledger;
+  exception when insufficient_privilege then
+    raised := true;
+  end;
+  if not raised then
+    raise exception 'NEG: authenticated historical ledger SELECT must be revoked';
   end if;
 
   select count(*) into cnt from public.referral_tokens;

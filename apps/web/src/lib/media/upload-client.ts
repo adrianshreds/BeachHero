@@ -1,6 +1,5 @@
 import {
   finalizeMediaUploadAction,
-  markMediaUploadFailedAction,
   prepareMediaUploadAction,
   requestMediaPublicationAction,
 } from "@/app/actions/studio";
@@ -14,26 +13,171 @@ export type UploadClientInput = {
   captureTakenLocal: string;
   captureLocalDate: string;
   submitForPublic?: boolean;
+  savedMediaId?: string;
+  /** With `savedMediaId`: the stored object still needs finalizing (no re-upload). */
+  resumeFrom?: "finalize";
+  /** Truthful stage hints for UI copy. Not byte progress; not server verification. */
+  onStage?: (stage: UploadStage) => void;
 };
 
+export type UploadStage = "checking" | "uploading" | "finalizing" | "publishing";
+
 export type UploadClientResult =
-  | { ok: true; mediaId: string }
-  | { ok: false; message: string };
+  | { ok: true; mediaId: string; publication?: "published" | "private" }
+  | {
+      ok: false;
+      message: string;
+      stage?: "validation" | "upload" | "finalize" | "publication";
+      mediaId?: string;
+      /**
+       * With `stage: "upload"`: the Storage upload threw or returned an error, so whether any bytes
+       * arrived is unknown. The reserved `mediaId` is kept for observation only;
+       * it is never safe to finalize, publish or re-upload it automatically.
+       */
+      transfer?: "unknown";
+      /**
+       * `unknown`: no trustworthy outcome — thrown, or a returned failure the action
+       * cannot classify (refusals and RPC/fetch errors share one shape); it may be public.
+       * `not_confirmed` is reserved for a future typed discriminator; not emitted today.
+       * `not_requested`: publish is unchecked, so no publication request was sent;
+       * the saved file's existing status is unchanged (and possibly still unknown).
+       */
+      publication?: "not_confirmed" | "unknown" | "not_requested";
+      /**
+       * `unknown`: no trustworthy outcome — thrown, or a returned failure the
+       * action cannot classify (it uses one shape for refusals and RPC transport
+       * errors). `rejected` is reserved for a future typed backend discriminator;
+       * this client never emits it today.
+       */
+      finalization?: "rejected" | "unknown";
+    };
+
+/**
+ * Local preflight only, not authoritative verification: a modified client can
+ * bypass this. Never send this duration as trusted server evidence.
+ */
+export function checkLocalVideoDuration(file: File): Promise<string | null> {
+  const unreadable = "This browser could not verify the video's duration. The browser may not support its encoding, or the file may be damaged or have missing duration metadata. Check the clip and try another browser or export a new MP4/MOV of 20 seconds or less. The file extension does not guarantee compatibility.";
+  return new Promise((resolve) => {
+    let video: HTMLVideoElement | undefined;
+    let url: string | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const finish = (message: string | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (video) {
+        video.onloadedmetadata = null;
+        video.onerror = null;
+        video.removeAttribute("src");
+        video.load();
+      }
+      if (url !== undefined) URL.revokeObjectURL(url);
+      resolve(message);
+    };
+    try {
+      video = document.createElement("video");
+      video.preload = "metadata";
+      video.muted = true;
+      video.onloadedmetadata = () => {
+        const seconds = video!.duration;
+        finish(
+          !Number.isFinite(seconds) || seconds <= 0 ? unreadable
+            : seconds > 20 ? "Videos must be 20 seconds or less. Trim this clip before uploading; BeachHero does not trim videos automatically."
+              : null,
+        );
+      };
+      video.onerror = () => finish(unreadable);
+      timer = setTimeout(() => finish(unreadable), 10_000);
+      url = URL.createObjectURL(file);
+      video.src = url;
+    } catch {
+      finish(unreadable);
+    }
+  });
+}
+
+function publicationUnknown(mediaId: string, detail: string): UploadClientResult {
+  return {
+    ok: false,
+    stage: "publication",
+    mediaId,
+    publication: "unknown",
+    message: `Publication outcome unknown (${detail}). This media may already be public. Retry publication for the same saved media; it will not be uploaded again.`,
+  };
+}
+
+async function publishSaved(mediaId: string, onStage?: UploadClientInput["onStage"]): Promise<UploadClientResult> {
+  onStage?.("publishing");
+  try {
+    const result = await requestMediaPublicationAction(mediaId);
+    // The action returns one `{ ok: false, message }` shape for refusals and for
+    // RPC/fetch errors; without a typed discriminator it may already be public.
+    if (!result.ok) return publicationUnknown(mediaId, result.message ?? "no reason returned");
+    return { ok: true, mediaId, publication: "published" };
+  } catch {
+    return publicationUnknown(mediaId, "no response");
+  }
+}
 
 /**
  * Browser upload pipeline shared by single and bulk flows.
  * Failures are isolated per file; callers decide retry UX.
  */
+async function finalizeSaved(input: UploadClientInput, mediaId: string): Promise<UploadClientResult> {
+  input.onStage?.("finalizing");
+  const unconfirmed = (detail: string): UploadClientResult => ({
+    ok: false,
+    stage: "finalize",
+    finalization: "unknown",
+    mediaId,
+    message: `Finalization outcome unknown (${detail}). The file is stored, but it may or may not have been finalized, and this page cannot confirm which. Retrying finalizes the same file without uploading it again.`,
+  });
+  try {
+    const finalized = await finalizeMediaUploadAction({ mediaId });
+    // finalizeMediaUploadAction returns the same `{ ok: false, message }` shape
+    // for refusals and for RPC/transport errors, so a returned failure is not a
+    // trustworthy "not finalized". An "Only uploading media can be finalized"
+    // refusal may follow a lost success; it is never read as success either.
+    if (!finalized.ok) return unconfirmed(finalized.message ?? "no reason returned");
+  } catch {
+    return unconfirmed("no response");
+  }
+  if (input.submitForPublic) return publishSaved(mediaId, input.onStage);
+  return { ok: true, mediaId, publication: "private" };
+}
+
 export async function uploadPrivateMediaFile(
   input: UploadClientInput,
 ): Promise<UploadClientResult> {
+  if (input.savedMediaId) {
+    if (input.resumeFrom === "finalize") return finalizeSaved(input, input.savedMediaId);
+    // Publication needs affirmative current intent; an earlier checked box is not consent.
+    if (input.submitForPublic !== true) {
+      return {
+        ok: false,
+        stage: "publication",
+        mediaId: input.savedMediaId,
+        publication: "not_requested",
+        message:
+          "Publication not requested: “Publish publicly” is unchecked, so nothing was sent. This saved file's earlier publication status is unchanged, and unchecking does not withdraw media that may already be public. If you can find it in your Media library (100 most recent uploads, no media ids shown), its controls show and change its publication.",
+      };
+    }
+    return publishSaved(input.savedMediaId, input.onStage);
+  }
+  input.onStage?.("checking");
   const validated = validateMediaFile({
     mimeType: input.file.type,
     sizeBytes: input.file.size,
     fileName: input.file.name,
   });
   if (!validated.ok) {
-    return { ok: false, message: validated.message };
+    return { ok: false, stage: "validation", message: validated.message };
+  }
+  if (validated.mediaType === "video") {
+    const durationError = await checkLocalVideoDuration(input.file);
+    if (durationError) return { ok: false, stage: "validation", message: durationError };
   }
 
   const prepared = await prepareMediaUploadAction({
@@ -52,36 +196,43 @@ export async function uploadPrivateMediaFile(
     };
   }
 
+  input.onStage?.("uploading");
   const supabase = createClient();
-  const { error: uploadError } = await supabase.storage
-    .from(prepared.storageBucket ?? "media-private")
-    .upload(prepared.storagePath, input.file, {
-      upsert: false,
-      contentType: validated.mime,
-      cacheControl: "3600",
-    });
+  let uploadError: { message?: string } | null;
+  try {
+    ({ error: uploadError } = await supabase.storage
+      .from(prepared.storageBucket ?? "media-private")
+      .upload(prepared.storagePath, input.file, {
+        upsert: false,
+        contentType: validated.mime,
+        cacheControl: "3600",
+      }));
+  } catch {
+    // No response: the transfer may or may not have reached Storage. Keep the
+    // reserved id, but never mark it failed, finalize, publish or re-upload it.
+    return {
+      ok: false,
+      stage: "upload",
+      transfer: "unknown",
+      mediaId: prepared.mediaId,
+      message:
+        "Upload outcome unknown: no response came back from the file transfer, so this page cannot tell whether the file arrived. Nothing further was sent for this upload.",
+    };
+  }
 
   if (uploadError) {
-    await markMediaUploadFailedAction(prepared.mediaId);
+    // A returned error alone does not prove that no bytes reached Storage.
+    // Without proved non-acceptance, preserve the reservation for observation
+    // rather than risk destructive cleanup or a duplicate transfer on retry.
     return {
       ok: false,
-      message: uploadError.message || "Storage upload failed.",
+      stage: "upload",
+      transfer: "unknown",
+      mediaId: prepared.mediaId,
+      message:
+        "Upload outcome unknown: the file transfer returned an error, so this page cannot tell whether the file arrived. Nothing further was sent for this upload.",
     };
   }
 
-  const finalized = await finalizeMediaUploadAction({
-    mediaId: prepared.mediaId,
-  });
-  if (!finalized.ok) {
-    return {
-      ok: false,
-      message: finalized.message ?? "Could not finalize upload.",
-    };
-  }
-
-  if (input.submitForPublic) {
-    await requestMediaPublicationAction(prepared.mediaId);
-  }
-
-  return { ok: true, mediaId: prepared.mediaId };
+  return finalizeSaved(input, prepared.mediaId);
 }

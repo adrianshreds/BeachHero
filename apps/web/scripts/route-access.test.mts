@@ -13,13 +13,16 @@ const NESTED_ROUTES = [
   "/app/sessions/new",
   "/app/footage",
   "/app/claims",
+  "/app/claims/11111111-1111-4111-8111-111111111111",
   "/studio",
   "/studio/upload",
   "/studio/drops",
   "/studio/claims",
+  "/studio/claims/11111111-1111-4111-8111-111111111111",
   "/mod",
   "/mod/reports",
   "/mod/disputes",
+  "/mod/disputes/11111111-1111-4111-8111-111111111111",
 ] as const;
 
 function redirectOf(
@@ -53,24 +56,23 @@ describe("protected nested route access matrix", () => {
       assert.equal(canAccessPath(pathname, ["photographer"]), false);
     }
 
+    // HERO-45: own-media /studio routes are open to any signed-in account.
     for (const pathname of NESTED_ROUTES.filter((p) =>
       p.startsWith("/studio"),
     )) {
-      const decision = redirectOf(pathname, true, ["surfer"]);
-      assert.deepEqual(decision, {
+      assert.deepEqual(redirectOf(pathname, true, ["surfer"]), { type: "allow" });
+      assert.deepEqual(redirectOf(pathname, true, []), { type: "allow" });
+      assert.equal(canAccessPath(pathname, ["surfer"]), true);
+    }
+
+    for (const pathname of NESTED_ROUTES.filter((p) => p.startsWith("/mod"))) {
+      assert.deepEqual(redirectOf(pathname, true, ["surfer", "photographer"]), {
         type: "redirect",
         pathname: "/onboarding/role",
         search: { error: "wrong-role" },
       });
-      assert.equal(canAccessPath(pathname, ["surfer"]), false);
+      assert.equal(canAccessPath(pathname, ["surfer", "photographer"]), false);
     }
-
-    const modDenied = redirectOf("/mod", true, ["surfer", "photographer"]);
-    assert.deepEqual(modDenied, {
-      type: "redirect",
-      pathname: "/onboarding/role",
-      search: { error: "wrong-role" },
-    });
   });
 
   it("allows authorized roles on nested routes and sends role-less users to onboarding", () => {
@@ -94,9 +96,9 @@ describe("protected nested route access matrix", () => {
       });
     }
 
-    assert.deepEqual(redirectOf("/mod", true, ["moderator"]), {
-      type: "allow",
-    });
+    for (const pathname of NESTED_ROUTES.filter((p) => p.startsWith("/mod"))) {
+      assert.deepEqual(redirectOf(pathname, true, ["moderator"]), { type: "allow" });
+    }
 
     assert.deepEqual(redirectOf("/app/footage", true, []), {
       type: "redirect",

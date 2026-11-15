@@ -11,7 +11,7 @@ import { createClient } from "@/lib/supabase/server";
 export const metadata: Metadata = { title: "Bulk upload" };
 
 export default async function StudioBulkUploadPage() {
-  const { userId } = await requireRolesOrRedirect(["photographer", "moderator"], {
+  const { userId } = await requireRolesOrRedirect("signed-in-account", {
     nextPath: "/studio/upload/bulk",
   });
   const beachResult = await listStudioBeaches();

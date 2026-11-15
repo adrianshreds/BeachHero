@@ -1,5 +1,3 @@
-import { StatePanel } from "@/components/state-panel";
-
 export default function Loading() {
-  return <StatePanel variant="loading" title="Loading sessions…" />;
+  return <p role="status">Session logging is not available in this MVP.</p>;
 }

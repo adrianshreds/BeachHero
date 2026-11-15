@@ -222,5 +222,7 @@ export async function cancelFindFootageAction(
 
 export async function skipFindFootageNow(): Promise<void> {
   await clearInvitePrefill();
-  redirect("/app");
+  // HERO-45: "Not now" goes to approved public beach/date browsing. /app is
+  // legacy private discovery (surfer role) and is deliberately not granted.
+  redirect("/beaches");
 }

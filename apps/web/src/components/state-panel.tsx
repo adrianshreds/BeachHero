@@ -7,6 +7,8 @@ type StatePanelProps = {
   title: string;
   description?: ReactNode;
   action?: ReactNode;
+  /** Title element; defaults to a paragraph. Use "h1" only when the panel is the page's sole content. */
+  titleAs?: "p" | "h1";
 };
 
 /**
@@ -20,6 +22,7 @@ export function StatePanel({
   title,
   description,
   action,
+  titleAs: Title = "p",
 }: StatePanelProps) {
   const tone =
     variant === "error"
@@ -40,13 +43,13 @@ export function StatePanel({
           <div className="mx-auto h-3 w-2/3 animate-pulse rounded bg-zinc-200" />
         </div>
       ) : null}
-      <p
+      <Title
         className={`text-base font-medium ${
           variant === "error" ? "text-red-900" : "text-zinc-900"
         }`}
       >
         {title}
-      </p>
+      </Title>
       {description ? (
         <p
           className={`mx-auto mt-2 max-w-md text-sm leading-6 ${

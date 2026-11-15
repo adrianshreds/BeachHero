@@ -5,10 +5,14 @@ on:
     branches: [main]
     paths:
       - "apps/web/**"
+      - "supabase/**"
+      - "docs/TESTING.md"
       - ".github/workflows/web.yml"
   pull_request:
     paths:
       - "apps/web/**"
+      - "supabase/**"
+      - "docs/TESTING.md"
       - ".github/workflows/web.yml"
 
 jobs:

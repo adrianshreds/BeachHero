@@ -9,7 +9,7 @@ import { createClient } from "@/lib/supabase/server";
 export const metadata: Metadata = { title: "Drops" };
 
 export default async function StudioDropsPage() {
-  const { userId } = await requireRolesOrRedirect(["photographer", "moderator"], {
+  const { userId } = await requireRolesOrRedirect("signed-in-account", {
     nextPath: "/studio/drops",
   });
   const supabase = await createClient();

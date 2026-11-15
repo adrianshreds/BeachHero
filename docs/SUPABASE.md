@@ -1,4 +1,29 @@
-# BeachHero Supabase backend (HERO-5)
+# BeachHero Supabase backend
+
+## Current contract — retirement candidate, not an applied migration
+
+See [PRODUCT.md](./PRODUCT.md#retirement-status-and-remaining-gates) for exact source/runtime limitations. The forward `20261110110000_retire_identity_claims.sql` is authored and source-reviewed, **not executed**. Do not infer installed DB privileges or a definitive cutoff from its source.
+
+- Active flow: capture/upload with beach-local capture metadata → moderation → approved public gallery discovery. Optional consented private matching/preview requires explicit media authorization, never identity verification.
+- `profiles`, roles, beaches, surf sessions, discovery requests, drops, media, referrals, footage candidates and moderation/audit records retain their independent purposes. SurfHero eligible-hours ranking is unchanged.
+- The retirement migration stubs request/transition identity RPCs and BeachHero month-close, revokes product access to historical claim/event/score tables and scoring views (including column grants), guards stale feature writes and disconnects the claim-award trigger. It does not drop historical tables, enums, functions or data, invent replacement points or rewrite histories.
+- Retained identity claims/events, connection ledger, month closures and archives are **historical schema**, not active product APIs. Their old descriptions below explain lineage only. JWT/Auth claims, copyright complaints, media ownership/credit and reports/takedown are not retired.
+- Preserve private media authorization, live consent, pending/withdrawn denial, report/eligibility boundaries and server-only Storage resolution. Removing identity-dispute preview access does not grant moderators a replacement private-media access path. Backend access/revocation and takedown holds remain.
+
+### Required verification / operations authority
+
+No reset, migration, Auth/Storage call or service start is authorized by this guide. An execution release must name an exclusive disposable endpoint, owner, fixtures, deadline, failure recovery and cleanup; never fall back to shared 543xx, production or existing Next 3000. Old runtime49bindings are obsolete and must not run. Preserve historical rows/FKs; retention/export/erasure needs separate scope, not DROP CASCADE.
+
+Required engine evidence includes effective overload/ACL/trigger inventory, actual migration/TAP, genuine client denials and service stale-write guards, nonempty historical upgrade invariance, lock-timeout rollback and observed old-writer cutoff. Fresh empty-schema assertions are not upgrade/concurrency proof. Required surviving positives/negatives include public/private bytes, withdrawal/foreign denial, upload, search/consent, reports/takedown and SurfHero.
+
+Current offline boundaries and pending CI/alias migration are documented in [TESTING.md](./TESTING.md). No SQL/CI or runtime-contract edits occur in this docs stage.
+
+<details>
+<summary>Historical pre-retirement HERO-5–18 backend notes and completion record — superseded, not execution instructions</summary>
+
+Everything below is retained historical evidence, including old claim/scoring RPC behavior, grants, local commands and checked acceptance items. It does not describe the new candidate's intended active APIs, prove its runtime state or authorize replaying legacy success fixtures.
+
+# Historical BeachHero Supabase backend (HERO-5)
 
 Secure shared PostgreSQL + Auth + Storage design for the **web-first** Next.js MVP. Types and policies are reusable later for Expo (`apps/mobile`) without redesigning trust boundaries.
 
@@ -175,3 +200,5 @@ Migrations (repeatable via `supabase db reset`):
 30. `20261103100100_hero24_trusted_candidate_withdrawal.sql` — session-flagged trusted withdraw helpers so surfer cancel/opt-out reconcile works under JWT
 31. `20261103110000_hero17_independent_identity_claims.sql` — authenticated claim RPCs, independent evidence, private audit trail, immutable provenance, legacy approval revocation, and dispute/revocation credit reversal
 32. `20261103200000_beachhero_monthly_rankings.sql` — capture-local month public rankings, winner archives, own-points view, moderator month-close
+
+</details>

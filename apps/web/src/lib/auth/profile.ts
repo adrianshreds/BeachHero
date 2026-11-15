@@ -53,9 +53,6 @@ export async function resolvePostAuthPath(
   user: User,
 ): Promise<string> {
   const roles = await fetchUserRoles(supabase, user.id);
-  if (roles.length === 0) {
-    return "/onboarding/role";
-  }
   return homePathForRoles(roles);
 }
 

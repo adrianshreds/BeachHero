@@ -9,7 +9,6 @@ import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links"
 import { listFootageInbox } from "@/lib/media/footage-inbox";
 import {
   listPublicGalleryForBeach,
-  type PublicGalleryItem,
   type PublicGalleryResult,
 } from "@/lib/media/gallery";
 import { createClient } from "@/lib/supabase/server";
@@ -86,21 +85,11 @@ export default async function FindFootageResultsPage({
     request.status === "cancelled" ? "cancelled" : params.status,
   );
 
-  const gallery = beachSlug
-    ? await listPublicGalleryForBeach(beachSlug, { limit: 48 })
-    : {
-        ok: false as const,
-        items: [] as PublicGalleryItem[],
-        message: "Beach unavailable.",
-      };
-  const sameDayResult: PublicGalleryResult = gallery.ok
-    ? {
-        ok: true,
-        items: gallery.items.filter(
-          (item) => item.captureLocalDate === request.local_surf_date,
-        ),
-      }
-    : { ok: false, items: [], message: gallery.message };
+  const sameDayResult: PublicGalleryResult = beachSlug
+    ? await listPublicGalleryForBeach(beachSlug, {
+        limit: 48, captureLocalDate: request.local_surf_date,
+      })
+    : { ok: false, items: [], message: "Beach unavailable." };
 
   const inbox = await listFootageInbox();
   const relatedInbox = inbox.ok
@@ -130,8 +119,13 @@ export default async function FindFootageResultsPage({
         <PublicGallery
           beachName={beach?.name ?? "this beach"}
           beachSlug={beachSlug}
+          captureLocalDate={request.local_surf_date}
           result={sameDayResult}
         />
+      ) : null}
+
+      {beachSlug ? (
+        <p><Link href={`/beaches/${encodeURIComponent(beachSlug)}?captureDate=${encodeURIComponent(request.local_surf_date)}`} className="text-sm underline">Browse public media for this date</Link></p>
       ) : null}
 
       <section className="space-y-4">

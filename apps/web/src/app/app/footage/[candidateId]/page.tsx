@@ -3,8 +3,6 @@ import Link from "next/link";
 import { StatePanel } from "@/components/state-panel";
 import { secondaryButtonClass } from "@/components/ui-links";
 import { getFootageCandidateDetail } from "@/lib/media/footage-inbox";
-import { AuthForm } from "@/components/auth-form";
-import { requestIdentityClaimAction } from "@/app/actions/identity-claims";
 
 export const metadata: Metadata = { title: "Footage detail" };
 
@@ -110,24 +108,7 @@ export default async function FootageDetailPage({ params }: FootageDetailProps) 
         </div>
       ) : null}
 
-      {item.authorizationStatus === "visible_to_surfer" && item.previewAvailable ? (
-        <section className="max-w-xl space-y-3">
-          <h2 className="text-lg font-semibold">Is that you?</h2>
-          <p className="text-sm text-zinc-600">
-            The photographer must independently verify your claim before approving it.
-          </p>
-          <AuthForm action={requestIdentityClaimAction} submitLabel="That's me" pendingLabel="Requesting…">
-            <input type="hidden" name="candidate_id" value={candidateId} />
-            <label className="text-sm font-medium" htmlFor="claim-message">Message to the photographer (optional)</label>
-            <textarea id="claim-message" name="surfer_message" maxLength={1000} rows={3} className="rounded-md border border-zinc-300 p-3" />
-          </AuthForm>
-        </section>
-      ) : null}
-
       <div className="flex flex-wrap gap-3">
-        <Link href="/app/claims" className={secondaryButtonClass}>
-          That’s me claims
-        </Link>
         <Link
           href={`/beaches/${item.beachSlug}`}
           className={secondaryButtonClass}

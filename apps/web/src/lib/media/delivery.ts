@@ -77,21 +77,11 @@ export async function loadPublicGalleryContent(
 
     // Path lookup is service-role only after the public eligibility check.
     const admin = createAdminClient();
-    const { data: asset, error: assetError } = await admin
-      .from("media_assets")
-      .select(
-        "storage_bucket, storage_path, content_type, visibility, moderation_status, status",
-      )
-      .eq("id", mediaId)
-      .maybeSingle();
-    if (
-      assetError ||
-      !asset ||
-      asset.visibility !== "public" ||
-      asset.moderation_status !== "approved" ||
-      asset.status !== "ready" ||
-      asset.storage_bucket !== "media-public"
-    ) {
+    const { data: resolved, error: assetError } = await admin.rpc(
+      "resolve_public_gallery_storage", { p_media_id: mediaId },
+    );
+    const asset = Array.isArray(resolved) && resolved.length === 1 ? resolved[0] : null;
+    if (assetError || !asset || !["media-public", "media-private"].includes(asset.storage_bucket) || !asset.storage_path) {
       return { ok: false, status: 404, message: "Media is not publicly available." };
     }
 

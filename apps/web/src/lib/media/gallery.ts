@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { mediaContentUrl } from "@/lib/media/delivery";
+import { isValidCaptureLocalDate } from "@/lib/media/capture-date";
 
 export type PublicGalleryItem = {
   id: string;
@@ -47,20 +48,31 @@ function mapRow(row: {
   };
 }
 
+// Re-exported for existing callers; the pure implementation lives in capture-date.ts.
+export { isValidCaptureLocalDate };
+
 export async function listPublicGalleryForBeach(
   beachSlug: string,
-  options?: { limit?: number; offset?: number },
+  options?: { limit?: number; offset?: number; captureLocalDate?: string },
 ): Promise<PublicGalleryResult> {
+  if (options?.captureLocalDate !== undefined && !isValidCaptureLocalDate(options.captureLocalDate)) {
+    return { ok: false, items: [], message: "Choose a valid capture date in YYYY-MM-DD format." };
+  }
   const limit = Math.min(Math.max(options?.limit ?? 48, 1), 96);
   const offset = Math.max(options?.offset ?? 0, 0);
 
   try {
     const supabase = await createClient();
-    const { data, error } = await supabase
+    let query = supabase
       .from("media_public_gallery")
       .select(GALLERY_SELECT)
-      .eq("beach_slug", beachSlug)
+      .eq("beach_slug", beachSlug);
+    if (options?.captureLocalDate !== undefined) {
+      query = query.eq("capture_local_date", options.captureLocalDate);
+    }
+    const { data, error } = await query
       .order("capture_local_date", { ascending: false })
+      .order("id", { ascending: true })
       .range(offset, offset + limit - 1);
 
     if (error) {

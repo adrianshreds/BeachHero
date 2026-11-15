@@ -1,8 +1,6 @@
-import type { Metadata } from "next";
-import { ClaimList } from "@/components/claims/claim-list";
+import { notFound } from "next/navigation";
 
-export const metadata: Metadata = { title: "Review claims" };
-
-export default function StudioClaimsPage() {
-  return <ClaimList role="photographer" />;
+/** Retired identity workflow; parent authentication and role gates remain intact. */
+export default function RetiredPage() {
+  notFound();
 }

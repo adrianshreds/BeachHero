@@ -1,24 +1,96 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { getCurrentConnectivityHint } from "@/components/offline-notice";
+import { OFFLINE_SUBMIT_MESSAGE, UNCONFIRMED_SUBMIT_MESSAGE, useSubmissionLock } from "@/components/use-reliable-submit";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
 import { runBulkUploadJobs } from "@/lib/media/bulk-queue";
-import { uploadPrivateMediaFile } from "@/lib/media/upload-client";
+import { buildBulkCaptureFacts } from "@/lib/media/capture-time";
+import { uploadPrivateMediaFile, type UploadClientResult, type UploadStage } from "@/lib/media/upload-client";
 import {
   MEDIA_ALLOWED_MIME,
   MEDIA_MAX_BYTES,
   validateMediaFile,
 } from "@/lib/media/upload-rules";
-import type { BeachOption } from "./single-upload-form";
+import {
+  nextSavedUploadState,
+  savedUploadMessage,
+  type BeachOption,
+  type SavedUploadState,
+} from "./single-upload-form";
+import { createDefaultUploadStatusChecker, UploadStatusCheck } from "./upload-status-check";
 
 type QueueItem = {
   id: string;
   file: File;
-  status: "queued" | "uploading" | "done" | "error";
+  /** `invalid`: rejected by local browser checks; never sent and not retryable. */
+  status: "queued" | "uploading" | "done" | "error" | "invalid";
   message?: string;
   mediaId?: string;
+  savedMediaId?: string;
+  /** `upload`: transfer outcome unknown; observation only, never retried or removed. */
+  savedStage?: SavedUploadState["stage"];
+  /** Lost acknowledgement for the saved stage; sticky until a confirmed success. */
+  uncertain?: boolean;
+  stage?: UploadStage;
+  publication?: "published" | "private";
 };
+
+const FILE_HELP_ID = "bulk-file-help";
+
+/** Stage-based copy only; no byte percentage is available or claimed. */
+function itemStatusText(item: QueueItem): string {
+  switch (item.status) {
+    case "queued":
+      return "queued";
+    case "invalid":
+      return "not accepted";
+    case "done":
+      return item.publication === "published" ? "published publicly" : "saved privately";
+    case "uploading":
+      if (item.stage === "publishing") return "saved · publication pending";
+      if (item.stage === "finalizing") return "stored privately · finalizing";
+      if (item.stage === "uploading") return "uploading to private Storage";
+      return item.savedMediaId ? "retrying saved file" : "checking file";
+    case "error":
+      if (item.savedStage === "upload") return "upload outcome unknown · not retried";
+      if (item.savedStage === "publication") {
+        return item.uncertain
+          ? "saved · publication status unknown (may already be public)"
+          : "saved · publication not confirmed";
+      }
+      if (item.savedStage === "finalize") {
+        return item.uncertain
+          ? "stored privately · finalization unknown (cannot be confirmed here; no reconciliation yet)"
+          : "stored privately · not finalized";
+      }
+      return "failed";
+  }
+}
+
+function savedStateOf(item: QueueItem): SavedUploadState | undefined {
+  return item.savedMediaId && item.savedStage
+    ? { mediaId: item.savedMediaId, stage: item.savedStage, uncertain: Boolean(item.uncertain) }
+    : undefined;
+}
+
+function failedItem(item: QueueItem, result: Extract<UploadClientResult, { ok: false }>): QueueItem {
+  if (result.stage === "validation") {
+    return { ...item, status: "invalid", stage: undefined, message: result.message };
+  }
+  const next = nextSavedUploadState(savedStateOf(item), result);
+  return {
+    ...item,
+    status: "error",
+    stage: undefined,
+    savedMediaId: next?.mediaId,
+    savedStage: next?.stage,
+    uncertain: next?.uncertain,
+    mediaId: next?.mediaId ?? item.mediaId,
+    message: next ? savedUploadMessage(next, result) : result.message,
+  };
+}
 
 type BulkUploadQueueProps = {
   beaches: BeachOption[];
@@ -32,9 +104,34 @@ type BulkUploadQueueProps = {
 
 const CONCURRENCY = 2;
 
+/** Run settings chosen in the form; read live at dispatch, frozen for that run. */
+type FormSelection = {
+  beachId: string;
+  surfDropId: string;
+  captureLocalDate: string;
+  captureTakenLocal: string;
+  submitForPublic: boolean;
+};
+
+/** Unknown-transfer items keep their reserved id but are never sent again. */
+function isUnknownTransfer(item: QueueItem): boolean {
+  return item.status === "error" && item.savedStage === "upload";
+}
+
 export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
   const router = useRouter();
-  const [items, setItems] = useState<QueueItem[]>([]);
+  const lock = useSubmissionLock();
+  const [message, setMessage] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [items, setItemsState] = useState<QueueItem[]>([]);
+  // Synchronous current queue: run selection reads this, never a handler's
+  // captured `items`, so a stale handler cannot replay a done/saved item fresh.
+  const itemsRef = useRef<QueueItem[]>([]);
+  // Sole queue writer: updates the current-state ref, then renders it.
+  const setItems = useCallback((update: (prev: QueueItem[]) => QueueItem[]) => {
+    itemsRef.current = update(itemsRef.current);
+    setItemsState(itemsRef.current);
+  }, []);
   const [dragOver, setDragOver] = useState(false);
   const [beachId, setBeachId] = useState(beaches[0]?.id ?? "");
   const [surfDropId, setSurfDropId] = useState("");
@@ -47,9 +144,49 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
         day: "2-digit",
       }).format(new Date()),
   );
-  const [captureTakenLocal, setCaptureTakenLocal] = useState("09:00");
-  const [submitForPublic, setSubmitForPublic] = useState(false);
+  // Blank = exact time unknown; never prefilled with a fabricated time.
+  const [captureTakenLocal, setCaptureTakenLocal] = useState("");
+  const [submitForPublic, setSubmitForPublicState] = useState(false);
   const [running, setRunning] = useState(false);
+  // Synchronous guard so files cannot be added through stale handlers mid-run.
+  const runningRef = useRef(false);
+  // Synchronous latest form selection, so a handler from an older render cannot
+  // dispatch with settings the user has since changed (e.g. unchecked Publish).
+  const formRef = useRef<FormSelection>({ beachId, surfDropId, captureLocalDate, captureTakenLocal, submitForPublic });
+  // Sole form writer: updates the live selection, then renders it. Settings are
+  // fixed while a batch runs, so captured handlers/setters are no-ops then.
+  const setForm = useCallback((patch: Partial<FormSelection>) => {
+    if (runningRef.current) return;
+    const next = { ...formRef.current, ...patch };
+    formRef.current = next;
+    setBeachId(next.beachId);
+    setSurfDropId(next.surfDropId);
+    setCaptureLocalDate(next.captureLocalDate);
+    setCaptureTakenLocal(next.captureTakenLocal);
+    setSubmitForPublicState(next.submitForPublic);
+  }, []);
+  // Publish intent changes only through the live selection.
+  const setSubmitForPublic = (checked: boolean) => setForm({ submitForPublic: checked });
+  // Synchronous record of unknown-transfer item ids, so stale handlers holding an
+  // older `items` snapshot still cannot replay them.
+  const unknownTransferRef = useRef<Set<string>>(new Set());
+  // Explicit, observational status reads only; never changes queue items.
+  const [statusChecker] = useState(createDefaultUploadStatusChecker);
+  // Beach/Drop options from the latest COMMITTED render, for dispatch checks by
+  // handlers from older renders. Written only by the root element's callback ref
+  // (commit phase), never during a render that might be discarded. `null` means
+  // the root is detached: no new dispatch until a committed reattach. The server
+  // still validates beach/Drop authoritatively.
+  const optionsRef = useRef<{ beaches: BeachOption[]; drops: BulkUploadQueueProps["drops"] } | null>({ beaches, drops });
+  const commitOptions = useMemo(() => {
+    const entry = { beaches, drops };
+    return (node: HTMLDivElement | null) => {
+      if (node) optionsRef.current = entry;
+      // Only this callback's own attach is withdrawn, so a superseded callback's
+      // late detach cannot invalidate a newer committed root.
+      else if (optionsRef.current === entry) optionsRef.current = null;
+    };
+  }, [beaches, drops]);
 
   const filteredDrops = useMemo(
     () => drops.filter((drop) => !beachId || drop.beach_id === beachId),
@@ -58,109 +195,204 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
 
   const addFiles = useCallback((fileList: FileList | File[]) => {
     const next: QueueItem[] = [];
+    let rejected = 0;
     for (const file of Array.from(fileList)) {
       const validated = validateMediaFile({
         mimeType: file.type,
         sizeBytes: file.size,
         fileName: file.name,
       });
+      if (!validated.ok) rejected += 1;
       next.push({
         id: crypto.randomUUID(),
         file,
-        status: validated.ok ? "queued" : "error",
+        status: validated.ok ? "queued" : "invalid",
         message: validated.ok ? undefined : validated.message,
       });
     }
     setItems((prev) => [...prev, ...next]);
-  }, []);
+    setNotice(
+      `${next.length} file${next.length === 1 ? "" : "s"} added` +
+        (rejected ? `; ${rejected} not accepted (see list)` : "") +
+        ". Start the queue when ready.",
+    );
+  }, [setItems]);
 
   async function processQueue(targetIds?: string[]) {
-    if (running || !beachId) return;
+    // One live snapshot at dispatch; the whole run uses it, so mid-run edits
+    // apply to the next explicit run instead of changing this one halfway.
+    const form = formRef.current;
+    if (!form.beachId) return;
+    const options = optionsRef.current;
+    // Detached root (unmounted): refuse new dispatch. A running batch is unaffected.
+    if (!options) return;
+    const dropCoherent = !form.surfDropId ||
+      options.drops.some((drop) => drop.id === form.surfDropId && drop.beach_id === form.beachId);
+    if (!options.beaches.some((beach) => beach.id === form.beachId) || !dropCoherent) {
+      setMessage("Choose the beach and Surf Drop again, then start the queue.");
+      return;
+    }
 
-    const selected = items.filter((item) =>
-      targetIds
+    // Current state only: `targetIds` may come from an older render and only
+    // narrows the selection; status and saved fields are read fresh here.
+    const selected = itemsRef.current.filter((item) =>
+      !unknownTransferRef.current.has(item.id) && !isUnknownTransfer(item) &&
+      (targetIds
         ? targetIds.includes(item.id) &&
           (item.status === "queued" || item.status === "error")
-        : item.status === "queued" || item.status === "error",
+        : item.status === "queued" || item.status === "error"),
     );
     if (selected.length === 0) return;
 
-    setRunning(true);
-    const jobs = selected.map((item) => ({ id: item.id, file: item.file }));
-    setItems((prev) =>
-      prev.map((item) =>
-        jobs.some((job) => job.id === item.id)
-          ? { ...item, status: "queued", message: undefined }
-          : item,
-      ),
-    );
-
-    await runBulkUploadJobs({
-      jobs,
-      concurrency: CONCURRENCY,
-      upload: (job) =>
-        uploadPrivateMediaFile({
-          file: job.file,
-          beachId,
-          surfDropId: surfDropId || null,
-          captureTakenLocal,
-          captureLocalDate,
-          submitForPublic,
-        }),
-      onItemStart: (job) => {
-        setItems((prev) =>
-          prev.map((item) =>
-            item.id === job.id
-              ? { ...item, status: "uploading", message: "Uploading…" }
-              : item,
-          ),
-        );
-      },
-      onItemResult: (job, result) => {
-        setItems((prev) =>
-          prev.map((item) =>
-            item.id === job.id
-              ? result.ok
-                ? {
-                    ...item,
-                    status: "done",
-                    mediaId: result.mediaId,
-                    message: "Private upload ready",
-                  }
-                : {
-                    ...item,
-                    status: "error",
-                    message: result.message,
-                  }
-              : item,
-          ),
-        );
-      },
-      onSettled: () => {
-        setRunning(false);
-        router.refresh();
-      },
+    // One capture snapshot for the whole batch so every file gets identical facts.
+    const capture = buildBulkCaptureFacts({
+      captureLocalDate: form.captureLocalDate,
+      captureTakenLocal: form.captureTakenLocal,
     });
+    if (!capture.ok) {
+      setMessage(capture.message);
+      return;
+    }
+
+    const acquired = lock.acquire();
+    if (acquired === "busy") return;
+    if (acquired === "offline") {
+      setMessage(OFFLINE_SUBMIT_MESSAGE);
+      return;
+    }
+
+    runningRef.current = true;
+    setRunning(true);
+    setMessage(null);
+    setNotice(null);
+    const tally = { published: 0, saved: 0, retry: 0, invalid: 0, unknown: 0 };
+    try {
+      const jobs = selected.map((item) => ({ id: item.id, file: item.file, savedMediaId: item.savedMediaId, savedStage: item.savedStage }));
+      // Observations made before this retry no longer describe these saved files.
+      for (const job of jobs) if (job.savedMediaId) statusChecker.invalidate(job.savedMediaId);
+      setItems((prev) =>
+        prev.map((item) =>
+          jobs.some((job) => job.id === item.id)
+            ? { ...item, status: "queued", message: undefined, stage: undefined }
+            : item,
+        ),
+      );
+
+      await runBulkUploadJobs<(typeof jobs)[number]>({
+        jobs,
+        concurrency: CONCURRENCY,
+        upload: async (job) => {
+          if (getCurrentConnectivityHint() === "offline") {
+            return { ok: false, mediaId: job.savedMediaId, message: "Not started: device appears offline. Earlier work may have completed. Check the results, then retry explicitly." };
+          }
+          try {
+            return await uploadPrivateMediaFile({
+            file: job.file,
+            beachId: form.beachId,
+            surfDropId: form.surfDropId || null,
+            captureTakenLocal: capture.facts.captureTakenLocal,
+            captureLocalDate: capture.facts.captureLocalDate,
+            submitForPublic: form.submitForPublic,
+            savedMediaId: job.savedMediaId,
+            resumeFrom: job.savedMediaId && job.savedStage === "finalize" ? "finalize" : undefined,
+            onStage: (stage) =>
+              setItems((prev) =>
+                prev.map((item) => (item.id === job.id ? { ...item, stage, message: undefined } : item)),
+              ),
+            });
+          } catch {
+            return { ok: false, mediaId: job.savedMediaId, message: UNCONFIRMED_SUBMIT_MESSAGE };
+          }
+        },
+        onItemStart: (job) => {
+          setItems((prev) =>
+            prev.map((item) =>
+              item.id === job.id
+                ? { ...item, status: "uploading", stage: undefined, message: job.savedMediaId ? (job.savedStage === "finalize" ? "Retrying finalization for the stored file; no re-upload…" : "Retrying publication for saved media; no re-upload…") : "Checking the file, then uploading if valid…" }
+                : item,
+            ),
+          );
+        },
+        onItemResult: (job, result) => {
+          // Guard from the normalized saved state (explicit `upload` stage or an
+          // id with no saved stage), synchronously, before any re-render.
+          const normalized = result.ok || result.stage === "validation" ? undefined
+            : nextSavedUploadState(
+                job.savedMediaId && job.savedStage
+                  ? { mediaId: job.savedMediaId, stage: job.savedStage, uncertain: false }
+                  : undefined,
+                result,
+              );
+          if (normalized?.stage === "upload") unknownTransferRef.current.add(job.id);
+          if (result.ok) {
+            if (result.publication === "published") tally.published += 1;
+            else tally.saved += 1;
+          } else if (result.stage === "validation") tally.invalid += 1;
+          else if (normalized?.stage === "upload") tally.unknown += 1;
+          else tally.retry += 1;
+          setItems((prev) =>
+            prev.map((item) =>
+              item.id === job.id
+                ? result.ok
+                  ? {
+                      ...item,
+                      status: "done",
+                      stage: undefined,
+                      mediaId: result.mediaId,
+                      savedMediaId: undefined,
+                      savedStage: undefined,
+                      uncertain: undefined,
+                      publication: result.publication === "published" ? "published" : "private",
+                      message: result.publication === "published" ? "Published publicly" : "Upload ready (not published)",
+                    }
+                  : failedItem(item, result)
+                : item,
+            ),
+          );
+        },
+      });
+      setNotice(
+        `Queue finished: ${tally.published} published, ${tally.saved} saved privately, ` +
+          `${tally.retry} need retry, ${tally.invalid} not accepted` +
+          (tally.unknown ? `, ${tally.unknown} with unknown upload outcome (not retried)` : "") + ".",
+      );
+      router.refresh();
+    } catch {
+      setMessage(UNCONFIRMED_SUBMIT_MESSAGE);
+      setItems(prev => prev.map(item => item.status === "uploading"
+        ? { ...item, status: "error", message: UNCONFIRMED_SUBMIT_MESSAGE }
+        : item));
+    } finally {
+      runningRef.current = false;
+      lock.release();
+      setRunning(false);
+    }
   }
 
   const counts = {
     queued: items.filter((i) => i.status === "queued").length,
     uploading: items.filter((i) => i.status === "uploading").length,
     done: items.filter((i) => i.status === "done").length,
-    error: items.filter((i) => i.status === "error").length,
+    error: items.filter((i) => i.status === "error" && !isUnknownTransfer(i)).length,
+    unknown: items.filter(isUnknownTransfer).length,
+    invalid: items.filter((i) => i.status === "invalid").length,
   };
 
   return (
-    <div className="space-y-6">
+    <div ref={commitOptions} className="space-y-6" aria-busy={running}>
+      <p role="status" aria-live="polite" className="text-sm text-zinc-600">
+        {message ? null : notice ?? (running ? "Processing queue…" : "Queue ready. Start or retry explicitly; reconnecting will not resend files.")}
+      </p>
+      <p role="alert" className="text-sm text-red-800">
+        {message}
+      </p>
       <div className="grid gap-4 md:grid-cols-2">
         <label className="flex flex-col gap-1 text-sm">
           <span className="font-medium text-zinc-800">Beach</span>
           <select
             value={beachId}
-            onChange={(event) => {
-              setBeachId(event.target.value);
-              setSurfDropId("");
-            }}
+            disabled={running}
+            onChange={(event) => setForm({ beachId: event.target.value, surfDropId: "" })}
             className="rounded-md border border-zinc-300 bg-white px-3 py-2"
           >
             {beaches.map((beach) => (
@@ -174,14 +406,13 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
           <span className="font-medium text-zinc-800">Surf Drop (optional)</span>
           <select
             value={surfDropId}
+            disabled={running}
             onChange={(event) => {
               const id = event.target.value;
-              setSurfDropId(id);
               const drop = drops.find((d) => d.id === id);
-              if (drop) {
-                setBeachId(drop.beach_id);
-                setCaptureLocalDate(drop.capture_local_date);
-              }
+              setForm(drop
+                ? { surfDropId: id, beachId: drop.beach_id, captureLocalDate: drop.capture_local_date }
+                : { surfDropId: id });
             }}
             className="rounded-md border border-zinc-300 bg-white px-3 py-2"
           >
@@ -197,17 +428,22 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
           <span className="font-medium text-zinc-800">Capture date (beach local)</span>
           <input
             type="date"
+            required
             value={captureLocalDate}
-            onChange={(event) => setCaptureLocalDate(event.target.value)}
+            disabled={running}
+            onChange={(event) => setForm({ captureLocalDate: event.target.value })}
             className="rounded-md border border-zinc-300 px-3 py-2"
           />
         </label>
         <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium text-zinc-800">Capture time (beach local)</span>
+          <span className="font-medium text-zinc-800">
+            Capture time (beach local, optional)
+          </span>
           <input
             type="time"
             value={captureTakenLocal}
-            onChange={(event) => setCaptureTakenLocal(event.target.value)}
+            disabled={running}
+            onChange={(event) => setForm({ captureTakenLocal: event.target.value })}
             className="rounded-md border border-zinc-300 px-3 py-2"
           />
         </label>
@@ -217,24 +453,26 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
         <input
           type="checkbox"
           checked={submitForPublic}
+          disabled={running}
           onChange={(event) => setSubmitForPublic(event.target.checked)}
           className="mt-1"
         />
         <span>
-          Submit each successful file for public gallery review (still private
-          until a moderator approves).
+          Publish each successful file publicly. Anyone can view it without a
+          request.{" "}
+          {items.some((item) => item.status === "error" && item.savedStage === "publication")
+            ? "While unchecked, retries send no publication request for saved files; unchecking does not withdraw media that may already be public (if you can find it in your Media library, its controls can unpublish it). New uploads stay private."
+            : "Unchecked keeps uploads private."}{" "}
+          Reports and takedowns still apply.
         </span>
       </label>
+      {running ? (
+        <p className="text-sm text-zinc-700">
+          Settings are fixed for this batch until it finishes. Changes apply to your next start.
+        </p>
+      ) : null}
 
       <div
-        role="button"
-        tabIndex={0}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            document.getElementById("bulk-file-input")?.click();
-          }
-        }}
         onDragEnter={(event) => {
           event.preventDefault();
           setDragOver(true);
@@ -247,31 +485,43 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
         onDrop={(event) => {
           event.preventDefault();
           setDragOver(false);
+          if (runningRef.current) {
+            setNotice("Files were not added: wait for the current queue to finish.");
+            return;
+          }
           if (event.dataTransfer.files?.length) {
             addFiles(event.dataTransfer.files);
           }
         }}
         className={[
-          "flex min-h-40 cursor-pointer flex-col items-center justify-center gap-2 border-2 border-dashed px-4 py-8 text-center",
+          "flex min-h-40 flex-col items-center justify-center gap-2 border-2 border-dashed px-4 py-8 text-center",
           dragOver ? "border-zinc-900 bg-zinc-100" : "border-zinc-300 bg-white",
         ].join(" ")}
-        onClick={() => document.getElementById("bulk-file-input")?.click()}
       >
-        <p className="text-sm font-medium text-zinc-900">
-          Drag and drop photos/videos here
-        </p>
-        <p className="max-w-md text-xs text-zinc-500">
-          Or click to choose files. JPEG/PNG/WebP/MP4/MOV up to{" "}
+        <label htmlFor="bulk-file-input" className="text-sm font-medium text-zinc-900">
+          Drag and drop photos/videos here, or choose files
+        </label>
+        <p id={FILE_HELP_ID} className="max-w-md text-xs text-zinc-500">
+          JPEG/PNG/WebP/MP4/MOV up to{" "}
           {Math.floor(MEDIA_MAX_BYTES / (1024 * 1024))} MB each. One failed file
-          does not cancel the rest.
+          does not cancel the rest. Videos must be 20 seconds or less. Trim longer
+          clips before uploading; BeachHero does not trim videos automatically.
+          These are browser checks only; the server does not verify video length.
         </p>
         <input
           id="bulk-file-input"
           type="file"
           multiple
           accept={MEDIA_ALLOWED_MIME.join(",")}
-          className="sr-only"
+          aria-describedby={FILE_HELP_ID}
+          disabled={running}
+          className="max-w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm file:mr-3 file:rounded file:border-0 file:bg-zinc-900 file:px-3 file:py-1.5 file:text-sm file:text-zinc-50"
           onChange={(event) => {
+            if (runningRef.current) {
+              event.target.value = "";
+              setNotice("Files were not added: wait for the current queue to finish.");
+              return;
+            }
             if (event.target.files?.length) {
               addFiles(event.target.files);
               event.target.value = "";
@@ -287,7 +537,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
           disabled={running || (!counts.queued && !counts.error) || !beachId}
           onClick={() => void processQueue()}
         >
-          {running ? "Uploading…" : "Start queue"}
+          {running ? "Processing uploads/publication…" : "Start queue"}
         </button>
         <button
           type="button"
@@ -295,7 +545,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
           disabled={running || counts.error === 0}
           onClick={() =>
             void processQueue(
-              items.filter((item) => item.status === "error").map((item) => item.id),
+              items.filter((item) => item.status === "error" && !isUnknownTransfer(item)).map((item) => item.id),
             )
           }
         >
@@ -305,18 +555,27 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
           type="button"
           className={secondaryButtonClass}
           disabled={running || items.length === 0}
-          onClick={() => setItems([])}
+          onClick={() => {
+            if (runningRef.current) return;
+            const keep = (entry: QueueItem) => isUnknownTransfer(entry) || unknownTransferRef.current.has(entry.id);
+            setItems((prev) => prev.filter(keep));
+            setNotice(
+              "List cleared. Files already saved stay in your media library." +
+                (unknownTransferRef.current.size ? " Uploads with an unknown outcome stay listed so their media ids are not lost." : ""),
+            );
+          }}
         >
           Clear list
         </button>
         <p className="text-sm text-zinc-500">
-          {counts.done} done · {counts.error} failed · {counts.queued} queued ·{" "}
-          {counts.uploading} uploading
+          {counts.done} done · {counts.error} need retry · {counts.invalid} not accepted ·{" "}
+          {counts.unknown ? `${counts.unknown} upload outcome unknown · ` : ""}
+          {counts.queued} queued · {counts.uploading} processing
         </p>
       </div>
 
       {items.length > 0 ? (
-        <ul className="divide-y divide-zinc-200 border border-zinc-200 bg-white">
+        <ul aria-label="Upload queue" className="divide-y divide-zinc-200 border border-zinc-200 bg-white">
           {items.map((item) => (
             <li
               key={item.id}
@@ -327,23 +586,51 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
                   {item.file.name}
                 </p>
                 <p className="text-xs text-zinc-500">
-                  {(item.file.size / (1024 * 1024)).toFixed(2)} MB · {item.status}
+                  {(item.file.size / (1024 * 1024)).toFixed(2)} MB · {itemStatusText(item)}
                   {item.mediaId ? ` · ${item.mediaId}` : ""}
                 </p>
                 {item.message ? (
-                  <p className="text-xs text-zinc-600">{item.message}</p>
+                  <p className={item.status === "error" || item.status === "invalid" ? "text-xs text-red-800" : "text-xs text-zinc-600"}>
+                    {item.message}
+                  </p>
+                ) : null}
+                {item.status === "error" && item.savedMediaId ? (
+                  <UploadStatusCheck
+                    checker={statusChecker}
+                    mediaId={item.savedMediaId}
+                    fileName={item.file.name}
+                    disabled={running}
+                  />
                 ) : null}
               </div>
-              {item.status === "error" ? (
-                <button
-                  type="button"
-                  className={secondaryButtonClass}
-                  disabled={running}
-                  onClick={() => void processQueue([item.id])}
-                >
-                  Retry
-                </button>
-              ) : null}
+              <div className="flex flex-wrap gap-2">
+                {item.status === "error" && !isUnknownTransfer(item) ? (
+                  <button
+                    type="button"
+                    className={secondaryButtonClass}
+                    disabled={running}
+                    aria-label={`${item.savedMediaId ? (item.savedStage === "finalize" ? "Retry finalizing" : "Retry publication") : "Check file and retry"}: ${item.file.name}`}
+                    onClick={() => void processQueue([item.id])}
+                  >
+                    {item.savedMediaId ? (item.savedStage === "finalize" ? "Retry finalizing" : "Retry publication") : "Check file and retry"}
+                  </button>
+                ) : null}
+                {item.status !== "uploading" && item.status !== "done" && !isUnknownTransfer(item) ? (
+                  <button
+                    type="button"
+                    className={secondaryButtonClass}
+                    disabled={running}
+                    aria-label={`Remove ${item.file.name} from list`}
+                    onClick={() => {
+                      if (runningRef.current || unknownTransferRef.current.has(item.id)) return;
+                      setItems((prev) => prev.filter((entry) => entry.id !== item.id || isUnknownTransfer(entry)));
+                      setNotice(`${item.file.name} removed from the list.`);
+                    }}
+                  >
+                    Remove
+                  </button>
+                ) : null}
+              </div>
             </li>
           ))}
         </ul>

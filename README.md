@@ -1,6 +1,6 @@
 # BeachHero
 
-BeachHero connects surfers and photographers through surf session logging, local leaderboards, and personalized photo and video discovery.
+BeachHero connects surfers and photographers through surf photo and video discovery. Session/hour tracking and SurfHero rankings are removed from the MVP (HERO-44).
 
 ## Official tracking
 
@@ -8,7 +8,7 @@ BeachHero connects surfers and photographers through surf session logging, local
 - **Start here (web first):** https://linear.app/achxvesprojects/document/start-here-beachhero-web-app-first-a60dd595a40e
 - **Web MVP UX (HERO-4):** [`docs/WEB_MVP_UX.md`](docs/WEB_MVP_UX.md)
 
-Native Expo geofencing (HERO-3 / HERO-11) is **deferred** until test phones are available.
+Native Expo geofencing (HERO-3 / HERO-11) is **canceled** under HERO-43. Session/hour tracking is retired from the MVP; photographer capture metadata remains manual.
 
 ## Status
 
@@ -19,14 +19,14 @@ Native Expo geofencing (HERO-3 / HERO-11) is **deferred** until test phones are 
 | Web MVP UX journeys & routes | HERO-4 (`docs/WEB_MVP_UX.md`) |
 | Supabase schema / RLS / storage | HERO-5 (`supabase/`, `docs/SUPABASE.md`) |
 | Email-code auth UI | HERO-6 |
-| `apps/mobile` | Deferred (HERO-3) |
+| `apps/mobile` | Historical prototype; geofencing canceled |
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
 | `apps/web` | Next.js + TypeScript web app |
-| `apps/mobile` | Deferred Expo app |
+| `apps/mobile` | Historical Expo prototype; outside active scope |
 | `supabase/` | Postgres migrations, RLS, storage policies (HERO-5) |
 | `docs/` | Product, UX, design, and workflow notes |
 

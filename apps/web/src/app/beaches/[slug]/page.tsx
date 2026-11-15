@@ -3,10 +3,11 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PublicGallery } from "@/components/public-gallery";
 import { getBeachBySlug, getBeachSlugs } from "@/data/beaches";
-import { listPublicGalleryForBeach } from "@/lib/media/gallery";
+import { isValidCaptureLocalDate, listPublicGalleryForBeach, type PublicGalleryResult } from "@/lib/media/gallery";
 
 type BeachPageProps = {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ captureDate?: string | string[] }>;
 };
 
 export async function generateStaticParams() {
@@ -29,7 +30,7 @@ export async function generateMetadata({
   };
 }
 
-export default async function BeachDetailPage({ params }: BeachPageProps) {
+export default async function BeachDetailPage({ params, searchParams }: BeachPageProps) {
   const { slug } = await params;
   const beach = getBeachBySlug(slug);
 
@@ -37,7 +38,12 @@ export default async function BeachDetailPage({ params }: BeachPageProps) {
     notFound();
   }
 
-  const gallery = await listPublicGalleryForBeach(slug);
+  const { captureDate } = await searchParams;
+  const dateError = captureDate !== undefined && !isValidCaptureLocalDate(captureDate);
+  const selectedDate = isValidCaptureLocalDate(captureDate) ? captureDate : undefined;
+  const gallery: PublicGalleryResult = dateError
+    ? { ok: false, items: [], message: "Choose one valid capture date in YYYY-MM-DD format." }
+    : await listPublicGalleryForBeach(slug, { captureLocalDate: selectedDate });
 
   return (
     <main className="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6 sm:py-14">
@@ -83,20 +89,30 @@ export default async function BeachDetailPage({ params }: BeachPageProps) {
             </li>
           ))}
         </ul>
-        <p>
-          <Link
-            href={`/rankings/surfhero?beach=${encodeURIComponent(slug)}`}
-            className="text-sm font-medium text-zinc-900 underline-offset-4 hover:underline"
-          >
-            SurfHero rankings for this beach
-          </Link>
-        </p>
       </header>
 
       <div className="mt-10 space-y-10">
+        <form method="get" action={`/beaches/${slug}`} className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1">
+            <label htmlFor="capture-date" className="block text-sm font-medium">
+              Capture date (beach local)
+            </label>
+            <input
+              id="capture-date" name="captureDate" type="date" required
+              defaultValue={selectedDate ?? ""}
+              aria-invalid={dateError || undefined}
+              aria-describedby={dateError ? "capture-date-error" : undefined}
+              className="border border-zinc-300 px-3 py-2"
+            />
+            {dateError ? <p id="capture-date-error" role="alert" className="text-sm text-red-800">Choose one valid capture date in YYYY-MM-DD format.</p> : null}
+          </div>
+          <button type="submit" className="border border-zinc-900 px-4 py-2 text-sm font-medium">Filter public media</button>
+          <Link href={`/beaches/${slug}`} className="px-2 py-2 text-sm underline">Clear date filter</Link>
+        </form>
         <PublicGallery
           beachName={beach.name}
           beachSlug={slug}
+          captureLocalDate={selectedDate}
           result={gallery}
         />
 
@@ -111,11 +127,12 @@ export default async function BeachDetailPage({ params }: BeachPageProps) {
             Privacy on this page
           </h2>
           <p className="mt-2 text-sm leading-6 text-zinc-600">
-            Spot pages show public beach context and moderated public media only.
+            Spot pages show public beach context and published photos and videos.
             They do not show live user location, private visit evidence, exact
-            session times, unpublished photographer uploads, or private Your
-            Footage candidates. Beach/time overlap alone never makes private
-            media public.
+            session times, or unpublished uploads. Signed-in users can report
+            public media. A report alone does not remove it. Moderator takedown
+            should require a verified policy violation; that enforcement is not
+            yet implemented.
           </p>
         </section>
 
@@ -124,7 +141,7 @@ export default async function BeachDetailPage({ params }: BeachPageProps) {
             href="/photographers"
             className="text-sm font-medium text-zinc-900 underline-offset-4 hover:underline"
           >
-            Photographers: open dashboard entry
+            Open Studio entry
           </Link>
         </p>
       </div>

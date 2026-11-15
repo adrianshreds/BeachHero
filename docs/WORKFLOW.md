@@ -1,5 +1,25 @@
 # BeachHero Developer Workflow (Web First)
 
+## Current development order
+
+1. Read assigned criteria, `AGENTS.md`, current [PRODUCT](./PRODUCT.md), [WEB_MVP_UX](./WEB_MVP_UX.md) and [BATCH_WORKFLOW](./BATCH_WORKFLOW.md). Use the explicit coordinator-assigned isolated branch/base/worktree; preserve inherited dirty work.
+2. Active journey: capture/upload with beach-local metadata → moderated public discovery; optional private previews retain explicit authorization/live consent. Maintain account/security and reports/takedown safeguards. HERO-44 retires session/hour tracking and SurfHero from the app, while preserving historical data and existing role/security boundaries. Identity claims, verification, identity disputes and claim-derived BeachHero points are retired, not prerequisites.
+3. For this lineage, app/SQL/UI retirement source is authored/reviewed; the DB migration is unexecuted and the candidate is unmerged/undeployed. Access/revocation/takedown holds and historical repair budgets remain. Full status is in [PRODUCT.md](./PRODUCT.md#retirement-status-and-remaining-gates).
+4. Run applicable offline smoke/typecheck, scoped lint and diff checks. See [TESTING.md](./TESTING.md): legacy success aliases/CI still await migration; no service/reset/browser/old-harness execution follows from this guide.
+5. Deliver exact diff, full union hashes and actual checks to independent review then QA; foreground coordinator alone accepts/releases next stages. Commit/push/merge/deploy/tracker work needs explicit authority.
+6. Native HERO-3/11 background GPS is canceled by HERO-43; preserve historical records and enums. Approved HERO-23 redesign remains separate. Shakas are only proposed recognition, not implemented scoring.
+
+```bash
+# Existing dependencies, assigned apps/web checkout only
+npm run smoke
+npm run typecheck
+```
+
+<details>
+<summary>Original workflow and completion notes — superseded historical record</summary>
+
+Former “Next Wave 1,” claims build order, setup/start/build commands and automation permissions below are history, not current stage instructions. Checked/Done statements retain their original provenance, not new acceptance.
+
 1. Open the repository in Cursor on Omarchy/Linux.
 2. Read `AGENTS.md`, Cursor rules, `docs/WEB_MVP_UX.md`, and the Linear issue (**Beach Hero** team).
 3. Branch from latest `main`; keep PRs small.
@@ -33,3 +53,5 @@ npm run build
 - Keep service-role secrets server-only.
 - No nested Git repositories.
 - Do not merge or deploy without review/approval.
+
+</details>
