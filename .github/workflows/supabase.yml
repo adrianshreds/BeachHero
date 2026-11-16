@@ -9,6 +9,7 @@ on:
       - "scripts/run-retirement-tap.mjs"
       - "scripts/run-sql-acceptance.mjs"
       - "scripts/sql-acceptance-registration.test.mjs"
+      - "scripts/sql-acceptance-diagnostics.test.mjs"
       - "scripts/retirement-ci.test.mjs"
       - "scripts/pgtap-bootstrap.test.mjs"
       - "scripts/retirement-runner-diagnostics.test.mjs"
@@ -35,6 +36,7 @@ on:
       - "scripts/run-retirement-tap.mjs"
       - "scripts/run-sql-acceptance.mjs"
       - "scripts/sql-acceptance-registration.test.mjs"
+      - "scripts/sql-acceptance-diagnostics.test.mjs"
       - "scripts/retirement-ci.test.mjs"
       - "scripts/pgtap-bootstrap.test.mjs"
       - "scripts/retirement-runner-diagnostics.test.mjs"
@@ -84,6 +86,9 @@ jobs:
 
       - name: Offline SQL acceptance registration tests (orchestration only)
         run: node --test scripts/sql-acceptance-registration.test.mjs
+
+      - name: Offline SQL acceptance safe-diagnostics regression (stubbed transport)
+        run: node --test scripts/sql-acceptance-diagnostics.test.mjs
 
       - name: Offline reporting eligibility and registration tests
         run: node --test scripts/report-eligibility.test.mjs

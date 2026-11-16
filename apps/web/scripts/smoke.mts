@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -95,13 +96,59 @@ describe("public routes exist", () => {
   });
 
   it("keeps homepage copy accurate for the web MVP", () => {
-    const home = readFileSync(path.join(root, "src/app/page.tsx"), "utf8");
+    // Render the active route composition. Unused source or comments cannot
+    // supply copy, and a page-level promise cannot hide behind a child component.
+    // Next Link/Image are framework stubs; this is not a browser/backend check.
+    const require = createRequire(path.join(root, "package.json"));
+    const ts = require("typescript");
+    const React = require("react");
+    const { renderToStaticMarkup } = require("react-dom/server");
+    const { runInNewContext } = require("node:vm");
+    const allowed = new Set([
+      "src/app/page.tsx", "src/components/marketing-home.tsx",
+      "src/components/brand-mark.tsx", "src/components/beach-card.tsx",
+      "src/components/ui-links.ts", "src/data/beaches.ts",
+    ]);
+    const cache = new Map<string, Record<string, unknown>>();
+    const boundaries = {
+      react: React,
+      "react/jsx-runtime": require("react/jsx-runtime"),
+      "next/link": { __esModule: true, default: ({ children, ...props }: { children: unknown }) => React.createElement("a", props, children) },
+      "next/image": { __esModule: true, default: ({ priority: _priority, fill: _fill, ...props }: { priority?: boolean; fill?: boolean }) => React.createElement("img", props) },
+    };
+    function load(file: string): Record<string, unknown> {
+      assert.ok(allowed.has(path.relative(root, file)), "unexpected homepage dependency");
+      const cached = cache.get(file);
+      if (cached) return cached;
+      const mod: { exports: Record<string, unknown> } = { exports: {} };
+      cache.set(file, mod.exports);
+      const code = ts.transpileModule(readFileSync(file, "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+      }).outputText;
+      runInNewContext(code, {
+        module: mod, exports: mod.exports,
+        require(specifier: string) {
+          if (Object.hasOwn(boundaries, specifier)) return boundaries[specifier as keyof typeof boundaries];
+          const base = specifier.startsWith("@/") ? path.join(root, "src", specifier.slice(2))
+            : specifier.startsWith(".") ? path.resolve(path.dirname(file), specifier) : "";
+          const target = [base, `${base}.ts`, `${base}.tsx`].find((candidate) => allowed.has(path.relative(root, candidate)));
+          assert.ok(target, "unexpected homepage import");
+          return load(target);
+        },
+      }, { filename: file, timeout: 2000 });
+      cache.set(file, mod.exports);
+      return mod.exports;
+    }
+    const entry = load(path.join(root, "src/app/page.tsx"));
+    assert.equal(typeof entry.default, "function", "homepage route must render a component");
+    const home = renderToStaticMarkup(React.createElement(entry.default));
     assert.ok(
       /Browse published/i.test(home),
       "home must promote published media browsing",
     );
+    assert.match(home, /<a\b[^>]*href="\/beaches"/, "home must link to public beach browsing");
     assert.ok(
-      !/earn SurfHero hours with opt-in native tracking/i.test(home),
+      !/earn SurfHero hours|automatic GPS tracking/i.test(home),
       "home must not claim native GPS tracking awards hours on web",
     );
     assert.ok(

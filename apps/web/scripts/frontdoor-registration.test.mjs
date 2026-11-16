@@ -8,6 +8,7 @@ const suites = [
   "scripts/discovery-metadata.test.mjs",
   "scripts/gallery-recovery.test.mjs",
   "scripts/frontdoor-registration.test.mjs",
+  "scripts/smoke-home-composition.test.mjs",
   "scripts/mvp-integration.test.mjs",
   "scripts/public-gallery-date.test.mts",
 ];

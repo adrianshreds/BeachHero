@@ -48,7 +48,8 @@ function success(fixture, args) {
   const index = fixtures.indexOf(fixture);
   const count = counts[index];
   return { status: 0, signal: null, stdout: index < 2 ? 'SET\nBEGIN\nSET\nSET\nDO\nROLLBACK\n' : tapOutput(count, index === 2 ? 7 : 2),
-    stderr: index < 2 ? `psql:${args.at(-1)}:600: NOTICE:  HERO-45 ${notices[index]} fixture: ${count} of ${count} checks passed (role simulation; metadata-only storage); transaction will rollback\n` : '' };
+    // psql -v VERBOSITY=verbose: `NOTICE:  00000: <message>` plus one LOCATION line.
+    stderr: index < 2 ? `psql:${args.at(-1)}:600: NOTICE:  00000: HERO-45 ${notices[index]} fixture: ${count} of ${count} checks passed (role simulation; metadata-only storage); transaction will rollback\nLOCATION:  exec_stmt_raise, pl_exec.c:3911\n` : '' };
 }
 const url = 'postgresql://synthetic.invalid/offline';
 for (const fixture of fixtures) {
@@ -59,7 +60,7 @@ for (const fixture of fixtures) {
       calls++;
       assert.equal(command, 'psql');
       assert.equal(args.at(-1), path.join(root, 'supabase/tests', `${fixture}.sql`));
-      for (const flag of ['-X', '--no-password', 'ON_ERROR_STOP=1', '--file']) assert.ok(args.includes(flag));
+      for (const flag of ['-X', '--no-password', 'ON_ERROR_STOP=1', 'VERBOSITY=verbose', 'SHOW_CONTEXT=errors', '--file']) assert.ok(args.includes(flag));
       assert.ok(!args.includes('--single-transaction'));
       assert.equal(options.shell, false);
       assert.equal(options.killSignal, 'SIGKILL');
