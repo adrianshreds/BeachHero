@@ -49,7 +49,10 @@ export function parseAcceptanceCsv(output, fixture) {
   const suite = suites[fixture];
   if (!suite || suite.notice) throw new Error('Unknown TAP suite');
   const cells = csvCells(output);
-  if (cells.shift() !== 'no_plan' || cells.shift() !== '') throw new Error('Missing no_plan result');
+  if (cells.shift() !== 'no_plan') throw new Error('Missing no_plan result');
+  // pgTAP no_plan() returns zero rows. Older fixture transports included one
+  // empty acknowledgement cell; accept that too without consuming TAP/config.
+  if (cells[0] === '') cells.shift();
   let configs = 0;
   let finished = false;
   const tap = [];

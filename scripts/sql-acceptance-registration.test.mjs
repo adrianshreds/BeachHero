@@ -52,6 +52,40 @@ function success(fixture, args) {
     stderr: index < 2 ? `psql:${args.at(-1)}:600: NOTICE:  00000: HERO-45 ${notices[index]} fixture: ${count} of ${count} checks passed (role simulation; metadata-only storage); transaction will rollback\nLOCATION:  exec_stmt_raise, pl_exec.c:3911\n` : '' };
 }
 const url = 'postgresql://synthetic.invalid/offline';
+// Real psql --csv emits just the column header for a zero-row result.
+// pgTAP no_plan() RETURNS SETOF boolean and RETURNs without a row.
+// The TAP below is parser-only synthetic input, not a database acceptance run.
+test('accepts the real zero-row no_plan CSV shape for both fixed TAP suites', async () => {
+  const { parseAcceptanceCsv } = await import('./run-sql-acceptance.mjs');
+  for (const [fixture, count, configs] of [
+    ['grouped_moderation_pagination', 38, 7],
+    ['report_detail_anchor_page', 18, 2],
+  ]) {
+    const output = tapOutput(count, configs).replace(/^no_plan\n""\n/, 'no_plan\n');
+    const result = parseAcceptanceCsv(output, fixture);
+    assert.equal(result.tests, count);
+    assert.equal(result.plan, count);
+  }
+});
+test('zero-row no_plan retains every strict TAP and framing refusal', async () => {
+  const { parseAcceptanceCsv } = await import('./run-sql-acceptance.mjs');
+  const valid = tapOutput(38, 7).replace(/^no_plan\n""\n/, 'no_plan\n');
+  const config = `set_config\n${csv('{"synthetic":"ok 999,\nnot ok 4"}')}\n`;
+  const invalid = [
+    ['missing no_plan header', valid.replace(/^no_plan\n/, '')],
+    ['unknown acknowledgement data', valid.replace(/^no_plan\n/, 'no_plan\nunexpected\n')],
+    ['failed assertion', valid.replace('ok 1 - synthetic, assertion', 'not ok 1 - synthetic, assertion')],
+    ['wrong plan', valid.replace('1..38\n', '1..37\n')],
+    ['missing configuration', valid.replace(config, '')],
+    ['missing finish', valid.replace('finish\n1..38\n', '')],
+    ['output after finish', `${valid}is\n"ok 39 - extra"\n`],
+    ['duplicate ordinal', valid.replace('ok 2 - synthetic, assertion', 'ok 1 - synthetic, assertion')],
+  ];
+  for (const [name, output] of invalid) {
+    assert.notEqual(output, valid, `counterexample changed: ${name}`);
+    assert.throws(() => parseAcceptanceCsv(output, 'grouped_moderation_pagination'), undefined, name);
+  }
+});
 for (const fixture of fixtures) {
   test(`fixed runner executes exact complete fixture: ${fixture} (fake transport)`, async () => {
     const { runSqlAcceptance } = await import('./run-sql-acceptance.mjs');
