@@ -218,7 +218,8 @@ begin
   insert into storage.objects (bucket_id, name, owner, owner_id, metadata)
   values ('media-private', p_known, owner_a, owner_a::text, '{"size":2048,"mimetype":"image/jpeg"}');
   r := public.finalize_media_upload(m_known);
-  if r.capture_taken_at is distinct from known_at or public.publish_owned_media(m_known) is distinct from m_known
+  res := public.publish_owned_media(m_known);
+  if r.capture_taken_at is distinct from known_at or res is distinct from m_known
      or not public.public_media_eligible(m_known) then
     raise exception 'known-time control failed';
   end if;
