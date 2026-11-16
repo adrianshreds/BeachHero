@@ -275,6 +275,26 @@ if (!existsSync(workflow)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);
     }
   }
+  // Fixed scalar commands in the runtime job only: reject commented, folded,
+  // conditional, masked, relocated and continue-on-error witnesses.
+  const sqlRuntime = /^  rls:\n([\s\S]*?)(?=^  [A-Za-z_][\w-]*:|$(?![\s\S]))/m.exec(wf)?.[1] ?? "";
+  const sqlSteps = sqlRuntime.split(/(?=^      - name: )/m).slice(1);
+  const sqlJobHeader = sqlRuntime.split(/^    steps:/m)[0];
+  const sqlFixtures = ["single_account_optional_time", "account_management_capability", "grouped_moderation_pagination", "report_detail_anchor_page"];
+  for (const fixture of sqlFixtures) {
+    const command = `node scripts/run-sql-acceptance.mjs ${fixture}`;
+    const matches = sqlSteps.filter(block => block.split("\n").includes(`        run: ${command}`));
+    if (matches.length !== 1 || /^(?:    |        )(?:if|continue-on-error|defaults|working-directory|shell):/m.test(sqlJobHeader + matches.join("")) ||
+        !/^          SQL_ACCEPTANCE_DATABASE_URL: postgresql:\/\/postgres:postgres@127\.0\.0\.1:54322\/postgres$/m.test(matches[0] ?? "")) {
+      fail(`missing strict SQL acceptance registration: ${fixture}`);
+    }
+    if (!existsSync(path.join(root, "supabase/tests", `${fixture}.sql`))) fail(`missing authored SQL fixture: ${fixture}`);
+  }
+  if (!registered("node --test scripts/sql-acceptance-registration.test.mjs")) fail("missing SQL acceptance offline regressions");
+  for (const filename of ["run-sql-acceptance.mjs", "sql-acceptance-registration.test.mjs"]) {
+    if (!existsSync(path.join(root, "scripts", filename))) fail(`missing SQL acceptance helper: ${filename}`);
+    if (wf.split(`      - "scripts/${filename}"`).length !== 3) fail(`SQL acceptance push/PR filter missing: ${filename}`);
+  }
   const retiredAliases = [
     "test:beachhero-rankings", "test:identity-claims",
     "test:identity-claims-http", "test:identity-claims-browser",

@@ -40,11 +40,17 @@ for(const date of [undefined,'2026-11-11'])test('actual gallery publication copy
  const Gallery=actual('src/components/public-gallery.tsx').PublicGallery;
  const html=renderToStaticMarkup(React.createElement(Gallery,{beachName:'Synthetic beach',beachSlug:'rincon',captureLocalDate:date,result:{ok:true,items:[]}}));
  assert.match(html,/published/i);assert.doesNotMatch(html,/moderated|approved public|moderators approve|Nothing approved/i);
- assert.match(html,/Private match candidates and unpublished uploads never appear/);
+ assert.doesNotMatch(html,/Private match candidates|unpublished uploads|Your Footage/i);
+ assert.doesNotMatch(html,/href="\/app\/footage|<img|<video/,"empty public gallery exposes no private preview or media");
+ assert.match(html,date?/href="\/beaches\/rincon"[^>]*>Show all dates</:/href="\/beaches"[^>]*>Browse other beaches</);
  assert.match(html,date?/No public media for this date/:/No public media yet/);
- if(date){assert.match(html,/on 2026-11-11/);assert.match(html,/clear the date filter/)}
+ if(date){assert.match(html,/on 2026-11-11/);assert.match(html,/Browse all dates for this beach/)}
  const error=renderToStaticMarkup(React.createElement(Gallery,{beachName:'Synthetic beach',beachSlug:'rincon',captureLocalDate:date,result:{ok:false,items:[],message:'Safe unavailable'}}));
  assert.match(error,/Gallery unavailable/);assert.doesNotMatch(error,/No public media for this date|No public media yet/);
+ assert.match(error,/<form action="\/beaches\/rincon" method="get">/);
+ assert.match(error,/<button type="submit"[^>]*>Try again<\/button>/);
+ if(date)assert.match(error,/<input type="hidden" name="captureDate" value="2026-11-11"\/>/);
+ else assert.doesNotMatch(error,/name="captureDate"/);
 });
 test('detail copy is published not preapproved and retains report/credit/local media controls',()=>{
  const detail=read('src/app/beaches/[slug]/media/[id]/page.tsx');

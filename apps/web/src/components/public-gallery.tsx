@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { PublicMediaPreview } from "@/components/public-media-preview";
-import { EmptyState } from "@/components/empty-state";
 import { StatePanel } from "@/components/state-panel";
 import type { PublicGalleryItem } from "@/lib/media/gallery";
+import { isValidCaptureLocalDate } from "@/lib/media/capture-date";
 import { publicMediaNavigation } from "@/lib/media/public-navigation";
 
 type PublicGalleryProps = {
@@ -32,6 +32,11 @@ export function PublicGallery({
   captureLocalDate,
   result,
 }: PublicGalleryProps) {
+  const selectedDate = isValidCaptureLocalDate(captureLocalDate) ? captureLocalDate : undefined;
+  const beachPath = `/beaches/${encodeURIComponent(beachSlug)}`;
+  const recoveryActionClassName =
+    "inline-flex min-h-11 items-center justify-center border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900";
+
   return (
     <section aria-labelledby="gallery-heading" className="min-w-0 space-y-4 break-words">
       <div>
@@ -42,8 +47,7 @@ export function PublicGallery({
           Public gallery
         </h2>
         <p className="mt-1 text-sm text-zinc-500">
-          Published public photos and videos for {beachName}.
-          Private match candidates and unpublished uploads never appear here.
+          Published photos and videos for {beachName}.
         </p>
       </div>
 
@@ -52,13 +56,33 @@ export function PublicGallery({
           variant="error"
           title="Gallery unavailable"
           description={result.message}
+          action={
+            // Native GET intentionally reloads results, including the current URL.
+            <form action={beachPath} method="get">
+              {selectedDate ? (
+                <input type="hidden" name="captureDate" value={selectedDate} />
+              ) : null}
+              <button type="submit" className={recoveryActionClassName}>
+                Try again
+              </button>
+            </form>
+          }
         />
       ) : result.items.length === 0 ? (
-        <EmptyState
-          title={captureLocalDate ? "No public media for this date" : "No public media yet"}
-          description={captureLocalDate
-            ? `No public media published for ${beachName} on ${captureLocalDate}. Try another date or clear the date filter.`
-            : `No public media has been published for ${beachName} yet. Check back after photographers publish footage.`}
+        <StatePanel
+          variant="empty"
+          title={selectedDate ? "No public media for this date" : "No public media yet"}
+          description={selectedDate
+            ? `No published photos or videos for ${beachName} on ${selectedDate}. Browse all dates for this beach.`
+            : `No photos or videos have been published for ${beachName} yet. Explore another beach.`}
+          action={
+            <Link
+              href={selectedDate ? beachPath : "/beaches"}
+              className={recoveryActionClassName}
+            >
+              {selectedDate ? "Show all dates" : "Browse other beaches"}
+            </Link>
+          }
         />
       ) : (
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">

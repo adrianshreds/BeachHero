@@ -7,7 +7,11 @@ on:
       - "supabase/**"
       - "scripts/validate-supabase.mjs"
       - "scripts/run-retirement-tap.mjs"
+      - "scripts/run-sql-acceptance.mjs"
+      - "scripts/sql-acceptance-registration.test.mjs"
       - "scripts/retirement-ci.test.mjs"
+      - "scripts/pgtap-bootstrap.test.mjs"
+      - "scripts/retirement-runner-diagnostics.test.mjs"
       - "scripts/report-eligibility.test.mjs"
       - "scripts/claims-ci-shell-regression.py"
       - "scripts/army-ci-coverage.test.mjs"
@@ -29,7 +33,11 @@ on:
       - "supabase/**"
       - "scripts/validate-supabase.mjs"
       - "scripts/run-retirement-tap.mjs"
+      - "scripts/run-sql-acceptance.mjs"
+      - "scripts/sql-acceptance-registration.test.mjs"
       - "scripts/retirement-ci.test.mjs"
+      - "scripts/pgtap-bootstrap.test.mjs"
+      - "scripts/retirement-runner-diagnostics.test.mjs"
       - "scripts/report-eligibility.test.mjs"
       - "scripts/claims-ci-shell-regression.py"
       - "scripts/army-ci-coverage.test.mjs"
@@ -63,10 +71,19 @@ jobs:
       - name: Validate migrations
         run: node scripts/validate-supabase.mjs
 
+      - name: Offline pgTAP bootstrap regression
+        run: node --test scripts/pgtap-bootstrap.test.mjs
+
       - name: Offline retirement TAP and registration tests
         env:
           TMPDIR: ${{ runner.temp }}
         run: node --test scripts/retirement-ci.test.mjs
+
+      - name: Offline retirement runner safe-diagnostics tests (stubbed transport, no SQL)
+        run: node --test scripts/retirement-runner-diagnostics.test.mjs
+
+      - name: Offline SQL acceptance registration tests (orchestration only)
+        run: node --test scripts/sql-acceptance-registration.test.mjs
 
       - name: Offline reporting eligibility and registration tests
         run: node --test scripts/report-eligibility.test.mjs
@@ -106,6 +123,34 @@ jobs:
 
       - name: Reset database (apply migrations + seed)
         run: supabase db reset
+
+      - name: Bootstrap pgTAP in disposable local database
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql -X --no-password --host=127.0.0.1 --port=54322
+          --username=postgres --dbname=postgres -v ON_ERROR_STOP=1
+          --command="create extension if not exists pgtap with schema extensions;"
+
+      - name: SQL acceptance single_account_optional_time
+        env:
+          SQL_ACCEPTANCE_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: node scripts/run-sql-acceptance.mjs single_account_optional_time
+
+      - name: SQL acceptance account_management_capability
+        env:
+          SQL_ACCEPTANCE_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: node scripts/run-sql-acceptance.mjs account_management_capability
+
+      - name: SQL acceptance grouped_moderation_pagination
+        env:
+          SQL_ACCEPTANCE_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: node scripts/run-sql-acceptance.mjs grouped_moderation_pagination
+
+      - name: SQL acceptance report_detail_anchor_page
+        env:
+          SQL_ACCEPTANCE_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: node scripts/run-sql-acceptance.mjs report_detail_anchor_page
 
       - name: Schema contract SQL
         env:

@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { OfflineNotice } from "@/components/offline-notice";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { getPublicSiteOrigin } from "@/lib/public-site";
 import "./globals.css";
 
 
@@ -17,13 +18,17 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const publicSiteOrigin = getPublicSiteOrigin();
+
 export const metadata: Metadata = {
   title: {
     default: "BeachHero",
     template: "%s · BeachHero",
   },
   description:
-    "Connect surfers and photographers with manual surf logging, moderated galleries, and privacy-first media discovery.",
+    "Find surf photos and videos by beach and date without an account. Contributors enter capture details manually; owners choose what to publish.",
+  ...(publicSiteOrigin ? { metadataBase: new URL(publicSiteOrigin) } : {}),
+  robots: { index: Boolean(publicSiteOrigin), follow: Boolean(publicSiteOrigin) },
   icons: {
     icon: [{ url: "/brand/beachhero-b.png", type: "image/png" }],
     apple: [{ url: "/brand/beachhero-b.png", type: "image/png" }],
