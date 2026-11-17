@@ -4,10 +4,11 @@ import { notFound } from "next/navigation";
 import { PublicGallery } from "@/components/public-gallery";
 import { getBeachBySlug, getBeachSlugs } from "@/data/beaches";
 import { isValidCaptureLocalDate, listPublicGalleryForBeach, type PublicGalleryResult } from "@/lib/media/gallery";
+import { PUBLIC_GALLERY_PAGE_SIZE, parseGalleryPage } from "@/lib/media/public-navigation";
 
 type BeachPageProps = {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ captureDate?: string | string[] }>;
+  searchParams: Promise<{ captureDate?: string | string[]; page?: string | string[] }>;
 };
 
 export async function generateStaticParams() {
@@ -38,12 +39,22 @@ export default async function BeachDetailPage({ params, searchParams }: BeachPag
     notFound();
   }
 
-  const { captureDate } = await searchParams;
+  const { captureDate, page: pageParam } = await searchParams;
   const dateError = captureDate !== undefined && !isValidCaptureLocalDate(captureDate);
   const selectedDate = isValidCaptureLocalDate(captureDate) ? captureDate : undefined;
-  const gallery: PublicGalleryResult = dateError
+  const page = parseGalleryPage(pageParam);
+  // One extra row tells us whether a next page exists without a count query.
+  const fetched: PublicGalleryResult = dateError
     ? { ok: false, items: [], message: "Choose one valid capture date in YYYY-MM-DD format." }
-    : await listPublicGalleryForBeach(slug, { captureLocalDate: selectedDate });
+    : await listPublicGalleryForBeach(slug, {
+        captureLocalDate: selectedDate,
+        offset: (page - 1) * PUBLIC_GALLERY_PAGE_SIZE,
+        limit: PUBLIC_GALLERY_PAGE_SIZE + 1,
+      });
+  const hasNextPage = fetched.ok && fetched.items.length > PUBLIC_GALLERY_PAGE_SIZE;
+  const gallery: PublicGalleryResult = fetched.ok
+    ? { ok: true, items: fetched.items.slice(0, PUBLIC_GALLERY_PAGE_SIZE) }
+    : fetched;
 
   return (
     <main className="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6 sm:py-14">
@@ -113,6 +124,8 @@ export default async function BeachDetailPage({ params, searchParams }: BeachPag
           beachName={beach.name}
           beachSlug={slug}
           captureLocalDate={selectedDate}
+          page={page}
+          hasNextPage={hasNextPage}
           result={gallery}
         />
 

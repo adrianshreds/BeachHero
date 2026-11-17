@@ -3,13 +3,16 @@ import { PublicMediaPreview } from "@/components/public-media-preview";
 import { StatePanel } from "@/components/state-panel";
 import type { PublicGalleryItem } from "@/lib/media/gallery";
 import { isValidCaptureLocalDate } from "@/lib/media/capture-date";
-import { publicMediaNavigation } from "@/lib/media/public-navigation";
+import { publicGalleryHref, publicMediaNavigation } from "@/lib/media/public-navigation";
 
 type PublicGalleryProps = {
   beachName: string;
   beachSlug: string;
   /** Selected public capture-date filter; omitted for the legacy beach-wide gallery. */
   captureLocalDate?: string;
+  /** 1-based gallery page carried into viewer links; defaults to 1. */
+  page?: number;
+  hasNextPage?: boolean;
   result:
     | { ok: true; items: PublicGalleryItem[] }
     | { ok: false; items: []; message: string };
@@ -30,6 +33,8 @@ export function PublicGallery({
   beachName,
   beachSlug,
   captureLocalDate,
+  page = 1,
+  hasNextPage = false,
   result,
 }: PublicGalleryProps) {
   const selectedDate = isValidCaptureLocalDate(captureLocalDate) ? captureLocalDate : undefined;
@@ -62,10 +67,22 @@ export function PublicGallery({
               {selectedDate ? (
                 <input type="hidden" name="captureDate" value={selectedDate} />
               ) : null}
+              {page > 1 ? <input type="hidden" name="page" value={page} /> : null}
               <button type="submit" className={recoveryActionClassName}>
                 Try again
               </button>
             </form>
+          }
+        />
+      ) : result.items.length === 0 && page > 1 ? (
+        <StatePanel
+          variant="empty"
+          title="No more public media"
+          description={`This page of ${beachName} results is empty. Go back to the first page.`}
+          action={
+            <Link href={publicGalleryHref(beachSlug, selectedDate, 1)} className={recoveryActionClassName}>
+              First page
+            </Link>
           }
         />
       ) : result.items.length === 0 ? (
@@ -89,7 +106,7 @@ export function PublicGallery({
           {result.items.map((item) => (
             <li key={item.id} className="min-w-0">
               <Link
-                href={publicMediaNavigation(beachSlug, item.id, captureLocalDate).detailHref}
+                href={publicMediaNavigation(beachSlug, item.id, captureLocalDate, page).detailHref}
                 aria-label={`View ${item.mediaType} at ${beachName} by ${item.photographerDisplayName} on ${formatCaptureDate(item.captureLocalDate)}`}
                 className="group block min-w-0 overflow-hidden border border-zinc-200 bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
               >
@@ -120,6 +137,22 @@ export function PublicGallery({
           ))}
         </ul>
       )}
+
+      {result.ok && result.items.length > 0 && (page > 1 || hasNextPage) ? (
+        <nav aria-label="Public gallery pages" className="flex flex-wrap items-center gap-3">
+          {page > 1 ? (
+            <Link href={publicGalleryHref(beachSlug, selectedDate, page - 1)} rel="prev" className={recoveryActionClassName}>
+              Previous page
+            </Link>
+          ) : null}
+          <span className="text-sm text-zinc-600" aria-current="page">Page {page}</span>
+          {hasNextPage ? (
+            <Link href={publicGalleryHref(beachSlug, selectedDate, page + 1)} rel="next" className={recoveryActionClassName}>
+              Next page
+            </Link>
+          ) : null}
+        </nav>
+      ) : null}
     </section>
   );
 }

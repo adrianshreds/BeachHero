@@ -13,7 +13,7 @@ import { createClient } from "@/lib/supabase/server";
 
 type MediaDetailProps = {
   params: Promise<{ slug: string; id: string }>;
-  searchParams: Promise<{ report?: string | string[]; captureDate?: string | string[] }>;
+  searchParams: Promise<{ report?: string | string[]; captureDate?: string | string[]; page?: string | string[] }>;
 };
 
 export async function generateMetadata({
@@ -48,7 +48,7 @@ export default async function PublicMediaDetailPage({
 }: MediaDetailProps) {
   const { slug, id } = await params;
   const query = await searchParams;
-  const navigation = publicMediaNavigation(slug, id, query.captureDate);
+  const navigation = publicMediaNavigation(slug, id, query.captureDate, query.page);
   const beach = getBeachBySlug(slug);
   if (!beach) notFound();
 
@@ -61,7 +61,17 @@ export default async function PublicMediaDetailPage({
             ← {beach.name}
           </Link>
         </p>
-        <StatePanel variant="error" titleAs="h1" title="Media unavailable" description={result.message} />
+        <StatePanel
+          variant="error"
+          titleAs="h1"
+          title="Media unavailable"
+          description={result.message}
+          action={
+            <Link href={navigation.beachHref} className={secondaryButtonClass}>
+              Back to search results
+            </Link>
+          }
+        />
       </main>
     );
   }
@@ -130,7 +140,7 @@ export default async function PublicMediaDetailPage({
 
       <div className="flex flex-wrap gap-3">
         <Link href={navigation.beachHref} className={secondaryButtonClass}>
-          Back to beach
+          Back to search results
         </Link>
         {user ? (
           showReport ? null : (

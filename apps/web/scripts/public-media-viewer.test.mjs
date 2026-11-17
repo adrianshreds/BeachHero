@@ -122,3 +122,52 @@ test('actual guest video detail exposes named native controls and video credit',
   assert.match(html, /Video credit:/);
   assert.doesNotMatch(html, /Photo credit:|autoPlay|controlsList|tabindex="-1"/);
 });
+
+// HERO-51: search context (beach, capture date, page) survives gallery → viewer → back.
+for (const mediaType of ['photo', 'video']) for (const unavailable of [false, true]) test(`HERO-51 ${mediaType} unavailable=${unavailable}: page-two viewer returns to same beach/date/page`, async () => {
+  const s = setup({ unavailable, mediaType });
+  const page = s.load('src/app/beaches/[slug]/media/[id]/page.tsx').default;
+  const html = renderToStaticMarkup(await page({ params: Promise.resolve({ slug: 'rincon', id: 'sample' }), searchParams: Promise.resolve({ captureDate: '2024-02-29', page: '2' }) }));
+  const back = /href="\/beaches\/rincon\?captureDate=2024-02-29&amp;page=2"/g;
+  assert.ok((html.match(back) ?? []).length >= 2, 'breadcrumb and explicit return action keep page two');
+  assert.match(html, /Back to search results/);
+  assert.doesNotMatch(html, /href="\/beaches\/rincon(\?captureDate=2024-02-29)?"/, 'no return link drops the page');
+  if (unavailable) assert.match(html, /Media unavailable/);
+  else assert.match(html, /sign-in\?next=%2Fbeaches%2Frincon%2Fmedia%2Fsample%3FcaptureDate%3D2024-02-29%26page%3D2%26report%3D1/);
+});
+test('HERO-51 navigation ignores malformed, repeated or out-of-range pages', () => {
+  const nav = setup().load('@/lib/media/public-navigation');
+  for (const bad of [undefined, '', '0', '1', '-2', '2.5', '02', 'abc', ['2', '3'], '501', '9999', 2.5]) {
+    assert.equal(nav.publicMediaNavigation('rincon', 'sample', '2024-02-29', bad).beachHref, '/beaches/rincon?captureDate=2024-02-29', String(bad));
+  }
+  assert.equal(nav.publicGalleryHref('rincon', undefined, 3), '/beaches/rincon?page=3');
+  assert.equal(nav.parseGalleryPage('500'), 500);
+});
+test('HERO-51 page-two gallery links carry page and offer previous/next', () => {
+  const Gallery = setup().load('@/components/public-gallery').PublicGallery;
+  const html = renderToStaticMarkup(React.createElement(Gallery, { beachName: 'Rincón', beachSlug: 'rincon', captureLocalDate: '2024-02-29', page: 2, hasNextPage: true, result: { ok: true, items: [item] } }));
+  assert.match(html, /href="\/beaches\/rincon\/media\/sample\?captureDate=2024-02-29&amp;page=2"/);
+  assert.match(html, /href="\/beaches\/rincon\?captureDate=2024-02-29"[^>]*rel="prev"/);
+  assert.match(html, /href="\/beaches\/rincon\?captureDate=2024-02-29&amp;page=3"[^>]*rel="next"/);
+  const empty = renderToStaticMarkup(React.createElement(Gallery, { beachName: 'Rincón', beachSlug: 'rincon', page: 4, result: { ok: true, items: [] } }));
+  assert.match(empty, /No more public media/);
+  assert.match(empty, /href="\/beaches\/rincon"/);
+});
+test('HERO-51 beach page requests one extra row and trims to the page size', async () => {
+  const calls = [];
+  const s = setup();
+  const rows = Array.from({ length: 25 }, (_, i) => ({ ...item, id: `s${i}` }));
+  const page = (() => {
+    const gallery = { listPublicGalleryForBeach: async (slug, opts) => { calls.push(opts); return { ok: true, items: rows }; }, isValidCaptureLocalDate: v => v === '2024-02-29' };
+    const boundaryLoad = name => name === '@/lib/media/gallery' ? gallery : s.load(name);
+    const file = resolve('src/app/beaches/[slug]/page.tsx');
+    const code = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
+    const mod = { exports: {} };
+    vm.runInNewContext(code, { module: mod, exports: mod.exports, require: boundaryLoad, Date, Intl, URL, URLSearchParams }, { filename: file });
+    return mod.exports.default;
+  })();
+  const html = renderToStaticMarkup(await page({ params: Promise.resolve({ slug: 'rincon' }), searchParams: Promise.resolve({ captureDate: '2024-02-29', page: '2' }) }));
+  assert.equal(JSON.stringify(calls), JSON.stringify([{ captureLocalDate: '2024-02-29', offset: 24, limit: 25 }]));
+  assert.equal((html.match(/\/beaches\/rincon\/media\/s\d+\?captureDate=2024-02-29&amp;page=2/g) ?? []).length, 24);
+  assert.match(html, /rel="next"/);
+});
