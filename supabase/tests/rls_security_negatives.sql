@@ -110,7 +110,7 @@ begin
     ),
     (
       public_media, photo_p, beach_id, 'photo', 'media-public',
-      photo_p::text || '/2026/public-neg.jpg', 'public', 'approved', 'ready', current_date, now() - interval '150 minutes'
+      photo_p::text || '/2026/public-neg.jpg', 'public', 'approved', 'ready', ((now() - interval '150 minutes') at time zone beach_tz)::date, now() - interval '150 minutes'
     )
   on conflict (id) do nothing;
 
@@ -126,7 +126,7 @@ begin
     id, photographer_id, beach_id, title, capture_start_at, capture_end_at, capture_local_date, status
   ) values (
     v_claim_drop, photo_p, beach_id, 'Claim verification fixture',
-    now() - interval '3 hours', now() - interval '2 hours', current_date, 'ready'
+    now() - interval '3 hours', now() - interval '2 hours', ((now() - interval '150 minutes') at time zone beach_tz)::date, 'ready'
   );
   update public.media_assets set surf_drop_id = v_claim_drop where id = public_media;
   insert into public.footage_candidates (
