@@ -20,7 +20,7 @@ export default async function StudioUploadPage({ searchParams }: UploadPageProps
     <div className="space-y-8">
       <PageHeader
         title="Upload media"
-        description="Individual photo or video upload to private Storage. Capture time is beach-local and separate from upload time. Public appearance always requires moderation."
+        description="Upload a private photo or video. Enter the beach and beach-local capture date manually; exact time is optional and separate from upload time. Your upload stays private until you explicitly publish it."
         actions={
           <Link href="/studio/drops/new" className={secondaryButtonClass}>
             New Surf Drop

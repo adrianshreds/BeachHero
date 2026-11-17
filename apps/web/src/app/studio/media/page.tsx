@@ -14,7 +14,7 @@ export default async function StudioMediaLibraryPage() {
     nextPath: "/studio/media",
   });
   const supabase = await createClient();
-  const { data: media } = await supabase
+  const { data: media, error } = await supabase
     .from("media_assets")
     .select(
       "id, media_type, visibility, moderation_status, status, capture_local_date, uploaded_at, storage_bucket, surf_drop_id, beaches(name), owner_media_publications(published_at,withdrawn_at,blocked)",
@@ -40,7 +40,25 @@ export default async function StudioMediaLibraryPage() {
         }
       />
 
-      {!media || media.length === 0 ? (
+      {error ? (
+        <StatePanel
+          variant="error"
+          title="Media library unavailable"
+          description="We couldn’t load your media. Try again or return to your studio."
+          action={
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <form action="/studio/media" method="get">
+                <button type="submit" className={primaryButtonClass}>
+                  Retry
+                </button>
+              </form>
+              <Link href="/studio" className={secondaryButtonClass}>
+                Back to studio
+              </Link>
+            </div>
+          }
+        />
+      ) : !media || media.length === 0 ? (
         <StatePanel
           variant="empty"
           title="No media yet"
@@ -49,6 +67,14 @@ export default async function StudioMediaLibraryPage() {
       ) : (
         <ul className="divide-y divide-zinc-200 border border-zinc-200 bg-white">
           {media.map((item) => {
+            const uploadedAt =
+              typeof item.uploaded_at === "string"
+                ? new Date(item.uploaded_at)
+                : null;
+            const uploadedAtLabel =
+              uploadedAt && Number.isFinite(uploadedAt.getTime())
+                ? `uploaded ${uploadedAt.toISOString()}`
+                : "Upload time unavailable";
             const beachName =
               item.beaches &&
               typeof item.beaches === "object" &&
@@ -63,8 +89,7 @@ export default async function StudioMediaLibraryPage() {
                       {item.media_type} · {beachName} · {item.capture_local_date}
                     </p>
                     <p className="text-xs text-zinc-500">
-                      {item.storage_bucket} · {item.status} · uploaded{" "}
-                      {new Date(item.uploaded_at).toISOString()}
+                      {item.storage_bucket} · {item.status} · {uploadedAtLabel}
                     </p>
                   </div>
                   {item.surf_drop_id ? (

@@ -13,7 +13,7 @@ export default async function StudioLayout({
     <>
       <StudioNav />
       <main className="mx-auto w-full max-w-5xl space-y-8 px-4 py-10 sm:px-6 sm:py-12">
-        <PrivateAreaNotice area="photographer studio" />
+        <PrivateAreaNotice area="your studio" />
         {children}
       </main>
     </>

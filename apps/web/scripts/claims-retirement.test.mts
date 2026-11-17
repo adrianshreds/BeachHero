@@ -145,13 +145,14 @@ test("rankings page renders neutral unavailable state, no board or replacement",
   assert.doesNotMatch(markup, /<table|Previous winners|independent.verification|One point|name="month"|coming soon|replacement/i);
   assert.deepEqual(h.calls, []);
 });
-test("Studio preserves uploads/security/role switch but never fetches/promotes points", async () => {
+test("Studio preserves uploads/security/public browse but never fetches/promotes points", async () => {
   const h = harness(true);
   const markup = renderToStaticMarkup(await h.load("src/app/studio/page.tsx").default());
   assert.match(markup, /Upload media/);
   assert.match(markup, /\/studio\/media/);
   assert.match(markup, /\/settings\/security/);
-  assert.match(markup, /Switch to surfer home/);
+  assert.match(markup, /href="\/beaches"/);
+  assert.doesNotMatch(markup, /Switch to surfer home/);
   assert.doesNotMatch(markup, /own-beachhero-points|Your BeachHero points|verified surfer|verify a surfer claim|\/rankings\/beachhero/);
   assert.deepEqual(h.calls, []);
 });

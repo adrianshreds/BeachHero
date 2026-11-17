@@ -3,13 +3,13 @@ import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { primaryButtonClass } from "@/components/ui-links";
 
-export const metadata: Metadata = { title: "Surfer home" };
+export const metadata: Metadata = { title: "Your account" };
 
 const SECTIONS = [
   {
     href: "/app/footage",
     title: "Your Footage",
-    body: "Authorized private candidates from consented find-footage searches.",
+    body: "Private footage from earlier find-footage requests. To find new footage, browse beaches by date.",
   },
 ] as const;
 
@@ -23,11 +23,12 @@ export default async function SurferHomePage({ searchParams }: AppHomeProps) {
   return (
     <div className="space-y-8">
       <PageHeader
-        eyebrow="Surfer"
-        title="Your footage home"
+        eyebrow="Your account"
+        title="Find your footage"
         description={
           <>
-            Browse published surf media or review your authorized private footage.
+            Browse published surf media by beach and date, or upload and publish
+            your own in Studio.
           </>
         }
         actions={

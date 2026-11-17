@@ -2,9 +2,6 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { primaryButtonClass } from "@/components/ui-links";
-import { fetchUserRoles } from "@/lib/auth/profile";
-
-import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = { title: "Studio" };
 
@@ -12,7 +9,7 @@ const SECTIONS = [
   {
     href: "/studio/upload",
     title: "Upload",
-    body: "Add a single private photo or video with beach-local capture time.",
+    body: "Add a private photo or video with a required beach and capture date; exact time is optional.",
   },
   {
     href: "/studio/upload/bulk",
@@ -27,25 +24,18 @@ const SECTIONS = [
   {
     href: "/studio/media",
     title: "Media",
-    body: "Browse your private library and moderation status.",
+    body: "Manage your own media, publication and moderation status.",
   },
 ] as const;
 
 
-export default async function StudioHomePage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  const roles = user ? await fetchUserRoles(supabase, user.id) : [];
-
-
+export default function StudioHomePage() {
   return (
     <div className="space-y-8">
       <PageHeader
-        eyebrow="Photographer"
+        eyebrow="Your media"
         title="BeachHero studio"
-        description="Upload private media and manage Surf Drops. Public gallery appearance always requires moderation. Account security lives under role-neutral settings."
+        description="One account lets you browse, upload and manage your own media. Enter the beach and beach-local capture date manually; exact time is optional. New uploads stay private until you explicitly publish them."
         actions={
           <Link href="/studio/upload" className={primaryButtonClass}>
             Upload media
@@ -74,13 +64,11 @@ export default async function StudioHomePage() {
             Account &amp; security
           </Link>
         </li>
-        {roles.includes("surfer") ? (
-          <li>
-            <Link className="font-medium underline underline-offset-2" href="/app">
-              Switch to surfer home
-            </Link>
-          </li>
-        ) : null}
+        <li>
+          <Link className="font-medium underline underline-offset-2" href="/beaches">
+            Browse public media by beach and date — no sign-in required
+          </Link>
+        </li>
       </ul>
 
     </div>

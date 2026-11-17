@@ -8,7 +8,7 @@ export const STUDIO_NAV_ITEMS: readonly ShellNavItem[] = [
   { href: "/studio/media", label: "Media" },
 ];
 
-/** Photographer shell navigation (`/studio/*`). */
+/** Account Studio navigation (`/studio/*`). */
 export function StudioNav() {
-  return <ShellNav label="Photographer studio" items={STUDIO_NAV_ITEMS} />;
+  return <ShellNav label="Studio" items={STUDIO_NAV_ITEMS} />;
 }
