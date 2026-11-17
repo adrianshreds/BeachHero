@@ -32,6 +32,35 @@ type Phase = "idle" | "validating" | "uploading" | "done" | "error";
 const FILE_INPUT_ID = "single-upload-file";
 const FILE_HELP_ID = "single-upload-file-help";
 const ERROR_ID = "single-upload-error";
+const CAPTURE_HELP_ID = "capture-time-help";
+
+/** Required capture-entry field that blocked submission (HERO-48). */
+export type CaptureFieldError = "beach" | "date" | "time";
+
+export const BEACH_REQUIRED_MESSAGE = "Select the beach where this was captured.";
+
+/**
+ * Client-side check of the manual capture entry on the single form: beach and
+ * beach-local date are required, exact time is optional. Returns the first
+ * offending field so the form can mark it invalid; never fills in a default.
+ */
+export function checkSingleCaptureEntry(input: {
+  beachId: string;
+  captureLocalDate: string;
+  captureTakenLocal: string;
+}): { field: CaptureFieldError; message: string } | null {
+  if (input.beachId.trim() === "") return { field: "beach", message: BEACH_REQUIRED_MESSAGE };
+  const problem = checkCaptureFactsShape(input);
+  if (!problem) return null;
+  return { field: /^Capture time/.test(problem) ? "time" : "date", message: problem };
+}
+
+/** aria-invalid / aria-describedby for a capture-entry field. */
+function fieldA11y(field: CaptureFieldError, current: CaptureFieldError | null, help?: string) {
+  const invalid = current === field;
+  const describedBy = [help, invalid ? ERROR_ID : undefined].filter(Boolean).join(" ");
+  return { "aria-invalid": invalid || undefined, "aria-describedby": describedBy || undefined };
+}
 
 type UploadFailure = Extract<UploadClientResult, { ok: false }>;
 
@@ -149,6 +178,7 @@ export function SingleUploadForm({
   const [selectionGeneration, setSelectionGeneration] = useState(0);
   const selectionGenerationRef = useRef(0);
   const [fileError, setFileError] = useState(false);
+  const [captureFieldError, setCaptureFieldError] = useState<CaptureFieldError | null>(null);
   const [publishSelected, setPublishSelected] = useState(false);
   // Saved-but-incomplete uploads the form can no longer retry because another
   // file was chosen. Kept by media id only; a filename is never treated as identity.
@@ -188,11 +218,13 @@ export function SingleUploadForm({
       setPhase("validating");
       setMessage(null);
       setFileError(false);
+      setCaptureFieldError(null);
       setStage(null);
-      const captureProblem = checkCaptureFactsShape({ captureLocalDate, captureTakenLocal });
+      const captureProblem = checkSingleCaptureEntry({ beachId, captureLocalDate, captureTakenLocal });
       if (captureProblem) {
         setPhase("error");
-        setMessage(captureProblem);
+        setMessage(captureProblem.message);
+        setCaptureFieldError(captureProblem.field);
         return;
       }
       const validated = validateMediaFile({
@@ -294,6 +326,7 @@ export function SingleUploadForm({
           name="beach_id"
           required
           defaultValue={defaultBeachId ?? ""}
+          {...fieldA11y("beach", captureFieldError)}
           className="rounded-md border border-zinc-300 bg-white px-3 py-2"
         >
           <option value="" disabled>
@@ -315,6 +348,7 @@ export function SingleUploadForm({
             name="capture_local_date"
             required
             defaultValue={defaultCaptureDate ?? today}
+            {...fieldA11y("date", captureFieldError)}
             className="rounded-md border border-zinc-300 px-3 py-2"
           />
         </label>
@@ -326,12 +360,12 @@ export function SingleUploadForm({
             type="time"
             name="capture_taken_local"
             defaultValue={defaultCaptureTime ?? ""}
-            aria-describedby="capture-time-help"
+            {...fieldA11y("time", captureFieldError, CAPTURE_HELP_ID)}
             className="rounded-md border border-zinc-300 px-3 py-2"
           />
         </label>
       </div>
-      <p id="capture-time-help" className="text-xs text-zinc-500">
+      <p id={CAPTURE_HELP_ID} className="text-xs text-zinc-500">
         Beach and capture date are required. Leave the time blank if you do not
         know it — it stays unknown and is never filled in for you. Capture time is what you enter here — EXIF is never treated as identity or
         attendance proof. Upload time is recorded separately.
@@ -369,6 +403,7 @@ export function SingleUploadForm({
             if (phase === "error") {
               setPhase("idle");
               setMessage(null);
+              setCaptureFieldError(null);
             }
           }}
           className="rounded-md border border-zinc-300 bg-white px-3 py-2 file:mr-3 file:rounded file:border-0 file:bg-zinc-900 file:px-3 file:py-1.5 file:text-sm file:text-zinc-50 aria-[invalid=true]:border-red-700"
