@@ -197,7 +197,13 @@ describe("HERO-40 live: explicit owner publication + anonymous retrieval", () =>
     const retry = await owner.client.rpc("publish_owned_media", { p_media_id: pub.mediaId });
     assert.equal(retry.error, null, retry.error?.message);
     assert.equal(retry.data, pub.mediaId);
-    const receipts = await admin
+    // Receipts are owner-readable only (service_role is revoked by design).
+    const adminReceipts = await admin.from("owner_media_publications").select("media_id").eq("media_id", pub.mediaId);
+    observations.serviceRoleReceiptRead = adminReceipts.error?.code ?? "allowed";
+    const otherReceipts = await other.client.from("owner_media_publications").select("media_id").eq("media_id", pub.mediaId);
+    assert.equal(otherReceipts.error, null, otherReceipts.error?.message);
+    assert.equal(otherReceipts.data!.length, 0, "another account cannot see the owner's receipt");
+    const receipts = await owner.client
       .from("owner_media_publications")
       .select("media_id, published_at, withdrawn_at, blocked")
       .eq("media_id", pub.mediaId);
@@ -238,7 +244,9 @@ describe("HERO-40 live: explicit owner publication + anonymous retrieval", () =>
 
     const viewer = await httpText(`/beaches/rincon/media/${pub.mediaId}`);
     observations.viewerStatus = viewer.status;
+    observations.viewerReferencesProxy = viewer.text.includes(`/api/media/${pub.mediaId}/content`);
     assert.equal(viewer.status, 200);
+    assert.ok(!viewer.text.includes("Media unavailable"), "published viewer shows the unavailable panel");
     for (const s of secrets()) assert.ok(!viewer.text.includes(s), `viewer leaks ${s}`);
   });
 
@@ -248,6 +256,8 @@ describe("HERO-40 live: explicit owner publication + anonymous retrieval", () =>
       const viewer = await httpText(`/beaches/rincon/media/${m.mediaId}`);
       observations[`viewer_${m === unpublished ? "unpublished" : "historical"}`] = viewer.status;
       assert.ok(!viewer.text.includes(m.storagePath));
+      assert.ok(viewer.text.includes("Media unavailable"), "control viewer must show the unavailable panel");
+      assert.ok(!viewer.text.includes(`/api/media/${m.mediaId}/content`), "control viewer references bytes");
       const otherPeek = await other.client.storage.from(MEDIA_PRIVATE_BUCKET).download(m.storagePath);
       assert.ok(otherPeek.error || !otherPeek.data, "other account cannot read private bytes");
     }
