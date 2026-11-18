@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect } from "react";
+import { useActionState, useEffect, useId } from "react";
 import { useRouter } from "next/navigation";
 import {
   updateSurfDropAction,
@@ -34,6 +34,15 @@ export function EditDropForm({
 }: EditDropFormProps) {
   const router = useRouter();
   const [state, action, pending] = useActionState(updateSurfDropAction, initial);
+  const base = `edit-drop-${useId()}`;
+  const ids = {
+    title: `${base}-title`,
+    date: `${base}-capture-local-date`,
+    start: `${base}-capture-start-local`,
+    end: `${base}-capture-end-local`,
+    private: `${base}-visibility-private`,
+    public: `${base}-visibility-public`,
+  };
 
   useEffect(() => {
     if (state?.ok) {
@@ -47,11 +56,12 @@ export function EditDropForm({
   const endLocal = formatWallInTimeZone(new Date(captureEndAt), timeZone).slice(11);
 
   return (
-    <form action={action} className="space-y-4">
+    <form action={action} aria-busy={pending || undefined} className="space-y-4">
       <input type="hidden" name="drop_id" value={dropId} />
-      <label className="flex flex-col gap-1 text-sm">
+      <label className="flex flex-col gap-1 text-sm" htmlFor={ids.title}>
         <span className="font-medium text-zinc-800">Title</span>
         <input
+          id={ids.title}
           name="title"
           required
           maxLength={120}
@@ -59,9 +69,10 @@ export function EditDropForm({
           className="rounded-md border border-zinc-300 px-3 py-2"
         />
       </label>
-      <label className="flex flex-col gap-1 text-sm">
+      <label className="flex flex-col gap-1 text-sm" htmlFor={ids.date}>
         <span className="font-medium text-zinc-800">Capture date (beach local)</span>
         <input
+          id={ids.date}
           type="date"
           name="capture_local_date"
           required
@@ -72,9 +83,10 @@ export function EditDropForm({
         />
       </label>
       <div className="grid gap-4 sm:grid-cols-2">
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex flex-col gap-1 text-sm" htmlFor={ids.start}>
           <span className="font-medium text-zinc-800">Window start</span>
           <input
+            id={ids.start}
             type="time"
             name="capture_start_local"
             required
@@ -84,9 +96,10 @@ export function EditDropForm({
             className="rounded-md border border-zinc-300 px-3 py-2 disabled:bg-zinc-100"
           />
         </label>
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex flex-col gap-1 text-sm" htmlFor={ids.end}>
           <span className="font-medium text-zinc-800">Window end</span>
           <input
+            id={ids.end}
             type="time"
             name="capture_end_local"
             required
@@ -106,8 +119,9 @@ export function EditDropForm({
       ) : null}
       <fieldset className="space-y-2 text-sm">
         <legend className="font-medium text-zinc-800">Default visibility</legend>
-        <label className="flex items-center gap-2">
+        <label className="flex items-center gap-2" htmlFor={ids.private}>
           <input
+            id={ids.private}
             type="radio"
             name="default_visibility"
             value="private"
@@ -115,8 +129,9 @@ export function EditDropForm({
           />
           Private
         </label>
-        <label className="flex items-center gap-2">
+        <label className="flex items-center gap-2" htmlFor={ids.public}>
           <input
+            id={ids.public}
             type="radio"
             name="default_visibility"
             value="public"
@@ -130,7 +145,7 @@ export function EditDropForm({
       </button>
       {state?.message ? (
         <p
-          role="status"
+          role={state.ok ? "status" : "alert"}
           className={`text-sm ${state.ok ? "text-emerald-800" : "text-red-700"}`}
         >
           {state.message}

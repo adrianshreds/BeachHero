@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useActionState, useEffect } from "react";
+import { useActionState, useEffect, useId } from "react";
 import {
   createSurfDropAction,
   type StudioActionResult,
@@ -18,6 +18,16 @@ const initial: StudioActionResult | null = null;
 export function CreateDropForm({ beaches }: CreateDropFormProps) {
   const router = useRouter();
   const [state, action, pending] = useActionState(createSurfDropAction, initial);
+  const base = `create-drop-${useId()}`;
+  const ids = {
+    title: `${base}-title`,
+    beach: `${base}-beach`,
+    date: `${base}-capture-local-date`,
+    start: `${base}-capture-start-local`,
+    end: `${base}-capture-end-local`,
+    private: `${base}-visibility-private`,
+    public: `${base}-visibility-public`,
+  };
 
   useEffect(() => {
     if (state?.ok && state.redirectTo) {
@@ -33,10 +43,11 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
   }).format(new Date());
 
   return (
-    <form action={action} className="space-y-5">
-      <label className="flex flex-col gap-1 text-sm">
+    <form action={action} aria-busy={pending || undefined} className="space-y-5">
+      <label className="flex flex-col gap-1 text-sm" htmlFor={ids.title}>
         <span className="font-medium text-zinc-800">Title</span>
         <input
+          id={ids.title}
           name="title"
           required
           maxLength={120}
@@ -45,9 +56,10 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
         />
       </label>
 
-      <label className="flex flex-col gap-1 text-sm">
+      <label className="flex flex-col gap-1 text-sm" htmlFor={ids.beach}>
         <span className="font-medium text-zinc-800">Beach</span>
         <select
+          id={ids.beach}
           name="beach_id"
           required
           defaultValue=""
@@ -64,9 +76,10 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
         </select>
       </label>
 
-      <label className="flex flex-col gap-1 text-sm">
+      <label className="flex flex-col gap-1 text-sm" htmlFor={ids.date}>
         <span className="font-medium text-zinc-800">Capture date (beach local)</span>
         <input
+          id={ids.date}
           type="date"
           name="capture_local_date"
           required
@@ -76,9 +89,10 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
       </label>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex flex-col gap-1 text-sm" htmlFor={ids.start}>
           <span className="font-medium text-zinc-800">Window start (local)</span>
           <input
+            id={ids.start}
             type="time"
             name="capture_start_local"
             required
@@ -86,9 +100,10 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
             className="rounded-md border border-zinc-300 px-3 py-2"
           />
         </label>
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex flex-col gap-1 text-sm" htmlFor={ids.end}>
           <span className="font-medium text-zinc-800">Window end (local)</span>
           <input
+            id={ids.end}
             type="time"
             name="capture_end_local"
             required
@@ -100,12 +115,12 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
 
       <fieldset className="space-y-2 text-sm">
         <legend className="font-medium text-zinc-800">Default visibility</legend>
-        <label className="flex items-center gap-2">
-          <input type="radio" name="default_visibility" value="private" defaultChecked />
+        <label className="flex items-center gap-2" htmlFor={ids.private}>
+          <input id={ids.private} type="radio" name="default_visibility" value="private" defaultChecked />
           Private (default)
         </label>
-        <label className="flex items-center gap-2">
-          <input type="radio" name="default_visibility" value="public" />
+        <label className="flex items-center gap-2" htmlFor={ids.public}>
+          <input id={ids.public} type="radio" name="default_visibility" value="public" />
           Intend public gallery (still requires moderation per file)
         </label>
       </fieldset>
@@ -116,7 +131,7 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
 
       {state?.message ? (
         <p
-          role="status"
+          role={state.ok ? "status" : "alert"}
           className={`text-sm ${state.ok ? "text-emerald-800" : "text-red-700"}`}
         >
           {state.message}

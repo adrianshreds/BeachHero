@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useId, useState } from "react";
 import {
   createDropReferralAction,
   revokeDropReferralAction,
@@ -34,6 +34,7 @@ export function DropReferralSharePanel({
     null as ReferralActionResult | null,
   );
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const expiresId = `drop-referral-expires-${useId()}`;
 
   const invitePath = createState?.invitePath;
   const origin =
@@ -43,12 +44,13 @@ export function DropReferralSharePanel({
 
   return (
     <div className="space-y-8">
-      <form action={createAction} className="max-w-xl space-y-4 border border-zinc-200 bg-white p-6">
+      <form action={createAction} aria-busy={createPending || undefined} className="max-w-xl space-y-4 border border-zinc-200 bg-white p-6">
         <input type="hidden" name="drop_id" value={dropId} />
         <h2 className="text-lg font-semibold text-zinc-900">New invite link</h2>
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex flex-col gap-1 text-sm" htmlFor={expiresId}>
           <span className="font-medium text-zinc-800">Expires in (days)</span>
           <input
+            id={expiresId}
             type="number"
             name="expires_days"
             min={1}
@@ -66,7 +68,7 @@ export function DropReferralSharePanel({
         </button>
         {createState?.message ? (
           <p
-            role="status"
+            role={createState.ok ? "status" : "alert"}
             className={
               createState.ok ? "text-sm text-emerald-700" : "text-sm text-red-700"
             }
@@ -99,6 +101,9 @@ export function DropReferralSharePanel({
             >
               {copied ? "Copied" : "Copy link"}
             </button>
+            <p role="status" className="sr-only">
+              {copied ? "Link copied" : ""}
+            </p>
             <p className="text-xs text-emerald-900">
               Booth tip: generate a QR offline from this URL on your phone. We
               intentionally do not send invite secrets to third-party QR APIs.
@@ -130,7 +135,7 @@ export function DropReferralSharePanel({
                   </p>
                 </div>
                 {token.status === "active" ? (
-                  <form action={revokeAction}>
+                  <form action={revokeAction} aria-busy={revokePending || undefined}>
                     <input type="hidden" name="token_id" value={token.id} />
                     <input type="hidden" name="drop_id" value={dropId} />
                     <button
@@ -147,7 +152,7 @@ export function DropReferralSharePanel({
           </ul>
         )}
         {revokeState?.message ? (
-          <p role="status" className="text-sm text-zinc-700">
+          <p role={revokeState.ok ? "status" : "alert"} className="text-sm text-zinc-700">
             {revokeState.message}
           </p>
         ) : null}
