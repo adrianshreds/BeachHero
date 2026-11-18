@@ -33,8 +33,7 @@ jobs:
         run: supabase start
       - name: Reset database (apply migrations + seed)
         run: supabase db reset
-      - name: Unregistered owner publication SQL fixtures (rollback-owned, informational)
-        continue-on-error: true
+      - name: Owner publication SQL fixtures (rollback-owned; linked-drop fixture corrected on this branch)
         run: |
           DB=postgresql://postgres:postgres@127.0.0.1:54322/postgres
           rc=0
