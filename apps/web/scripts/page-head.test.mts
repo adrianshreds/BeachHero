@@ -26,12 +26,6 @@ const KNOWN_MISSING = new Set<string>([
   "mod/sessions/page.tsx",
   "mod/sessions/[id]/page.tsx",
 
-  // public, rankings, settings
-  "page.tsx",
-  "rankings/page.tsx",
-  "rankings/surfhero/page.tsx",
-  "settings/security/page.tsx",
-
   // sign-in and onboarding
   "sign-in/page.tsx",
   "sign-in/verify/page.tsx",

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import {
   dismissPasswordPromptAction,
   setOptionalPasswordAction,
@@ -11,6 +12,8 @@ import {
 import { userHasPasswordEnabled } from "@/lib/auth/password";
 import { createClient } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
+
+export const metadata: Metadata = { title: "Security" };
 
 export default async function SecuritySettingsPage() {
   const supabase = await createClient();
