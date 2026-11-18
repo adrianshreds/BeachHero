@@ -99,7 +99,7 @@ export default async function BeachesPage({ searchParams }: BeachesPageProps) {
         <div className="mt-10">
           <EmptyState
             title="No beaches listed"
-            description="The sample catalog is empty. Add temporary beach records in src/data/beaches.ts while building."
+            description="There are no beaches to browse yet."
           />
         </div>
       ) : (
