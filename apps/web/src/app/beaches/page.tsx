@@ -8,7 +8,7 @@ import { resolvePublicBeachSearch } from "@/lib/media/public-search";
 export const metadata: Metadata = {
   title: "Beaches",
   description:
-    "Directory of BeachHero-supported surf spots. Sample public data only.",
+    "Browse supported surf spots and find public surf photos by beach and capture date.",
 };
 
 type BeachesPageProps = {
