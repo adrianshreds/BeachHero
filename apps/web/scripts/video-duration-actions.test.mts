@@ -7,13 +7,21 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { loadStudioActions } from "./lib/load-studio-actions.ts";
+import { loadStudioActions as loadWithAdmin, stableTrustedAdmin } from "./lib/load-studio-actions.ts";
 
 const fixture = (name: string) =>
   new Uint8Array(readFileSync(new URL(`./fixtures/video-duration/${name}`, import.meta.url)));
 
 const OWNER = "11111111-1111-4111-8111-111111111111";
 const MEDIA = "22222222-2222-4222-8222-222222222222";
+
+// HERO-80: the action downloads from the location the trusted identity names,
+// so the default fake service-role client names this fixture's stored object.
+const loadStudioActions = (
+  client: unknown,
+  userId: string,
+  admin: unknown = stableTrustedAdmin([], { bucket_id: "media-private", name: `${OWNER}/2026/${MEDIA}.mp4` }),
+) => loadWithAdmin(client, userId, admin);
 
 function fakeClient(opts: {
   contentType: string;
@@ -23,6 +31,8 @@ function fakeClient(opts: {
   declared?: number;
   /** What the public eligibility lookup answers: true, false (default) or an error. */
   alreadyPublic?: boolean | "error";
+  /** HERO-80: the finalize/publish RPC raises the stale-binding refusal. */
+  staleBinding?: boolean;
 }) {
   const calls = { rpc: [] as string[], downloads: [] as string[], eligibility: 0 };
   const stored = opts.stored;
@@ -63,6 +73,9 @@ function fakeClient(opts: {
           : { data: opts.alreadyPublic === true, error: null };
       }
       calls.rpc.push(name);
+      if (opts.staleBinding) {
+        return { data: null, error: { message: "trusted server-measured video duration is missing or stale for this media" } };
+      }
       return name === "publish_owned_media" ? { data: MEDIA, error: null } : { data: { ...row, status: "ready" }, error: null };
     },
   };
@@ -194,4 +207,51 @@ test("finalize and publish: a video content type is checked even if the row's me
   const p = fakeClient({ contentType: "video/quicktime", mediaType: "photo", status: "ready", stored: fixture("synthetic-21s.mp4") });
   assert.equal((await (await loadStudioActions(p.client, OWNER)).requestMediaPublicationAction(MEDIA)).rejection, "video_duration");
   assert.deepEqual([...f.calls.rpc, ...p.calls.rpc], []);
+});
+
+// ---------- HERO-80: a stopped duration check is typed so both forms report it as definite ----------
+test("HERO-80 finalize: a stopped duration check is typed, keeps the id and never calls the ready RPC", async () => {
+  for (const [label, stored, admin] of [
+    ["unreadable object", "error", undefined],
+    ["no service-role client", fixture("synthetic-20s.mp4"), null],
+  ] as const) {
+    const f = fakeClient({ contentType: "video/mp4", mediaType: "video", stored });
+    const studio = admin === null ? await loadStudioActions(f.client, OWNER, null) : await loadStudioActions(f.client, OWNER);
+    const result = await studio.finalizeMediaUploadAction({ mediaId: MEDIA });
+    assert.equal(result.ok, false, label);
+    assert.equal(result.stopped, "duration_verification", label);
+    assert.equal(result.rejection, undefined, label);
+    assert.equal(result.mediaId, MEDIA, label);
+    assert.match(result.message ?? "", /nothing changed/, label);
+    assert.deepEqual(f.calls.rpc, [], label);
+  }
+});
+
+test("HERO-80 finalize and publish: a stale-binding refusal from the database is typed as stopped", async () => {
+  const fin = fakeClient({ contentType: "video/mp4", mediaType: "video", stored: fixture("synthetic-20s.mp4"), staleBinding: true });
+  const f = await (await loadStudioActions(fin.client, OWNER)).finalizeMediaUploadAction({ mediaId: MEDIA });
+  assert.equal(f.stopped, "duration_verification"); assert.equal(f.mediaId, MEDIA); assert.equal(f.rejection, undefined);
+  assert.deepEqual(fin.calls.rpc, ["finalize_media_upload"]);
+  const pub = fakeClient({ contentType: "video/mp4", mediaType: "video", status: "ready", stored: fixture("synthetic-20s.mp4"), staleBinding: true });
+  const p = await (await loadStudioActions(pub.client, OWNER)).requestMediaPublicationAction(MEDIA);
+  assert.equal(p.stopped, "duration_verification"); assert.equal(p.mediaId, MEDIA); assert.equal(p.rejection, undefined);
+  assert.equal(pub.calls.eligibility, 1, "the not-public lookup ran first");
+});
+
+test("HERO-80 publish: an unreadable video is typed as stopped only after the not-public lookup", async () => {
+  const f = fakeClient({ contentType: "video/mp4", mediaType: "video", status: "ready", stored: "error" });
+  const result = await (await loadStudioActions(f.client, OWNER)).requestMediaPublicationAction(MEDIA);
+  assert.equal(result.stopped, "duration_verification"); assert.equal(f.calls.eligibility, 1); assert.deepEqual(f.calls.rpc, []);
+  const lookupFailed = fakeClient({ contentType: "video/mp4", mediaType: "video", status: "ready", stored: "error", alreadyPublic: "error" });
+  const unknown = await (await loadStudioActions(lookupFailed.client, OWNER)).requestMediaPublicationAction(MEDIA);
+  assert.equal(unknown.stopped, undefined, "visibility unknown: never typed as a definite stop");
+});
+
+test("HERO-80: ordinary RPC errors stay untyped (unknown to the forms)", async () => {
+  const f = fakeClient({ contentType: "image/jpeg", mediaType: "photo", stored: fixture("synthetic-20s.mp4") });
+  f.client.rpc = async (name: string) => { f.calls.rpc.push(name); return { data: null, error: { message: "connection reset" } }; };
+  const fin = await (await loadStudioActions(f.client, OWNER)).finalizeMediaUploadAction({ mediaId: MEDIA });
+  assert.equal(fin.ok, false); assert.equal(fin.stopped, undefined);
+  const pub = await (await loadStudioActions(f.client, OWNER)).requestMediaPublicationAction(MEDIA);
+  assert.equal(pub.ok, false); assert.equal(pub.stopped, undefined);
 });

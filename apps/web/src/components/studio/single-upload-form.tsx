@@ -80,6 +80,9 @@ export function nextSavedUploadState(
       ? result.stage
       : sameAsPrevious ? previous.stage : "upload";
   if (stage === "upload") return { mediaId, stage, uncertain: true };
+  // HERO-80: a typed stop is definite (not finalized / not public) for this
+  // stage, so it ends uncertainty carried from an earlier lost acknowledgement.
+  if (result.stopped === "duration_verification") return { mediaId, stage, uncertain: false };
   const carried = sameAsPrevious && previous.stage === stage && previous.uncertain;
   const lost = stage === "finalize" ? result.finalization === "unknown" : result.publication === "unknown";
   return { mediaId, stage, uncertain: lost || carried };
@@ -114,6 +117,7 @@ export function savedUploadMessage(state: SavedUploadState, result: UploadFailur
         (result.publication === "unknown" ? "" : ` Latest attempt: ${result.message}`)
       );
     }
+    if (result.stopped === "duration_verification") return result.message;
     return `File saved; publication not confirmed. ${result.message}`;
   }
   if (state.uncertain) {

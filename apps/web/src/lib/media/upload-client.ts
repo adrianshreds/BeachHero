@@ -44,6 +44,14 @@ export type UploadClientResult =
        * the video is not public, so any earlier publication uncertainty is over.
        */
       refusal?: "video_duration";
+      /**
+       * Definite (HERO-80): the server's stored-video duration check stopped
+       * before finalization or publication took effect, so nothing changed and
+       * any earlier uncertainty for this stage is over (the server had read the
+       * file as still uploading, or confirmed it is not public). The same saved
+       * file can be retried without uploading it again.
+       */
+      stopped?: "duration_verification";
       stage?: "validation" | "upload" | "finalize" | "publication";
       mediaId?: string;
       /**
@@ -66,8 +74,10 @@ export type UploadClientResult =
        * action cannot classify (it uses one shape for refusals and RPC transport
        * errors). `rejected`: the server's typed HERO-43 refusal after measuring
        * the stored video bytes (over 20 seconds or unmeasurable); never ready.
+       * `not_finalized`: with `stopped`, the server read the file as still
+       * uploading and stopped before finalizing it; it is saved but not ready.
        */
-      finalization?: "rejected" | "unknown";
+      finalization?: "rejected" | "unknown" | "not_finalized";
     };
 
 /**
@@ -116,6 +126,17 @@ export function checkLocalVideoDuration(file: File): Promise<string | null> {
   });
 }
 
+/** HERO-80 typed stop: state what is definite, then the server's reason, then the no-re-upload retry. */
+function verificationStoppedMessage(state: string, serverMessage: string | undefined): string {
+  const reason =
+    serverMessage?.trim() ||
+    "BeachHero could not confirm this video's stored length, so nothing changed. Try again in a moment.";
+  const retry = /will not be uploaded again/.test(reason)
+    ? ""
+    : " Retrying uses the same saved file; it will not be uploaded again.";
+  return `${state} ${reason}${retry}`;
+}
+
 function publicationUnknown(mediaId: string, detail: string): UploadClientResult {
   return {
     ok: false,
@@ -140,6 +161,18 @@ async function publishSaved(mediaId: string, onStage?: UploadClientInput["onStag
         publication: "not_confirmed",
         refusal: "video_duration",
         message: result.message ?? "Not published. This video is longer than 20 seconds or its length could not be confirmed, so it stays private.",
+      };
+    }
+    // Typed stop (HERO-80): the server confirmed the video is not public, then
+    // its duration check stopped before any publication took effect.
+    if (!result.ok && result.stopped === "duration_verification") {
+      return {
+        ok: false,
+        stage: "publication",
+        mediaId,
+        publication: "not_confirmed",
+        stopped: "duration_verification",
+        message: verificationStoppedMessage("Saved privately and not published.", result.message),
       };
     }
     // The action returns one `{ ok: false, message }` shape for refusals and for
@@ -178,6 +211,18 @@ async function finalizeSaved(input: UploadClientInput, mediaId: string): Promise
         finalization: "rejected",
         refusal: "video_duration",
         message: finalized.message ?? "Videos must be 20 seconds or less.",
+      };
+    }
+    // Typed stop (HERO-80): the file was still uploading and the server stopped
+    // before finalizing it, so this is a definite "not finalized", not unknown.
+    if (!finalized.ok && finalized.stopped === "duration_verification") {
+      return {
+        ok: false,
+        stage: "finalize",
+        finalization: "not_finalized",
+        stopped: "duration_verification",
+        mediaId,
+        message: verificationStoppedMessage("Saved privately but not ready yet.", finalized.message),
       };
     }
     // finalizeMediaUploadAction returns the same `{ ok: false, message }` shape

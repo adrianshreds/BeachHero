@@ -122,6 +122,8 @@ async function loadAction() {
     '@/lib/media/capture-time': captureTime,
     '@/lib/media/upload-rules': uploadRules,
     '@/lib/media/video-duration': { verifyStoredVideoDuration: async () => { throw new Error('prepare must not read video bytes'); } },
+    '@/lib/media/trusted-video-duration': { measureAndRecordVideoDuration: async () => { throw new Error('prepare must not read video bytes'); }, isStaleDurationError: () => false },
+    '@/lib/supabase/admin': { createAdminClient: () => { throw new Error('prepare must not use the service role'); } },
     '@/lib/supabase/server': { createClient: async () => supabase },
   };
   const context = vm.createContext({ console, crypto: globalThis.crypto });

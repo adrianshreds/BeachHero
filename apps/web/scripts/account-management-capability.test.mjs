@@ -108,6 +108,8 @@ const REVIEWED_WINDOW = Object.freeze({
   "20261115020200_report_detail_anchor_page.sql": "c5beb21e049090d18d1ec8c3cb4cc256c95ac15d667d05c2ec145d15bd1fcfa6",
   // HERO-66: data-only insert of 3 Costa Ballena beaches (no grants, policies or functions).
   "20261118100000_costa_ballena_pilot_beaches.sql": "fd5fed517702089ac24b6f2de9a505ca271929f49d94648385f403212de14f29",
+  // HERO-80, hand-pinned for review; see docs/HERO80_TRUSTED_VIDEO_DURATION.md.
+  "20261118200000_hero80_trusted_video_duration.sql": "9dac83b9019cb562d4956de30b57ad9ba2ac5e71eee99e8755aa1608ee7e250b",
 });
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 

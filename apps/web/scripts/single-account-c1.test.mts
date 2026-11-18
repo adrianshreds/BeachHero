@@ -84,6 +84,7 @@ async function loadEsm(relative: string, account: Account) {
     "next/navigation": { redirect: (target: string) => { throw new Error(`REDIRECT ${target}`); } },
     "next/cache": { revalidatePath(target: string) { supabase.calls.push(`revalidate:${target}`); } },
     "@/lib/supabase/server": { createClient: async () => { clients++; return supabase.client; } },
+    "@/lib/supabase/admin": { createAdminClient: () => { throw new Error("publication tests must not use the service role"); } },
     "./password": { userHasPasswordEnabled: () => false },
     "@/lib/auth/password": { userHasPasswordEnabled: () => false, passwordsMatch: () => true, validatePassword: () => ({ ok: true }) },
     "@/lib/auth/beach-time": { BeachTimeError: Error, beachLocalRangeToUtc() {}, formatDateInTimeZone() {}, zonedWallTimeToUtc() {} },

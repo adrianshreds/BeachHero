@@ -801,12 +801,159 @@ test('HERO-43 bulk: mixed batch summary counts an already-public clip separately
   retryFailed(h).props.onClick(); await settle(); h.render();
   assert.deepEqual(h.calls.slice(3).map(([i]) => i.savedMediaId).sort(), ['a.mp4', 'b.mp4']);
   const summary = live(h);
-  assert.match(summary, /Queue finished: 1 published, 1 already public \(published earlier, nothing changed\), 0 saved privately/);
+  assert.match(summary, /Queue finished: 1 published, 1 already public \(published earlier, nothing changed\), 0 private-only uploads completed, 0 need retry, /);
   const texts = h.nodes('li').map(h.text);
   assert.match(texts[0], /already public · published earlier/); assert.match(texts[1], /published publicly/);
+});
+
+test('HERO-80 bulk: summary and rows agree when the length check stops after files were saved privately', async () => {
+  const a = { ...LONG, name: 'a.mp4' }, b = { ...LONG, name: 'b.mp4' }, c = { ...photo, name: 'c.jpg' };
+  const h = ui('bulk', [a, b, c]);
+  h.respond(async input => input.file === a ? { ...STOPPED_PUB, mediaId: 'a' }
+    : input.file === b ? { ...STOPPED_FIN, mediaId: 'b' }
+    : { ok: true, mediaId: 'c', publication: 'private' });
+  h.submit(); await settle(); h.render();
+  const rows = h.nodes('li').map(h.text);
+  assert.match(rows[0], /saved privately · not published \(length check stopped\) · retry without re-upload/);
+  assert.match(rows[1], /saved privately · not ready \(length check stopped\) · retry without re-upload/);
+  assert.match(rows[2], /saved privately/);
+  const summary = live(h);
+  assert.match(summary, /Queue finished: 0 published, 1 private-only upload completed, 2 need retry \(2 already saved privately; length check stopped, retry without re-upload\), 0 not accepted\./);
+  assert.doesNotMatch(summary, /\b0 saved privately/, 'never says nothing was saved while rows say saved privately');
+  // An outage that is not a length-check stop keeps the plain retry count.
+  const g = ui('bulk', [a]);
+  g.respond(async () => ({ ...UNKNOWN_PUB, mediaId: 'a' })); g.submit(); await settle(); g.render();
+  assert.match(live(g), /0 private-only uploads completed, 1 need retry, 0 not accepted/);
+  assert.doesNotMatch(live(g), /length check stopped/);
+  // Retrying the stopped files clears the stopped sub-count.
+  h.respond(async input => ({ ok: true, mediaId: input.savedMediaId, publication: input.savedMediaId === 'a' ? 'published' : 'private' }));
+  retryFailed(h).props.onClick(); await settle(); h.render();
+  assert.deepEqual(h.calls.slice(3).map(([i]) => i.savedMediaId).sort(), ['a', 'b']);
+  assert.match(live(h), /Queue finished: 1 published, 1 private-only upload completed, 0 need retry, 0 not accepted\./);
+});
+
+test('HERO-80 bulk: a clip saved privately awaiting publication is not counted with completed private-only uploads', async () => {
+  const pend = { ...LONG, name: 'pend.mp4' }, lost = { ...LONG, name: 'lost.mp4' }, only = { ...photo, name: 'only.jpg' };
+  const h = ui('bulk', [pend, lost, only]);
+  h.respond(async input => input.file === pend ? { ...STOPPED_PUB, mediaId: 'pend' }
+    : input.file === lost ? { ...UNKNOWN_PUB, mediaId: 'lost' }
+    : { ok: true, mediaId: 'only', publication: 'private' });
+  h.submit(); await settle(); h.render();
+  const rows = h.nodes('li').map(h.text);
+  assert.match(rows[0], /saved privately · not published \(length check stopped\) · retry without re-upload/);
+  assert.match(rows[1], /saved · publication status unknown \(may already be public\)/);
+  assert.match(rows[2], /saved privately/); assert.doesNotMatch(rows[2], /publication|retry/);
+  const summary = live(h);
+  assert.match(summary, /Queue finished: 0 published, 1 private-only upload completed, 2 need retry \(1 already saved privately; length check stopped, retry without re-upload\), 0 not accepted/);
+  assert.doesNotMatch(summary, /ready privately|\b[0-9]+ saved privately/, 'no count that a pending-publication row also fits');
+  // Completing the pending publications moves them to published; the private-only count is unchanged.
+  h.respond(async input => ({ ok: true, mediaId: input.savedMediaId, publication: 'published' }));
+  retryFailed(h).props.onClick(); await settle(); h.render();
+  assert.deepEqual(h.calls.slice(3).map(([i]) => i.savedMediaId).sort(), ['lost', 'pend']);
+  assert.match(live(h), /Queue finished: 2 published, 0 private-only uploads completed, 0 need retry, 0 not accepted\./);
+  const after = h.nodes('li').map(h.text);
+  assert.match(after[0], /published publicly/); assert.match(after[1], /published publicly/); assert.match(after[2], /saved privately/);
 });
 
 test('upload a11y suite is registered in both offline commands', () => {
   const scripts = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).scripts;
   for (const name of ['smoke', 'test:mvp-integration']) assert.equal(scripts[name].split(/\s+/).filter(a => a === 'scripts/upload-accessibility.test.mjs').length, 1);
+});
+
+// ---------- HERO-80: duration verification stopped before finalize/publish ----------
+const STOP_FINALIZE = { ok: false, mediaId: 'saved', stopped: 'duration_verification', message: 'The stored video changed while BeachHero was checking it, so nothing changed. Try again in a moment.' };
+const STOP_PUBLISH = { ok: false, mediaId: 'saved', stopped: 'duration_verification', message: 'BeachHero could not confirm the stored video\'s length for this exact file, so nothing changed. Try again in a moment.' };
+const STOPPED_FIN = { ok: false, stage: 'finalize', finalization: 'not_finalized', stopped: 'duration_verification', mediaId: 'saved', message: 'Saved privately but not ready yet. The stored video changed while BeachHero was checking it, so nothing changed. Try again in a moment. Retrying uses the same saved file; it will not be uploaded again.' };
+const STOPPED_PUB = { ok: false, stage: 'publication', publication: 'not_confirmed', stopped: 'duration_verification', mediaId: 'saved', message: 'Saved privately and not published. BeachHero could not confirm the stored video\'s length for this exact file, so nothing changed. Try again in a moment. Retrying uses the same saved file; it will not be uploaded again.' };
+const UNKNOWN_FIN = { ok: false, stage: 'finalize', finalization: 'unknown', mediaId: 'saved', message: 'Finalization outcome unknown (no response).' };
+const MAY_HAVE_FINALIZED = /may or may not have been finalized|finalization (status is )?unknown|may already have completed/i;
+
+test('HERO-80 client: stopped finalize check is a definite "not finalized" with the saved id, never unknown or refused', async () => {
+  const h = await client({ finalize: n => n === 1 ? STOP_FINALIZE : 'ok' });
+  const r = await h.upload({ ...base, submitForPublic: true });
+  assert.equal(r.ok, false); assert.equal(r.stage, 'finalize'); assert.equal(r.finalization, 'not_finalized');
+  assert.equal(r.stopped, 'duration_verification'); assert.equal(r.refusal, undefined); assert.equal(r.mediaId, 'saved');
+  assert.match(r.message, /^Saved privately but not ready yet\. The stored video changed/);
+  assert.match(r.message, /will not be uploaded again/); assert.doesNotMatch(r.message, MAY_HAVE_FINALIZED);
+  const retry = await h.upload({ ...base, submitForPublic: true, savedMediaId: 'saved', resumeFrom: 'finalize' });
+  assert.equal(retry.ok, true);
+  assert.deepEqual([h.calls.prepare, h.calls.upload, h.calls.finalize, h.calls.publish], [1, 1, 2, 1]);
+});
+
+test('HERO-80 client: stopped publication check is "not published", not "may already be public"', async () => {
+  const h = await client({ publish: n => n === 1 ? STOP_PUBLISH : 'ok' });
+  const r = await h.upload({ ...base, savedMediaId: 'saved', submitForPublic: true });
+  assert.equal(r.stage, 'publication'); assert.equal(r.publication, 'not_confirmed'); assert.equal(r.stopped, 'duration_verification');
+  assert.equal(r.refusal, undefined); assert.equal(r.mediaId, 'saved');
+  assert.match(r.message, /^Saved privately and not published\./); assert.doesNotMatch(r.message, MAY_BE_PUBLIC);
+  assert.equal((r.message.match(/will not be uploaded again/g) ?? []).length, 1);
+  const unreadable = await (await client({ publish: () => ({ ...STORE_UNREADABLE, stopped: 'duration_verification' }) }))
+    .upload({ ...base, savedMediaId: 'saved', submitForPublic: true });
+  assert.equal((unreadable.message.match(/will not be uploaded again/g) ?? []).length, 1, 'server retry copy is not repeated');
+  const retry = await h.upload({ ...base, savedMediaId: 'saved', submitForPublic: true });
+  assert.equal(retry.ok, true); assert.equal(h.calls.upload, 0);
+});
+
+test('HERO-80 client: an untyped failure still reads as unknown (no false certainty)', async () => {
+  const r = await (await client({ publish: () => ({ ok: false, mediaId: 'saved', message: 'fetch failed' }) }))
+    .upload({ ...base, savedMediaId: 'saved', submitForPublic: true });
+  assert.equal(r.publication, 'unknown'); assert.equal(r.stopped, undefined);
+});
+
+test('HERO-80 single: stopped publication check clears stale "may already be public" and keeps retry in place', async () => {
+  const h = ui('single', [LONG]);
+  checkbox(h).props.onChange({ target: { checked: true } }); h.render();
+  h.respond(async () => UNKNOWN_PUB); h.submit(); await settle(); h.render();
+  assert.match(live(h), MAY_BE_PUBLIC);
+  h.respond(async () => STOPPED_PUB); h.submit(); await settle(); h.render();
+  assert.equal(h.calls[1][0].savedMediaId, 'saved');
+  assert.doesNotMatch(live(h), MAY_BE_PUBLIC);
+  assert.match(live(h), /Saved privately and not published\./); assert.match(live(h), /will not be uploaded again/);
+  assert.doesNotMatch(live(h), /File saved; publication not confirmed/);
+  const button = h.nodes('button')[0];
+  assert.notEqual(button.props.disabled, true); assert.match(h.text(button), /Retry publication for saved media/);
+  h.respond(async () => ({ ok: true, mediaId: 'saved', publication: 'published' })); h.submit(); await settle();
+  assert.equal(h.calls.length, 3); assert.equal(h.calls[2][0].savedMediaId, 'saved'); assert.equal(h.calls[2][0].resumeFrom, undefined); // publish-only retry
+});
+
+test('HERO-80 single: stopped finalize check clears stale finalize uncertainty and retries finalizing in place', async () => {
+  const h = ui('single', [LONG]);
+  h.respond(async () => UNKNOWN_FIN); h.submit(); await settle(); h.render();
+  assert.match(live(h), MAY_HAVE_FINALIZED);
+  h.respond(async () => STOPPED_FIN); h.submit(); await settle(); h.render();
+  assert.doesNotMatch(live(h), MAY_HAVE_FINALIZED);
+  assert.match(live(h), /Saved privately but not ready yet\./);
+  assert.notEqual(h.fileInput().props['aria-invalid'], true, 'a stopped check is not a file error');
+  assert.match(h.text(h.nodes('button')[0]), /Retry finalizing saved file/);
+  h.respond(async () => ({ ok: true, mediaId: 'saved', publication: 'private' })); h.submit(); await settle();
+  assert.equal(h.calls[2][0].savedMediaId, 'saved'); assert.equal(h.calls[2][0].resumeFrom, 'finalize');
+});
+
+test('HERO-80 bulk: stopped publication check clears stale uncertainty and stays retryable without re-upload', async () => {
+  const h = ui('bulk', [LONG]);
+  h.respond(async () => UNKNOWN_PUB); h.submit(); await settle(); h.render();
+  assert.match(h.text(h.nodes('li')[0]), MAY_BE_PUBLIC);
+  h.respond(async () => STOPPED_PUB); retryFailed(h).props.onClick(); await settle(); h.render();
+  const item = h.text(h.nodes('li')[0]);
+  assert.match(item, /saved privately · not published \(length check stopped\) · retry without re-upload/);
+  assert.match(item, /Saved privately and not published\./);
+  assert.doesNotMatch(item, MAY_BE_PUBLIC); assert.doesNotMatch(item, /replace with a shorter clip/);
+  assert.ok(h.nodes('button').some(b => /Retry publication/.test(h.text(b))), 'per-item saved retry remains');
+  assert.notEqual(retryFailed(h).props.disabled, true);
+  h.respond(async () => ({ ok: true, mediaId: 'saved', publication: 'published' })); retryFailed(h).props.onClick(); await settle(); h.render();
+  assert.equal(h.calls[2][0].savedMediaId, 'saved'); assert.equal(h.calls[2][0].resumeFrom, undefined); // publish-only retry
+  assert.match(h.text(h.nodes('li')[0]), /published publicly/);
+});
+
+test('HERO-80 bulk: stopped finalize check reads "not ready", not unknown, and retries finalizing in place', async () => {
+  const h = ui('bulk', [LONG]);
+  h.respond(async () => UNKNOWN_FIN); h.submit(); await settle(); h.render();
+  assert.match(h.text(h.nodes('li')[0]), /finalization unknown/);
+  h.respond(async () => STOPPED_FIN); retryFailed(h).props.onClick(); await settle(); h.render();
+  const item = h.text(h.nodes('li')[0]);
+  assert.match(item, /saved privately · not ready \(length check stopped\) · retry without re-upload/);
+  assert.doesNotMatch(item, MAY_HAVE_FINALIZED);
+  assert.ok(h.nodes('button').some(b => /Retry finalizing/.test(h.text(b))));
+  h.respond(async () => ({ ok: true, mediaId: 'saved', publication: 'private' })); retryFailed(h).props.onClick(); await settle();
+  assert.equal(h.calls[2][0].savedMediaId, 'saved'); assert.equal(h.calls[2][0].resumeFrom, 'finalize');
 });

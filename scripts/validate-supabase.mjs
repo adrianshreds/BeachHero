@@ -259,6 +259,7 @@ if (!existsSync(workflow)) {
     "surfhero_monthly_rankings.sql",
     "media_galleries_and_footage_inbox.sql",
     "rls_footage_matching.sql",
+    "video_duration_verification.sql",
     "rls_moderation_reports.sql",
     "costa_ballena_pilot_beaches.sql",
     "node scripts/run-retirement-tap.mjs",

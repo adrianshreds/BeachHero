@@ -85,15 +85,65 @@ export async function loadPublicGalleryContent(
       return { ok: false, status: 404, message: "Media is not publicly available." };
     }
 
-    return downloadObject(
-      asset.storage_bucket,
-      asset.storage_path,
-      asset.content_type,
-      asMediaType(listed.media_type),
-    );
+    const mediaType = asMediaType(listed.media_type);
+    if (mediaType !== "video") {
+      return downloadObject(asset.storage_bucket, asset.storage_path, asset.content_type, mediaType);
+    }
+    return downloadEligibleVideo(admin, mediaId, asset, mediaType);
   } catch {
     return { ok: false, status: 500, message: "Media delivery failed." };
   }
+}
+
+type DeliveryIdentity = { id: string; version: string | null; bucket: string; name: string };
+
+function readDeliveryIdentity(data: unknown): DeliveryIdentity | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as Record<string, unknown>;
+  if (typeof d.object_id !== "string" || typeof d.bucket_id !== "string" || typeof d.name !== "string") return null;
+  if (d.object_version !== null && typeof d.object_version !== "string") return null;
+  return { id: d.object_id, version: d.object_version as string | null, bucket: d.bucket_id, name: d.name };
+}
+
+/**
+ * HERO-80: public video bytes must be the bytes of the object that is
+ * eligible. The object identity is read before and after the download (bytes
+ * come from exactly that location) and eligibility is re-checked afterwards,
+ * so a replacement between the gallery check and the download is never served.
+ * Before the HERO-80 migration (identity function missing) the earlier
+ * behavior is kept.
+ */
+async function downloadEligibleVideo(
+  admin: ReturnType<typeof createAdminClient>,
+  mediaId: string,
+  asset: { storage_bucket: string; storage_path: string; content_type?: string | null },
+  mediaType: "photo" | "video",
+): Promise<MediaDelivery> {
+  const unavailable: MediaDelivery = { ok: false, status: 404, message: "Media is not publicly available." };
+  const first = await admin.rpc("trusted_media_object_identity", { p_media_id: mediaId });
+  if (first.error?.code === "PGRST202") {
+    return downloadObject(asset.storage_bucket, asset.storage_path, asset.content_type, mediaType);
+  }
+  const before = first.error ? null : readDeliveryIdentity(first.data);
+  if (!before || before.bucket !== asset.storage_bucket || before.name !== asset.storage_path) return unavailable;
+
+  const delivered = await downloadObject(before.bucket, before.name, asset.content_type, mediaType);
+  if (!delivered.ok) return delivered;
+
+  const second = await admin.rpc("trusted_media_object_identity", { p_media_id: mediaId });
+  const after = second.error ? null : readDeliveryIdentity(second.data);
+  if (
+    !after ||
+    after.id !== before.id ||
+    after.version !== before.version ||
+    after.bucket !== before.bucket ||
+    after.name !== before.name
+  ) {
+    return unavailable;
+  }
+  const eligible = await admin.rpc("public_media_eligible", { p_media_id: mediaId });
+  if (eligible.error || eligible.data !== true) return unavailable;
+  return delivered;
 }
 
 /**

@@ -16,7 +16,12 @@ import {
   buildPrivateMediaPath,
   validateMediaFile,
 } from "@/lib/media/upload-rules";
-import { verifyStoredVideoDuration } from "@/lib/media/video-duration";
+import {
+  isStaleDurationError,
+  measureAndRecordVideoDuration,
+  type TrustedDurationRpc,
+} from "@/lib/media/trusted-video-duration";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
 
@@ -45,6 +50,15 @@ export type StudioActionResult = {
    */
   rejection?: "video_duration";
   /**
+   * HERO-80: definite, nothing changed. The server-side duration check for the
+   * stored video stopped (not measurable right now, the object changed while it
+   * was measured, or the database found the measurement stale) before the
+   * finalize/publish step took effect. For publication, the server had first
+   * confirmed the video is not public. The same saved file can be retried
+   * without uploading it again.
+   */
+  stopped?: "duration_verification";
+  /**
    * Publication only: the video was already public before this request, so
    * nothing was sent and nothing changed. Report the existing publication.
    */
@@ -62,6 +76,18 @@ function publicationDurationMessage(reason: string): string {
     ? "Not published. BeachHero measured the stored video and it is longer than 20 seconds, so it stays private and was not made public. Trim the clip to 20 seconds or less and upload it as a new file; BeachHero does not trim videos automatically."
     : "Not published. BeachHero could not confirm from the stored file that this video is 20 seconds or less, so it stays private and was not made public. Export a new MP4 or MOV of 20 seconds or less and upload it as a new file.";
 }
+
+/** HERO-80: service-role client for the server-only duration record; null if not configured. */
+function trustedDurationClient(): TrustedDurationRpc | null {
+  try {
+    return createAdminClient() as unknown as TrustedDurationRpc;
+  } catch {
+    return null;
+  }
+}
+
+const STALE_DURATION_MESSAGE =
+  "BeachHero could not confirm the stored video's length for this exact file, so nothing changed. Try again in a moment.";
 
 function isVideoContentType(value: string | null | undefined): boolean {
   return typeof value === "string" && value.trim().toLowerCase().startsWith("video/");
@@ -304,7 +330,10 @@ export async function finalizeMediaUploadAction(input: {
   // 20 seconds or less. Photos skip this; the 50 MiB ceiling is still enforced
   // separately by the bucket, the reservation and the RPC below.
   if (media.media_type === "video" || isVideoContentType(media.content_type)) {
-    const duration = await verifyStoredVideoDuration(supabase.storage, {
+    // HERO-80: the measurement is recorded server-side for this exact stored
+    // object version; finalize_media_upload refuses a video without it.
+    const duration = await measureAndRecordVideoDuration(trustedDurationClient(), supabase.storage, {
+      mediaId: media.id,
       bucket: media.storage_bucket,
       path: media.storage_path,
       declaredByteSize: media.declared_byte_size,
@@ -313,7 +342,7 @@ export async function finalizeMediaUploadAction(input: {
     if (!duration.ok) {
       return duration.verdict === "rejected"
         ? { ok: false, mediaId: media.id, rejection: "video_duration", message: duration.message }
-        : { ok: false, mediaId: media.id, message: duration.message };
+        : { ok: false, mediaId: media.id, stopped: "duration_verification", message: duration.message };
     }
   }
 
@@ -324,6 +353,9 @@ export async function finalizeMediaUploadAction(input: {
   });
 
   if (error || !finalized) {
+    if (isStaleDurationError(error?.message)) {
+      return { ok: false, mediaId: media.id, stopped: "duration_verification", message: STALE_DURATION_MESSAGE };
+    }
     return {
       ok: false,
       message: error?.message || "Could not finalize upload.",
@@ -367,9 +399,10 @@ export async function requestMediaPublicationAction(
   }
   const supabase = await createClient();
 
-  // HERO-43: re-read the stored bytes before any video goes public, including
-  // videos finalized before this check existed. Once ready, owners can no
-  // longer overwrite the object, so these are the bytes that would be served.
+  // HERO-43/HERO-80: re-measure the stored bytes before any video goes public,
+  // including videos finalized before this check existed, and record that
+  // measurement for this exact object version. publish_owned_media refuses a
+  // video whose binding is missing or no longer matches the stored object.
   const { data: media } = await supabase
     .from("media_assets")
     .select("id, storage_bucket, storage_path, declared_byte_size, content_type, media_type")
@@ -396,7 +429,8 @@ export async function requestMediaPublicationAction(
     if (current.data === true) {
       return { ok: true, mediaId, alreadyPublic: true, message: "Already published publicly. Nothing changed." };
     }
-    const duration = await verifyStoredVideoDuration(supabase.storage, {
+    const duration = await measureAndRecordVideoDuration(trustedDurationClient(), supabase.storage, {
+      mediaId,
       bucket: media.storage_bucket,
       path: media.storage_path,
       declaredByteSize: media.declared_byte_size,
@@ -405,12 +439,15 @@ export async function requestMediaPublicationAction(
     if (!duration.ok) {
       return duration.verdict === "rejected"
         ? { ok: false, mediaId, rejection: "video_duration", message: publicationDurationMessage(duration.reason) }
-        : { ok: false, mediaId, message: duration.message };
+        : { ok: false, mediaId, stopped: "duration_verification", message: duration.message };
     }
   }
 
   const { data, error } = await supabase.rpc("publish_owned_media", { p_media_id: mediaId });
   if (error || data !== mediaId) {
+    if (isStaleDurationError(error?.message)) {
+      return { ok: false, mediaId, stopped: "duration_verification", message: STALE_DURATION_MESSAGE };
+    }
     return { ok: false, message: error?.message || "Publication was not confirmed." };
   }
   revalidatePath("/studio/drops");

@@ -48,7 +48,8 @@ export type VideoDurationRejection =
   | "size_mismatch";
 
 export type VideoDurationResult =
-  | { ok: true; seconds: number }
+  /** units / timescale is the exact longest measured duration (both safe integers when ok). */
+  | { ok: true; seconds: number; units: number; timescale: number }
   | { ok: false; reason: VideoDurationRejection; message: string; seconds?: number };
 
 /** One measured duration as an exact fraction of seconds. */
@@ -389,7 +390,7 @@ export function checkVideoDurationBytes(bytes: Uint8Array): VideoDurationResult 
   if (greater(longest, limit)) {
     return { ok: false, reason: "too_long", message: TOO_LONG_MESSAGE, seconds };
   }
-  return { ok: true, seconds };
+  return { ok: true, seconds, units: Number(longest.units), timescale: Number(longest.timescale) };
 }
 
 /** Minimal shape of the Supabase Storage client this check reads through. */
@@ -400,7 +401,7 @@ export type StorageDownloader = {
 };
 
 export type StoredVideoCheck =
-  | { ok: true; seconds: number }
+  | { ok: true; seconds: number; units: number; timescale: number }
   /** The stored bytes were read and are definitely not acceptable. */
   | { ok: false; verdict: "rejected"; reason: VideoDurationRejection; message: string }
   /** The bytes could not be read right now; nothing was decided, retry is safe. */

@@ -49,6 +49,8 @@ type QueueItem = {
   publication?: "published" | "private";
   /** Done: the server found it already public; this run changed nothing. */
   alreadyPublic?: boolean;
+  /** Error: the server's duration check stopped before this stage; nothing changed. */
+  verificationStopped?: boolean;
 };
 
 const FILE_HELP_ID = "bulk-file-help";
@@ -75,13 +77,15 @@ function itemStatusText(item: QueueItem): string {
     case "error":
       if (item.savedStage === "upload") return "upload outcome unknown · not retried";
       if (item.savedStage === "publication") {
-        return item.uncertain
-          ? "saved · publication status unknown (may already be public)"
+        if (item.uncertain) return "saved · publication status unknown (may already be public)";
+        return item.verificationStopped
+          ? "saved privately · not published (length check stopped) · retry without re-upload"
           : "saved · publication not confirmed";
       }
       if (item.savedStage === "finalize") {
-        return item.uncertain
-          ? "stored privately · finalization unknown (cannot be confirmed here; no reconciliation yet)"
+        if (item.uncertain) return "stored privately · finalization unknown (cannot be confirmed here; no reconciliation yet)";
+        return item.verificationStopped
+          ? "saved privately · not ready (length check stopped) · retry without re-upload"
           : "stored privately · not finalized";
       }
       return "failed";
@@ -119,6 +123,7 @@ function failedItem(item: QueueItem, result: Extract<UploadClientResult, { ok: f
     savedMediaId: next?.mediaId,
     savedStage: next?.stage,
     uncertain: next?.uncertain,
+    verificationStopped: next !== undefined && result.stopped === "duration_verification" ? true : undefined,
     mediaId: next?.mediaId ?? item.mediaId,
     message: next ? savedUploadMessage(next, result) : result.message,
   };
@@ -326,7 +331,12 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
     setRunning(true);
     setMessage(null);
     setNotice(null);
-    const tally = { published: 0, alreadyPublic: 0, saved: 0, retry: 0, invalid: 0, refused: 0, unknown: 0 };
+    // `privateOnly`: completed uploads not submitted for publication (a clip
+    // saved privately but still awaiting publication is in `retry`, not here).
+    // `stopped`: the subset of
+    // `retry` already saved privately whose length check stopped before
+    // finalize/publish; those keep the saved file and retry without re-upload.
+    const tally = { published: 0, alreadyPublic: 0, privateOnly: 0, retry: 0, stopped: 0, invalid: 0, refused: 0, unknown: 0 };
     try {
       const jobs = selected.map((item) => ({ id: item.id, file: item.file, savedMediaId: item.savedMediaId, savedStage: item.savedStage }));
       // Observations made before this retry no longer describe these saved files.
@@ -392,14 +402,17 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
           if (result.ok) {
             if (result.alreadyPublic) tally.alreadyPublic += 1;
             else if (result.publication === "published") tally.published += 1;
-            else tally.saved += 1;
+            else tally.privateOnly += 1;
           } else if (result.refusal === "video_duration") {
             tally.refused += 1;
             refusedFilesRef.current.add(refusedFileKey(job.file));
           }
           else if (result.stage === "validation") tally.invalid += 1;
           else if (normalized?.stage === "upload") tally.unknown += 1;
-          else tally.retry += 1;
+          else {
+            tally.retry += 1;
+            if (normalized && result.stopped === "duration_verification") tally.stopped += 1;
+          }
           setItems((prev) =>
             prev.map((item) =>
               item.id === job.id
@@ -427,8 +440,12 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
       setNotice(
         `Queue finished: ${tally.published} published, ` +
           (tally.alreadyPublic ? `${tally.alreadyPublic} already public (published earlier, nothing changed), ` : "") +
-          `${tally.saved} saved privately, ` +
-          `${tally.retry} need retry, ${tally.invalid} not accepted` +
+          `${tally.privateOnly} private-only ${tally.privateOnly === 1 ? "upload" : "uploads"} completed, ` +
+          `${tally.retry} need retry` +
+          (tally.stopped
+            ? ` (${tally.stopped} already saved privately; length check stopped, retry without re-upload)`
+            : "") +
+          `, ${tally.invalid} not accepted` +
           (tally.refused ? `, ${tally.refused} refused as over 20 seconds or unverifiable (replace with a shorter clip)` : "") +
           (tally.unknown ? `, ${tally.unknown} with unknown upload outcome (not retried)` : "") + ".",
       );

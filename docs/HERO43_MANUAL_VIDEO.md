@@ -1,5 +1,8 @@
 # HERO-43: manual capture and short videos
 
+> HERO-80 (stacked draft) moves the 20-second rule into the database for direct
+> RPC and trusted-write paths too. See `docs/HERO80_TRUSTED_VIDEO_DURATION.md`.
+
 Status: PARTIAL implementation; not runtime/product acceptance. Geofencing is
 canceled, not waiting for phones or Mac/Xcode. Historical documentation and
 database enums remain historical; protected AGENTS.md still needs coordinator
