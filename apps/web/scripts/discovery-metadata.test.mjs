@@ -27,6 +27,9 @@ function load(relative, configuredOrigin) {
     if (id === "@/lib/public-site") return load("lib/public-site.ts", configuredOrigin);
     if (id === "next/font/google") return { Geist: () => ({}), Geist_Mono: () => ({}) };
     if (id.startsWith("@/components/") || id.endsWith(".css")) return {};
+    // /beaches page dependencies: only module-level metadata is read, render is never called.
+    if (id === "next/navigation") return { redirect: () => {} };
+    if (id === "@/data/beaches" || id === "@/lib/media/public-search") return {};
     if (id === "react" || id === "react/jsx-runtime") return require(id);
     throw new Error(`Unexpected dependency: ${id}`);
   };
@@ -50,6 +53,15 @@ test("root metadata describes manual capture and anonymous owner-published disco
   assert.equal(metadata.title.default, "BeachHero");
   assert.equal(metadata.icons.icon[0].url, "/brand/beachhero-b.png");
   assert.equal(metadata.icons.apple[0].url, "/brand/beachhero-b.png");
+});
+
+test("beaches directory metadata describes public photo discovery by beach and capture date", () => {
+  const { metadata } = load("app/beaches/page.tsx");
+  assert.equal(metadata.title, "Beaches");
+  assert.equal(metadata.description,
+    "Browse supported surf spots and find public surf photos by beach and capture date.");
+  assert.doesNotMatch(metadata.description, /sample|directory of/i);
+  assert.deepEqual(Object.keys(metadata).sort(), ["description", "title"]);
 });
 
 const invalid = [undefined, "", "garbage", "http://discovery-fixture.org", "//discovery-fixture.org",
