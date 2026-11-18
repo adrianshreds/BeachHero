@@ -48,3 +48,22 @@ npm run smoke
 npm run build
 npm start          # serve production build
 ```
+
+### Verify before pushing
+
+```bash
+npm run verify     # lint, then typecheck, then smoke; stops at the first failure
+```
+
+`verify` takes about 30 seconds on a warm checkout. It needs no Supabase, no running app and no secrets.
+
+It mirrors these PR Gate steps (`.github/workflows/pr-gate.yml`): **Web lint**, **Web typecheck** and **Web smoke tests**. It does not run:
+
+- **Web production build** (`npm run build`, run it yourself for routing or config changes)
+- **Supabase migration structure check** (`node scripts/validate-supabase.mjs` from the repo root)
+- **Advisory review classification** (needs the PR base and head SHAs)
+- **Install web dependencies** (`npm ci`, assumed already done)
+
+These `test:*` scripts are not part of `verify` because they need a running local Supabase (`*.integration.mts`): `test:find-footage`, `test:invite-http`, `test:auth-otp`, `test:media-upload`, `test:surf-drop-lock`, `test:surf-sessions`, `test:surf-confirmation`, `test:surfhero-rankings`, `test:media-galleries`, `test:footage-matching`, `test:moderation-reports` and `test:surf-session-selects`.
+
+`test:public-routes` and the HTTP half of `test:route-access` (`*.http.mts`) need a running app at `PUBLIC_ROUTES_BASE_URL` / `ROUTE_ACCESS_BASE_URL` and skip without it.
