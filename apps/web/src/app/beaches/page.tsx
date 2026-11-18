@@ -30,9 +30,9 @@ export default async function BeachesPage({ searchParams }: BeachesPageProps) {
           Surf beach directory
         </h1>
         <p className="text-base leading-7 text-zinc-600">
-          Supported spots for BeachHero development. This list is static sample
-          data for layout and routing — not a live production directory. It never
-          includes private visits, GPS trails, or real-time attendance.
+          Choose a beach to browse public photos, or narrow your search by
+          capture date. This directory does not show private visits, GPS trails,
+          or real-time attendance.
         </p>
       </div>
 
