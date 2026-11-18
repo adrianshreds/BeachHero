@@ -1,0 +1,72 @@
+name: HERO-42 and HERO-44 signed-in verification
+on:
+  push:
+    branches: [q/HERO-42-44-signed-review]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Signed-in role navigation and preserved historical records
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+      SUPABASE_SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Start local Supabase
+        run: supabase start
+      - name: Install web dependencies
+        working-directory: apps/web
+        run: npm ci
+      - name: Load historical fixtures before retirement
+        env:
+          PGDATABASE: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: |
+          set -eu
+          supabase db reset --version 20261103210000
+          node apps/web/scripts/verify-4244.mjs seed
+          psql -Xv ON_ERROR_STOP=1 -f scripts/verify-4244/seed.sql
+          psql -XAt -v ON_ERROR_STOP=1 -f scripts/verify-4244/snapshot.sql > /tmp/history-before
+          awk -F'|' 'NF!=3 || $2<1 || !$3 {exit 1} END {if (NR!=7) exit 1}' /tmp/history-before
+          supabase migration up --local
+          psql -XAt -v ON_ERROR_STOP=1 -f scripts/verify-4244/snapshot.sql > /tmp/history-after
+          diff /tmp/history-before /tmp/history-after
+      - name: Build web
+        working-directory: apps/web
+        run: npm run build
+      - name: Verify signed-in HTML and historical records
+        working-directory: apps/web
+        env:
+          HERO40_HTTP_BASE_URL: http://127.0.0.1:3000
+        run: |
+          set -euo pipefail
+          node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000 > /tmp/next.log 2>&1 &
+          SERVER=$!
+          trap 'kill $SERVER 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null --max-time 2 http://127.0.0.1:3000/privacy && break
+            kill -0 $SERVER || { cat /tmp/next.log; exit 1; }
+            sleep 1
+          done
+          curl -sf -o /dev/null --max-time 2 http://127.0.0.1:3000/privacy
+          export PGDATABASE=postgresql://postgres:postgres@127.0.0.1:54322/postgres
+          export CLAIM_ID=$(psql -XAtc 'select id from public.identity_claims limit 1')
+          export SESSION_ID=$(psql -XAtc 'select id from public.surf_sessions limit 1')
+          node scripts/verify-4244.mjs verify
+          psql -XAt -v ON_ERROR_STOP=1 -f ../../scripts/verify-4244/snapshot.sql > /tmp/history-final
+          diff /tmp/history-before /tmp/history-final
+          cat /tmp/history-final
+      - name: Stop local Supabase
+        if: always()
+        run: supabase stop
