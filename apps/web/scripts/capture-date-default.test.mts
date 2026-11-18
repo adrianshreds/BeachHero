@@ -37,7 +37,13 @@ const STUBS: Record<string, Record<string, unknown>> = {
   "@/lib/media/upload-client": { uploadPrivateMediaFile: forbidden },
   "@/lib/media/upload-rules": { MEDIA_ALLOWED_MIME: [], MEDIA_MAX_BYTES: 1, validateMediaFile: forbidden },
   "@/app/actions/studio": { createSurfDropAction: forbidden },
-  "./single-upload-form": { durationRefusalMessage: forbidden, nextSavedUploadState: forbidden, savedUploadMessage: forbidden },
+  "./single-upload-form": {
+    durationRefusalMessage: forbidden,
+    nextSavedUploadState: forbidden,
+    refusedFileKey: forbidden,
+    SAME_REFUSED_FILE_MESSAGE: "synthetic refused-clip message (unused by date tests)",
+    savedUploadMessage: forbidden,
+  },
   "./upload-status-check": { createDefaultUploadStatusChecker: () => ({}), UploadStatusCheck: () => null },
   // The actual capture-time module, not a stub.
   "@/lib/media/capture-time": { ...captureTime },
