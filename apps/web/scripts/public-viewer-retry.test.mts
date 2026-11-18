@@ -141,15 +141,16 @@ test("published media shows no retry control for guests or signed-in visitors", 
   }
 });
 
-test("gallery lookup flags only temporary failures as retryable", async () => {
-  const expectations: [Mode, unknown][] = [["query-error", true], ["client-throws", true], ["missing", undefined]];
-  for (const [mode, retryable] of expectations) {
-    const result = await setup(mode).load("src/lib/media/gallery.ts").getPublicGalleryItem(ID);
-    assert.equal(result.ok, false);
-    assert.equal(result.retryable, retryable, mode);
-    assert.doesNotMatch(JSON.stringify(result), /PRIVATE_BACKEND_ERROR|XX000/);
+test("gallery lookup result shape is unchanged; only temporary failures are retryable", async () => {
+  const expectations: [Mode, string, boolean][] = [["query-error", "Media could not be loaded.", true], ["client-throws", "Media could not be loaded.", true], ["missing", "This media is not publicly available.", false]];
+  for (const [mode, message, retryable] of expectations) {
+    const s = setup(mode);
+    const result = await s.load("src/lib/media/gallery.ts").getPublicGalleryItem(ID);
+    assert.deepEqual({ ...result }, { ok: false, message }, mode);
+    assert.equal(s.load("src/lib/media/public-media-failure.ts").isRetryablePublicMediaFailure(result), retryable, mode);
   }
-  const ok = await setup("ok").load("src/lib/media/gallery.ts").getPublicGalleryItem(ID);
+  const s = setup("ok");
+  const ok = await s.load("src/lib/media/gallery.ts").getPublicGalleryItem(ID);
   assert.equal(ok.ok, true);
-  assert.equal("retryable" in ok, false);
+  assert.equal(s.load("src/lib/media/public-media-failure.ts").isRetryablePublicMediaFailure(ok), false);
 });
