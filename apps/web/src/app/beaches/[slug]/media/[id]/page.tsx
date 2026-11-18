@@ -7,7 +7,8 @@ import { StatePanel } from "@/components/state-panel";
 import { secondaryButtonClass } from "@/components/ui-links";
 import { getBeachBySlug } from "@/data/beaches";
 import { getPublicGalleryItem } from "@/lib/media/gallery";
-import { publicMediaNavigation } from "@/lib/media/public-navigation";
+import { isRetryablePublicMediaFailure } from "@/lib/media/public-media-failure";
+import { gallerySearchQuery, publicMediaNavigation } from "@/lib/media/public-navigation";
 import { appendSafeNext, safeRedirectPath } from "@/lib/auth/safe-redirect";
 import { createClient } from "@/lib/supabase/server";
 
@@ -54,6 +55,14 @@ export default async function PublicMediaDetailPage({
 
   const result = await getPublicGalleryItem(id);
   if (!result.ok) {
+    // Retry only a temporary lookup failure: same beach and media id through a
+    // native GET, carrying only the validated search context (captureDate and
+    // gallery page). report and any other parameter are always dropped.
+    const retryAction = navigation.detailHref.split("?")[0];
+    const retryable = isRetryablePublicMediaFailure(result);
+    const retryFields: [string, string][] = retryable
+      ? [...gallerySearchQuery(query.captureDate, query.page).entries()]
+      : [];
     return (
       <main className="mx-auto w-full min-w-0 max-w-3xl break-words space-y-6 px-4 py-10 sm:px-6 sm:py-14">
         <p className="text-sm text-zinc-500">
@@ -67,9 +76,21 @@ export default async function PublicMediaDetailPage({
           title="Media unavailable"
           description={result.message}
           action={
-            <Link href={navigation.beachHref} className={secondaryButtonClass}>
-              Back to search results
-            </Link>
+            <div className="flex flex-wrap gap-3">
+              {retryable ? (
+                <form action={retryAction} method="get">
+                  {retryFields.map(([name, value]) => (
+                    <input key={name} type="hidden" name={name} value={value} />
+                  ))}
+                  <button type="submit" className={secondaryButtonClass}>
+                    Try again
+                  </button>
+                </form>
+              ) : null}
+              <Link href={navigation.beachHref} className={secondaryButtonClass}>
+                Back to search results
+              </Link>
+            </div>
           }
         />
       </main>

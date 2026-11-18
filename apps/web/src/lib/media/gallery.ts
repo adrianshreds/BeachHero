@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { PUBLIC_MEDIA_LOAD_FAILED_MESSAGE } from "@/lib/media/public-media-failure";
 import { mediaContentUrl } from "@/lib/media/delivery";
 import { isValidCaptureLocalDate } from "@/lib/media/capture-date";
 import { isMediaUuid } from "@/lib/media/owner-media-status";
@@ -117,7 +118,7 @@ export async function getPublicGalleryItem(
       .maybeSingle();
 
     if (error) {
-      return { ok: false, message: "Media could not be loaded." };
+      return { ok: false, message: PUBLIC_MEDIA_LOAD_FAILED_MESSAGE };
     }
     if (!data) {
       return { ok: false, message: UNAVAILABLE_MESSAGE };
@@ -125,6 +126,6 @@ export async function getPublicGalleryItem(
 
     return { ok: true, item: mapRow(data) };
   } catch {
-    return { ok: false, message: "Media could not be loaded." };
+    return { ok: false, message: PUBLIC_MEDIA_LOAD_FAILED_MESSAGE };
   }
 }
