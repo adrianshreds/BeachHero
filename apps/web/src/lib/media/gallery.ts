@@ -97,7 +97,8 @@ export async function getPublicGalleryItem(
   mediaId: string,
 ): Promise<
   | { ok: true; item: PublicGalleryItem }
-  | { ok: false; message: string }
+  // retryable marks a temporary lookup failure only; missing or unpublished media never sets it.
+  | { ok: false; message: string; retryable?: true }
 > {
   try {
     const supabase = await createClient();
@@ -108,7 +109,7 @@ export async function getPublicGalleryItem(
       .maybeSingle();
 
     if (error) {
-      return { ok: false, message: "Media could not be loaded." };
+      return { ok: false, message: "Media could not be loaded.", retryable: true };
     }
     if (!data) {
       return { ok: false, message: "This media is not publicly available." };
@@ -116,6 +117,6 @@ export async function getPublicGalleryItem(
 
     return { ok: true, item: mapRow(data) };
   } catch {
-    return { ok: false, message: "Media could not be loaded." };
+    return { ok: false, message: "Media could not be loaded.", retryable: true };
   }
 }

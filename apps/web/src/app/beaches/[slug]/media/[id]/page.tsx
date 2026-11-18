@@ -54,6 +54,10 @@ export default async function PublicMediaDetailPage({
 
   const result = await getPublicGalleryItem(id);
   if (!result.ok) {
+    // Retry only a temporary lookup failure: same beach, media id and valid
+    // navigation context, through a native GET. Never carries report=1.
+    const [retryAction, retryQuery = ""] = navigation.detailHref.split("?");
+    const retryFields = result.retryable ? [...new URLSearchParams(retryQuery)] : [];
     return (
       <main className="mx-auto w-full min-w-0 max-w-3xl break-words space-y-6 px-4 py-10 sm:px-6 sm:py-14">
         <p className="text-sm text-zinc-500">
@@ -61,7 +65,24 @@ export default async function PublicMediaDetailPage({
             ← {beach.name}
           </Link>
         </p>
-        <StatePanel variant="error" titleAs="h1" title="Media unavailable" description={result.message} />
+        <StatePanel
+          variant="error"
+          titleAs="h1"
+          title="Media unavailable"
+          description={result.message}
+          action={
+            result.retryable ? (
+              <form action={retryAction} method="get">
+                {retryFields.map(([name, value]) => (
+                  <input key={name} type="hidden" name={name} value={value} />
+                ))}
+                <button type="submit" className={secondaryButtonClass}>
+                  Try again
+                </button>
+              </form>
+            ) : undefined
+          }
+        />
       </main>
     );
   }
