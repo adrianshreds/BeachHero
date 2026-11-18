@@ -115,7 +115,7 @@ test('populated photo/video cards retain previews, credit and detail return cont
   assert.equal(links.length, 2);
   for (const [index, item] of items.entries()) {
     assert.equal(links[index].props.href, `${beachPath}/media/${encodeURIComponent(item.id)}?captureDate=2024-02-29`);
-    assert.equal(links[index].props['aria-label'], `View ${item.mediaType} at Test Cove by ${item.photographerDisplayName} on Feb 29, 2024`);
+    assert.equal(links[index].props['aria-label'], `View ${item.mediaType} at Test Cove by ${item.photographerDisplayName} on Feb 29, 2024 (${index + 1} of ${items.length})`);
     assert.ok(html.includes(item.photographerDisplayName));
     assert.ok(html.includes(`src="${item.publicUrl}"`));
   }
