@@ -50,6 +50,15 @@ export type StudioActionResult = {
    */
   rejection?: "video_duration";
   /**
+   * HERO-80: definite, nothing changed. The server-side duration check for the
+   * stored video stopped (not measurable right now, the object changed while it
+   * was measured, or the database found the measurement stale) before the
+   * finalize/publish step took effect. For publication, the server had first
+   * confirmed the video is not public. The same saved file can be retried
+   * without uploading it again.
+   */
+  stopped?: "duration_verification";
+  /**
    * Publication only: the video was already public before this request, so
    * nothing was sent and nothing changed. Report the existing publication.
    */
@@ -333,7 +342,7 @@ export async function finalizeMediaUploadAction(input: {
     if (!duration.ok) {
       return duration.verdict === "rejected"
         ? { ok: false, mediaId: media.id, rejection: "video_duration", message: duration.message }
-        : { ok: false, mediaId: media.id, message: duration.message };
+        : { ok: false, mediaId: media.id, stopped: "duration_verification", message: duration.message };
     }
   }
 
@@ -345,7 +354,7 @@ export async function finalizeMediaUploadAction(input: {
 
   if (error || !finalized) {
     if (isStaleDurationError(error?.message)) {
-      return { ok: false, mediaId: media.id, message: STALE_DURATION_MESSAGE };
+      return { ok: false, mediaId: media.id, stopped: "duration_verification", message: STALE_DURATION_MESSAGE };
     }
     return {
       ok: false,
@@ -430,14 +439,14 @@ export async function requestMediaPublicationAction(
     if (!duration.ok) {
       return duration.verdict === "rejected"
         ? { ok: false, mediaId, rejection: "video_duration", message: publicationDurationMessage(duration.reason) }
-        : { ok: false, mediaId, message: duration.message };
+        : { ok: false, mediaId, stopped: "duration_verification", message: duration.message };
     }
   }
 
   const { data, error } = await supabase.rpc("publish_owned_media", { p_media_id: mediaId });
   if (error || data !== mediaId) {
     if (isStaleDurationError(error?.message)) {
-      return { ok: false, mediaId, message: STALE_DURATION_MESSAGE };
+      return { ok: false, mediaId, stopped: "duration_verification", message: STALE_DURATION_MESSAGE };
     }
     return { ok: false, message: error?.message || "Publication was not confirmed." };
   }

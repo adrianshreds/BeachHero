@@ -46,6 +46,8 @@ type QueueItem = {
   publication?: "published" | "private";
   /** Done: the server found it already public; this run changed nothing. */
   alreadyPublic?: boolean;
+  /** Error: the server's duration check stopped before this stage; nothing changed. */
+  verificationStopped?: boolean;
 };
 
 const FILE_HELP_ID = "bulk-file-help";
@@ -72,13 +74,15 @@ function itemStatusText(item: QueueItem): string {
     case "error":
       if (item.savedStage === "upload") return "upload outcome unknown · not retried";
       if (item.savedStage === "publication") {
-        return item.uncertain
-          ? "saved · publication status unknown (may already be public)"
+        if (item.uncertain) return "saved · publication status unknown (may already be public)";
+        return item.verificationStopped
+          ? "saved privately · not published (length check stopped) · retry without re-upload"
           : "saved · publication not confirmed";
       }
       if (item.savedStage === "finalize") {
-        return item.uncertain
-          ? "stored privately · finalization unknown (cannot be confirmed here; no reconciliation yet)"
+        if (item.uncertain) return "stored privately · finalization unknown (cannot be confirmed here; no reconciliation yet)";
+        return item.verificationStopped
+          ? "saved privately · not ready (length check stopped) · retry without re-upload"
           : "stored privately · not finalized";
       }
       return "failed";
@@ -116,6 +120,7 @@ function failedItem(item: QueueItem, result: Extract<UploadClientResult, { ok: f
     savedMediaId: next?.mediaId,
     savedStage: next?.stage,
     uncertain: next?.uncertain,
+    verificationStopped: next !== undefined && result.stopped === "duration_verification" ? true : undefined,
     mediaId: next?.mediaId ?? item.mediaId,
     message: next ? savedUploadMessage(next, result) : result.message,
   };
