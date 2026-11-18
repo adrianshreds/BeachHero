@@ -39,10 +39,13 @@ export default async function BeachDetailPage({ params, searchParams }: BeachPag
   }
 
   const { captureDate } = await searchParams;
-  const dateError = captureDate !== undefined && !isValidCaptureLocalDate(captureDate);
+  // A single empty value means "no date filter", matching the beach search entry.
+  const dateOmitted = captureDate === undefined || captureDate === "";
+  const dateError = !dateOmitted && !isValidCaptureLocalDate(captureDate);
   const selectedDate = isValidCaptureLocalDate(captureDate) ? captureDate : undefined;
-  const gallery: PublicGalleryResult = dateError
-    ? { ok: false, items: [], message: "Choose one valid capture date in YYYY-MM-DD format." }
+  // Invalid input is a field error, not a gallery outage: no query and no outage panel.
+  const gallery: PublicGalleryResult | null = dateError
+    ? null
     : await listPublicGalleryForBeach(slug, { captureLocalDate: selectedDate });
 
   return (
@@ -109,12 +112,14 @@ export default async function BeachDetailPage({ params, searchParams }: BeachPag
           <button type="submit" className="border border-zinc-900 px-4 py-2 text-sm font-medium">Filter public media</button>
           <Link href={`/beaches/${slug}`} className="px-2 py-2 text-sm underline">Clear date filter</Link>
         </form>
-        <PublicGallery
-          beachName={beach.name}
-          beachSlug={slug}
-          captureLocalDate={selectedDate}
-          result={gallery}
-        />
+        {gallery ? (
+          <PublicGallery
+            beachName={beach.name}
+            beachSlug={slug}
+            captureLocalDate={selectedDate}
+            result={gallery}
+          />
+        ) : null}
 
         <section
           aria-labelledby="privacy-heading"
