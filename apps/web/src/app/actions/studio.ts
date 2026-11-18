@@ -365,9 +365,18 @@ export async function requestMediaPublicationAction(
     // A retry on a video that is already public must not report "Not
     // published" because of this newer check: report what is true and change
     // nothing (no publication call, so no re-publication race). If the lookup
-    // fails, fall through to the full check.
+    // fails, current visibility is unknown: change nothing and return an
+    // untyped failure, which the client reports as an unknown outcome to retry,
+    // never as a definite "Not published".
     const current = await supabase.rpc("public_media_eligible", { p_media_id: mediaId });
-    if (!current.error && current.data === true) {
+    if (current.error || typeof current.data !== "boolean") {
+      return {
+        ok: false,
+        mediaId,
+        message: "BeachHero could not confirm whether this video is already public, so nothing changed. Try again in a moment.",
+      };
+    }
+    if (current.data === true) {
       return { ok: true, mediaId, message: "Already published publicly. Nothing changed." };
     }
     const duration = await verifyStoredVideoDuration(supabase.storage, {

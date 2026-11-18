@@ -23,7 +23,8 @@
  * The verdict is tied to the stored media data: every track's timing table
  * must agree with its sample size table, and every sample of every track must
  * map (through `stsc` and `stco`/`co64`) to bytes inside an `mdat` box of the
- * stored file. Video samples must be non-empty. A header that only declares
+ * stored file, every declared sample description must be present, and every
+ * chunk must reference one of them. Video samples must be non-empty. A header that only declares
  * timing, with no matching sample data, fails closed. This is a container
  * check, not a decode: whether the codec payload itself plays is not proven
  * without a decoder, which the current host does not provide.
@@ -259,7 +260,7 @@ function readIsoBmffDurations(bytes: Uint8Array): Rational[] {
     }
     if (rawCounts && samples > ZERO) out.push({ units: samples, timescale: mediaScale });
 
-    checkSampleData(view, bytes.byteLength, stblChildren, mdats, sampleCount, isVideo);
+    checkSampleData(bytes, view, stblChildren, mdats, sampleCount, isVideo);
   }
 
   if (videoTracks === 0) throw new Unverifiable("unreadable", "no video track");
@@ -273,19 +274,25 @@ function readIsoBmffDurations(bytes: Uint8Array): Rational[] {
  * non-empty and a video track must have at least one sample.
  */
 function checkSampleData(
+  bytes: Uint8Array,
   view: DataView,
-  fileLength: number,
   stbl: Box[],
   mdats: Box[],
   timedSamples: bigint,
   isVideo: boolean,
 ) {
   const bad = (detail: string) => new Unverifiable("unreadable", detail);
+  const fileLength = bytes.byteLength;
 
+  // The declared sample descriptions must actually be present, one box each.
   const stsd = only(stbl, "stsd", true);
   version(view, stsd);
   need(stsd, 8);
-  if (view.getUint32(stsd.payload + 4) === 0) throw bad("no sample description");
+  const descriptions = view.getUint32(stsd.payload + 4);
+  if (descriptions === 0) throw bad("no sample description");
+  if (readBoxes(bytes, view, stsd.payload + 8, stsd.end).length !== descriptions) {
+    throw bad("sample description count does not match its entries");
+  }
 
   if (stbl.some((b) => b.type === "stz2")) throw bad("compact sample size table not supported");
   const stsz = only(stbl, "stsz", true);
@@ -317,6 +324,11 @@ function checkSampleData(
   const runFirst = (r: number) => view.getUint32(stsc.payload + 8 + r * 12);
   const runPerChunk = (r: number) => view.getUint32(stsc.payload + 12 + r * 12);
   if (runs > 0 && runFirst(0) !== 1) throw bad("sample-to-chunk table does not start at chunk 1");
+  // Every run must point at a sample description that exists (1-based).
+  for (let r = 0; r < runs; r += 1) {
+    const index = view.getUint32(stsc.payload + 16 + r * 12);
+    if (index < 1 || index > descriptions) throw bad("chunk references a missing sample description");
+  }
 
   const inMdat = (from: number, length: number) =>
     mdats.some((m) => from >= m.payload && length <= m.end - from);

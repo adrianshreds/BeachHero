@@ -105,7 +105,17 @@ type Track = {
   elstFlags?: number;
   v1?: boolean;
   /** Sample tables to write: "full" (default), "timing-only" (stts alone), or a corruption. */
-  samples?: "full" | "timing-only" | "count-mismatch" | "offset-outside" | "offset-in-moov" | "empty-video-sample" | "no-stsd";
+  samples?:
+    | "full"
+    | "timing-only"
+    | "count-mismatch"
+    | "offset-outside"
+    | "offset-in-moov"
+    | "empty-video-sample"
+    | "no-stsd"
+    | "stsd-count-overstated"
+    | "chunk-description-missing"
+    | "chunk-description-zero";
 };
 
 function mvhd(scale: number, duration: number | bigint, v1 = false) {
@@ -121,12 +131,17 @@ function sampleTables(t: Track, dataAt: number): Uint8Array[] {
   const mode = t.samples ?? "full";
   if (mode === "timing-only") return [];
   const count = sampleCountOf(t);
-  const stsd = box("stsd", u32(0, 1), box(t.handler === "soun" ? "mp4a" : "avc1", new Uint8Array(8)));
+  const stsd = box(
+    "stsd",
+    u32(0, mode === "stsd-count-overstated" ? 2 : 1),
+    box(t.handler === "soun" ? "mp4a" : "avc1", new Uint8Array(8)),
+  );
   const sizes =
     mode === "empty-video-sample"
       ? box("stsz", u32(0, 0, count), u32(...Array.from({ length: count }, (_, i) => (i === 0 ? 0 : 1))))
       : box("stsz", u32(0, 1, mode === "count-mismatch" ? count + 1 : count));
-  const stsc = box("stsc", u32(0, 1, 1, count, 1));
+  const descriptionIndex = mode === "chunk-description-missing" ? 2 : mode === "chunk-description-zero" ? 0 : 1;
+  const stsc = box("stsc", u32(0, 1, 1, count, descriptionIndex));
   const offset = mode === "offset-outside" ? dataAt + 1_000_000 : mode === "offset-in-moov" ? 0 : dataAt;
   const stco = box("stco", u32(0, 1, offset));
   return mode === "no-stsd" ? [sizes, stsc, stco] : [stsd, sizes, stsc, stco];
@@ -260,6 +275,11 @@ test("built: the verdict needs stored sample data, not timing alone", () => {
   // A zero-byte video frame, and a track with no sample description.
   assert.equal(reason(movie({ tracks: [{ samples: "empty-video-sample" }] })), "unreadable");
   assert.equal(reason(movie({ tracks: [{ samples: "no-stsd" }] })), "unreadable");
+  // A sample description count with no matching entry, and chunks that reference
+  // a description that does not exist (index 2 of 1, or the invalid index 0).
+  assert.equal(reason(movie({ tracks: [{ samples: "stsd-count-overstated" }] })), "unreadable");
+  assert.equal(reason(movie({ tracks: [{ samples: "chunk-description-missing" }] })), "unreadable");
+  assert.equal(reason(movie({ tracks: [{ samples: "chunk-description-zero" }] })), "unreadable");
   // The mdat itself removed from a real file: offsets no longer land in stored media.
   const real = fixture("synthetic-20s.mp4");
   const at = Buffer.from(real).indexOf("mdat");

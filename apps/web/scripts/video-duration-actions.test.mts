@@ -160,12 +160,16 @@ test("publish: a retry on a video that is already public reports it as published
   assert.deepEqual(f.calls.rpc, [], "no publication call is made for an already-public video");
 });
 
-test("publish: a failed public lookup falls through to the full duration check", async () => {
-  const f = fakeClient({ contentType: "video/mp4", mediaType: "video", status: "ready", stored: fixture("synthetic-21s.mp4"), alreadyPublic: "error" });
-  const result = await (await loadStudioActions(f.client, OWNER)).requestMediaPublicationAction(MEDIA);
-  assert.equal(result.rejection, "video_duration");
-  assert.equal(f.calls.eligibility, 1);
-  assert.deepEqual(f.calls.rpc, []);
+test("publish: a failed public lookup is an unknown outcome, never a definite refusal, and changes nothing", async () => {
+  for (const stored of [fixture("synthetic-21s.mp4"), fixture("synthetic-20s.mp4")]) {
+    const f = fakeClient({ contentType: "video/mp4", mediaType: "video", status: "ready", stored, alreadyPublic: "error" });
+    const result = await (await loadStudioActions(f.client, OWNER)).requestMediaPublicationAction(MEDIA);
+    assert.equal(result.ok, false);
+    assert.equal(result.rejection, undefined, "the client must not say 'Not published' when visibility is unknown");
+    assert.equal(f.calls.eligibility, 1);
+    assert.deepEqual(f.calls.downloads, []);
+    assert.deepEqual(f.calls.rpc, []);
+  }
 });
 
 test("publish: photos skip the public lookup and the duration check entirely", async () => {
