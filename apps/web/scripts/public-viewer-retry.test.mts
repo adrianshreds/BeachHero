@@ -19,7 +19,7 @@ const PRIVATE = "PRIVATE_BACKEND_ERROR relation media_public_gallery storage_pat
 
 type Mode = "ok" | "missing" | "query-error" | "client-throws";
 
-function setup(mode: Mode, guest = true) {
+function setup(mode: Mode, guest = true, navigationQuerySuffix = "") {
   const tables: string[] = [];
   const client = {
     auth: { getUser: async () => ({ data: { user: guest ? null : { id: "00000000-0000-4000-8000-000000000002" } } }) },
@@ -49,6 +49,17 @@ function setup(mode: Mode, guest = true) {
     "@/lib/supabase/admin": { createAdminClient: () => { throw Error("privileged_client_forbidden"); } },
     "@/components/media-report-form": { MediaReportForm: () => React.createElement("p", null, "REPORT FORM") },
   };
+  if (navigationQuerySuffix) {
+    // Simulates a navigation helper that carries more context (for example a
+    // gallery page) on every href: retry must still ignore it.
+    boundary["@/lib/media/public-navigation"] = {
+      publicMediaNavigation: (...args: unknown[]) => {
+        const real = load("src/lib/media/public-navigation.ts").publicMediaNavigation(...args);
+        const add = (href: string) => href + (href.includes("?") ? "&" : "?") + navigationQuerySuffix;
+        return { beachHref: add(real.beachHref), detailHref: add(real.detailHref), reportHref: add(real.reportHref) };
+      },
+    };
+  }
   function load(name: string): any {
     if (name in boundary) return boundary[name];
     if (name in loaded) return loaded[name];
@@ -63,8 +74,8 @@ function setup(mode: Mode, guest = true) {
   return { load, tables };
 }
 
-async function render(mode: Mode, searchParams: Record<string, unknown> = {}, guest = true) {
-  const s = setup(mode, guest);
+async function render(mode: Mode, searchParams: Record<string, unknown> = {}, guest = true, navigationQuerySuffix = "") {
+  const s = setup(mode, guest, navigationQuerySuffix);
   const html = renderToStaticMarkup(await s.load(detailPath).default({ params: Promise.resolve({ slug: "rincon", id: ID }), searchParams: Promise.resolve(searchParams) }));
   return { html, tables: s.tables };
 }
@@ -81,14 +92,24 @@ function forms(html: string) {
 const hrefs = (html: string) => [...html.matchAll(/href="([^"]*)"/g)].map((m) => decode(m[1]));
 
 const failures: Mode[] = ["query-error", "client-throws"];
-const contexts: { name: string; query: Record<string, unknown>; keep: [string, string][]; back: string }[] = [
+// The back link follows the navigation helper (which may carry gallery page
+// context); retry never does. "helper" means: expect the helper's beachHref.
+const contexts: { name: string; query: Record<string, unknown>; keep: [string, string][]; back: string | "helper" }[] = [
   { name: "no date", query: {}, keep: [], back: "/beaches/rincon" },
   { name: "valid date", query: { captureDate: "2024-02-29" }, keep: [["captureDate", "2024-02-29"]], back: "/beaches/rincon?captureDate=2024-02-29" },
   { name: "invalid date", query: { captureDate: "2023-02-29" }, keep: [], back: "/beaches/rincon" },
   { name: "repeated date", query: { captureDate: ["2024-02-29", "2024-03-01"] }, keep: [], back: "/beaches/rincon" },
   { name: "report and foreign parameters", query: { captureDate: "2024-02-29", report: "1", page: "abc", next: "//evil.test/", x: "1" }, keep: [["captureDate", "2024-02-29"]], back: "/beaches/rincon?captureDate=2024-02-29" },
   { name: "injected date", query: { captureDate: "2024-02-29&report=1" }, keep: [], back: "/beaches/rincon" },
+  { name: "valid page=2", query: { captureDate: "2024-02-29", page: "2" }, keep: [["captureDate", "2024-02-29"]], back: "helper" },
+  { name: "valid page=2 without date", query: { page: "2" }, keep: [], back: "helper" },
 ];
+
+function expectedBack(ctx: (typeof contexts)[number]): string {
+  if (ctx.back !== "helper") return ctx.back;
+  const nav = setup("ok").load("src/lib/media/public-navigation.ts");
+  return nav.publicMediaNavigation("rincon", ID, ctx.query.captureDate, ctx.query.page).beachHref;
+}
 
 for (const mode of failures) {
   for (const ctx of contexts) {
@@ -108,6 +129,7 @@ for (const mode of failures) {
       assert.match(form.button![1], /type="submit"/);
       assert.equal(form.button![2].trim(), "Try again", "accessible name is the visible label");
       assert.doesNotMatch(html, /report=1|evil\.test|page=abc/, "drops report and foreign parameters");
+      assert.ok(!form.hidden.some(([n]) => n === "page") && !form.action.includes("page="), "retry never carries a gallery page");
       assert.equal((html.match(/Try again/g) ?? []).length, 1);
     });
   }
@@ -115,7 +137,7 @@ for (const mode of failures) {
     for (const ctx of contexts) {
       const { html } = await render(mode, ctx.query);
       const links = hrefs(html);
-      assert.ok(links.length > 0 && links.every((href) => href === ctx.back), "back-to-beach links carry valid context only");
+      assert.ok(links.length > 0 && links.every((href) => href === expectedBack(ctx)), "back-to-beach links carry valid context only");
       assert.match(html, /<a href="[^"]*"[^>]*>← <!-- -->Rincon<\/a>|<a href="[^"]*"[^>]*>← Rincon<\/a>/, "back link accessible name unchanged");
       assert.doesNotMatch(html, /PRIVATE_BACKEND_ERROR|storage_path|XX000|relation/);
     }
@@ -129,7 +151,25 @@ test("permanent unavailability shows no retry control", async () => {
     assert.match(html, /This media is not publicly available\./);
     assert.doesNotMatch(html, /Try again|<form|<button/);
     const links = hrefs(html);
-    assert.ok(links.length > 0 && links.every((href) => href === ctx.back));
+    assert.ok(links.length > 0 && links.every((href) => href === expectedBack(ctx)));
+  }
+});
+
+test("retry ignores page and any other context the navigation helper adds", async () => {
+  for (const mode of failures) {
+    for (const [query, keep] of [
+      [{ captureDate: "2024-02-29", page: "2" }, [["captureDate", "2024-02-29"]]],
+      [{ page: "2" }, []],
+      [{ captureDate: "2023-02-29", page: "2" }, []],
+    ] as [Record<string, unknown>, [string, string][]][]) {
+      const { html } = await render(mode, query, true, "page=2&report=1&x=1");
+      const all = forms(html);
+      assert.equal(all.length, 1, mode);
+      assert.equal(all[0].action, `/beaches/rincon/media/${ID}`, "path only, no helper query");
+      assert.deepEqual(all[0].hidden.map(([n, v]) => [n, v]), keep, "only a validated captureDate survives");
+      const links = hrefs(html);
+      assert.ok(links.length > 0 && links.every((href) => href.includes("page=2")), "back link still follows the helper's page context");
+    }
   }
 });
 

@@ -6,7 +6,7 @@ import { MediaReportForm } from "@/components/media-report-form";
 import { StatePanel } from "@/components/state-panel";
 import { secondaryButtonClass } from "@/components/ui-links";
 import { getBeachBySlug } from "@/data/beaches";
-import { getPublicGalleryItem } from "@/lib/media/gallery";
+import { getPublicGalleryItem, isValidCaptureLocalDate } from "@/lib/media/gallery";
 import { isRetryablePublicMediaFailure } from "@/lib/media/public-media-failure";
 import { publicMediaNavigation } from "@/lib/media/public-navigation";
 import { appendSafeNext, safeRedirectPath } from "@/lib/auth/safe-redirect";
@@ -55,11 +55,16 @@ export default async function PublicMediaDetailPage({
 
   const result = await getPublicGalleryItem(id);
   if (!result.ok) {
-    // Retry only a temporary lookup failure: same beach, media id and valid
-    // navigation context, through a native GET. Never carries report=1.
-    const [retryAction, retryQuery = ""] = navigation.detailHref.split("?");
+    // Retry only a temporary lookup failure: same beach and media id through a
+    // native GET, carrying only a validated captureDate. Built here, not from
+    // the navigation helper's query, so page, report and anything else are
+    // always dropped.
+    const retryAction = navigation.detailHref.split("?")[0];
     const retryable = isRetryablePublicMediaFailure(result);
-    const retryFields = retryable ? [...new URLSearchParams(retryQuery)] : [];
+    const retryFields: [string, string][] =
+      retryable && isValidCaptureLocalDate(query.captureDate)
+        ? [["captureDate", query.captureDate]]
+        : [];
     return (
       <main className="mx-auto w-full min-w-0 max-w-3xl break-words space-y-6 px-4 py-10 sm:px-6 sm:py-14">
         <p className="text-sm text-zinc-500">
