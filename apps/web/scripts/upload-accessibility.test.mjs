@@ -801,9 +801,35 @@ test('HERO-43 bulk: mixed batch summary counts an already-public clip separately
   retryFailed(h).props.onClick(); await settle(); h.render();
   assert.deepEqual(h.calls.slice(3).map(([i]) => i.savedMediaId).sort(), ['a.mp4', 'b.mp4']);
   const summary = live(h);
-  assert.match(summary, /Queue finished: 1 published, 1 already public \(published earlier, nothing changed\), 0 saved privately/);
+  assert.match(summary, /Queue finished: 1 published, 1 already public \(published earlier, nothing changed\), 0 ready privately \(not published\), 0 need retry, /);
   const texts = h.nodes('li').map(h.text);
   assert.match(texts[0], /already public · published earlier/); assert.match(texts[1], /published publicly/);
+});
+
+test('HERO-80 bulk: summary and rows agree when the length check stops after files were saved privately', async () => {
+  const a = { ...LONG, name: 'a.mp4' }, b = { ...LONG, name: 'b.mp4' }, c = { ...photo, name: 'c.jpg' };
+  const h = ui('bulk', [a, b, c]);
+  h.respond(async input => input.file === a ? { ...STOPPED_PUB, mediaId: 'a' }
+    : input.file === b ? { ...STOPPED_FIN, mediaId: 'b' }
+    : { ok: true, mediaId: 'c', publication: 'private' });
+  h.submit(); await settle(); h.render();
+  const rows = h.nodes('li').map(h.text);
+  assert.match(rows[0], /saved privately · not published \(length check stopped\) · retry without re-upload/);
+  assert.match(rows[1], /saved privately · not ready \(length check stopped\) · retry without re-upload/);
+  assert.match(rows[2], /saved privately/);
+  const summary = live(h);
+  assert.match(summary, /Queue finished: 0 published, 1 ready privately \(not published\), 2 need retry \(2 already saved privately; length check stopped, retry without re-upload\), 0 not accepted\./);
+  assert.doesNotMatch(summary, /\b0 saved privately/, 'never says nothing was saved while rows say saved privately');
+  // An outage that is not a length-check stop keeps the plain retry count.
+  const g = ui('bulk', [a]);
+  g.respond(async () => ({ ...UNKNOWN_PUB, mediaId: 'a' })); g.submit(); await settle(); g.render();
+  assert.match(live(g), /0 ready privately \(not published\), 1 need retry, 0 not accepted/);
+  assert.doesNotMatch(live(g), /length check stopped/);
+  // Retrying the stopped files clears the stopped sub-count.
+  h.respond(async input => ({ ok: true, mediaId: input.savedMediaId, publication: input.savedMediaId === 'a' ? 'published' : 'private' }));
+  retryFailed(h).props.onClick(); await settle(); h.render();
+  assert.deepEqual(h.calls.slice(3).map(([i]) => i.savedMediaId).sort(), ['a', 'b']);
+  assert.match(live(h), /Queue finished: 1 published, 1 ready privately \(not published\), 0 need retry, 0 not accepted\./);
 });
 
 test('upload a11y suite is registered in both offline commands', () => {
