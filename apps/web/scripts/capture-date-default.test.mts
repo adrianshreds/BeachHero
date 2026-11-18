@@ -260,3 +260,100 @@ describe("rendered fields are wired to the handlers", () => {
     assert.match(text, /value=\{captureLocalDate\}[\s\S]{0,80}onChange=\{\(event\) => editCaptureDate\(event\.target\.value\)\}/);
   });
 });
+
+// QA follow-up: an unrecognized nonempty zone made Intl throw RangeError in all
+// three forms. It is now treated exactly like a missing zone: no guessed date,
+// the current date is kept, and manual dates are preserved.
+const INVALID = { id: "synthetic-invalid", name: "Synthetic invalid zone", timezone: "Unknown/Beach" };
+const WITH_INVALID = [RINCON, DOMINICAL, INVALID];
+
+describe("an unrecognized beach zone is treated like a missing zone", () => {
+  it("pure helpers never throw and never guess", () => {
+    assert.equal(captureTime.beachLocalToday(INVALID.timezone), "");
+    assert.equal(captureTime.beachLocalToday("not a zone"), "");
+    assert.deepEqual(captureTime.initialCaptureDate(undefined, INVALID.timezone), { value: "", explicit: false });
+    const auto = captureTime.initialCaptureDate(undefined, DOMINICAL.timezone);
+    assert.deepEqual(captureTime.captureDateForBeach(auto, INVALID.timezone), auto);
+    const typed = captureTime.captureDateEdited("2026-11-03");
+    assert.deepEqual(captureTime.captureDateForBeach(typed, INVALID.timezone), typed);
+  });
+
+  it("single upload: switching keeps the date, preselection gives blank, manual Nov 3 kept", async () => {
+    const entry = "\n  return (\n    <form";
+    const names = "{ captureDate, selectBeach, editCaptureDate }";
+    const date = (view: Record<string, unknown>) => (view.captureDate as { value: string }).value;
+    const call = (view: Record<string, unknown>, name: string, arg: string) => (view[name] as (v: string) => void)(arg);
+
+    const render = await formRuntime("components/studio/single-upload-form.tsx", entry, names);
+    const props = { beaches: WITH_INVALID };
+    call(render(props), "selectBeach", DOMINICAL.id);
+    assert.doesNotThrow(() => call(render(props), "selectBeach", INVALID.id));
+    assert.equal(date(render(props)), DOMINICAL_TODAY);
+    call(render(props), "selectBeach", RINCON.id);
+    assert.equal(date(render(props)), RINCON_TODAY, "valid beach still updates an untouched date");
+
+    const pre = await formRuntime("components/studio/single-upload-form.tsx", entry, names);
+    const preProps = { beaches: WITH_INVALID, defaultBeachId: INVALID.id };
+    assert.equal(date(pre(preProps)), "", "preselected invalid zone: blank, like a missing zone");
+
+    const manual = await formRuntime("components/studio/single-upload-form.tsx", entry, names);
+    call(manual(props), "selectBeach", RINCON.id);
+    call(manual(props), "editCaptureDate", "2026-11-03");
+    call(manual(props), "selectBeach", INVALID.id);
+    assert.equal(date(manual(props)), "2026-11-03");
+    call(manual(props), "selectBeach", DOMINICAL.id);
+    assert.equal(date(manual(props)), "2026-11-03");
+  });
+
+  it("bulk upload: switching keeps the date, first-beach invalid gives blank, manual Nov 3 kept", async () => {
+    const entry = "\n  return (\n    <div";
+    const names = "{ beachId, surfDropId, captureLocalDate, selectBeach, selectDrop, editCaptureDate }";
+    const call = (view: Record<string, unknown>, name: string, arg: string) => (view[name] as (v: string) => void)(arg);
+
+    const render = await formRuntime("components/studio/bulk-upload-queue.tsx", entry, names);
+    const props = { beaches: WITH_INVALID, drops: [] };
+    call(render(props), "selectBeach", DOMINICAL.id);
+    assert.doesNotThrow(() => call(render(props), "selectBeach", INVALID.id));
+    assert.equal(render(props).beachId, INVALID.id);
+    assert.equal(render(props).captureLocalDate, DOMINICAL_TODAY);
+    call(render(props), "selectBeach", RINCON.id);
+    assert.equal(render(props).captureLocalDate, RINCON_TODAY);
+
+    const first = await formRuntime("components/studio/bulk-upload-queue.tsx", entry, names);
+    const firstProps = { beaches: [INVALID, RINCON], drops: [] };
+    assert.equal(first(firstProps).captureLocalDate, "", "first beach invalid: blank, like a missing zone");
+    call(first(firstProps), "selectBeach", RINCON.id);
+    assert.equal(first(firstProps).captureLocalDate, RINCON_TODAY);
+
+    const manual = await formRuntime("components/studio/bulk-upload-queue.tsx", entry, names);
+    call(manual(props), "editCaptureDate", "2026-11-03");
+    call(manual(props), "selectBeach", INVALID.id);
+    assert.equal(manual(props).captureLocalDate, "2026-11-03");
+    call(manual(props), "selectBeach", DOMINICAL.id);
+    assert.equal(manual(props).captureLocalDate, "2026-11-03");
+  });
+
+  it("create Surf Drop: switching keeps the date, invalid first gives blank, manual Nov 3 kept", async () => {
+    const entry = "\n  return (\n    <form";
+    const names = "{ captureDate, selectBeach, editCaptureDate }";
+    const date = (view: Record<string, unknown>) => (view.captureDate as { value: string }).value;
+    const call = (view: Record<string, unknown>, name: string, arg: string) => (view[name] as (v: string) => void)(arg);
+
+    const render = await formRuntime("components/studio/create-drop-form.tsx", entry, names);
+    const props = { beaches: WITH_INVALID };
+    assert.doesNotThrow(() => call(render(props), "selectBeach", INVALID.id));
+    assert.equal(date(render(props)), "", "nothing to keep yet: stays blank");
+    call(render(props), "selectBeach", DOMINICAL.id);
+    assert.equal(date(render(props)), DOMINICAL_TODAY);
+    call(render(props), "selectBeach", INVALID.id);
+    assert.equal(date(render(props)), DOMINICAL_TODAY);
+
+    const manual = await formRuntime("components/studio/create-drop-form.tsx", entry, names);
+    call(manual(props), "selectBeach", RINCON.id);
+    call(manual(props), "editCaptureDate", "2026-11-03");
+    call(manual(props), "selectBeach", INVALID.id);
+    assert.equal(date(manual(props)), "2026-11-03");
+    call(manual(props), "selectBeach", DOMINICAL.id);
+    assert.equal(date(manual(props)), "2026-11-03");
+  });
+});

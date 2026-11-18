@@ -202,19 +202,26 @@ export function formatCaptureTime(
 
 /**
  * Beach-local calendar date (YYYY-MM-DD) at `now`, or "" when the beach zone is
- * unknown. A zone is never guessed.
+ * missing or not a recognized IANA zone (Intl throws RangeError for those). An
+ * unrecognized zone is treated exactly like a missing one; a zone is never
+ * guessed.
  */
 export function beachLocalToday(
   timeZone: string | null | undefined,
   now: Date = new Date(),
 ): string {
   if (!timeZone) return "";
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(now);
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+  } catch (error) {
+    if (error instanceof RangeError) return "";
+    throw error;
+  }
 }
 
 /**
@@ -239,9 +246,10 @@ export function captureDateForBeach(
   timeZone: string | null | undefined,
   now: Date = new Date(),
 ): CaptureDateDefault {
-  // An unknown zone keeps the current value instead of blanking it.
-  if (current.explicit || !timeZone) return current;
-  return { value: beachLocalToday(timeZone, now), explicit: false };
+  if (current.explicit) return current;
+  // A missing or unrecognized zone keeps the current value instead of blanking it.
+  const today = beachLocalToday(timeZone, now);
+  return today ? { value: today, explicit: false } : current;
 }
 
 export function captureDateEdited(value: string): CaptureDateDefault {
