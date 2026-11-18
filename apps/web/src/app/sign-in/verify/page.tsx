@@ -1,7 +1,10 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { sendEmailOtpAction, verifyEmailOtpAction } from "@/app/actions/auth";
 import { AuthForm } from "@/components/auth-form";
 import { appendSafeNext, safeRedirectPath } from "@/lib/auth/safe-redirect";
+
+export const metadata: Metadata = { title: "Enter your code" };
 
 type VerifyPageProps = {
   searchParams: Promise<{ email?: string; next?: string }>;
@@ -31,9 +34,10 @@ export default async function VerifySignInPage({ searchParams }: VerifyPageProps
         >
           <input type="hidden" name="email" value={email} />
           {next ? <input type="hidden" name="next" value={next} /> : null}
-          <label className="flex flex-col gap-1 text-sm">
+          <label className="flex flex-col gap-1 text-sm" htmlFor="verify-token">
             <span className="font-medium text-zinc-800">6-digit code</span>
             <input
+              id="verify-token"
               name="token"
               inputMode="numeric"
               autoComplete="one-time-code"

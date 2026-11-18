@@ -1,7 +1,10 @@
+import type { Metadata } from "next";
 import { saveDisplayNameAction } from "@/app/actions/auth";
 import { AuthForm } from "@/components/auth-form";
 import { createClient } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
+
+export const metadata: Metadata = { title: "Choose your role" };
 
 type RolePageProps = {
   searchParams: Promise<{ error?: string }>;
@@ -46,9 +49,10 @@ export default async function OnboardingRolePage({ searchParams }: RolePageProps
           submitLabel="Continue"
           pendingLabel="Saving…"
         >
-          <label className="flex flex-col gap-1 text-sm">
+          <label className="flex flex-col gap-1 text-sm" htmlFor="role-display-name">
             <span className="font-medium text-zinc-800">Public display name</span>
             <input
+              id="role-display-name"
               name="display_name"
               type="text"
               required

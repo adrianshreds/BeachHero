@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
@@ -6,6 +7,8 @@ import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links"
 import { readLiveInvitePrefill } from "@/lib/referrals/prefill";
 import { redirectIfStaleInviteCookie } from "@/lib/referrals/stale-cookie";
 import { createClient } from "@/lib/supabase/server";
+
+export const metadata: Metadata = { title: "Find your footage" };
 
 export default async function FindFootagePromptPage() {
   // Request-time auth + invite cookie validation (avoids PPR Date.now() traps).

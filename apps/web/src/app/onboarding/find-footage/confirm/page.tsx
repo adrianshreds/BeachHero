@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
@@ -7,6 +8,8 @@ import { secondaryButtonClass } from "@/components/ui-links";
 import { readLiveInvitePrefill } from "@/lib/referrals/prefill";
 import { redirectIfStaleInviteCookie } from "@/lib/referrals/stale-cookie";
 import { createClient } from "@/lib/supabase/server";
+
+export const metadata: Metadata = { title: "Confirm" };
 
 type ConfirmStepProps = {
   searchParams: Promise<{
@@ -79,15 +82,15 @@ export default async function FindFootageConfirmPage({
           <input type="hidden" name="local_surf_date" value={localDate} />
           <input type="hidden" name="approx_start_at" value={approxStart} />
           <input type="hidden" name="approx_end_at" value={approxEnd} />
-          <label className="flex items-start gap-2 text-sm text-zinc-700">
-            <input type="checkbox" name="consent" required className="mt-1" />
+          <label className="flex items-start gap-2 text-sm text-zinc-700" htmlFor="find-footage-confirm-consent">
+            <input id="find-footage-confirm-consent" type="checkbox" name="consent" required className="mt-1" />
             <span>
               Use this beach and time privately for possible footage matches. Not
               identity proof.
             </span>
           </label>
-          <label className="flex items-start gap-2 text-sm text-zinc-500">
-            <input type="checkbox" name="force_new" className="mt-1" />
+          <label className="flex items-start gap-2 text-sm text-zinc-500" htmlFor="find-footage-confirm-force-new">
+            <input id="find-footage-confirm-force-new" type="checkbox" name="force_new" className="mt-1" />
             <span>Create another search for this beach and day</span>
           </label>
         </AuthForm>

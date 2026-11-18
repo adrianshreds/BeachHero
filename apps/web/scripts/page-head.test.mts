@@ -31,16 +31,6 @@ const KNOWN_MISSING = new Set<string>([
   "rankings/page.tsx",
   "rankings/surfhero/page.tsx",
   "settings/security/page.tsx",
-
-  // sign-in and onboarding
-  "sign-in/page.tsx",
-  "sign-in/verify/page.tsx",
-  "onboarding/role/page.tsx",
-  "onboarding/find-footage/page.tsx",
-  "onboarding/find-footage/beach/page.tsx",
-  "onboarding/find-footage/when/page.tsx",
-  "onboarding/find-footage/confirm/page.tsx",
-  "onboarding/find-footage/results/page.tsx",
 ]);
 
 function pages(dir: string): string[] {

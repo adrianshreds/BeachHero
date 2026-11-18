@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import {
   sendEmailOtpAction,
@@ -5,6 +6,8 @@ import {
 } from "@/app/actions/auth";
 import { AuthForm } from "@/components/auth-form";
 import { appendSafeNext, safeRedirectPath } from "@/lib/auth/safe-redirect";
+
+export const metadata: Metadata = { title: "Sign in" };
 
 type SignInPageProps = {
   searchParams: Promise<{ next?: string; mode?: string }>;
@@ -34,9 +37,10 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
             pendingLabel="Signing in…"
           >
             {next ? <input type="hidden" name="next" value={next} /> : null}
-            <label className="flex flex-col gap-1 text-sm">
+            <label className="flex flex-col gap-1 text-sm" htmlFor="sign-in-password-email">
               <span className="font-medium text-zinc-800">Email</span>
               <input
+                id="sign-in-password-email"
                 name="email"
                 type="email"
                 autoComplete="email"
@@ -44,9 +48,10 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
                 className="rounded-md border border-zinc-300 px-3 py-2"
               />
             </label>
-            <label className="flex flex-col gap-1 text-sm">
+            <label className="flex flex-col gap-1 text-sm" htmlFor="sign-in-password">
               <span className="font-medium text-zinc-800">Password</span>
               <input
+                id="sign-in-password"
                 name="password"
                 type="password"
                 autoComplete="current-password"
@@ -62,9 +67,10 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
             pendingLabel="Sending code…"
           >
             {next ? <input type="hidden" name="next" value={next} /> : null}
-            <label className="flex flex-col gap-1 text-sm">
+            <label className="flex flex-col gap-1 text-sm" htmlFor="sign-in-code-email">
               <span className="font-medium text-zinc-800">Email</span>
               <input
+                id="sign-in-code-email"
                 name="email"
                 type="email"
                 autoComplete="email"

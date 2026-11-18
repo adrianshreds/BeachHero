@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { cancelFindFootageAction } from "@/app/actions/onboarding";
@@ -12,6 +13,8 @@ import {
   type PublicGalleryResult,
 } from "@/lib/media/gallery";
 import { createClient } from "@/lib/supabase/server";
+
+export const metadata: Metadata = { title: "Results" };
 
 type ResultsPageProps = {
   searchParams: Promise<{ requestId?: string; status?: string }>;

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
@@ -6,6 +7,8 @@ import { readLiveInvitePrefill } from "@/lib/referrals/prefill";
 import { redirectIfStaleInviteCookie } from "@/lib/referrals/stale-cookie";
 import { createClient } from "@/lib/supabase/server";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
+
+export const metadata: Metadata = { title: "Which beach" };
 
 type BeachStepProps = {
   searchParams: Promise<{ beach_id?: string }>;
@@ -57,9 +60,10 @@ export default async function FindFootageBeachPage({
         method="get"
         className="mt-8 space-y-4"
       >
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex flex-col gap-1 text-sm" htmlFor="find-footage-beach-beach-id">
           <span className="sr-only">Beach</span>
           <select
+            id="find-footage-beach-beach-id"
             name="beach_id"
             required
             defaultValue={defaultBeachId}
