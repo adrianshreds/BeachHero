@@ -153,11 +153,9 @@ test('HERO-51 page-two gallery links carry page and offer previous/next', () => 
   assert.match(empty, /No more public media/);
   assert.match(empty, /href="\/beaches\/rincon"/);
 });
-test('HERO-51 beach page requests one extra row and trims to the page size', async () => {
-  const calls = [];
+function loadBeachPage(calls, rows) {
   const s = setup();
-  const rows = Array.from({ length: 25 }, (_, i) => ({ ...item, id: `s${i}` }));
-  const page = (() => {
+  {
     const gallery = { listPublicGalleryForBeach: async (slug, opts) => { calls.push(opts); return { ok: true, items: rows }; }, isValidCaptureLocalDate: v => v === '2024-02-29' };
     const boundaryLoad = name => name === '@/lib/media/gallery' ? gallery : s.load(name);
     const file = resolve('src/app/beaches/[slug]/page.tsx');
@@ -165,9 +163,32 @@ test('HERO-51 beach page requests one extra row and trims to the page size', asy
     const mod = { exports: {} };
     vm.runInNewContext(code, { module: mod, exports: mod.exports, require: boundaryLoad, Date, Intl, URL, URLSearchParams }, { filename: file });
     return mod.exports.default;
-  })();
+  }
+}
+test('HERO-51 beach page requests one extra row and trims to the page size', async () => {
+  const calls = [];
+  const rows = Array.from({ length: 25 }, (_, i) => ({ ...item, id: `s${i}` }));
+  const page = loadBeachPage(calls, rows);
   const html = renderToStaticMarkup(await page({ params: Promise.resolve({ slug: 'rincon' }), searchParams: Promise.resolve({ captureDate: '2024-02-29', page: '2' }) }));
   assert.equal(JSON.stringify(calls), JSON.stringify([{ captureLocalDate: '2024-02-29', offset: 24, limit: 25 }]));
   assert.equal((html.match(/\/beaches\/rincon\/media\/s\d+\?captureDate=2024-02-29&amp;page=2/g) ?? []).length, 24);
   assert.match(html, /rel="next"/);
+});
+
+test('HERO-51 last addressable page never offers a Next that resets to page 1', async () => {
+  const rows = Array.from({ length: 25 }, (_, i) => ({ ...item, id: `s${i}` }));
+  const calls = [];
+  const page = loadBeachPage(calls, rows);
+  const last = renderToStaticMarkup(await page({ params: Promise.resolve({ slug: 'rincon' }), searchParams: Promise.resolve({ page: '500' }) }));
+  assert.equal(calls[0].offset, 499 * 24);
+  assert.doesNotMatch(last, /rel="next"/);
+  assert.doesNotMatch(last, /page=501/);
+  assert.match(last, /href="\/beaches\/rincon\?page=499"[^>]*rel="prev"/);
+  assert.match(last, /Page 500/);
+  const before = renderToStaticMarkup(await page({ params: Promise.resolve({ slug: 'rincon' }), searchParams: Promise.resolve({ page: '499' }) }));
+  assert.match(before, /href="\/beaches\/rincon\?page=500"[^>]*rel="next"/);
+  // Component-level guard too, in case a caller passes hasNextPage at the cap.
+  const Gallery = setup().load('@/components/public-gallery').PublicGallery;
+  const html = renderToStaticMarkup(React.createElement(Gallery, { beachName: 'Rincón', beachSlug: 'rincon', page: 500, hasNextPage: true, result: { ok: true, items: [item] } }));
+  assert.doesNotMatch(html, /rel="next"|page=501/);
 });

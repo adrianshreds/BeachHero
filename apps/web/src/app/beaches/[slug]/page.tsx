@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { PublicGallery } from "@/components/public-gallery";
 import { getBeachBySlug, getBeachSlugs } from "@/data/beaches";
 import { isValidCaptureLocalDate, listPublicGalleryForBeach, type PublicGalleryResult } from "@/lib/media/gallery";
-import { PUBLIC_GALLERY_PAGE_SIZE, parseGalleryPage } from "@/lib/media/public-navigation";
+import { PUBLIC_GALLERY_MAX_PAGE, PUBLIC_GALLERY_PAGE_SIZE, parseGalleryPage } from "@/lib/media/public-navigation";
 
 type BeachPageProps = {
   params: Promise<{ slug: string }>;
@@ -51,7 +51,8 @@ export default async function BeachDetailPage({ params, searchParams }: BeachPag
         offset: (page - 1) * PUBLIC_GALLERY_PAGE_SIZE,
         limit: PUBLIC_GALLERY_PAGE_SIZE + 1,
       });
-  const hasNextPage = fetched.ok && fetched.items.length > PUBLIC_GALLERY_PAGE_SIZE;
+  // Never link past the last addressable page: page MAX+1 would parse back to page 1.
+  const hasNextPage = fetched.ok && fetched.items.length > PUBLIC_GALLERY_PAGE_SIZE && page < PUBLIC_GALLERY_MAX_PAGE;
   const gallery: PublicGalleryResult = fetched.ok
     ? { ok: true, items: fetched.items.slice(0, PUBLIC_GALLERY_PAGE_SIZE) }
     : fetched;

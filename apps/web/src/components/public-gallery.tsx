@@ -3,7 +3,7 @@ import { PublicMediaPreview } from "@/components/public-media-preview";
 import { StatePanel } from "@/components/state-panel";
 import type { PublicGalleryItem } from "@/lib/media/gallery";
 import { isValidCaptureLocalDate } from "@/lib/media/capture-date";
-import { publicGalleryHref, publicMediaNavigation } from "@/lib/media/public-navigation";
+import { PUBLIC_GALLERY_MAX_PAGE, publicGalleryHref, publicMediaNavigation } from "@/lib/media/public-navigation";
 
 type PublicGalleryProps = {
   beachName: string;
@@ -146,7 +146,7 @@ export function PublicGallery({
             </Link>
           ) : null}
           <span className="text-sm text-zinc-600" aria-current="page">Page {page}</span>
-          {hasNextPage ? (
+          {hasNextPage && page < PUBLIC_GALLERY_MAX_PAGE ? (
             <Link href={publicGalleryHref(beachSlug, selectedDate, page + 1)} rel="next" className={recoveryActionClassName}>
               Next page
             </Link>
