@@ -18,8 +18,6 @@ const BRANCHED_H1: Record<string, number> = {
 };
 
 const KNOWN_MISSING = new Set<string>([
-  // studio
-
   // mod
   "mod/reports/page.tsx",
   "mod/reports/[id]/page.tsx",
