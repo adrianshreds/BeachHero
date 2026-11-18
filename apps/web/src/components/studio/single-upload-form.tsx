@@ -10,7 +10,13 @@ import {
   MEDIA_MAX_BYTES,
   validateMediaFile,
 } from "@/lib/media/upload-rules";
-import { checkCaptureFactsShape } from "@/lib/media/capture-time";
+import {
+  captureDateEdited,
+  captureDateForBeach,
+  checkCaptureFactsShape,
+  initialCaptureDate,
+  type CaptureDateDefault,
+} from "@/lib/media/capture-time";
 import { createDefaultUploadStatusChecker, UploadStatusCheck } from "./upload-status-check";
 
 export type BeachOption = {
@@ -156,12 +162,17 @@ export function SingleUploadForm({
   // Explicit, observational status reads only; never changes saved/unresolved state.
   const [statusChecker] = useState(createDefaultUploadStatusChecker);
 
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: beaches[0]?.timezone ?? "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+  // Capture date follows the selected beach's local today until the person
+  // edits it; an explicit date (e.g. from a Surf Drop) is kept. No beach
+  // selected means no zone, so the date stays blank rather than guessed.
+  const zoneOf = (beachId: string | undefined) =>
+    beaches.find((beach) => beach.id === beachId)?.timezone ?? null;
+  const [captureDate, setCaptureDate] = useState<CaptureDateDefault>(() =>
+    initialCaptureDate(defaultCaptureDate, zoneOf(defaultBeachId)),
+  );
+  const selectBeach = (beachId: string) =>
+    setCaptureDate((current) => captureDateForBeach(current, zoneOf(beachId)));
+  const editCaptureDate = (value: string) => setCaptureDate(captureDateEdited(value));
 
   async function runUpload(form: HTMLFormElement, file: File) {
     if (unknownTransferRef.current) return;
@@ -294,6 +305,7 @@ export function SingleUploadForm({
           name="beach_id"
           required
           defaultValue={defaultBeachId ?? ""}
+          onChange={(event) => selectBeach(event.target.value)}
           className="rounded-md border border-zinc-300 bg-white px-3 py-2"
         >
           <option value="" disabled>
@@ -314,7 +326,8 @@ export function SingleUploadForm({
             type="date"
             name="capture_local_date"
             required
-            defaultValue={defaultCaptureDate ?? today}
+            value={captureDate.value}
+            onChange={(event) => editCaptureDate(event.target.value)}
             className="rounded-md border border-zinc-300 px-3 py-2"
           />
         </label>

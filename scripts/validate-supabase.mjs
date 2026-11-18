@@ -260,6 +260,7 @@ if (!existsSync(workflow)) {
     "media_galleries_and_footage_inbox.sql",
     "rls_footage_matching.sql",
     "rls_moderation_reports.sql",
+    "costa_ballena_pilot_beaches.sql",
     "node scripts/run-retirement-tap.mjs",
     "RETIREMENT_DATABASE_URL:",
     "node --test scripts/retirement-ci.test.mjs",

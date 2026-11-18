@@ -199,3 +199,59 @@ export function formatCaptureTime(
     return "time not recorded";
   }
 }
+
+/**
+ * Beach-local calendar date (YYYY-MM-DD) at `now`, or "" when the beach zone is
+ * missing or not a recognized IANA zone (Intl throws RangeError for those). An
+ * unrecognized zone is treated exactly like a missing one; a zone is never
+ * guessed.
+ */
+export function beachLocalToday(
+  timeZone: string | null | undefined,
+  now: Date = new Date(),
+): string {
+  if (!timeZone) return "";
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+  } catch (error) {
+    if (error instanceof RangeError) return "";
+    throw error;
+  }
+}
+
+/**
+ * Capture-date field default. `explicit` dates (typed by the person, or given
+ * by a Surf Drop or saved record) are kept; an unedited default follows the
+ * currently selected beach's local today.
+ */
+export type CaptureDateDefault = Readonly<{ value: string; explicit: boolean }>;
+
+export function initialCaptureDate(
+  explicitDate: string | null | undefined,
+  timeZone: string | null | undefined,
+  now: Date = new Date(),
+): CaptureDateDefault {
+  return explicitDate
+    ? { value: explicitDate, explicit: true }
+    : { value: beachLocalToday(timeZone, now), explicit: false };
+}
+
+export function captureDateForBeach(
+  current: CaptureDateDefault,
+  timeZone: string | null | undefined,
+  now: Date = new Date(),
+): CaptureDateDefault {
+  if (current.explicit) return current;
+  // A missing or unrecognized zone keeps the current value instead of blanking it.
+  const today = beachLocalToday(timeZone, now);
+  return today ? { value: today, explicit: false } : current;
+}
+
+export function captureDateEdited(value: string): CaptureDateDefault {
+  return { value, explicit: true };
+}

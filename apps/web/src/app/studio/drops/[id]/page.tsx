@@ -66,7 +66,23 @@ export default async function SurfDropDetailPage({ params }: DropPageProps) {
     typeof drop.beaches === "object" &&
     "timezone" in drop.beaches
       ? String((drop.beaches as { timezone: string }).timezone)
-      : "America/Los_Angeles";
+      : "";
+
+  if (!timeZone) {
+    // Never edit or display capture times in a guessed zone.
+    return (
+      <StatePanel
+        variant="error"
+        title="Beach time zone unavailable"
+        description="This drop's beach time zone could not be loaded, so capture times can't be shown or edited safely. Try again later."
+        action={
+          <Link href="/studio/drops" className={secondaryButtonClass}>
+            All drops
+          </Link>
+        }
+      />
+    );
+  }
 
   return (
     <div className="space-y-10">
