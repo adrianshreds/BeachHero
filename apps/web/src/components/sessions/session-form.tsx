@@ -47,6 +47,14 @@ export function SessionForm({
   const router = useRouter();
   const offline = useConnectivityHint() === "offline";
   const offlineReasonId = useId();
+  const base = `session-${useId()}`;
+  const ids = {
+    beach: `${base}-beach`,
+    date: `${base}-local-surf-date`,
+    start: `${base}-start-local`,
+    end: `${base}-end-local`,
+    notes: `${base}-notes`,
+  };
   const action = mode === "create" ? createSurfSessionAction : updateSurfSessionAction;
   const [state, formAction, pending] = useActionState(action, initial);
   const [deleteState, deleteAction, deletePending] = useActionState(
@@ -87,7 +95,7 @@ export function SessionForm({
         Check your connection before trying again.
       </p>
 
-      <form action={formAction} onSubmit={preventOfflineSubmit} aria-describedby={offline ? offlineReasonId : undefined} className="space-y-5">
+      <form action={formAction} aria-busy={pending || undefined} onSubmit={preventOfflineSubmit} aria-describedby={offline ? offlineReasonId : undefined} className="space-y-5">
         {mode === "edit" && sessionId ? (
           <input type="hidden" name="session_id" value={sessionId} />
         ) : null}
@@ -99,9 +107,10 @@ export function SessionForm({
           />
         ) : null}
 
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex flex-col gap-1 text-sm" htmlFor={ids.beach}>
           <span className="font-medium text-zinc-800">Beach</span>
           <select
+            id={ids.beach}
             name="beach_id"
             required
             disabled={!editable}
@@ -119,9 +128,10 @@ export function SessionForm({
           </select>
         </label>
 
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex flex-col gap-1 text-sm" htmlFor={ids.date}>
           <span className="font-medium text-zinc-800">Surf date (beach local)</span>
           <input
+            id={ids.date}
             type="date"
             name="local_surf_date"
             required
@@ -132,9 +142,10 @@ export function SessionForm({
         </label>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 text-sm">
+          <label className="flex flex-col gap-1 text-sm" htmlFor={ids.start}>
             <span className="font-medium text-zinc-800">Approx start (local)</span>
             <input
+              id={ids.start}
               type="time"
               name="start_local"
               required
@@ -143,9 +154,10 @@ export function SessionForm({
               className="rounded-md border border-zinc-300 px-3 py-2 disabled:bg-zinc-100"
             />
           </label>
-          <label className="flex flex-col gap-1 text-sm">
+          <label className="flex flex-col gap-1 text-sm" htmlFor={ids.end}>
             <span className="font-medium text-zinc-800">Approx end (local)</span>
             <input
+              id={ids.end}
               type="time"
               name="end_local"
               required
@@ -161,9 +173,10 @@ export function SessionForm({
           (overnight session).
         </p>
 
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex flex-col gap-1 text-sm" htmlFor={ids.notes}>
           <span className="font-medium text-zinc-800">Notes (optional)</span>
           <textarea
+            id={ids.notes}
             name="surfer_notes"
             rows={3}
             maxLength={2000}
@@ -206,7 +219,7 @@ export function SessionForm({
       </form>
 
       {mode === "edit" && status === "draft" && sessionId && editable ? (
-        <form action={deleteAction} onSubmit={preventOfflineSubmit} aria-describedby={offline ? offlineReasonId : undefined}>
+        <form action={deleteAction} aria-busy={deletePending || undefined} onSubmit={preventOfflineSubmit} aria-describedby={offline ? offlineReasonId : undefined}>
           <input type="hidden" name="session_id" value={sessionId} />
           <button
             type="submit"
@@ -221,7 +234,7 @@ export function SessionForm({
 
       {message ? (
         <p
-          role="status"
+          role={ok ? "status" : "alert"}
           className={`text-sm ${ok ? "text-emerald-800" : "text-red-700"}`}
         >
           {message}

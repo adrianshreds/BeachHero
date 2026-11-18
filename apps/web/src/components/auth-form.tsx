@@ -34,11 +34,15 @@ export function AuthForm({
   }, [state, router]);
 
   return (
-    <form action={formAction} className="flex flex-col gap-4">
+    <form
+      action={formAction}
+      aria-busy={pending || undefined}
+      className="flex flex-col gap-4"
+    >
       {children}
       {state?.message ? (
         <p
-          role="alert"
+          role={state.ok ? "status" : "alert"}
           className={
             state.ok
               ? "text-sm text-emerald-700"

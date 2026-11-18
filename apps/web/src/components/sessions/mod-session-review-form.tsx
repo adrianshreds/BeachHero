@@ -34,6 +34,12 @@ export function ModSessionReviewForm({
   const router = useRouter();
   const offline = useConnectivityHint() === "offline";
   const offlineReasonId = useId();
+  const base = `mod-session-review-${useId()}`;
+  const ids = {
+    start: `${base}-start-local`,
+    end: `${base}-end-local`,
+    notes: `${base}-review-notes`,
+  };
   const [state, formAction, pending] = useActionState(
     reviewSurfSessionEligibilityAction,
     initial,
@@ -70,28 +76,30 @@ export function ModSessionReviewForm({
       <p id={offlineReasonId} hidden={!offline} className="text-sm text-amber-950">
         Your device appears offline. Check your connection before submitting.
       </p>
-      <form action={formAction} onSubmit={preventOfflineSubmit} aria-describedby={offline ? offlineReasonId : undefined} className="space-y-4">
+      <form action={formAction} aria-busy={pending || undefined} onSubmit={preventOfflineSubmit} aria-describedby={offline ? offlineReasonId : undefined} className="space-y-4">
         <input type="hidden" name="session_id" value={sessionId} />
         <input type="hidden" name="local_surf_date" value={localSurfDate} />
         <input type="hidden" name="beach_timezone" value={beachTimezone} />
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 text-sm">
+          <label className="flex flex-col gap-1 text-sm" htmlFor={ids.start}>
             <span className="font-medium text-zinc-800">
               Corrected start (optional)
             </span>
             <input
+              id={ids.start}
               type="time"
               name="start_local"
               defaultValue={startLocal}
               className="rounded-md border border-zinc-300 px-3 py-2"
             />
           </label>
-          <label className="flex flex-col gap-1 text-sm">
+          <label className="flex flex-col gap-1 text-sm" htmlFor={ids.end}>
             <span className="font-medium text-zinc-800">
               Corrected end (optional)
             </span>
             <input
+              id={ids.end}
               type="time"
               name="end_local"
               defaultValue={endLocal}
@@ -100,9 +108,10 @@ export function ModSessionReviewForm({
           </label>
         </div>
 
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex flex-col gap-1 text-sm" htmlFor={ids.notes}>
           <span className="font-medium text-zinc-800">Review notes</span>
           <textarea
+            id={ids.notes}
             name="review_notes"
             rows={3}
             maxLength={2000}
@@ -157,7 +166,7 @@ export function ModSessionReviewForm({
 
       {state?.message ? (
         <p
-          role="status"
+          role={state.ok ? "status" : "alert"}
           className={`text-sm ${state.ok ? "text-emerald-800" : "text-red-700"}`}
         >
           {state.message}
