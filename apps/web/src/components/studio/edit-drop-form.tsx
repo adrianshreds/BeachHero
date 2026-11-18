@@ -35,6 +35,8 @@ export function EditDropForm({
   const router = useRouter();
   const [state, action, pending] = useActionState(updateSurfDropAction, initial);
   const base = `edit-drop-${useId()}`;
+  const errorId = `${base}-error`;
+  const failed = state?.ok === false;
   const ids = {
     title: `${base}-title`,
     date: `${base}-capture-local-date`,
@@ -64,6 +66,8 @@ export function EditDropForm({
           id={ids.title}
           name="title"
           required
+          aria-invalid={failed || undefined}
+          aria-describedby={failed ? errorId : undefined}
           maxLength={120}
           defaultValue={title}
           className="rounded-md border border-zinc-300 px-3 py-2"
@@ -76,6 +80,8 @@ export function EditDropForm({
           type="date"
           name="capture_local_date"
           required
+          aria-invalid={failed || undefined}
+          aria-describedby={failed ? errorId : undefined}
           defaultValue={captureLocalDate}
           readOnly={captureLocked}
           disabled={captureLocked}
@@ -90,6 +96,8 @@ export function EditDropForm({
             type="time"
             name="capture_start_local"
             required
+            aria-invalid={failed || undefined}
+            aria-describedby={failed ? errorId : undefined}
             defaultValue={startLocal}
             readOnly={captureLocked}
             disabled={captureLocked}
@@ -103,6 +111,8 @@ export function EditDropForm({
             type="time"
             name="capture_end_local"
             required
+            aria-invalid={failed || undefined}
+            aria-describedby={failed ? errorId : undefined}
             defaultValue={endLocal}
             readOnly={captureLocked}
             disabled={captureLocked}
@@ -145,6 +155,7 @@ export function EditDropForm({
       </button>
       {state?.message ? (
         <p
+          id={errorId}
           role={state.ok ? "status" : "alert"}
           className={`text-sm ${state.ok ? "text-emerald-800" : "text-red-700"}`}
         >

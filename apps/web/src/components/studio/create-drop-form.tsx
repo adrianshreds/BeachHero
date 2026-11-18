@@ -19,6 +19,8 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
   const router = useRouter();
   const [state, action, pending] = useActionState(createSurfDropAction, initial);
   const base = `create-drop-${useId()}`;
+  const errorId = `${base}-error`;
+  const failed = state?.ok === false;
   const ids = {
     title: `${base}-title`,
     beach: `${base}-beach`,
@@ -50,6 +52,8 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
           id={ids.title}
           name="title"
           required
+          aria-invalid={failed || undefined}
+          aria-describedby={failed ? errorId : undefined}
           maxLength={120}
           placeholder="Morning glass at Rincon"
           className="rounded-md border border-zinc-300 px-3 py-2"
@@ -62,6 +66,8 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
           id={ids.beach}
           name="beach_id"
           required
+          aria-invalid={failed || undefined}
+          aria-describedby={failed ? errorId : undefined}
           defaultValue=""
           className="rounded-md border border-zinc-300 bg-white px-3 py-2"
         >
@@ -83,6 +89,8 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
           type="date"
           name="capture_local_date"
           required
+          aria-invalid={failed || undefined}
+          aria-describedby={failed ? errorId : undefined}
           defaultValue={today}
           className="rounded-md border border-zinc-300 px-3 py-2"
         />
@@ -96,6 +104,8 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
             type="time"
             name="capture_start_local"
             required
+            aria-invalid={failed || undefined}
+            aria-describedby={failed ? errorId : undefined}
             defaultValue="07:00"
             className="rounded-md border border-zinc-300 px-3 py-2"
           />
@@ -107,6 +117,8 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
             type="time"
             name="capture_end_local"
             required
+            aria-invalid={failed || undefined}
+            aria-describedby={failed ? errorId : undefined}
             defaultValue="10:00"
             className="rounded-md border border-zinc-300 px-3 py-2"
           />
@@ -131,6 +143,7 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
 
       {state?.message ? (
         <p
+          id={errorId}
           role={state.ok ? "status" : "alert"}
           className={`text-sm ${state.ok ? "text-emerald-800" : "text-red-700"}`}
         >
