@@ -1,12 +1,18 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useActionState, useEffect } from "react";
+import { useActionState, useEffect, useState } from "react";
 import {
   createSurfDropAction,
   type StudioActionResult,
 } from "@/app/actions/studio";
 import { primaryButtonClass } from "@/components/ui-links";
+import {
+  captureDateEdited,
+  captureDateForBeach,
+  initialCaptureDate,
+  type CaptureDateDefault,
+} from "@/lib/media/capture-time";
 import type { BeachOption } from "./single-upload-form";
 
 type CreateDropFormProps = {
@@ -25,16 +31,19 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
     }
   }, [state, router]);
 
-  // Beach-local today; never a guessed zone (blank date when unknown).
-  const todayZone = beaches[0]?.timezone;
-  const today = todayZone
-    ? new Intl.DateTimeFormat("en-CA", {
-        timeZone: todayZone,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).format(new Date())
-    : "";
+  // Capture date follows the selected beach's local today until the person
+  // edits it. No beach selected means no zone, so the date stays blank.
+  const [captureDate, setCaptureDate] = useState<CaptureDateDefault>(() =>
+    initialCaptureDate(null, null),
+  );
+  const selectBeach = (beachId: string) =>
+    setCaptureDate((current) =>
+      captureDateForBeach(
+        current,
+        beaches.find((beach) => beach.id === beachId)?.timezone ?? null,
+      ),
+    );
+  const editCaptureDate = (value: string) => setCaptureDate(captureDateEdited(value));
 
   return (
     <form action={action} className="space-y-5">
@@ -55,6 +64,7 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
           name="beach_id"
           required
           defaultValue=""
+          onChange={(event) => selectBeach(event.target.value)}
           className="rounded-md border border-zinc-300 bg-white px-3 py-2"
         >
           <option value="" disabled>
@@ -74,7 +84,8 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
           type="date"
           name="capture_local_date"
           required
-          defaultValue={today}
+          value={captureDate.value}
+          onChange={(event) => editCaptureDate(event.target.value)}
           className="rounded-md border border-zinc-300 px-3 py-2"
         />
       </label>

@@ -6,7 +6,10 @@ import { getCurrentConnectivityHint } from "@/components/offline-notice";
 import { OFFLINE_SUBMIT_MESSAGE, UNCONFIRMED_SUBMIT_MESSAGE, useSubmissionLock } from "@/components/use-reliable-submit";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
 import { runBulkUploadJobs } from "@/lib/media/bulk-queue";
-import { buildBulkCaptureFacts } from "@/lib/media/capture-time";
+import {
+  beachLocalToday,
+  buildBulkCaptureFacts,
+} from "@/lib/media/capture-time";
 import { uploadPrivateMediaFile, type UploadClientResult, type UploadStage } from "@/lib/media/upload-client";
 import {
   MEDIA_ALLOWED_MIME,
@@ -111,6 +114,11 @@ type FormSelection = {
   captureLocalDate: string;
   captureTakenLocal: string;
   submitForPublic: boolean;
+  /**
+   * True once the capture date was typed or taken from a chosen Surf Drop.
+   * Until then the date follows the selected beach's local today.
+   */
+  captureDateExplicit: boolean;
 };
 
 /** Unknown-transfer items keep their reserved id but are never sent again. */
@@ -136,16 +144,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
   const [beachId, setBeachId] = useState(beaches[0]?.id ?? "");
   const [surfDropId, setSurfDropId] = useState("");
   const [captureLocalDate, setCaptureLocalDate] = useState(
-    drops[0]?.capture_local_date ??
-      // Beach-local today; never a guessed zone (blank date when unknown).
-      (beaches[0]?.timezone
-        ? new Intl.DateTimeFormat("en-CA", {
-            timeZone: beaches[0].timezone,
-            year: "numeric",
-            month: "2-digit",
-            day: "2-digit",
-          }).format(new Date())
-        : ""),
+    drops[0]?.capture_local_date ?? beachLocalToday(beaches[0]?.timezone),
   );
   // Blank = exact time unknown; never prefilled with a fabricated time.
   const [captureTakenLocal, setCaptureTakenLocal] = useState("");
@@ -155,7 +154,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
   const runningRef = useRef(false);
   // Synchronous latest form selection, so a handler from an older render cannot
   // dispatch with settings the user has since changed (e.g. unchecked Publish).
-  const formRef = useRef<FormSelection>({ beachId, surfDropId, captureLocalDate, captureTakenLocal, submitForPublic });
+  const formRef = useRef<FormSelection>({ beachId, surfDropId, captureLocalDate, captureTakenLocal, submitForPublic, captureDateExplicit: false });
   // Sole form writer: updates the live selection, then renders it. Settings are
   // fixed while a batch runs, so captured handlers/setters are no-ops then.
   const setForm = useCallback((patch: Partial<FormSelection>) => {
@@ -170,6 +169,28 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
   }, []);
   // Publish intent changes only through the live selection.
   const setSubmitForPublic = (checked: boolean) => setForm({ submitForPublic: checked });
+  // An unedited capture date follows the newly selected beach's local today;
+  // a typed or Surf Drop date is kept. The zone comes from the latest committed
+  // options (older handlers may hold a stale list); when the beach's zone is
+  // not known there, the current date is kept rather than blanked.
+  const selectBeach = (id: string) => {
+    const known = optionsRef.current?.beaches ?? beaches;
+    const today = beachLocalToday(known.find((beach) => beach.id === id)?.timezone);
+    setForm(
+      formRef.current.captureDateExplicit || !today
+        ? { beachId: id, surfDropId: "" }
+        : { beachId: id, surfDropId: "", captureLocalDate: today },
+    );
+  };
+  const editCaptureDate = (value: string) =>
+    setForm({ captureLocalDate: value, captureDateExplicit: true });
+  // A chosen Surf Drop sets its beach and its explicit capture date.
+  const selectDrop = (id: string) => {
+    const drop = drops.find((d) => d.id === id);
+    setForm(drop
+      ? { surfDropId: id, beachId: drop.beach_id, captureLocalDate: drop.capture_local_date, captureDateExplicit: true }
+      : { surfDropId: id });
+  };
   // Synchronous record of unknown-transfer item ids, so stale handlers holding an
   // older `items` snapshot still cannot replay them.
   const unknownTransferRef = useRef<Set<string>>(new Set());
@@ -395,7 +416,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
           <select
             value={beachId}
             disabled={running}
-            onChange={(event) => setForm({ beachId: event.target.value, surfDropId: "" })}
+            onChange={(event) => selectBeach(event.target.value)}
             className="rounded-md border border-zinc-300 bg-white px-3 py-2"
           >
             {beaches.map((beach) => (
@@ -410,13 +431,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
           <select
             value={surfDropId}
             disabled={running}
-            onChange={(event) => {
-              const id = event.target.value;
-              const drop = drops.find((d) => d.id === id);
-              setForm(drop
-                ? { surfDropId: id, beachId: drop.beach_id, captureLocalDate: drop.capture_local_date }
-                : { surfDropId: id });
-            }}
+            onChange={(event) => selectDrop(event.target.value)}
             className="rounded-md border border-zinc-300 bg-white px-3 py-2"
           >
             <option value="">No drop — standalone private media</option>
@@ -434,7 +449,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
             required
             value={captureLocalDate}
             disabled={running}
-            onChange={(event) => setForm({ captureLocalDate: event.target.value })}
+            onChange={(event) => editCaptureDate(event.target.value)}
             className="rounded-md border border-zinc-300 px-3 py-2"
           />
         </label>
