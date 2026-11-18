@@ -21,8 +21,10 @@ function fakeClient(opts: {
   status?: string;
   stored?: Uint8Array | "error" | "throw";
   declared?: number;
+  /** What the public eligibility lookup answers: true, false (default) or an error. */
+  alreadyPublic?: boolean | "error";
 }) {
-  const calls = { rpc: [] as string[], downloads: [] as string[] };
+  const calls = { rpc: [] as string[], downloads: [] as string[], eligibility: 0 };
   const stored = opts.stored;
   const row = {
     id: MEDIA,
@@ -54,6 +56,12 @@ function fakeClient(opts: {
       },
     },
     async rpc(name: string) {
+      if (name === "public_media_eligible") {
+        calls.eligibility += 1;
+        return opts.alreadyPublic === "error"
+          ? { data: null, error: { message: "lookup failed" } }
+          : { data: opts.alreadyPublic === true, error: null };
+      }
       calls.rpc.push(name);
       return name === "publish_owned_media" ? { data: MEDIA, error: null } : { data: { ...row, status: "ready" }, error: null };
     },
@@ -140,6 +148,31 @@ test("publish: an unreadable video is not published and not reported as a defini
   assert.equal(result.ok, false);
   assert.equal(result.rejection, undefined);
   assert.deepEqual(f.calls.rpc, []);
+});
+
+test("publish: a retry on a video that is already public reports it as published and changes nothing", async () => {
+  const f = fakeClient({ contentType: "video/mp4", mediaType: "video", status: "ready", stored: fixture("synthetic-21s.mp4"), alreadyPublic: true });
+  const result = await (await loadStudioActions(f.client, OWNER)).requestMediaPublicationAction(MEDIA);
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.rejection, undefined);
+  assert.match(result.message ?? "", /Already published/);
+  assert.deepEqual(f.calls.downloads, []);
+  assert.deepEqual(f.calls.rpc, [], "no publication call is made for an already-public video");
+});
+
+test("publish: a failed public lookup falls through to the full duration check", async () => {
+  const f = fakeClient({ contentType: "video/mp4", mediaType: "video", status: "ready", stored: fixture("synthetic-21s.mp4"), alreadyPublic: "error" });
+  const result = await (await loadStudioActions(f.client, OWNER)).requestMediaPublicationAction(MEDIA);
+  assert.equal(result.rejection, "video_duration");
+  assert.equal(f.calls.eligibility, 1);
+  assert.deepEqual(f.calls.rpc, []);
+});
+
+test("publish: photos skip the public lookup and the duration check entirely", async () => {
+  const p = fakeClient({ contentType: "image/jpeg", mediaType: "photo", status: "ready", alreadyPublic: true });
+  assert.equal((await (await loadStudioActions(p.client, OWNER)).requestMediaPublicationAction(MEDIA)).ok, true);
+  assert.equal(p.calls.eligibility, 0);
+  assert.deepEqual(p.calls.rpc, ["publish_owned_media"]);
 });
 
 test("finalize and publish: a video content type is checked even if the row's media type disagrees", async () => {

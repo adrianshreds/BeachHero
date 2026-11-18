@@ -362,6 +362,14 @@ export async function requestMediaPublicationAction(
     return { ok: false, message: "Media not found for your account." };
   }
   if (media.media_type === "video" || isVideoContentType(media.content_type)) {
+    // A retry on a video that is already public must not report "Not
+    // published" because of this newer check: report what is true and change
+    // nothing (no publication call, so no re-publication race). If the lookup
+    // fails, fall through to the full check.
+    const current = await supabase.rpc("public_media_eligible", { p_media_id: mediaId });
+    if (!current.error && current.data === true) {
+      return { ok: true, mediaId, message: "Already published publicly. Nothing changed." };
+    }
     const duration = await verifyStoredVideoDuration(supabase.storage, {
       bucket: media.storage_bucket,
       path: media.storage_path,

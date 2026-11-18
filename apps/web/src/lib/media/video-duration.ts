@@ -8,15 +8,25 @@
  * MP4, compressed movie headers, unknown/zero/sentinel durations, truncated or
  * malformed boxes, missing video track) is rejected, never accepted.
  *
- * The measured duration is the LONGEST presentation duration the container
- * declares or implies: the movie header, every track header and, per track,
- * either its edit list total (every segment, including leading empty edits
- * and dwells) or, when a track has no edit list, its media header and summed
- * sample durations (`stts`). An edit list is honoured for trimming because
- * encoders use it to hide audio priming and padding, which is how an exactly
- * 20-second phone clip with audio still presents as 20 seconds. Repeating edit
- * lists are rejected. Exactly 20 seconds is allowed; anything longer is
- * rejected. Comparisons are exact rationals (BigInt), never floating point.
+ * The measured duration is the LONGEST duration the container declares or
+ * implies: the movie header, every track header, every edit list total (every
+ * segment, including leading empty edits and dwells) and, for every video
+ * track and every track without an edit list, its media header and summed
+ * sample durations (`stts`). So a video track can never carry more than 20 s
+ * of frames, even hidden behind an edit list. Only non-video (audio) tracks
+ * may have their raw media trimmed by an edit list, because encoders use it to
+ * hide AAC priming and padding, which is how an exactly 20-second clip with
+ * audio still presents as 20 seconds. Repeating edit lists are rejected.
+ * Exactly 20 seconds is allowed; anything longer is rejected. Comparisons are
+ * exact rationals (BigInt), never floating point.
+ *
+ * The verdict is tied to the stored media data: every track's timing table
+ * must agree with its sample size table, and every sample of every track must
+ * map (through `stsc` and `stco`/`co64`) to bytes inside an `mdat` box of the
+ * stored file. Video samples must be non-empty. A header that only declares
+ * timing, with no matching sample data, fails closed. This is a container
+ * check, not a decode: whether the codec payload itself plays is not proven
+ * without a decoder, which the current host does not provide.
  *
  * This module has no runtime imports so the integration suite can load it
  * directly with `node --experimental-strip-types`.
@@ -148,6 +158,7 @@ function readIsoBmffDurations(bytes: Uint8Array): Rational[] {
     throw new Unverifiable("fragmented", "fragmented MP4");
   }
   const moov = only(top, "moov", true);
+  const mdats = top.filter((b) => b.type === "mdat");
   const moovChildren = readBoxes(bytes, view, moov.payload, moov.end);
   if (moovChildren.some((b) => b.type === "mvex")) throw new Unverifiable("fragmented", "movie extends box");
   if (moovChildren.some((b) => b.type === "cmov")) throw new Unverifiable("unreadable", "compressed movie header");
@@ -217,15 +228,18 @@ function readIsoBmffDurations(bytes: Uint8Array): Rational[] {
     if (mdhd.duration === (mdhd.v === 0 ? U32_MAX : U64_MAX)) {
       throw new Unverifiable("no_duration", "media header duration unknown");
     }
-    if (!edited && mdhd.duration > ZERO) out.push({ units: mdhd.duration, timescale: mediaScale });
-
     const hdlr = only(mdiaChildren, "hdlr", true);
     need(hdlr, 12);
-    if (fourcc(bytes, hdlr.payload + 8) === "vide") videoTracks += 1;
+    const isVideo = fourcc(bytes, hdlr.payload + 8) === "vide";
+    if (isVideo) videoTracks += 1;
+    // Raw media length counts for video even when an edit list is present.
+    const rawCounts = !edited || isVideo;
+    if (rawCounts && mdhd.duration > ZERO) out.push({ units: mdhd.duration, timescale: mediaScale });
 
     const minf = only(mdiaChildren, "minf", true);
     const stbl = only(readBoxes(bytes, view, minf.payload, minf.end), "stbl", true);
-    const stts = only(readBoxes(bytes, view, stbl.payload, stbl.end), "stts", true);
+    const stblChildren = readBoxes(bytes, view, stbl.payload, stbl.end);
+    const stts = only(stblChildren, "stts", true);
     version(view, stts);
     need(stts, 8);
     const entries = view.getUint32(stts.payload + 4);
@@ -233,18 +247,110 @@ function readIsoBmffDurations(bytes: Uint8Array): Rational[] {
       throw new Unverifiable("unreadable", "sample timing table truncated");
     }
     let samples = ZERO;
+    let sampleCount = ZERO;
     for (let i = 0; i < entries; i += 1) {
       const at = stts.payload + 8 + i * 8;
-      samples += BigInt(view.getUint32(at)) * BigInt(view.getUint32(at + 4));
+      const n = BigInt(view.getUint32(at));
+      sampleCount += n;
+      samples += n * BigInt(view.getUint32(at + 4));
     }
     if (samples === ZERO && !edited && tkhdDuration === ZERO && mdhd.duration === ZERO) {
       throw new Unverifiable("no_duration", "track has no measurable duration");
     }
-    if (!edited && samples > ZERO) out.push({ units: samples, timescale: mediaScale });
+    if (rawCounts && samples > ZERO) out.push({ units: samples, timescale: mediaScale });
+
+    checkSampleData(view, bytes.byteLength, stblChildren, mdats, sampleCount, isVideo);
   }
 
   if (videoTracks === 0) throw new Unverifiable("unreadable", "no video track");
   return out;
+}
+
+/**
+ * Every sample the timing table declares must exist as stored bytes: the size
+ * table must list the same number of samples, and the chunk map must place
+ * each of them inside an `mdat` box of this file. Video samples must be
+ * non-empty and a video track must have at least one sample.
+ */
+function checkSampleData(
+  view: DataView,
+  fileLength: number,
+  stbl: Box[],
+  mdats: Box[],
+  timedSamples: bigint,
+  isVideo: boolean,
+) {
+  const bad = (detail: string) => new Unverifiable("unreadable", detail);
+
+  const stsd = only(stbl, "stsd", true);
+  version(view, stsd);
+  need(stsd, 8);
+  if (view.getUint32(stsd.payload + 4) === 0) throw bad("no sample description");
+
+  if (stbl.some((b) => b.type === "stz2")) throw bad("compact sample size table not supported");
+  const stsz = only(stbl, "stsz", true);
+  version(view, stsz);
+  need(stsz, 12);
+  const constantSize = view.getUint32(stsz.payload + 4);
+  const count = view.getUint32(stsz.payload + 8);
+  if (BigInt(count) !== timedSamples) throw bad("timing and size tables disagree on sample count");
+  if (isVideo && count === 0) throw bad("video track has no samples");
+  if (constantSize === 0 && count * 4 > stsz.end - stsz.payload - 12) throw bad("sample size table truncated");
+  const sizeAt = (i: number) => view.getUint32(stsz.payload + 12 + i * 4);
+
+  const stco = only(stbl, "stco", false);
+  const co64 = only(stbl, "co64", false);
+  if (Boolean(stco) === Boolean(co64)) throw bad("chunk offsets missing or duplicated");
+  const co = (stco ?? co64) as Box;
+  const wide = co === co64;
+  version(view, co);
+  need(co, 8);
+  const chunks = view.getUint32(co.payload + 4);
+  if (chunks * (wide ? 8 : 4) > co.end - co.payload - 8) throw bad("chunk offset table truncated");
+
+  const stsc = only(stbl, "stsc", true);
+  version(view, stsc);
+  need(stsc, 8);
+  const runs = view.getUint32(stsc.payload + 4);
+  if (runs * 12 > stsc.end - stsc.payload - 8) throw bad("sample-to-chunk table truncated");
+  if (count > 0 && (runs === 0 || chunks === 0)) throw bad("samples are not mapped to chunks");
+  const runFirst = (r: number) => view.getUint32(stsc.payload + 8 + r * 12);
+  const runPerChunk = (r: number) => view.getUint32(stsc.payload + 12 + r * 12);
+  if (runs > 0 && runFirst(0) !== 1) throw bad("sample-to-chunk table does not start at chunk 1");
+
+  const inMdat = (from: number, length: number) =>
+    mdats.some((m) => from >= m.payload && length <= m.end - from);
+
+  let sample = 0;
+  let run = 0;
+  for (let chunk = 1; chunk <= chunks; chunk += 1) {
+    while (run + 1 < runs && runFirst(run + 1) <= chunk) {
+      if (runFirst(run + 1) <= runFirst(run)) throw bad("sample-to-chunk table out of order");
+      run += 1;
+    }
+    const perChunk = runPerChunk(run);
+    if (perChunk === 0 || perChunk > count - sample) throw bad("chunk map does not match the sample count");
+    const rawOffset = wide
+      ? view.getBigUint64(co.payload + 8 + (chunk - 1) * 8)
+      : BigInt(view.getUint32(co.payload + 8 + (chunk - 1) * 4));
+    if (rawOffset > BigInt(fileLength)) throw bad("chunk offset outside the file");
+    const offset = Number(rawOffset);
+    let length = 0;
+    if (constantSize !== 0) {
+      if (BigInt(perChunk) * BigInt(constantSize) > BigInt(fileLength)) throw bad("chunk outside the file");
+      length = perChunk * constantSize;
+    } else {
+      for (let j = 0; j < perChunk; j += 1) {
+        const size = sizeAt(sample + j);
+        if (isVideo && size === 0) throw bad("empty video sample");
+        length += size;
+        if (length > fileLength) throw bad("chunk outside the file");
+      }
+    }
+    if (!inMdat(offset, length)) throw bad("sample data is not stored in the file");
+    sample += perChunk;
+  }
+  if (sample !== count) throw bad("chunk map does not cover every sample");
 }
 
 /** a/b > c/d without floating point. */

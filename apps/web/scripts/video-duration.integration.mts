@@ -91,6 +91,9 @@ describe("HERO-43 stored-bytes video duration on real Auth + Storage", async () 
       .maybeSingle();
     assert.equal(error, null, error?.message);
     const eligible = await visitor.rpc("public_media_eligible", { p_media_id: mediaId });
+    // A lookup error must fail the test, never read as "not public".
+    assert.equal(eligible.error, null, eligible.error?.message);
+    assert.equal(typeof eligible.data, "boolean", "eligibility lookup returns a boolean");
     return { receipt: data, publicEligible: eligible.data === true };
   }
 
@@ -165,6 +168,21 @@ describe("HERO-43 stored-bytes video duration on real Auth + Storage", async () 
       (await admin.from("media_assets").select("storage_path").eq("id", mediaId).single()).data!.storage_path,
     );
     assert.equal(stored.error, null, "historical bytes are kept");
+  });
+
+  it("a Studio retry on a video that is already public reports it as published and leaves it public", async () => {
+    // Made public before this check existed (both steps through the direct RPCs).
+    const mediaId = await prepareAndUpload(fixture("synthetic-21s.mp4"), "video/mp4");
+    assert.equal((await client.rpc("finalize_media_upload", { p_media_id: mediaId })).error, null);
+    const direct = await client.rpc("publish_owned_media", { p_media_id: mediaId });
+    assert.equal(direct.error, null, direct.error?.message);
+    assert.equal((await publicReceipt(mediaId)).publicEligible, true);
+    const retried = await studio.requestMediaPublicationAction(mediaId);
+    assert.equal(retried.ok, true, retried.message);
+    assert.equal(retried.rejection, undefined);
+    const after = await publicReceipt(mediaId);
+    assert.equal(after.publicEligible, true, "existing visibility is unchanged");
+    assert.equal(after.receipt?.withdrawn_at ?? null, null);
   });
 
   it("KNOWN GAP: a direct finalize_media_upload RPC still bypasses the 20 s check", {
