@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { mediaContentUrl } from "@/lib/media/delivery";
 import { isValidCaptureLocalDate } from "@/lib/media/capture-date";
+import { isMediaUuid } from "@/lib/media/owner-media-status";
 
 export type PublicGalleryItem = {
   id: string;
@@ -93,12 +94,20 @@ export async function listPublicGalleryForBeach(
   }
 }
 
+const UNAVAILABLE_MESSAGE = "This media is not publicly available.";
+
 export async function getPublicGalleryItem(
   mediaId: string,
 ): Promise<
   | { ok: true; item: PublicGalleryItem }
   | { ok: false; message: string }
 > {
+  // A malformed or truncated id can never name public media. Answer exactly as
+  // for a valid missing id, before any client or query exists, so the viewer
+  // does not show a backend load failure for a bad link.
+  if (!isMediaUuid(mediaId)) {
+    return { ok: false, message: UNAVAILABLE_MESSAGE };
+  }
   try {
     const supabase = await createClient();
     const { data, error } = await supabase
@@ -111,7 +120,7 @@ export async function getPublicGalleryItem(
       return { ok: false, message: "Media could not be loaded." };
     }
     if (!data) {
-      return { ok: false, message: "This media is not publicly available." };
+      return { ok: false, message: UNAVAILABLE_MESSAGE };
     }
 
     return { ok: true, item: mapRow(data) };
