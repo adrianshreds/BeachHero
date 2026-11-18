@@ -79,8 +79,7 @@ export const SAMPLE_BEACHES: readonly Beach[] = [
     name: "Ocean Beach",
     region: "San Francisco, CA",
     country: "USA",
-    summary:
-      "Powerful beach-break stretch. Marked coming soon in this sample catalog for empty-state coverage.",
+    summary: "Powerful beach-break stretch.",
     highlights: ["Heavy beach break", "Fog banks", "Long shoreline"],
     status: "coming_soon",
   },
