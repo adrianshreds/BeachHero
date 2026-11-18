@@ -3,7 +3,10 @@
  * otherwise unmodified) in a node:vm context. Only the Next.js request
  * wrappers are swapped: the cookie-bound Supabase client becomes the client
  * passed in, the redirect guard returns the given user, and cache
- * revalidation is a no-op. Every other `@/` import is the real module.
+ * revalidation is a no-op. The service-role client (`@/lib/supabase/admin`)
+ * becomes `admin`: a real service-role client in the live suite, or by default
+ * a fake that reports one stable object version and accepts the HERO-80
+ * duration record. Every other `@/` import is the real module.
  * Requires `node --experimental-vm-modules`.
  */
 import assert from "node:assert/strict";
@@ -25,11 +28,30 @@ export type StudioActions = {
   requestMediaPublicationAction(mediaId: string): Promise<StudioActionResult>;
 };
 
-export async function loadStudioActions(client: unknown, userId: string): Promise<StudioActions> {
+/** Fake service-role client: one stable object identity, record accepted. */
+export function stableTrustedAdmin(calls: string[] = []) {
+  return {
+    calls,
+    async rpc(name: string) {
+      calls.push(name);
+      if (name === "trusted_media_object_identity") {
+        return { data: { object_id: "obj-1", object_version: "v-1", object_size: 1 }, error: null };
+      }
+      return { data: null, error: null };
+    },
+  };
+}
+
+export async function loadStudioActions(
+  client: unknown,
+  userId: string,
+  admin: unknown = stableTrustedAdmin(),
+): Promise<StudioActions> {
   const context = vm.createContext({ console, crypto: globalThis.crypto });
   const stubs: Record<string, Record<string, unknown>> = {
     "next/cache": { revalidatePath() {} },
     "@/lib/supabase/server": { createClient: async () => client },
+    "@/lib/supabase/admin": { createAdminClient: () => admin },
     "@/lib/auth/guards": { requireRolesOrRedirect: async () => ({ userId, roles: [] }) },
   };
   const cache = new Map<string, vm.Module>();

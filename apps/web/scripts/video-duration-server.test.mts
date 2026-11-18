@@ -29,7 +29,13 @@ for (const [name, seconds] of [
   ["synthetic-20s-hevc-aac-timecode.mov", 20],
 ] as const) {
   test(`real fixture ${name} (ffprobe 20.000000) is accepted at exactly 20 s`, () => {
-    assert.deepEqual(checkVideoDurationBytes(fixture(name)), { ok: true, seconds });
+    const result = checkVideoDurationBytes(fixture(name));
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.seconds, seconds);
+    // HERO-80: the exact rational sent to the database equals the limit at most.
+    assert.ok(Number.isSafeInteger(result.units) && Number.isSafeInteger(result.timescale));
+    assert.equal(result.units, seconds * result.timescale);
   });
 }
 
@@ -319,7 +325,7 @@ const object = (declaredByteSize: number | null, maxBytes = 52_428_800) => ({
 test("stored check reads the named object and accepts a 20 s file", async () => {
   const bytes = fixture("synthetic-20s.mp4");
   const s = storageReturning({ data: new Blob([bytes]), error: null });
-  assert.deepEqual(await verifyStoredVideoDuration(s.storage, object(bytes.length)), { ok: true, seconds: 20 });
+  assert.deepEqual(await verifyStoredVideoDuration(s.storage, object(bytes.length)), { ok: true, seconds: 20, units: 20000, timescale: 1000 });
   assert.deepEqual(s.calls, [["media-private", "owner/2026/clip.mp4"]]);
 });
 
@@ -348,4 +354,12 @@ test("a failed or thrown read is 'unavailable', never accepted and never a defin
     assert.equal(result.ok, false);
     assert.equal(!result.ok && result.verdict, "unavailable");
   }
+});
+
+test("HERO-80: one movie-timescale tick over 20 s (20000 -> 20001 of 1000) is refused", () => {
+  const result = checkVideoDurationBytes(fixture("synthetic-20s-mvhd-plus-1-tick.mp4"));
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.reason, "too_long");
+  assert.equal(result.seconds, 20.001);
 });

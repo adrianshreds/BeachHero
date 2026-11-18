@@ -191,6 +191,7 @@ function serverMocks(user: FakeUser, roles: string[]) {
     "next/navigation": { redirect: (target: string) => { throw new RedirectSignal(target); } },
     "next/cache": { revalidatePath() {} },
     "@/lib/supabase/server": { createClient: async () => supabase.client },
+    "@/lib/supabase/admin": { createAdminClient: () => { throw new Error("photo tests must not use the service role"); } },
     "./password": { userHasPasswordEnabled: () => false },
     "@/lib/auth/beach-time": {
       BeachTimeError: Error,

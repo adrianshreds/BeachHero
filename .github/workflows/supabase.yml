@@ -237,6 +237,14 @@ jobs:
           -v ON_ERROR_STOP=1
           -f supabase/tests/media_galleries_and_footage_inbox.sql
 
+      - name: Trusted video duration binding SQL (HERO-80)
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/video_duration_verification.sql
+
       - name: Privacy-safe historical footage matching (HERO-16)
         env:
           PGPASSWORD: postgres
@@ -444,6 +452,40 @@ jobs:
           NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
           SUPABASE_SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU
         run: npm run test:surf-session-selects
+
+      - name: HERO-80 rollback rehearsal (down, verify, re-apply, verify backfill)
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -X -v ON_ERROR_STOP=1 <<'SQL'
+          create temp table hero80_before as
+            select id from public.media_assets
+            where media_type = 'video' and public.public_media_eligible(id);
+          \i supabase/rollbacks/20261118200000_hero80_trusted_video_duration.down.sql
+          do $$ begin
+            if to_regclass('public.media_video_duration_verifications') is not null
+              or to_regprocedure('public.record_video_duration_verification(uuid,uuid,text,bigint,bigint)') is not null
+              or to_regprocedure('public.trusted_media_object_identity(uuid)') is not null
+              or position('HERO-80' in pg_get_functiondef('public.finalize_media_upload(uuid)'::regprocedure)) > 0
+              or position('HERO-80' in pg_get_functiondef('public.publish_owned_media(uuid)'::regprocedure)) > 0
+              or position('media_video_duration_trusted' in pg_get_functiondef('public.public_media_eligible(uuid)'::regprocedure)) > 0
+              or exists (select 1 from pg_trigger where tgname = 'media_assets_video_duration_guard')
+            then raise exception 'HERO-80 rollback incomplete'; end if;
+            if exists (select 1 from hero80_before b where not public.public_media_eligible(b.id))
+            then raise exception 'rollback changed public eligibility of a video'; end if;
+          end $$;
+          \i supabase/migrations/20261118200000_hero80_trusted_video_duration.sql
+          do $$ begin
+            if (select count(*) from hero80_before) = 0
+            then raise exception 'rehearsal expects public videos from the live duration suite'; end if;
+            if exists (select 1 from hero80_before b where not public.public_media_eligible(b.id))
+            then raise exception 'a public video lost eligibility across rollback + re-apply'; end if;
+            if exists (select 1 from hero80_before b
+                       left join public.media_video_duration_verifications v on v.media_id = b.id
+                       where v.source is distinct from 'legacy_public')
+            then raise exception 're-apply backfill did not grandfather every public video as legacy_public'; end if;
+          end $$;
+          SQL
 
       - name: Offline validator (post-migration)
         run: node scripts/validate-supabase.mjs
