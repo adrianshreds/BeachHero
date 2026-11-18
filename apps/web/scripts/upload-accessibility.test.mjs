@@ -762,6 +762,50 @@ test('HERO-43 bulk: transient read-back failure keeps the saved id and retries i
   assert.equal(h.calls[1][0].savedMediaId, 'saved'); assert.equal(h.calls[1][0].resumeFrom, 'finalize');
 });
 
+test('HERO-43 single: re-choosing the same refused clip sends nothing; a re-exported clip uploads', async () => {
+  const h = ui('single', [LONG]);
+  h.respond(async () => REFUSED_FIN); h.submit(); await settle(); h.render();
+  const again = { ...LONG }; h.choose([again]); // a new File object for the same clip
+  assert.equal(h.nodes('button')[0].props.disabled, true);
+  assert.match(live(h), /already refused this exact clip/);
+  h.submit(); await settle(); h.setChosen([]); h.submit(); await settle();
+  assert.equal(h.calls.length, 1, 'same refused clip is never uploaded again');
+  const trimmed = { ...LONG, size: 60 }; h.choose([trimmed]);
+  assert.notEqual(h.nodes('button')[0].props.disabled, true);
+  h.respond(async () => ({ ok: true, mediaId: 'new', publication: 'private' })); h.submit(); await settle();
+  assert.equal(h.calls.length, 2); assert.equal(h.calls[1][0].file, trimmed); assert.equal(h.calls[1][0].savedMediaId, undefined);
+});
+
+test('HERO-43 bulk: re-adding the same refused clip lists it as refused and never dispatches it', async () => {
+  const h = ui('bulk', [LONG]);
+  h.respond(async () => REFUSED_FIN); h.submit(); await settle(); h.render();
+  assert.equal(h.calls.length, 1);
+  h.choose([{ ...LONG }]); // same clip, new File object, new queue item
+  const items = h.nodes('li'); assert.equal(items.length, 2);
+  assert.match(h.text(items[1]), /already refused this exact clip/); assert.match(h.text(items[1]), /replace with a shorter clip/);
+  h.submit(); await settle(); retryFailed(h).props.onClick(); await settle();
+  assert.equal(h.calls.length, 1, 'no second dispatch of the refused clip');
+  const trimmed = { ...LONG, size: 60 }; h.choose([trimmed]);
+  h.respond(async () => ({ ok: true, mediaId: 'new', publication: 'private' })); h.submit(); await settle();
+  assert.equal(h.calls.length, 2); assert.equal(h.calls[1][0].file, trimmed);
+});
+
+test('HERO-43 bulk: mixed batch summary counts an already-public clip separately from a new publication', async () => {
+  const a = { ...LONG, name: 'a.mp4' }, b = { ...LONG, name: 'b.mp4' }, c = { ...photo, name: 'c.jpg' };
+  const h = ui('bulk', [a, b, c]);
+  h.respond(async input => input.file === c ? { ok: true, mediaId: 'c', publication: 'private' } : { ...UNKNOWN_PUB, mediaId: input.file.name });
+  h.submit(); await settle(); h.render();
+  h.respond(async input => input.file === a
+    ? { ok: true, mediaId: 'a.mp4', publication: 'published', alreadyPublic: true }
+    : { ok: true, mediaId: 'b.mp4', publication: 'published' });
+  retryFailed(h).props.onClick(); await settle(); h.render();
+  assert.deepEqual(h.calls.slice(3).map(([i]) => i.savedMediaId).sort(), ['a.mp4', 'b.mp4']);
+  const summary = live(h);
+  assert.match(summary, /Queue finished: 1 published, 1 already public \(published earlier, nothing changed\), 0 saved privately/);
+  const texts = h.nodes('li').map(h.text);
+  assert.match(texts[0], /already public · published earlier/); assert.match(texts[1], /published publicly/);
+});
+
 test('upload a11y suite is registered in both offline commands', () => {
   const scripts = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).scripts;
   for (const name of ['smoke', 'test:mvp-integration']) assert.equal(scripts[name].split(/\s+/).filter(a => a === 'scripts/upload-accessibility.test.mjs').length, 1);

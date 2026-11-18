@@ -14,7 +14,9 @@ import {
   validateMediaFile,
 } from "@/lib/media/upload-rules";
 import {
+  SAME_REFUSED_FILE_MESSAGE,
   durationRefusalMessage,
+  refusedFileKey,
   nextSavedUploadState,
   savedUploadMessage,
   type BeachOption,
@@ -197,6 +199,9 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
   // Synchronous record of unknown-transfer item ids, so stale handlers holding an
   // older `items` snapshot still cannot replay them.
   const unknownTransferRef = useRef<Set<string>>(new Set());
+  // Every file the server refused in this page session, by refusedFileKey. A
+  // re-added copy is listed as refused at once and never dispatched.
+  const refusedFilesRef = useRef<Set<string>>(new Set());
   // Explicit, observational status reads only; never changes queue items.
   const [statusChecker] = useState(createDefaultUploadStatusChecker);
   // Beach/Drop options from the latest COMMITTED render, for dispatch checks by
@@ -230,6 +235,11 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
         fileName: file.name,
       });
       if (!validated.ok) rejected += 1;
+      if (validated.ok && refusedFilesRef.current.has(refusedFileKey(file))) {
+        rejected += 1;
+        next.push({ id: crypto.randomUUID(), file, status: "refused", message: SAME_REFUSED_FILE_MESSAGE });
+        continue;
+      }
       next.push({
         id: crypto.randomUUID(),
         file,
@@ -292,7 +302,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
     setRunning(true);
     setMessage(null);
     setNotice(null);
-    const tally = { published: 0, saved: 0, retry: 0, invalid: 0, refused: 0, unknown: 0 };
+    const tally = { published: 0, alreadyPublic: 0, saved: 0, retry: 0, invalid: 0, refused: 0, unknown: 0 };
     try {
       const jobs = selected.map((item) => ({ id: item.id, file: item.file, savedMediaId: item.savedMediaId, savedStage: item.savedStage }));
       // Observations made before this retry no longer describe these saved files.
@@ -309,6 +319,10 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
         jobs,
         concurrency: CONCURRENCY,
         upload: async (job) => {
+          // A copy of a clip refused earlier in this run or session is never sent.
+          if (refusedFilesRef.current.has(refusedFileKey(job.file))) {
+            return { ok: false, stage: "validation", refusal: "video_duration", message: SAME_REFUSED_FILE_MESSAGE };
+          }
           if (getCurrentConnectivityHint() === "offline") {
             return { ok: false, mediaId: job.savedMediaId, message: "Not started: device appears offline. Earlier work may have completed. Check the results, then retry explicitly." };
           }
@@ -352,9 +366,13 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
               );
           if (normalized?.stage === "upload") unknownTransferRef.current.add(job.id);
           if (result.ok) {
-            if (result.publication === "published") tally.published += 1;
+            if (result.alreadyPublic) tally.alreadyPublic += 1;
+            else if (result.publication === "published") tally.published += 1;
             else tally.saved += 1;
-          } else if (result.refusal === "video_duration") tally.refused += 1;
+          } else if (result.refusal === "video_duration") {
+            tally.refused += 1;
+            refusedFilesRef.current.add(refusedFileKey(job.file));
+          }
           else if (result.stage === "validation") tally.invalid += 1;
           else if (normalized?.stage === "upload") tally.unknown += 1;
           else tally.retry += 1;
@@ -383,7 +401,9 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
         },
       });
       setNotice(
-        `Queue finished: ${tally.published} published, ${tally.saved} saved privately, ` +
+        `Queue finished: ${tally.published} published, ` +
+          (tally.alreadyPublic ? `${tally.alreadyPublic} already public (published earlier, nothing changed), ` : "") +
+          `${tally.saved} saved privately, ` +
           `${tally.retry} need retry, ${tally.invalid} not accepted` +
           (tally.refused ? `, ${tally.refused} refused as over 20 seconds or unverifiable (replace with a shorter clip)` : "") +
           (tally.unknown ? `, ${tally.unknown} with unknown upload outcome (not retried)` : "") + ".",

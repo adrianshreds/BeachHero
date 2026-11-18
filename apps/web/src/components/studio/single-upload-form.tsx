@@ -79,6 +79,18 @@ export function nextSavedUploadState(
   return { mediaId, stage, uncertain: lost || carried };
 }
 
+/**
+ * Identity of a refused file for this page session: re-choosing or re-adding
+ * the same clip must not upload it again. A trimmed or re-exported clip has a
+ * different size or modification time, so it is accepted as a replacement.
+ */
+export function refusedFileKey(file: { name: string; size: number; type: string; lastModified?: number }): string {
+  return [file.name, file.size, file.type, file.lastModified ?? ""].join("|");
+}
+
+export const SAME_REFUSED_FILE_MESSAGE =
+  "BeachHero already refused this exact clip because its stored length is over 20 seconds or could not be confirmed, so it was not uploaded again. Choose a trimmed or re-exported clip of 20 seconds or less.";
+
 /** Copy after a definite HERO-43 duration refusal: no retry, ask for a replacement. */
 export function durationRefusalMessage(result: UploadFailure): string {
   return `${result.message} This file will not be retried or uploaded again from here. Choose a clip of 20 seconds or less to upload it as a new file.`;
@@ -159,6 +171,8 @@ export function SingleUploadForm({
   // this a stale or repeated submit would upload the same file again.
   const refusedRef = useRef(false);
   const [refused, setRefused] = useState(false);
+  // Every file the server refused in this page session, by refusedFileKey.
+  const refusedFilesRef = useRef<Set<string>>(new Set());
   // Selection generation: a submit handler captured before the latest file
   // selection is stale and must never send (it may close over an older saved id).
   const [selectionGeneration, setSelectionGeneration] = useState(0);
@@ -181,6 +195,7 @@ export function SingleUploadForm({
   async function runUpload(form: HTMLFormElement, file: File) {
     if (unknownTransferRef.current) return;
     if (refusedRef.current) return;
+    if (refusedFilesRef.current.has(refusedFileKey(file))) return;
     // Independent of the ref: a captured unknown stage never authorizes a send.
     if (saved?.stage === "upload") return;
     const acquired = lock.acquire();
@@ -241,6 +256,7 @@ export function SingleUploadForm({
         // Definite: end retries for this file and its saved id, drop stale
         // uncertainty, and ask for a replacement instead of re-uploading it.
         refusedRef.current = true;
+        refusedFilesRef.current.add(refusedFileKey(file));
         setRefused(true);
         setPhase("error");
         setMessage(durationRefusalMessage(result));
@@ -394,12 +410,20 @@ export function SingleUploadForm({
               setUnresolved((prev) => [...prev.filter((entry) => entry.mediaId !== record.mediaId), record]);
             }
             unknownTransferRef.current = null;
-            refusedRef.current = false;
-            setRefused(false);
+            const chosen = event.target.files?.[0];
+            const sameRefused = chosen ? refusedFilesRef.current.has(refusedFileKey(chosen)) : false;
+            refusedRef.current = sameRefused;
+            setRefused(sameRefused);
             selectionGenerationRef.current += 1;
             setSelectionGeneration(selectionGenerationRef.current);
             setSaved(undefined);
             setRetryFile(null);
+            if (sameRefused) {
+              setFileError(true);
+              setPhase("error");
+              setMessage(SAME_REFUSED_FILE_MESSAGE);
+              return;
+            }
             setFileError(false);
             if (phase === "error") {
               setPhase("idle");
