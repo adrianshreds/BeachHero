@@ -103,11 +103,13 @@ export function PublicGallery({
         />
       ) : (
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {result.items.map((item) => (
+          {result.items.map((item, index, items) => (
             <li key={item.id} className="min-w-0">
               <Link
                 href={publicMediaNavigation(beachSlug, item.id, captureLocalDate, page).detailHref}
-                aria-label={`View ${item.mediaType} at ${beachName} by ${item.photographerDisplayName} on ${formatCaptureDate(item.captureLocalDate)}`}
+                // The gallery position keeps each link name unique when beach,
+                // credit and date match (HERO-79). Visible UI is unchanged.
+                aria-label={`View ${item.mediaType} at ${beachName} by ${item.photographerDisplayName} on ${formatCaptureDate(item.captureLocalDate)} (${index + 1} of ${items.length})`}
                 className="group block min-w-0 overflow-hidden border border-zinc-200 bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
               >
                 <div className="relative aspect-square">
