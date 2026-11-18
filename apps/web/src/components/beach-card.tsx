@@ -39,7 +39,7 @@ export function BeachCard({ beach }: BeachCardProps) {
           href={`/beaches/${beach.slug}`}
           className="text-sm font-medium text-zinc-900 underline-offset-4 hover:underline"
         >
-          View spot
+          View spot<span className="sr-only">: {beach.name}</span>
         </Link>
       </p>
     </article>
