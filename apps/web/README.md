@@ -62,6 +62,7 @@ It mirrors these PR Gate steps (`.github/workflows/pr-gate.yml`): **Web lint**, 
 - **Web production build** (`npm run build`, run it yourself for routing or config changes)
 - **Supabase migration structure check** (`node scripts/validate-supabase.mjs` from the repo root)
 - **Advisory review classification** (needs the PR base and head SHAs)
+- **Checkout complete diff history** and **Set up Node.js** (CI setup; locally you need your own checkout and Node 22)
 - **Install web dependencies** (`npm ci`, assumed already done)
 
 These `test:*` scripts are not part of `verify` because they need a running local Supabase (`*.integration.mts`): `test:find-footage`, `test:invite-http`, `test:auth-otp`, `test:media-upload`, `test:surf-drop-lock`, `test:surf-sessions`, `test:surf-confirmation`, `test:surfhero-rankings`, `test:media-galleries`, `test:footage-matching`, `test:moderation-reports` and `test:surf-session-selects`.
