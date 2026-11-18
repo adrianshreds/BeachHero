@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Dynamic actual-module VM boundary only. */
+// Loaded by scripts/beaches-empty-state.test.mts (shared umbrella registration).
 // HERO-71: /beaches must not render an unusable search form when the public
 // beach catalog is empty. Loads the ACTUAL page module through a TS transpile +
 // VM sandbox and swaps only the catalog boundary for synthetic data. Supabase
