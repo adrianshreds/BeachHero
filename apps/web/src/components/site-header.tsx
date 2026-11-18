@@ -37,11 +37,19 @@ export function SiteHeader() {
     toggleRef.current?.focus();
   }
 
+  // Section highlight: the link's own page and any page nested under it.
   function isActive(href: string) {
     if (href === "/") {
       return pathname === "/";
     }
     return pathname === href || pathname.startsWith(`${href}/`);
+  }
+
+  // aria-current="page" only when the link points at the page being viewed,
+  // so /beaches/rincon keeps the Beaches highlight without announcing the
+  // directory as the current page.
+  function isCurrentPage(href: string) {
+    return pathname === href;
   }
 
   return (
@@ -72,7 +80,7 @@ export function SiteHeader() {
               key={link.href}
               href={link.href}
               className={linkClass(isActive(link.match))}
-              aria-current={isActive(link.match) ? "page" : undefined}
+              aria-current={isCurrentPage(link.href) ? "page" : undefined}
             >
               {link.label}
             </Link>
@@ -111,7 +119,7 @@ export function SiteHeader() {
               key={link.href}
               href={link.href}
               className={linkClass(isActive(link.match))}
-              aria-current={isActive(link.match) ? "page" : undefined}
+              aria-current={isCurrentPage(link.href) ? "page" : undefined}
               onClick={() => setOpen(false)}
             >
               {link.label}
