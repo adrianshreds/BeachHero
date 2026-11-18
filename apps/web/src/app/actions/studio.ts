@@ -10,11 +10,13 @@ import { parseCaptureFacts } from "@/lib/media/capture-time";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import { isSurfDropCaptureLocked } from "@/lib/media/drop-capture-lock";
 import {
+  MEDIA_MAX_BYTES,
   MEDIA_PRIVATE_BUCKET,
   assertOwnedStoragePath,
   buildPrivateMediaPath,
   validateMediaFile,
 } from "@/lib/media/upload-rules";
+import { verifyStoredVideoDuration } from "@/lib/media/video-duration";
 import { createClient } from "@/lib/supabase/server";
 
 
@@ -37,7 +39,16 @@ export type StudioActionResult = {
   mediaId?: string;
   storagePath?: string;
   storageBucket?: string;
+  /**
+   * Typed, definite refusal: the server read the stored video bytes and they
+   * are over 20 seconds or their length cannot be verified. Nothing changed.
+   */
+  rejection?: "video_duration";
 };
+
+function isVideoContentType(value: string | null | undefined): boolean {
+  return typeof value === "string" && value.trim().toLowerCase().startsWith("video/");
+}
 
 async function requirePhotographer() {
   return requireRolesOrRedirect("signed-in-account", {
@@ -254,7 +265,7 @@ export async function finalizeMediaUploadAction(input: {
   const { data: media, error: loadError } = await supabase
     .from("media_assets")
     .select(
-      "id, photographer_id, storage_path, storage_bucket, status, declared_byte_size, content_type",
+      "id, photographer_id, storage_path, storage_bucket, status, declared_byte_size, content_type, media_type",
     )
     .eq("id", input.mediaId)
     .maybeSingle();
@@ -270,6 +281,23 @@ export async function finalizeMediaUploadAction(input: {
   }
   if (media.status !== "uploading") {
     return { ok: false, message: "Only uploading media can be finalized." };
+  }
+
+  // HERO-43: a video becomes ready only after its actual stored bytes measure
+  // 20 seconds or less. Photos skip this; the 50 MiB ceiling is still enforced
+  // separately by the bucket, the reservation and the RPC below.
+  if (media.media_type === "video" || isVideoContentType(media.content_type)) {
+    const duration = await verifyStoredVideoDuration(supabase.storage, {
+      bucket: media.storage_bucket,
+      path: media.storage_path,
+      declaredByteSize: media.declared_byte_size,
+      maxBytes: MEDIA_MAX_BYTES,
+    });
+    if (!duration.ok) {
+      return duration.verdict === "rejected"
+        ? { ok: false, mediaId: media.id, rejection: "video_duration", message: duration.message }
+        : { ok: false, mediaId: media.id, message: duration.message };
+    }
   }
 
   // Database RPC verifies storage.objects size/MIME and is the only authorized
@@ -321,6 +349,32 @@ export async function requestMediaPublicationAction(
     return { ok: false, message: "Invalid media id." };
   }
   const supabase = await createClient();
+
+  // HERO-43: re-read the stored bytes before any video goes public, including
+  // videos finalized before this check existed. Once ready, owners can no
+  // longer overwrite the object, so these are the bytes that would be served.
+  const { data: media } = await supabase
+    .from("media_assets")
+    .select("id, storage_bucket, storage_path, declared_byte_size, content_type, media_type")
+    .eq("id", mediaId)
+    .maybeSingle();
+  if (!media) {
+    return { ok: false, message: "Media not found for your account." };
+  }
+  if (media.media_type === "video" || isVideoContentType(media.content_type)) {
+    const duration = await verifyStoredVideoDuration(supabase.storage, {
+      bucket: media.storage_bucket,
+      path: media.storage_path,
+      declaredByteSize: media.declared_byte_size,
+      maxBytes: MEDIA_MAX_BYTES,
+    });
+    if (!duration.ok) {
+      return duration.verdict === "rejected"
+        ? { ok: false, mediaId, rejection: "video_duration", message: duration.message }
+        : { ok: false, mediaId, message: duration.message };
+    }
+  }
+
   const { data, error } = await supabase.rpc("publish_owned_media", { p_media_id: mediaId });
   if (error || data !== mediaId) {
     return { ok: false, message: error?.message || "Publication was not confirmed." };

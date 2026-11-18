@@ -121,6 +121,7 @@ async function loadAction() {
     '@/lib/media/drop-capture-lock': { isSurfDropCaptureLocked() {} },
     '@/lib/media/capture-time': captureTime,
     '@/lib/media/upload-rules': uploadRules,
+    '@/lib/media/video-duration': { verifyStoredVideoDuration: async () => { throw new Error('prepare must not read video bytes'); } },
     '@/lib/supabase/server': { createClient: async () => supabase },
   };
   const context = vm.createContext({ console, crypto: globalThis.crypto });

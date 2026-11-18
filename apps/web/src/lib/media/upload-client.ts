@@ -38,7 +38,8 @@ export type UploadClientResult =
       /**
        * `unknown`: no trustworthy outcome — thrown, or a returned failure the action
        * cannot classify (refusals and RPC/fetch errors share one shape); it may be public.
-       * `not_confirmed` is reserved for a future typed discriminator; not emitted today.
+       * `not_confirmed`: the server's typed HERO-43 refusal measured the stored video
+       * before publishing and sent no publication request.
        * `not_requested`: publish is unchecked, so no publication request was sent;
        * the saved file's existing status is unchanged (and possibly still unknown).
        */
@@ -46,8 +47,8 @@ export type UploadClientResult =
       /**
        * `unknown`: no trustworthy outcome — thrown, or a returned failure the
        * action cannot classify (it uses one shape for refusals and RPC transport
-       * errors). `rejected` is reserved for a future typed backend discriminator;
-       * this client never emits it today.
+       * errors). `rejected`: the server's typed HERO-43 refusal after measuring
+       * the stored video bytes (over 20 seconds or unmeasurable); never ready.
        */
       finalization?: "rejected" | "unknown";
     };
@@ -112,6 +113,17 @@ async function publishSaved(mediaId: string, onStage?: UploadClientInput["onStag
   onStage?.("publishing");
   try {
     const result = await requestMediaPublicationAction(mediaId);
+    // Typed refusal: the server measured the stored video before publishing and
+    // sent no publication request, so this is definite, not an unknown outcome.
+    if (!result.ok && result.rejection === "video_duration") {
+      return {
+        ok: false,
+        stage: "publication",
+        mediaId,
+        publication: "not_confirmed",
+        message: `Not published. ${result.message ?? ""}`.trim(),
+      };
+    }
     // The action returns one `{ ok: false, message }` shape for refusals and for
     // RPC/fetch errors; without a typed discriminator it may already be public.
     if (!result.ok) return publicationUnknown(mediaId, result.message ?? "no reason returned");
@@ -136,6 +148,17 @@ async function finalizeSaved(input: UploadClientInput, mediaId: string): Promise
   });
   try {
     const finalized = await finalizeMediaUploadAction({ mediaId });
+    // Typed refusal (HERO-43): the server measured the stored video and it is
+    // over 20 seconds or unmeasurable. It was never made ready, and retrying
+    // the same stored file cannot change that, so it is not offered as a retry.
+    if (!finalized.ok && finalized.rejection === "video_duration") {
+      return {
+        ok: false,
+        stage: "validation",
+        finalization: "rejected",
+        message: finalized.message ?? "Videos must be 20 seconds or less.",
+      };
+    }
     // finalizeMediaUploadAction returns the same `{ ok: false, message }` shape
     // for refusals and for RPC/transport errors, so a returned failure is not a
     // trustworthy "not finalized". An "Only uploading media can be finalized"

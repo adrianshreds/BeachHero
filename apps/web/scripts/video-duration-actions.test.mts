@@ -1,0 +1,152 @@
+/**
+ * HERO-43 offline: the real Studio finalize/publish server actions read the
+ * stored bytes back and refuse >20 s or unverifiable videos BEFORE calling the
+ * ready/publication RPCs. Fake Supabase client (no network); the live stack
+ * version is scripts/video-duration.integration.mts.
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { loadStudioActions } from "./lib/load-studio-actions.ts";
+
+const fixture = (name: string) =>
+  new Uint8Array(readFileSync(new URL(`./fixtures/video-duration/${name}`, import.meta.url)));
+
+const OWNER = "11111111-1111-4111-8111-111111111111";
+const MEDIA = "22222222-2222-4222-8222-222222222222";
+
+function fakeClient(opts: {
+  contentType: string;
+  mediaType: string;
+  status?: string;
+  stored?: Uint8Array | "error" | "throw";
+  declared?: number;
+}) {
+  const calls = { rpc: [] as string[], downloads: [] as string[] };
+  const stored = opts.stored;
+  const row = {
+    id: MEDIA,
+    photographer_id: OWNER,
+    storage_bucket: "media-private",
+    storage_path: `${OWNER}/2026/${MEDIA}.mp4`,
+    status: opts.status ?? "uploading",
+    declared_byte_size: opts.declared ?? (stored instanceof Uint8Array ? stored.length : 10),
+    content_type: opts.contentType,
+    media_type: opts.mediaType,
+  };
+  const query = {
+    select() { return query; },
+    eq() { return query; },
+    async maybeSingle() { return { data: row, error: null }; },
+  };
+  const client = {
+    from() { return query; },
+    storage: {
+      from(bucket: string) {
+        return {
+          async download(path: string) {
+            calls.downloads.push(`${bucket}/${path}`);
+            if (stored === "throw") throw new Error("network");
+            if (stored === "error" || !stored) return { data: null, error: { message: "Object not found" } };
+            return { data: new Blob([stored]), error: null };
+          },
+        };
+      },
+    },
+    async rpc(name: string) {
+      calls.rpc.push(name);
+      return name === "publish_owned_media" ? { data: MEDIA, error: null } : { data: { ...row, status: "ready" }, error: null };
+    },
+  };
+  return { client, calls };
+}
+
+test("finalize: exactly 20 s video is read back from Storage, then the ready RPC runs", async () => {
+  const f = fakeClient({ contentType: "video/mp4", mediaType: "video", stored: fixture("synthetic-20s.mp4") });
+  const studio = await loadStudioActions(f.client, OWNER);
+  const result = await studio.finalizeMediaUploadAction({ mediaId: MEDIA });
+  assert.equal(result.ok, true, result.message);
+  assert.deepEqual(f.calls.downloads, [`media-private/${OWNER}/2026/${MEDIA}.mp4`]);
+  assert.deepEqual(f.calls.rpc, ["finalize_media_upload"]);
+});
+
+for (const name of ["synthetic-21s.mp4", "synthetic-20_04s.mp4", "synthetic-10s-fragmented.mp4"]) {
+  test(`finalize: ${name} is refused with a typed rejection and the ready RPC never runs`, async () => {
+    const f = fakeClient({ contentType: "video/mp4", mediaType: "video", stored: fixture(name) });
+    const studio = await loadStudioActions(f.client, OWNER);
+    const result = await studio.finalizeMediaUploadAction({ mediaId: MEDIA });
+    assert.equal(result.ok, false);
+    assert.equal(result.rejection, "video_duration");
+    assert.deepEqual(f.calls.rpc, []);
+  });
+}
+
+test("finalize: QuickTime content type is checked the same way", async () => {
+  const f = fakeClient({ contentType: "video/quicktime", mediaType: "video", stored: fixture("synthetic-21s.mp4") });
+  const studio = await loadStudioActions(f.client, OWNER);
+  assert.equal((await studio.finalizeMediaUploadAction({ mediaId: MEDIA })).rejection, "video_duration");
+  assert.deepEqual(f.calls.rpc, []);
+});
+
+test("finalize: an unreadable stored object fails closed without a definite rejection (retry-safe)", async () => {
+  for (const stored of ["error", "throw"] as const) {
+    const f = fakeClient({ contentType: "video/mp4", mediaType: "video", stored });
+    const studio = await loadStudioActions(f.client, OWNER);
+    const result = await studio.finalizeMediaUploadAction({ mediaId: MEDIA });
+    assert.equal(result.ok, false);
+    assert.equal(result.rejection, undefined);
+    assert.deepEqual(f.calls.rpc, []);
+  }
+});
+
+test("finalize: stored bytes that differ from the declared size are refused", async () => {
+  const bytes = fixture("synthetic-20s.mp4");
+  const f = fakeClient({ contentType: "video/mp4", mediaType: "video", stored: bytes, declared: bytes.length + 1 });
+  const studio = await loadStudioActions(f.client, OWNER);
+  assert.equal((await studio.finalizeMediaUploadAction({ mediaId: MEDIA })).rejection, "video_duration");
+  assert.deepEqual(f.calls.rpc, []);
+});
+
+test("finalize: photos are unchanged (no Storage read-back, RPC runs)", async () => {
+  const f = fakeClient({ contentType: "image/jpeg", mediaType: "photo" });
+  const studio = await loadStudioActions(f.client, OWNER);
+  assert.equal((await studio.finalizeMediaUploadAction({ mediaId: MEDIA })).ok, true);
+  assert.deepEqual(f.calls.downloads, []);
+  assert.deepEqual(f.calls.rpc, ["finalize_media_upload"]);
+});
+
+test("publish: a ready 21 s video (finalized before this check) is refused before the publication RPC", async () => {
+  const f = fakeClient({ contentType: "video/mp4", mediaType: "video", status: "ready", stored: fixture("synthetic-21s.mp4") });
+  const studio = await loadStudioActions(f.client, OWNER);
+  const result = await studio.requestMediaPublicationAction(MEDIA);
+  assert.equal(result.ok, false);
+  assert.equal(result.rejection, "video_duration");
+  assert.deepEqual(f.calls.rpc, []);
+});
+
+test("publish: a 20 s video and a photo still publish", async () => {
+  const v = fakeClient({ contentType: "video/mp4", mediaType: "video", status: "ready", stored: fixture("synthetic-20s.mp4") });
+  assert.equal((await (await loadStudioActions(v.client, OWNER)).requestMediaPublicationAction(MEDIA)).ok, true);
+  assert.deepEqual(v.calls.rpc, ["publish_owned_media"]);
+  const p = fakeClient({ contentType: "image/png", mediaType: "photo", status: "ready" });
+  assert.equal((await (await loadStudioActions(p.client, OWNER)).requestMediaPublicationAction(MEDIA)).ok, true);
+  assert.deepEqual(p.calls.downloads, []);
+});
+
+test("publish: an unreadable video is not published and not reported as a definite refusal", async () => {
+  const f = fakeClient({ contentType: "video/mp4", mediaType: "video", status: "ready", stored: "error" });
+  const studio = await loadStudioActions(f.client, OWNER);
+  const result = await studio.requestMediaPublicationAction(MEDIA);
+  assert.equal(result.ok, false);
+  assert.equal(result.rejection, undefined);
+  assert.deepEqual(f.calls.rpc, []);
+});
+
+test("finalize and publish: a video content type is checked even if the row's media type disagrees", async () => {
+  const f = fakeClient({ contentType: "video/mp4", mediaType: "photo", stored: fixture("synthetic-21s.mp4") });
+  const studio = await loadStudioActions(f.client, OWNER);
+  assert.equal((await studio.finalizeMediaUploadAction({ mediaId: MEDIA })).rejection, "video_duration");
+  const p = fakeClient({ contentType: "video/quicktime", mediaType: "photo", status: "ready", stored: fixture("synthetic-21s.mp4") });
+  assert.equal((await (await loadStudioActions(p.client, OWNER)).requestMediaPublicationAction(MEDIA)).rejection, "video_duration");
+  assert.deepEqual([...f.calls.rpc, ...p.calls.rpc], []);
+});

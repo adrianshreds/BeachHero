@@ -56,6 +56,9 @@ export function nextSavedUploadState(
   previous: SavedUploadState | undefined,
   result: UploadFailure,
 ): SavedUploadState | undefined {
+  // A validation refusal is definite (including the server's HERO-43 stored
+  // video duration refusal): nothing is saved for retry.
+  if (result.stage === "validation") return undefined;
   const mediaId = result.mediaId ?? previous?.mediaId;
   if (!mediaId) return undefined;
   const sameAsPrevious = previous !== undefined && previous.mediaId === mediaId;
