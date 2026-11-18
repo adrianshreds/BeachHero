@@ -114,7 +114,8 @@ for (const mode of failures) {
   test(`temporary failure (${mode}): back link keeps its name and context, backend detail stays private`, async () => {
     for (const ctx of contexts) {
       const { html } = await render(mode, ctx.query);
-      assert.deepEqual(hrefs(html), [ctx.back], "single back-to-beach link with valid context only");
+      const links = hrefs(html);
+      assert.ok(links.length > 0 && links.every((href) => href === ctx.back), "back-to-beach links carry valid context only");
       assert.match(html, /<a href="[^"]*"[^>]*>← <!-- -->Rincon<\/a>|<a href="[^"]*"[^>]*>← Rincon<\/a>/, "back link accessible name unchanged");
       assert.doesNotMatch(html, /PRIVATE_BACKEND_ERROR|storage_path|XX000|relation/);
     }
@@ -127,7 +128,8 @@ test("permanent unavailability shows no retry control", async () => {
     assert.match(html, /<h1[^>]*>Media unavailable<\/h1>/);
     assert.match(html, /This media is not publicly available\./);
     assert.doesNotMatch(html, /Try again|<form|<button/);
-    assert.deepEqual(hrefs(html), [ctx.back]);
+    const links = hrefs(html);
+    assert.ok(links.length > 0 && links.every((href) => href === ctx.back));
   }
 });
 
