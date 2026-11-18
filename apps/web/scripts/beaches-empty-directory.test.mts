@@ -81,9 +81,12 @@ test("empty catalog: /beaches renders the empty state without the unusable searc
   assert.equal(redirect, null);
   assert.deepEqual(backend, [], "no auth/session/DB dependency");
   assertNoSearchForm(html);
-  assert.match(html, /role="status"/);
-  assert.match(html, /No beaches listed/);
-  assert.match(html, /The sample catalog is empty\./);
+  // Copy-agnostic on purpose: HERO-72 owns the empty-state description text.
+  const status = /<div role="status"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? "";
+  assert.match(status, /<p[^>]*>No beaches listed<\/p>/, "empty-state heading preserved");
+  const paragraphs = [...status.matchAll(/<p[^>]*>([^<]*)<\/p>/g)].map((m) => m[1].trim());
+  assert.equal(paragraphs.length, 2, "empty state keeps a heading and one description");
+  assert.ok(paragraphs[1].length > 0, "empty-state description is not blank");
   assert.match(html, /<h1[^>]*>\s*Surf beach directory/, "page heading preserved");
   assert.doesNotMatch(html, /href="\/beaches\//, "no beach cards");
 });
