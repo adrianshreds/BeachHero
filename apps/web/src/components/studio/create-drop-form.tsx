@@ -25,12 +25,16 @@ export function CreateDropForm({ beaches }: CreateDropFormProps) {
     }
   }, [state, router]);
 
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: beaches[0]?.timezone ?? "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+  // Beach-local today; never a guessed zone (blank date when unknown).
+  const todayZone = beaches[0]?.timezone;
+  const today = todayZone
+    ? new Intl.DateTimeFormat("en-CA", {
+        timeZone: todayZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date())
+    : "";
 
   return (
     <form action={action} className="space-y-5">

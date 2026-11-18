@@ -16,7 +16,8 @@ export type InvitePrefill = {
   beachId: string;
   beachSlug: string;
   beachName: string;
-  beachTimezone: string;
+  /** Null when the beach row is unreadable; never defaulted to another zone. */
+  beachTimezone: string | null;
   surfDropId: string | null;
   prefillLocalDate: string | null;
   photographerDisplayName: string;
@@ -68,7 +69,7 @@ async function toPrefill(
     beachId: row.beach_id,
     beachSlug: row.beach_slug,
     beachName: beach?.name ?? row.beach_slug,
-    beachTimezone: beach?.timezone ?? "America/Los_Angeles",
+    beachTimezone: beach?.timezone ?? null,
     surfDropId: row.surf_drop_id,
     prefillLocalDate: row.prefill_local_date,
     photographerDisplayName:

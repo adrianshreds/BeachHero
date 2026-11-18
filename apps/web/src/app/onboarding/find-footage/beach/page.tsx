@@ -40,7 +40,7 @@ export default async function FindFootageBeachPage({
           id: b.id,
           name: b.name,
           slug: b.slug,
-          timezone: "America/Los_Angeles",
+          timezone: b.timezone,
         }));
 
   const defaultBeachId =

@@ -267,6 +267,14 @@ jobs:
           -v ON_ERROR_STOP=1
           -f supabase/tests/display_name_privacy.sql
 
+      - name: Costa Ballena pilot beaches + capture-date boundaries (HERO-66)
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/costa_ballena_pilot_beaches.sql
+
       - name: Install web dependencies for authenticated API tests
         working-directory: apps/web
         run: npm ci

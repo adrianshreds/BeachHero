@@ -96,7 +96,8 @@ test("source-predicted RED: before the new migration no route enforces the capab
 
 // Combined-source boundary: explicit source review, NOT semantic SQL validation.
 // Chain: 20261114010200 (baseline) -> 20261114010400 (grouped moderation, precedes NEW)
-// -> NEW 20261114020100 -> 20261115020200 (report detail). Every migration after the
+// -> NEW 20261114020100 -> 20261115020200 (report detail) -> 20261118100000 (HERO-66
+// Costa Ballena beaches, data only). Every migration after the
 // baseline other than NEW must be one of these exactly reviewed files, byte for byte.
 // An unknown file, a missing file or ANY byte change fails and needs explicit review,
 // then a deliberate hand edit of this table. Benign changes pay that review cost too.
@@ -105,6 +106,8 @@ const BASELINE = "20261114010200_optional_capture_time.sql";
 const REVIEWED_WINDOW = Object.freeze({
   "20261114010400_grouped_moderation_pagination.sql": "9c5f7f271be1b5041e8af404850a6b5aedde5e0bcf0b0d1e8284545de6398f80",
   "20261115020200_report_detail_anchor_page.sql": "c5beb21e049090d18d1ec8c3cb4cc256c95ac15d667d05c2ec145d15bd1fcfa6",
+  // HERO-66: data-only insert of 3 Costa Ballena beaches (no grants, policies or functions).
+  "20261118100000_costa_ballena_pilot_beaches.sql": "fd5fed517702089ac24b6f2de9a505ca271929f49d94648385f403212de14f29",
 });
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 

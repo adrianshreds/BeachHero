@@ -137,12 +137,15 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
   const [surfDropId, setSurfDropId] = useState("");
   const [captureLocalDate, setCaptureLocalDate] = useState(
     drops[0]?.capture_local_date ??
-      new Intl.DateTimeFormat("en-CA", {
-        timeZone: beaches[0]?.timezone ?? "America/Los_Angeles",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).format(new Date()),
+      // Beach-local today; never a guessed zone (blank date when unknown).
+      (beaches[0]?.timezone
+        ? new Intl.DateTimeFormat("en-CA", {
+            timeZone: beaches[0].timezone,
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+          }).format(new Date())
+        : ""),
   );
   // Blank = exact time unknown; never prefilled with a fabricated time.
   const [captureTakenLocal, setCaptureTakenLocal] = useState("");

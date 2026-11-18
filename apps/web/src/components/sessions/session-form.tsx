@@ -63,14 +63,18 @@ export function SessionForm({
     }
   }, [state, deleteState, router]);
 
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: beaches.find((b) => b.id === defaults?.beachId)?.timezone
-      ?? beaches[0]?.timezone
-      ?? "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+  // Beach-local today; never a guessed zone (blank date when unknown).
+  const todayZone =
+    beaches.find((b) => b.id === defaults?.beachId)?.timezone ??
+    beaches[0]?.timezone;
+  const today = todayZone
+    ? new Intl.DateTimeFormat("en-CA", {
+        timeZone: todayZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date())
+    : "";
 
   const message = deleteState?.message ?? state?.message;
   const ok = deleteState?.message ? deleteState.ok : state?.ok;
