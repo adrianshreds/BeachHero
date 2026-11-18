@@ -25,7 +25,7 @@ function userClient(opts: {
   stored?: Uint8Array;
   rpcError?: string;
 }) {
-  const calls = { rpc: [] as string[], downloads: 0 };
+  const calls = { rpc: [] as string[], downloads: 0, downloaded: [] as string[] };
   const row = {
     id: MEDIA,
     photographer_id: OWNER,
@@ -44,10 +44,11 @@ function userClient(opts: {
   const client = {
     from() { return query; },
     storage: {
-      from() {
+      from(bucket: string) {
         return {
-          async download() {
+          async download(path: string) {
             calls.downloads += 1;
+            calls.downloaded.push(`${bucket}/${path}`);
             return opts.stored ? { data: new Blob([opts.stored]), error: null } : { data: null, error: { message: "missing" } };
           },
         };
@@ -63,13 +64,17 @@ function userClient(opts: {
   return { client, calls };
 }
 
+const ROW_PATH = `${OWNER}/2026/${MEDIA}.mp4`;
+
 function adminClient(opts: {
   versions?: (string | null)[];
+  names?: string[];
   identityError?: { code?: string; message?: string };
   recordError?: string;
 } = {}) {
   const calls: Call[] = [];
   const versions = [...(opts.versions ?? ["v-1", "v-1"])];
+  const names = [...(opts.names ?? [ROW_PATH, ROW_PATH])];
   return {
     calls,
     names: () => calls.map((c) => c.name),
@@ -78,7 +83,11 @@ function adminClient(opts: {
       if (name === "trusted_media_object_identity") {
         if (opts.identityError) return { data: null, error: opts.identityError };
         const version = versions.length > 1 ? versions.shift()! : versions[0];
-        return { data: { object_id: "obj-1", object_version: version, object_size: 1 }, error: null };
+        const name = names.length > 1 ? names.shift()! : names[0];
+        return {
+          data: { object_id: "obj-1", object_version: version, object_size: 1, bucket_id: "media-private", name },
+          error: null,
+        };
       }
       if (name === "record_video_duration_verification") {
         return opts.recordError ? { data: null, error: { message: opts.recordError } } : { data: null, error: null };
@@ -119,6 +128,40 @@ test("finalize: an object replaced during the check is not recorded or finalized
   assert.equal(result.rejection, undefined);
   assert.match(result.message ?? "", /changed while BeachHero was checking/);
   assert.deepEqual(a.names(), ["trusted_media_object_identity", "trusted_media_object_identity"]);
+  assert.deepEqual(u.calls.rpc, []);
+});
+
+test("finalize: bytes are downloaded from the location the identity names, not the path read earlier", async () => {
+  const u = userClient({ contentType: "video/mp4", mediaType: "video", stored: fixture("synthetic-20s.mp4") });
+  const moved = `${OWNER}/2026/moved.mp4`;
+  const a = adminClient({ names: [moved, moved] });
+  assert.equal((await (await loadStudioActions(u.client, OWNER, a)).finalizeMediaUploadAction({ mediaId: MEDIA })).ok, true);
+  assert.deepEqual(u.calls.downloaded, [`media-private/${moved}`]);
+});
+
+test("finalize: a location change between the identity reads is not recorded or finalized", async () => {
+  const u = userClient({ contentType: "video/mp4", mediaType: "video", stored: fixture("synthetic-20s.mp4") });
+  const a = adminClient({ names: [ROW_PATH, `${OWNER}/2026/other.mp4`] });
+  const result = await (await loadStudioActions(u.client, OWNER, a)).finalizeMediaUploadAction({ mediaId: MEDIA });
+  assert.equal(result.ok, false);
+  assert.equal(result.rejection, undefined);
+  assert.match(result.message ?? "", /changed while BeachHero was checking/);
+  assert.deepEqual(a.names(), ["trusted_media_object_identity", "trusted_media_object_identity"]);
+  assert.deepEqual(u.calls.rpc, []);
+});
+
+test("finalize: an identity without a location fails closed", async () => {
+  const u = userClient({ contentType: "video/mp4", mediaType: "video", stored: fixture("synthetic-20s.mp4") });
+  const a = {
+    calls: [] as Call[],
+    async rpc(name: string, args: Record<string, unknown>) {
+      this.calls.push({ name, args });
+      return { data: { object_id: "obj-1", object_version: "v-1", object_size: 1 }, error: null };
+    },
+  };
+  const result = await (await loadStudioActions(u.client, OWNER, a)).finalizeMediaUploadAction({ mediaId: MEDIA });
+  assert.equal(result.ok, false);
+  assert.equal(u.calls.downloads, 0);
   assert.deepEqual(u.calls.rpc, []);
 });
 

@@ -64,6 +64,9 @@ async function harness(options = {}) {
     '@/lib/supabase/server': { createClient: async () => client },
     'next/cache': { revalidatePath: path => calls.push({ type: 'revalidate', path }) },
     'next/navigation': { redirect: path => { throw new Error(`REDIRECT:${path}`); } },
+    // HERO-80: the service-role client is only for video duration records;
+    // these photo/ownership fixtures must never reach it.
+    '@/lib/supabase/admin': { createAdminClient: () => { throw new Error('ownership fixtures must not use the service role'); } },
   };
   function moduleFor(url) {
     const key = url.href;

@@ -28,14 +28,21 @@ export type StudioActions = {
   requestMediaPublicationAction(mediaId: string): Promise<StudioActionResult>;
 };
 
-/** Fake service-role client: one stable object identity, record accepted. */
-export function stableTrustedAdmin(calls: string[] = []) {
+/**
+ * Fake service-role client: one stable object identity, record accepted. The
+ * identity names `location` (default: a synthetic private path); the Studio
+ * action downloads from that location.
+ */
+export function stableTrustedAdmin(
+  calls: string[] = [],
+  location: { bucket_id: string; name: string } = { bucket_id: "media-private", name: "synthetic/stable.mp4" },
+) {
   return {
     calls,
     async rpc(name: string) {
       calls.push(name);
       if (name === "trusted_media_object_identity") {
-        return { data: { object_id: "obj-1", object_version: "v-1", object_size: 1 }, error: null };
+        return { data: { object_id: "obj-1", object_version: "v-1", object_size: 1, ...location }, error: null };
       }
       return { data: null, error: null };
     },

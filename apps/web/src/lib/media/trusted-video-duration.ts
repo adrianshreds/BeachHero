@@ -7,9 +7,11 @@
  *
  * Binding argument: Supabase Storage gives each upload or overwrite a new
  * random `version` and serves bytes by the version current at request time.
- * The object identity is read before and after the download; if both reads
- * name the same (id, version), the downloaded bytes are that version's bytes.
- * The database re-checks the identity under a row lock when recording.
+ * The object identity and location are read before and after the download,
+ * and the bytes are downloaded from exactly that (bucket, name), never from a
+ * path read earlier. If both reads name the same object, version and location,
+ * the downloaded bytes are that version's bytes. The database re-checks the
+ * identity against the row's current object under a row lock when recording.
  */
 import {
   verifyStoredVideoDuration,
@@ -23,7 +25,12 @@ export type TrustedDurationRpc = {
   rpc(name: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: RpcError }>;
 };
 
-type ObjectIdentity = { object_id: string; object_version: string | null };
+type ObjectIdentity = {
+  object_id: string;
+  object_version: string | null;
+  bucket_id: string;
+  name: string;
+};
 
 const CHANGED_MESSAGE =
   "The stored video changed while BeachHero was checking it, so nothing changed. Try again in a moment.";
@@ -38,11 +45,21 @@ function readIdentity(data: unknown): ObjectIdentity | null {
   const d = data as Record<string, unknown>;
   if (typeof d.object_id !== "string") return null;
   if (d.object_version !== null && typeof d.object_version !== "string") return null;
-  return { object_id: d.object_id, object_version: d.object_version as string | null };
+  if (typeof d.bucket_id !== "string" || d.bucket_id.length === 0) return null;
+  if (typeof d.name !== "string" || d.name.length === 0) return null;
+  return {
+    object_id: d.object_id,
+    object_version: d.object_version as string | null,
+    bucket_id: d.bucket_id,
+    name: d.name,
+  };
 }
 
 const same = (a: ObjectIdentity, b: ObjectIdentity) =>
-  a.object_id === b.object_id && a.object_version === b.object_version;
+  a.object_id === b.object_id &&
+  a.object_version === b.object_version &&
+  a.bucket_id === b.bucket_id &&
+  a.name === b.name;
 
 export async function measureAndRecordVideoDuration(
   admin: TrustedDurationRpc | null,
@@ -61,10 +78,10 @@ export async function measureAndRecordVideoDuration(
     message,
   });
   if (!admin) return unavailable();
-  const measure = () =>
+  const measure = (location: { bucket: string; path: string }) =>
     verifyStoredVideoDuration(storage, {
-      bucket: object.bucket,
-      path: object.path,
+      bucket: location.bucket,
+      path: location.path,
       declaredByteSize: object.declaredByteSize,
       maxBytes: object.maxBytes,
     });
@@ -75,7 +92,7 @@ export async function measureAndRecordVideoDuration(
     if (res.error?.code === FUNCTION_MISSING) {
       // Rollout window: app deployed before the HERO-80 migration. The database
       // does not enforce a binding yet, so keep the HERO-43 app-path check.
-      return await measure();
+      return await measure({ bucket: object.bucket, path: object.path });
     }
     if (res.error) return unavailable();
     before = readIdentity(res.data);
@@ -84,7 +101,8 @@ export async function measureAndRecordVideoDuration(
   }
   if (!before) return unavailable();
 
-  const check = await measure();
+  // Measure the object the identity names, not the path read earlier.
+  const check = await measure({ bucket: before.bucket_id, path: before.name });
   if (!check.ok) return check;
 
   try {

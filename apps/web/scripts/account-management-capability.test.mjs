@@ -106,7 +106,7 @@ const REVIEWED_WINDOW = Object.freeze({
   "20261114010400_grouped_moderation_pagination.sql": "9c5f7f271be1b5041e8af404850a6b5aedde5e0bcf0b0d1e8284545de6398f80",
   "20261115020200_report_detail_anchor_page.sql": "c5beb21e049090d18d1ec8c3cb4cc256c95ac15d667d05c2ec145d15bd1fcfa6",
   // HERO-80, hand-pinned for review; see docs/HERO80_TRUSTED_VIDEO_DURATION.md.
-  "20261118200000_hero80_trusted_video_duration.sql": "fce022434018c53f117126fdd02d926f263add6ff7cd87355fbca4a21a6ea06f",
+  "20261118200000_hero80_trusted_video_duration.sql": "9dac83b9019cb562d4956de30b57ad9ba2ac5e71eee99e8755aa1608ee7e250b",
 });
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 

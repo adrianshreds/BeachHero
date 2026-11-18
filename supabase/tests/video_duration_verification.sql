@@ -8,7 +8,7 @@ set local lock_timeout='3s';
 set local statement_timeout='20s';
 do $$
 declare
- owner_id uuid:=gen_random_uuid(); beach uuid;
+ uowner uuid:=gen_random_uuid(); beach uuid;
  v1 uuid:=gen_random_uuid();  -- uploading video, full lifecycle
  v2 uuid:=gen_random_uuid();  -- trusted direct ready write without binding
  v3 uuid:=gen_random_uuid();  -- legacy public video (pre-HERO-80 shape)
@@ -22,25 +22,25 @@ begin
  if beach is null then raise exception 'fixture requires a seeded public beach'; end if;
  perform set_config('request.jwt.claim.sub','',true);perform set_config('request.jwt.claims','{}',true);perform set_config('request.jwt.claim.role','',true);
  insert into auth.users(id,aud,role,email,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
- values(owner_id,'authenticated','authenticated',owner_id||'@example.test','{}','{}',now(),now());
- insert into public.user_roles(user_id,role) values(owner_id,'photographer') on conflict do nothing;
+ values(uowner,'authenticated','authenticated',uowner||'@example.test','{}','{}',now(),now());
+ insert into public.user_roles(user_id,role) values(uowner,'photographer') on conflict do nothing;
 
  insert into public.media_assets(id,photographer_id,beach_id,media_type,storage_bucket,storage_path,visibility,moderation_status,status,capture_local_date,declared_byte_size,content_type)
  values
-  (v1,owner_id,beach,'video','media-private',owner_id||'/'||v1||'.mp4','private','pending','uploading',current_date,1024,'video/mp4'),
-  (v2,owner_id,beach,'video','media-private',owner_id||'/'||v2||'.mp4','private','pending','uploading',current_date,1024,'video/mp4'),
-  (v4,owner_id,beach,'video','media-private',owner_id||'/'||v4||'.mov','private','pending','uploading',current_date,2048,'video/quicktime'),
-  (v5,owner_id,beach,'video','media-private',owner_id||'/'||v5||'.mp4','private','pending','uploading',current_date,1024,'video/mp4'),
-  (p1,owner_id,beach,'photo','media-private',owner_id||'/'||p1||'.jpg','private','pending','uploading',current_date,512,'image/jpeg');
+  (v1,uowner,beach,'video','media-private',uowner||'/'||v1||'.mp4','private','pending','uploading',current_date,1024,'video/mp4'),
+  (v2,uowner,beach,'video','media-private',uowner||'/'||v2||'.mp4','private','pending','uploading',current_date,1024,'video/mp4'),
+  (v4,uowner,beach,'video','media-private',uowner||'/'||v4||'.mov','private','pending','uploading',current_date,2048,'video/quicktime'),
+  (v5,uowner,beach,'video','media-private',uowner||'/'||v5||'.mp4','private','pending','uploading',current_date,1024,'video/mp4'),
+  (p1,uowner,beach,'photo','media-private',uowner||'/'||p1||'.jpg','private','pending','uploading',current_date,512,'image/jpeg');
  insert into storage.objects(bucket_id,name,owner,owner_id,metadata,version) values
-  ('media-private',owner_id||'/'||v1||'.mp4',owner_id,owner_id::text,'{"size":1024,"mimetype":"video/mp4"}','ver-a'),
-  ('media-private',owner_id||'/'||v2||'.mp4',owner_id,owner_id::text,'{"size":1024,"mimetype":"video/mp4"}','ver-a'),
-  ('media-private',owner_id||'/'||v4||'.mov',owner_id,owner_id::text,'{"size":2048,"mimetype":"video/quicktime"}','ver-a'),
-  ('media-private',owner_id||'/'||v5||'.mp4',owner_id,owner_id::text,'{"size":1024,"mimetype":"video/mp4"}','ver-a'),
-  ('media-private',owner_id||'/'||p1||'.jpg',owner_id,owner_id::text,'{"size":512,"mimetype":"image/jpeg"}','ver-a');
- select id into o1 from storage.objects where bucket_id='media-private' and name=owner_id||'/'||v1||'.mp4';
- select id into o4 from storage.objects where bucket_id='media-private' and name=owner_id||'/'||v4||'.mov';
- select id into o5 from storage.objects where bucket_id='media-private' and name=owner_id||'/'||v5||'.mp4';
+  ('media-private',uowner||'/'||v1||'.mp4',uowner,uowner::text,'{"size":1024,"mimetype":"video/mp4"}','ver-a'),
+  ('media-private',uowner||'/'||v2||'.mp4',uowner,uowner::text,'{"size":1024,"mimetype":"video/mp4"}','ver-a'),
+  ('media-private',uowner||'/'||v4||'.mov',uowner,uowner::text,'{"size":2048,"mimetype":"video/quicktime"}','ver-a'),
+  ('media-private',uowner||'/'||v5||'.mp4',uowner,uowner::text,'{"size":1024,"mimetype":"video/mp4"}','ver-a'),
+  ('media-private',uowner||'/'||p1||'.jpg',uowner,uowner::text,'{"size":512,"mimetype":"image/jpeg"}','ver-a');
+ select id into o1 from storage.objects where bucket_id='media-private' and name=uowner||'/'||v1||'.mp4';
+ select id into o4 from storage.objects where bucket_id='media-private' and name=uowner||'/'||v4||'.mov';
+ select id into o5 from storage.objects where bucket_id='media-private' and name=uowner||'/'||v5||'.mp4';
 
  -- Grants: only service_role measures/reads identities; nobody reads the table directly.
  if has_function_privilege('anon','public.record_video_duration_verification(uuid,uuid,text,bigint,bigint)','EXECUTE')
@@ -63,7 +63,7 @@ begin
  end if;
 
  -- Missing: owner finalize of an unmeasured video is refused.
- perform set_config('request.jwt.claim.sub',owner_id::text,true);perform set_config('request.jwt.claim.role','authenticated',true);perform set_config('request.jwt.claims',json_build_object('sub',owner_id,'role','authenticated')::text,true);
+ perform set_config('request.jwt.claim.sub',uowner::text,true);perform set_config('request.jwt.claim.role','authenticated',true);perform set_config('request.jwt.claims',json_build_object('sub',uowner,'role','authenticated')::text,true);
  execute 'set local role authenticated';
  denied:=false;begin perform public.finalize_media_upload(v1); exception when sqlstate 'P0001' then if sqlerrm<>'trusted server-measured video duration is missing or stale' then raise; end if; denied:=true; end;
  if not denied then raise exception 'unmeasured video finalized'; end if;
@@ -77,7 +77,9 @@ begin
  execute 'set local role service_role';
  if (public.trusted_media_object_identity(v1)->>'object_version') is distinct from 'ver-a'
   or (public.trusted_media_object_identity(v1)->>'object_id')::uuid is distinct from o1
-  or (public.trusted_media_object_identity(v1)->>'object_size')::bigint is distinct from 1024 then
+  or (public.trusted_media_object_identity(v1)->>'object_size')::bigint is distinct from 1024
+  or (public.trusted_media_object_identity(v1)->>'bucket_id') is distinct from 'media-private'
+  or (public.trusted_media_object_identity(v1)->>'name') is distinct from uowner||'/'||v1||'.mp4' then
   raise exception 'identity lookup wrong';
  end if;
  denied:=false;begin perform public.record_video_duration_verification(v1,o1,'ver-a',20001,1000); exception when sqlstate 'P0001' then if sqlerrm<>'measured video duration exceeds 20 seconds' then raise; end if; denied:=true; end;
@@ -103,7 +105,7 @@ begin
  execute 'reset role';
  -- Same version but a different size is also stale.
  update storage.objects set version='ver-a', metadata='{"size":1025,"mimetype":"video/mp4"}' where id=o1;
- if public.media_video_duration_trusted(v1,'video','video/mp4','media-private',owner_id||'/'||v1||'.mp4',true) then raise exception 'size change not stale'; end if;
+ if public.media_video_duration_trusted(v1,'video','video/mp4','media-private',uowner||'/'||v1||'.mp4',true) then raise exception 'size change not stale'; end if;
  update storage.objects set metadata='{"size":1024,"mimetype":"video/mp4"}' where id=o1;
 
  -- Replacement by delete + re-upload: new object id, old binding no longer matches.
@@ -111,7 +113,7 @@ begin
  perform set_config('storage.allow_delete_query','true',true);
  delete from storage.objects where id=o5;
  insert into storage.objects(bucket_id,name,owner,owner_id,metadata,version)
- values('media-private',owner_id||'/'||v5||'.mp4',owner_id,owner_id::text,'{"size":1024,"mimetype":"video/mp4"}','ver-a');
+ values('media-private',uowner||'/'||v5||'.mp4',uowner,uowner::text,'{"size":1024,"mimetype":"video/mp4"}','ver-a');
  execute 'set local role authenticated';
  denied:=false;begin perform public.finalize_media_upload(v5); exception when sqlstate 'P0001' then if sqlerrm<>'trusted server-measured video duration is missing or stale' then raise; end if; denied:=true; end;
  if not denied then raise exception 'replaced object finalized on the old measurement'; end if;
@@ -142,7 +144,7 @@ begin
  if not denied then raise exception 'direct ready write of unmeasured video accepted'; end if;
  denied:=false;begin
   insert into public.media_assets(id,photographer_id,beach_id,media_type,storage_bucket,storage_path,visibility,moderation_status,status,capture_local_date,declared_byte_size,content_type)
-  values(gen_random_uuid(),owner_id,beach,'video','media-public',owner_id||'/direct.mp4','public','approved','ready',current_date,1024,'video/mp4');
+  values(gen_random_uuid(),uowner,beach,'video','media-public',uowner||'/direct.mp4','public','approved','ready',current_date,1024,'video/mp4');
  exception when sqlstate 'P0001' then if sqlerrm<>'trusted server-measured video duration is missing or stale' then raise; end if; denied:=true; end;
  if not denied then raise exception 'direct ready+public video insert accepted'; end if;
 
@@ -151,9 +153,9 @@ begin
  -- Built through a temporary measured binding (the guard only admits a measured
  -- binding), then reduced to exactly what the migration backfill writes.
  insert into public.media_assets(id,photographer_id,beach_id,media_type,storage_bucket,storage_path,visibility,moderation_status,status,capture_local_date,declared_byte_size,content_type)
- values(v3,owner_id,beach,'video','media-public',owner_id||'/'||v3||'.mp4','private','pending','uploading',current_date,1024,'video/mp4');
+ values(v3,uowner,beach,'video','media-public',uowner||'/'||v3||'.mp4','private','pending','uploading',current_date,1024,'video/mp4');
  insert into storage.objects(bucket_id,name,owner,owner_id,metadata,version)
- values('media-public',owner_id||'/'||v3||'.mp4',owner_id,owner_id::text,'{"size":1024,"mimetype":"video/mp4"}','ver-a')
+ values('media-public',uowner||'/'||v3||'.mp4',uowner,uowner::text,'{"size":1024,"mimetype":"video/mp4"}','ver-a')
  returning id into o3;
  insert into public.media_video_duration_verifications(media_id,object_id,object_version,object_size,duration_units,duration_timescale,source)
  values(v3,o3,'ver-a',1024,1,1,'server_measured');
@@ -164,7 +166,7 @@ begin
  insert into public.media_video_duration_verifications(media_id,object_id,object_version,object_size,source)
  values(v3,o3,'ver-a',1024,'legacy_public');
  if not public.public_media_eligible(v3) then raise exception 'grandfathered legacy video lost eligibility'; end if;
- if public.media_video_duration_trusted(v3,'video','video/mp4','media-public',owner_id||'/'||v3||'.mp4',true) then raise exception 'legacy binding counted as measured'; end if;
+ if public.media_video_duration_trusted(v3,'video','video/mp4','media-public',uowner||'/'||v3||'.mp4',true) then raise exception 'legacy binding counted as measured'; end if;
  update storage.objects set version='ver-b' where id=o3;
  if public.public_media_eligible(v3) then raise exception 'replaced legacy video still eligible'; end if;
  -- Shape: a legacy binding cannot carry a duration; a measured one cannot exceed 20 s.

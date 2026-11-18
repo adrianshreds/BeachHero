@@ -120,14 +120,18 @@ where public.media_is_video(m.media_type, m.content_type)
   and public.public_media_eligible(m.id)
 on conflict (media_id) do nothing;
 
--- Server-only: the identity of the object currently stored for a media row.
--- The server reads it before and after downloading the bytes it measures.
+-- Server-only: the identity and location of the object currently stored for a
+-- media row. The server reads it before and after downloading the bytes it
+-- measures and downloads from exactly this (bucket_id, name), so the measured
+-- bytes and the recorded identity always name the same object.
 create function public.trusted_media_object_identity(p_media_id uuid) returns jsonb
 language sql stable security definer set search_path = pg_catalog, public, storage, pg_temp as $$
   select jsonb_build_object(
     'object_id', o.id,
     'object_version', o.version,
-    'object_size', public.storage_object_size(o.metadata)
+    'object_size', public.storage_object_size(o.metadata),
+    'bucket_id', o.bucket_id,
+    'name', o.name
   )
   from public.media_assets m
   join storage.objects o on o.bucket_id = m.storage_bucket and o.name = m.storage_path
@@ -409,6 +413,12 @@ begin
  if (new.status='ready' and (tg_op='INSERT' or old.status is distinct from 'ready'))
   or (new.visibility='public' and new.moderation_status='approved'
       and (tg_op='INSERT' or old.visibility is distinct from 'public' or old.moderation_status is distinct from 'approved')) then
+  -- Lock the stored object first (same order as finalize/publish: media row,
+  -- then object), so a concurrent overwrite or delete cannot commit between
+  -- this check and the transition. The check below then reads the locked row.
+  perform 1 from storage.objects
+   where bucket_id=new.storage_bucket and name=new.storage_path
+   for share;
   if not public.media_video_duration_trusted(new.id,new.media_type,new.content_type,new.storage_bucket,new.storage_path,true) then
    raise exception 'trusted server-measured video duration is missing or stale';
   end if;
