@@ -61,6 +61,8 @@ function fakeSupabase(account: Account) {
             ? account.profileError
               ? { data: null, error: { message: "synthetic failure" } }
               : { data: account.profile === undefined ? { id: "u" } : account.profile, error: null }
+            : table === "media_assets"
+            ? { data: { id: MEDIA_ID, media_type: "photo", content_type: "image/jpeg" }, error: null } // HERO-43 pre-publication read
             : { data: null, error: null },
         then(resolve: (value: unknown) => unknown) {
           // A bare awaited update reports no row information (zero rows look like success).
@@ -86,7 +88,7 @@ async function loadEsm(relative: string, account: Account) {
     "@/lib/auth/password": { userHasPasswordEnabled: () => false, passwordsMatch: () => true, validatePassword: () => ({ ok: true }) },
     "@/lib/auth/beach-time": { BeachTimeError: Error, beachLocalRangeToUtc() {}, formatDateInTimeZone() {}, zonedWallTimeToUtc() {} },
     "@/lib/media/drop-capture-lock": { isSurfDropCaptureLocked() {} },
-    "@/lib/media/upload-rules": { MEDIA_PRIVATE_BUCKET: "media-private", assertOwnedStoragePath() {}, buildPrivateMediaPath() {}, validateMediaFile() {} },
+    "@/lib/media/upload-rules": { MEDIA_MAX_BYTES: 52_428_800, MEDIA_PRIVATE_BUCKET: "media-private", assertOwnedStoragePath() {}, buildPrivateMediaPath() {}, validateMediaFile() {} },
   };
   const context = vm.createContext({ console, URL, URLSearchParams, encodeURIComponent, Error, Promise, FormData });
   const cache = new Map<string, vm.SourceTextModule>();

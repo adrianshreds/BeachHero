@@ -10,11 +10,13 @@ import { parseCaptureFacts } from "@/lib/media/capture-time";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import { isSurfDropCaptureLocked } from "@/lib/media/drop-capture-lock";
 import {
+  MEDIA_MAX_BYTES,
   MEDIA_PRIVATE_BUCKET,
   assertOwnedStoragePath,
   buildPrivateMediaPath,
   validateMediaFile,
 } from "@/lib/media/upload-rules";
+import { verifyStoredVideoDuration } from "@/lib/media/video-duration";
 import { createClient } from "@/lib/supabase/server";
 
 
@@ -37,7 +39,33 @@ export type StudioActionResult = {
   mediaId?: string;
   storagePath?: string;
   storageBucket?: string;
+  /**
+   * Typed, definite refusal: the server read the stored video bytes and they
+   * are over 20 seconds or their length cannot be verified. Nothing changed.
+   */
+  rejection?: "video_duration";
+  /**
+   * Publication only: the video was already public before this request, so
+   * nothing was sent and nothing changed. Report the existing publication.
+   */
+  alreadyPublic?: true;
 };
+
+/**
+ * Publication-path copy for a typed duration refusal. Only returned after the
+ * public lookup answered "not public" and no publication request was sent, so
+ * it may say the video is not public. The video may already be ready, so it
+ * never says the file was "not made ready".
+ */
+function publicationDurationMessage(reason: string): string {
+  return reason === "too_long"
+    ? "Not published. BeachHero measured the stored video and it is longer than 20 seconds, so it stays private and was not made public. Trim the clip to 20 seconds or less and upload it as a new file; BeachHero does not trim videos automatically."
+    : "Not published. BeachHero could not confirm from the stored file that this video is 20 seconds or less, so it stays private and was not made public. Export a new MP4 or MOV of 20 seconds or less and upload it as a new file.";
+}
+
+function isVideoContentType(value: string | null | undefined): boolean {
+  return typeof value === "string" && value.trim().toLowerCase().startsWith("video/");
+}
 
 async function requirePhotographer() {
   return requireRolesOrRedirect("signed-in-account", {
@@ -254,7 +282,7 @@ export async function finalizeMediaUploadAction(input: {
   const { data: media, error: loadError } = await supabase
     .from("media_assets")
     .select(
-      "id, photographer_id, storage_path, storage_bucket, status, declared_byte_size, content_type",
+      "id, photographer_id, storage_path, storage_bucket, status, declared_byte_size, content_type, media_type",
     )
     .eq("id", input.mediaId)
     .maybeSingle();
@@ -270,6 +298,23 @@ export async function finalizeMediaUploadAction(input: {
   }
   if (media.status !== "uploading") {
     return { ok: false, message: "Only uploading media can be finalized." };
+  }
+
+  // HERO-43: a video becomes ready only after its actual stored bytes measure
+  // 20 seconds or less. Photos skip this; the 50 MiB ceiling is still enforced
+  // separately by the bucket, the reservation and the RPC below.
+  if (media.media_type === "video" || isVideoContentType(media.content_type)) {
+    const duration = await verifyStoredVideoDuration(supabase.storage, {
+      bucket: media.storage_bucket,
+      path: media.storage_path,
+      declaredByteSize: media.declared_byte_size,
+      maxBytes: MEDIA_MAX_BYTES,
+    });
+    if (!duration.ok) {
+      return duration.verdict === "rejected"
+        ? { ok: false, mediaId: media.id, rejection: "video_duration", message: duration.message }
+        : { ok: false, mediaId: media.id, message: duration.message };
+    }
   }
 
   // Database RPC verifies storage.objects size/MIME and is the only authorized
@@ -321,6 +366,49 @@ export async function requestMediaPublicationAction(
     return { ok: false, message: "Invalid media id." };
   }
   const supabase = await createClient();
+
+  // HERO-43: re-read the stored bytes before any video goes public, including
+  // videos finalized before this check existed. Once ready, owners can no
+  // longer overwrite the object, so these are the bytes that would be served.
+  const { data: media } = await supabase
+    .from("media_assets")
+    .select("id, storage_bucket, storage_path, declared_byte_size, content_type, media_type")
+    .eq("id", mediaId)
+    .maybeSingle();
+  if (!media) {
+    return { ok: false, message: "Media not found for your account." };
+  }
+  if (media.media_type === "video" || isVideoContentType(media.content_type)) {
+    // A retry on a video that is already public must not report "Not
+    // published" because of this newer check: report what is true and change
+    // nothing (no publication call, so no re-publication race). If the lookup
+    // fails, current visibility is unknown: change nothing and return an
+    // untyped failure, which the client reports as an unknown outcome to retry,
+    // never as a definite "Not published".
+    const current = await supabase.rpc("public_media_eligible", { p_media_id: mediaId });
+    if (current.error || typeof current.data !== "boolean") {
+      return {
+        ok: false,
+        mediaId,
+        message: "BeachHero could not confirm whether this video is already public, so nothing changed. Try again in a moment.",
+      };
+    }
+    if (current.data === true) {
+      return { ok: true, mediaId, alreadyPublic: true, message: "Already published publicly. Nothing changed." };
+    }
+    const duration = await verifyStoredVideoDuration(supabase.storage, {
+      bucket: media.storage_bucket,
+      path: media.storage_path,
+      declaredByteSize: media.declared_byte_size,
+      maxBytes: MEDIA_MAX_BYTES,
+    });
+    if (!duration.ok) {
+      return duration.verdict === "rejected"
+        ? { ok: false, mediaId, rejection: "video_duration", message: publicationDurationMessage(duration.reason) }
+        : { ok: false, mediaId, message: duration.message };
+    }
+  }
+
   const { data, error } = await supabase.rpc("publish_owned_media", { p_media_id: mediaId });
   if (error || data !== mediaId) {
     return { ok: false, message: error?.message || "Publication was not confirmed." };

@@ -22,7 +22,7 @@ async function client({ duration = 10, finalize = 'ok', publish = 'ok' } = {}) {
     URL: { createObjectURL: () => 'blob:synthetic', revokeObjectURL() {} },
     document: { createElement() { const v = { duration, removeAttribute() {}, load() {}, set src(_) { queueMicrotask(() => v.onloadedmetadata?.()); } }; return v; } },
   });
-  const outcome = (mode, ok) => mode === 'throw' ? Promise.reject(new Error('network')) : Promise.resolve(mode === 'ok' ? ok : { ok: false, message: 'Synthetic ' + mode });
+  const outcome = (mode, ok) => mode === 'throw' ? Promise.reject(new Error('network')) : Promise.resolve(typeof mode === 'object' ? mode : mode === 'ok' ? ok : { ok: false, message: 'Synthetic ' + mode });
   const actions = {
     prepareMediaUploadAction: async () => { calls.prepare++; return { ok: true, mediaId: 'saved', storagePath: 'owner/2026/saved.mp4' }; },
     finalizeMediaUploadAction: () => { calls.finalize++; return outcome(typeof finalize === 'function' ? finalize(calls.finalize) : finalize, { ok: true, mediaId: 'saved' }); },
@@ -606,6 +606,204 @@ test('composed drop context positive: blank time with nothing unresolved returns
   h.submit(); await settle(); h.render();
   assert.deepEqual(h.pushes, ['/studio/drops/drop-1']);
   assert.equal(h.calls[0][0].captureTakenLocal, '');
+});
+
+// ---------- HERO-43: definite stored-duration refusals in both Studio forms ----------
+const LONG = { name: 'long.mp4', type: 'video/mp4', size: 100 };
+const TOO_LONG_FINALIZE = { ok: false, mediaId: 'saved', rejection: 'video_duration', message: 'Videos must be 20 seconds or less. The stored file is longer, so it was not made ready or published.' };
+const TOO_LONG_PUBLISH = { ok: false, mediaId: 'saved', rejection: 'video_duration', message: 'Not published. BeachHero measured the stored video and it is longer than 20 seconds, so it stays private and was not made public.' };
+const STORE_UNREADABLE = { ok: false, mediaId: 'saved', message: 'BeachHero could not read the stored video back to check its length, so nothing changed. Try again in a moment; the file will not be uploaded again.' };
+const REFUSED_PUB = { ok: false, stage: 'publication', mediaId: 'saved', publication: 'not_confirmed', refusal: 'video_duration', message: TOO_LONG_PUBLISH.message };
+const REFUSED_FIN = { ok: false, stage: 'validation', finalization: 'rejected', refusal: 'video_duration', message: TOO_LONG_FINALIZE.message };
+const UNKNOWN_PUB = { ok: false, stage: 'publication', mediaId: 'saved', publication: 'unknown', message: 'Publication outcome unknown. This media may already be public.' };
+
+test('HERO-43 client: typed finalize refusal is definite, never published, one upload only', async () => {
+  const h = await client({ finalize: () => TOO_LONG_FINALIZE });
+  const r = await h.upload({ ...base, submitForPublic: true });
+  assert.equal(r.ok, false); assert.equal(r.refusal, 'video_duration'); assert.equal(r.stage, 'validation'); assert.equal(r.finalization, 'rejected');
+  assert.deepEqual([h.calls.prepare, h.calls.upload, h.calls.finalize, h.calls.publish], [1, 1, 1, 0]);
+});
+
+test('HERO-43 client: typed publication refusal keeps the server copy and is not an unknown outcome', async () => {
+  const h = await client({ publish: () => TOO_LONG_PUBLISH });
+  const r = await h.upload({ ...base, savedMediaId: 'saved', submitForPublic: true });
+  assert.equal(r.refusal, 'video_duration'); assert.equal(r.publication, 'not_confirmed'); assert.equal(r.mediaId, 'saved');
+  assert.match(r.message, /stays private/); assert.doesNotMatch(r.message, /may already be public|not made ready/i);
+});
+
+test('HERO-43 client: already-public answer is a confirmed existing publication', async () => {
+  const h = await client({ publish: () => ({ ok: true, mediaId: 'saved', alreadyPublic: true, message: 'Already published publicly. Nothing changed.' }) });
+  const r = await h.upload({ ...base, savedMediaId: 'saved', submitForPublic: true });
+  assert.equal(r.ok, true); assert.equal(r.publication, 'published'); assert.equal(r.alreadyPublic, true);
+  const fresh = await (await client()).upload({ ...base, submitForPublic: true });
+  assert.equal(fresh.alreadyPublic, undefined);
+});
+
+test('HERO-43 client: transient read-back failure keeps the saved id; retry finalizes without a second upload', async () => {
+  const h = await client({ finalize: n => n === 1 ? STORE_UNREADABLE : 'ok' });
+  const first = await h.upload({ ...base, submitForPublic: true });
+  assert.equal(first.refusal, undefined); assert.equal(first.stage, 'finalize'); assert.equal(first.mediaId, 'saved');
+  const retry = await h.upload({ ...base, submitForPublic: true, savedMediaId: 'saved', resumeFrom: 'finalize' });
+  assert.equal(retry.ok, true);
+  assert.deepEqual([h.calls.prepare, h.calls.upload, h.calls.finalize, h.calls.publish], [1, 1, 2, 1]);
+});
+
+const MAY_BE_PUBLIC = /may already be public|status unknown/i;
+const checkbox = h => h.nodes('input').find(n => n.props.type === 'checkbox');
+
+test('HERO-43 single: confirmed private overlong clip clears stale uncertainty, ends retries, asks for a replacement', async () => {
+  const h = ui('single', [LONG]);
+  checkbox(h).props.onChange({ target: { checked: true } }); h.render();
+  h.respond(async () => UNKNOWN_PUB); h.submit(); await settle(); h.render();
+  assert.match(live(h), MAY_BE_PUBLIC); // stale uncertainty exists first
+  h.respond(async () => REFUSED_PUB); h.submit(); await settle(); h.render();
+  assert.equal(h.calls[1][0].savedMediaId, 'saved');
+  assert.doesNotMatch(live(h), MAY_BE_PUBLIC);
+  assert.match(live(h), /stays private/); assert.match(live(h), /20 seconds or less/); assert.match(live(h), /new file/);
+  assert.equal(h.fileInput().props['aria-invalid'], true);
+  const button = h.nodes('button')[0];
+  assert.equal(button.props.disabled, true); assert.match(h.text(button), /Choose a clip of 20 seconds or less/);
+  assert.doesNotMatch(h.text(button), /Retry/);
+  assert.ok(!h.all().some(n => /Check status/i.test(h.text(n)) && n.type === 'button'), 'no saved-file status/retry controls remain');
+  // Same file still in the input: repeated submits send nothing.
+  h.submit(); await settle(); h.submit(); await settle();
+  assert.equal(h.calls.length, 2);
+  // A replacement clip uploads fresh, never against the refused saved id.
+  const short = { ...LONG, name: 'short.mp4' }; h.choose([short]);
+  assert.notEqual(h.nodes('button')[0].props.disabled, true);
+  h.respond(async () => ({ ok: true, mediaId: 'new', publication: 'published' })); h.submit(); await settle();
+  assert.equal(h.calls.length, 3); assert.equal(h.calls[2][0].file, short); assert.equal(h.calls[2][0].savedMediaId, undefined);
+});
+
+test('HERO-43 single: finalize refusal never re-uploads the same file', async () => {
+  const h = ui('single', [LONG]);
+  h.respond(async () => REFUSED_FIN); h.submit(); await settle(); h.render();
+  assert.match(live(h), /20 seconds or less/); assert.match(live(h), /will not be retried or uploaded again/);
+  assert.equal(h.nodes('button')[0].props.disabled, true);
+  h.submit(); await settle(); h.setChosen([]); h.submit(); await settle();
+  assert.equal(h.calls.length, 1, 'no second upload of the refused file, from the input or a retry copy');
+});
+
+test('HERO-43 single: already public confirms the existing publication', async () => {
+  const h = ui('single', [LONG]);
+  checkbox(h).props.onChange({ target: { checked: true } }); h.render();
+  h.respond(async () => UNKNOWN_PUB); h.submit(); await settle(); h.render();
+  h.respond(async () => ({ ok: true, mediaId: 'saved', publication: 'published', alreadyPublic: true })); h.submit(); await settle(); h.render();
+  assert.match(live(h), /Already public: this saved file was published earlier, so nothing changed/);
+  assert.doesNotMatch(live(h), /Uploaded and published/); assert.doesNotMatch(live(h), MAY_BE_PUBLIC);
+});
+
+test('HERO-43 single: transient read-back failure keeps the saved id and retries it in place', async () => {
+  const h = ui('single', [LONG]);
+  h.respond(async () => ({ ok: false, stage: 'finalize', finalization: 'unknown', mediaId: 'saved', message: STORE_UNREADABLE.message }));
+  h.submit(); await settle(); h.render();
+  assert.notEqual(h.nodes('button')[0].props.disabled, true); assert.match(h.text(h.nodes('button')[0]), /Retry finalizing/);
+  h.respond(async () => ({ ok: true, mediaId: 'saved', publication: 'private' })); h.submit(); await settle();
+  assert.equal(h.calls[1][0].savedMediaId, 'saved'); assert.equal(h.calls[1][0].resumeFrom, 'finalize');
+});
+
+test('single: help copy no longer says the server skips video length', () => {
+  const h = ui('single');
+  const help = describedBy(h, h.fileInput());
+  assert.doesNotMatch(help, /server does not verify|browser checks only/i);
+  assert.match(help, /measures the stored video again before it is ready or published/);
+});
+
+test('bulk: help copy no longer says the server skips video length', () => {
+  const h = ui('bulk');
+  const help = describedBy(h, h.fileInput());
+  assert.doesNotMatch(help, /server does not verify|browser checks only/i);
+  assert.match(help, /measures each stored video again before it is ready or published/);
+});
+
+const retryFailed = h => h.nodes('button').find(b => /Retry failed/.test(h.text(b)));
+
+test('HERO-43 bulk: confirmed private overlong clip clears stale uncertainty, ends retries, asks for a replacement', async () => {
+  const h = ui('bulk', [LONG]);
+  h.respond(async () => UNKNOWN_PUB); h.submit(); await settle(); h.render();
+  assert.match(h.text(h.nodes('li')[0]), MAY_BE_PUBLIC);
+  h.respond(async () => REFUSED_PUB); retryFailed(h).props.onClick(); await settle(); h.render();
+  assert.equal(h.calls.length, 2); assert.equal(h.calls[1][0].savedMediaId, 'saved');
+  const item = h.nodes('li')[0];
+  assert.match(h.text(item), /saved privately · not published/); assert.match(h.text(item), /replace with a shorter clip/);
+  assert.doesNotMatch(h.text(item), MAY_BE_PUBLIC); assert.match(h.text(item), /saved/);
+  assert.ok(!h.nodes('button').some(b => /Retry publication|Check file and retry/.test(h.text(b))), 'no per-item retry');
+  assert.equal(retryFailed(h).props.disabled, true); assert.equal(h.nodes('button')[0].props.disabled, true);
+  const sent = h.calls.length;
+  h.submit(); await settle(); retryFailed(h).props.onClick(); await settle();
+  assert.equal(h.calls.length, sent, 'refused item is never dispatched again');
+  assert.ok(h.nodes('button').some(b => /Remove/.test(h.text(b)) && /long\.mp4/.test(b.props['aria-label'] ?? '')));
+});
+
+test('HERO-43 bulk: finalize refusal is terminal and never re-uploaded', async () => {
+  const h = ui('bulk', [LONG]);
+  h.respond(async () => REFUSED_FIN); h.submit(); await settle(); h.render();
+  assert.match(h.text(h.nodes('li')[0]), /not accepted \(over 20 seconds or unverifiable\)/);
+  assert.match(live(h), /1 refused as over 20 seconds/);
+  h.submit(); await settle(); retryFailed(h).props.onClick(); await settle();
+  assert.equal(h.calls.length, 1);
+});
+
+test('HERO-43 bulk: already public confirms the existing publication', async () => {
+  const h = ui('bulk', [LONG]);
+  h.respond(async () => UNKNOWN_PUB); h.submit(); await settle(); h.render();
+  h.respond(async () => ({ ok: true, mediaId: 'saved', publication: 'published', alreadyPublic: true }));
+  retryFailed(h).props.onClick(); await settle(); h.render();
+  const item = h.text(h.nodes('li')[0]);
+  assert.match(item, /already public · published earlier/); assert.match(item, /nothing changed/); assert.doesNotMatch(item, MAY_BE_PUBLIC);
+});
+
+test('HERO-43 bulk: transient read-back failure keeps the saved id and retries it in place', async () => {
+  const h = ui('bulk', [LONG]);
+  h.respond(async () => ({ ok: false, stage: 'finalize', finalization: 'unknown', mediaId: 'saved', message: STORE_UNREADABLE.message }));
+  h.submit(); await settle(); h.render();
+  h.respond(async () => ({ ok: true, mediaId: 'saved', publication: 'private' }));
+  retryFailed(h).props.onClick(); await settle();
+  assert.equal(h.calls[1][0].savedMediaId, 'saved'); assert.equal(h.calls[1][0].resumeFrom, 'finalize');
+});
+
+test('HERO-43 single: re-choosing the same refused clip sends nothing; a re-exported clip uploads', async () => {
+  const h = ui('single', [LONG]);
+  h.respond(async () => REFUSED_FIN); h.submit(); await settle(); h.render();
+  const again = { ...LONG }; h.choose([again]); // a new File object for the same clip
+  assert.equal(h.nodes('button')[0].props.disabled, true);
+  assert.match(live(h), /already refused this exact clip/);
+  h.submit(); await settle(); h.setChosen([]); h.submit(); await settle();
+  assert.equal(h.calls.length, 1, 'same refused clip is never uploaded again');
+  const trimmed = { ...LONG, size: 60 }; h.choose([trimmed]);
+  assert.notEqual(h.nodes('button')[0].props.disabled, true);
+  h.respond(async () => ({ ok: true, mediaId: 'new', publication: 'private' })); h.submit(); await settle();
+  assert.equal(h.calls.length, 2); assert.equal(h.calls[1][0].file, trimmed); assert.equal(h.calls[1][0].savedMediaId, undefined);
+});
+
+test('HERO-43 bulk: re-adding the same refused clip lists it as refused and never dispatches it', async () => {
+  const h = ui('bulk', [LONG]);
+  h.respond(async () => REFUSED_FIN); h.submit(); await settle(); h.render();
+  assert.equal(h.calls.length, 1);
+  h.choose([{ ...LONG }]); // same clip, new File object, new queue item
+  const items = h.nodes('li'); assert.equal(items.length, 2);
+  assert.match(h.text(items[1]), /already refused this exact clip/); assert.match(h.text(items[1]), /replace with a shorter clip/);
+  h.submit(); await settle(); retryFailed(h).props.onClick(); await settle();
+  assert.equal(h.calls.length, 1, 'no second dispatch of the refused clip');
+  const trimmed = { ...LONG, size: 60 }; h.choose([trimmed]);
+  h.respond(async () => ({ ok: true, mediaId: 'new', publication: 'private' })); h.submit(); await settle();
+  assert.equal(h.calls.length, 2); assert.equal(h.calls[1][0].file, trimmed);
+});
+
+test('HERO-43 bulk: mixed batch summary counts an already-public clip separately from a new publication', async () => {
+  const a = { ...LONG, name: 'a.mp4' }, b = { ...LONG, name: 'b.mp4' }, c = { ...photo, name: 'c.jpg' };
+  const h = ui('bulk', [a, b, c]);
+  h.respond(async input => input.file === c ? { ok: true, mediaId: 'c', publication: 'private' } : { ...UNKNOWN_PUB, mediaId: input.file.name });
+  h.submit(); await settle(); h.render();
+  h.respond(async input => input.file === a
+    ? { ok: true, mediaId: 'a.mp4', publication: 'published', alreadyPublic: true }
+    : { ok: true, mediaId: 'b.mp4', publication: 'published' });
+  retryFailed(h).props.onClick(); await settle(); h.render();
+  assert.deepEqual(h.calls.slice(3).map(([i]) => i.savedMediaId).sort(), ['a.mp4', 'b.mp4']);
+  const summary = live(h);
+  assert.match(summary, /Queue finished: 1 published, 1 already public \(published earlier, nothing changed\), 0 saved privately/);
+  const texts = h.nodes('li').map(h.text);
+  assert.match(texts[0], /already public · published earlier/); assert.match(texts[1], /published publicly/);
 });
 
 test('upload a11y suite is registered in both offline commands', () => {

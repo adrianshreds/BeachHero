@@ -17,6 +17,9 @@ import {
   validateMediaFile,
 } from "@/lib/media/upload-rules";
 import {
+  SAME_REFUSED_FILE_MESSAGE,
+  durationRefusalMessage,
+  refusedFileKey,
   nextSavedUploadState,
   savedUploadMessage,
   type BeachOption,
@@ -28,7 +31,13 @@ type QueueItem = {
   id: string;
   file: File;
   /** `invalid`: rejected by local browser checks; never sent and not retryable. */
-  status: "queued" | "uploading" | "done" | "error" | "invalid";
+  /**
+   * `refused`: the server measured the stored video and definitely refused it
+   * (HERO-43, over 20 seconds or unmeasurable). Terminal: never retried or
+   * re-uploaded; a replacement file is needed. With `mediaId` it is a saved
+   * private file the server confirmed is not public.
+   */
+  status: "queued" | "uploading" | "done" | "error" | "invalid" | "refused";
   message?: string;
   mediaId?: string;
   savedMediaId?: string;
@@ -38,6 +47,8 @@ type QueueItem = {
   uncertain?: boolean;
   stage?: UploadStage;
   publication?: "published" | "private";
+  /** Done: the server found it already public; this run changed nothing. */
+  alreadyPublic?: boolean;
 };
 
 const FILE_HELP_ID = "bulk-file-help";
@@ -49,7 +60,12 @@ function itemStatusText(item: QueueItem): string {
       return "queued";
     case "invalid":
       return "not accepted";
+    case "refused":
+      return item.mediaId
+        ? "saved privately · not published (over 20 seconds or unverifiable) · replace with a shorter clip"
+        : "not accepted (over 20 seconds or unverifiable) · replace with a shorter clip";
     case "done":
+      if (item.alreadyPublic) return "already public · published earlier";
       return item.publication === "published" ? "published publicly" : "saved privately";
     case "uploading":
       if (item.stage === "publishing") return "saved · publication pending";
@@ -79,6 +95,19 @@ function savedStateOf(item: QueueItem): SavedUploadState | undefined {
 }
 
 function failedItem(item: QueueItem, result: Extract<UploadClientResult, { ok: false }>): QueueItem {
+  if (result.refusal === "video_duration") {
+    // Definite: drop the saved id and any stale uncertainty so nothing retries it.
+    return {
+      ...item,
+      status: "refused",
+      stage: undefined,
+      savedMediaId: undefined,
+      savedStage: undefined,
+      uncertain: undefined,
+      mediaId: result.mediaId ?? item.savedMediaId ?? item.mediaId,
+      message: durationRefusalMessage(result),
+    };
+  }
   if (result.stage === "validation") {
     return { ...item, status: "invalid", stage: undefined, message: result.message };
   }
@@ -194,6 +223,9 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
   // Synchronous record of unknown-transfer item ids, so stale handlers holding an
   // older `items` snapshot still cannot replay them.
   const unknownTransferRef = useRef<Set<string>>(new Set());
+  // Every file the server refused in this page session, by refusedFileKey. A
+  // re-added copy is listed as refused at once and never dispatched.
+  const refusedFilesRef = useRef<Set<string>>(new Set());
   // Explicit, observational status reads only; never changes queue items.
   const [statusChecker] = useState(createDefaultUploadStatusChecker);
   // Beach/Drop options from the latest COMMITTED render, for dispatch checks by
@@ -227,6 +259,11 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
         fileName: file.name,
       });
       if (!validated.ok) rejected += 1;
+      if (validated.ok && refusedFilesRef.current.has(refusedFileKey(file))) {
+        rejected += 1;
+        next.push({ id: crypto.randomUUID(), file, status: "refused", message: SAME_REFUSED_FILE_MESSAGE });
+        continue;
+      }
       next.push({
         id: crypto.randomUUID(),
         file,
@@ -289,7 +326,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
     setRunning(true);
     setMessage(null);
     setNotice(null);
-    const tally = { published: 0, saved: 0, retry: 0, invalid: 0, unknown: 0 };
+    const tally = { published: 0, alreadyPublic: 0, saved: 0, retry: 0, invalid: 0, refused: 0, unknown: 0 };
     try {
       const jobs = selected.map((item) => ({ id: item.id, file: item.file, savedMediaId: item.savedMediaId, savedStage: item.savedStage }));
       // Observations made before this retry no longer describe these saved files.
@@ -306,6 +343,10 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
         jobs,
         concurrency: CONCURRENCY,
         upload: async (job) => {
+          // A copy of a clip refused earlier in this run or session is never sent.
+          if (refusedFilesRef.current.has(refusedFileKey(job.file))) {
+            return { ok: false, stage: "validation", refusal: "video_duration", message: SAME_REFUSED_FILE_MESSAGE };
+          }
           if (getCurrentConnectivityHint() === "offline") {
             return { ok: false, mediaId: job.savedMediaId, message: "Not started: device appears offline. Earlier work may have completed. Check the results, then retry explicitly." };
           }
@@ -340,7 +381,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
         onItemResult: (job, result) => {
           // Guard from the normalized saved state (explicit `upload` stage or an
           // id with no saved stage), synchronously, before any re-render.
-          const normalized = result.ok || result.stage === "validation" ? undefined
+          const normalized = result.ok || result.stage === "validation" || result.refusal ? undefined
             : nextSavedUploadState(
                 job.savedMediaId && job.savedStage
                   ? { mediaId: job.savedMediaId, stage: job.savedStage, uncertain: false }
@@ -349,9 +390,14 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
               );
           if (normalized?.stage === "upload") unknownTransferRef.current.add(job.id);
           if (result.ok) {
-            if (result.publication === "published") tally.published += 1;
+            if (result.alreadyPublic) tally.alreadyPublic += 1;
+            else if (result.publication === "published") tally.published += 1;
             else tally.saved += 1;
-          } else if (result.stage === "validation") tally.invalid += 1;
+          } else if (result.refusal === "video_duration") {
+            tally.refused += 1;
+            refusedFilesRef.current.add(refusedFileKey(job.file));
+          }
+          else if (result.stage === "validation") tally.invalid += 1;
           else if (normalized?.stage === "upload") tally.unknown += 1;
           else tally.retry += 1;
           setItems((prev) =>
@@ -367,7 +413,10 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
                       savedStage: undefined,
                       uncertain: undefined,
                       publication: result.publication === "published" ? "published" : "private",
-                      message: result.publication === "published" ? "Published publicly" : "Upload ready (not published)",
+                      alreadyPublic: result.alreadyPublic === true,
+                      message: result.alreadyPublic
+                        ? "Already public: published earlier, so nothing changed"
+                        : result.publication === "published" ? "Published publicly" : "Upload ready (not published)",
                     }
                   : failedItem(item, result)
                 : item,
@@ -376,8 +425,11 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
         },
       });
       setNotice(
-        `Queue finished: ${tally.published} published, ${tally.saved} saved privately, ` +
+        `Queue finished: ${tally.published} published, ` +
+          (tally.alreadyPublic ? `${tally.alreadyPublic} already public (published earlier, nothing changed), ` : "") +
+          `${tally.saved} saved privately, ` +
           `${tally.retry} need retry, ${tally.invalid} not accepted` +
+          (tally.refused ? `, ${tally.refused} refused as over 20 seconds or unverifiable (replace with a shorter clip)` : "") +
           (tally.unknown ? `, ${tally.unknown} with unknown upload outcome (not retried)` : "") + ".",
       );
       router.refresh();
@@ -400,6 +452,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
     error: items.filter((i) => i.status === "error" && !isUnknownTransfer(i)).length,
     unknown: items.filter(isUnknownTransfer).length,
     invalid: items.filter((i) => i.status === "invalid").length,
+    refused: items.filter((i) => i.status === "refused").length,
   };
 
   return (
@@ -524,7 +577,8 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
           {Math.floor(MEDIA_MAX_BYTES / (1024 * 1024))} MB each. One failed file
           does not cancel the rest. Videos must be 20 seconds or less. Trim longer
           clips before uploading; BeachHero does not trim videos automatically.
-          These are browser checks only; the server does not verify video length.
+          Your browser checks first, and BeachHero measures each stored video
+          again before it is ready or published.
         </p>
         <input
           id="bulk-file-input"
@@ -587,6 +641,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
         </button>
         <p className="text-sm text-zinc-500">
           {counts.done} done · {counts.error} need retry · {counts.invalid} not accepted ·{" "}
+          {counts.refused ? `${counts.refused} need a shorter clip · ` : ""}
           {counts.unknown ? `${counts.unknown} upload outcome unknown · ` : ""}
           {counts.queued} queued · {counts.uploading} processing
         </p>
@@ -608,7 +663,7 @@ export function BulkUploadQueue({ beaches, drops }: BulkUploadQueueProps) {
                   {item.mediaId ? ` · ${item.mediaId}` : ""}
                 </p>
                 {item.message ? (
-                  <p className={item.status === "error" || item.status === "invalid" ? "text-xs text-red-800" : "text-xs text-zinc-600"}>
+                  <p className={item.status === "error" || item.status === "invalid" || item.status === "refused" ? "text-xs text-red-800" : "text-xs text-zinc-600"}>
                     {item.message}
                   </p>
                 ) : null}

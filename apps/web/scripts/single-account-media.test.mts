@@ -126,7 +126,13 @@ function fakeSupabase(user: FakeUser, roles: string[]) {
       table === "user_roles"
         ? { data: roles.map((role) => ({ role })), error: null }
         : { data: null, error: null };
-    const single = table === "profiles" ? { data: { id: user?.id }, error: null } : { data: null, error: null };
+    // HERO-43: publication reads the owner's media row first (photo here, so no Storage read-back).
+    const single =
+      table === "profiles"
+        ? { data: { id: user?.id }, error: null }
+        : table === "media_assets"
+        ? { data: { id: MEDIA_ID, media_type: "photo", content_type: "image/jpeg" }, error: null }
+        : { data: null, error: null };
     const builder: Record<string, unknown> = {
       select() { return builder; },
       eq() { return builder; },
@@ -194,6 +200,7 @@ function serverMocks(user: FakeUser, roles: string[]) {
     },
     "@/lib/media/drop-capture-lock": { isSurfDropCaptureLocked() {} },
     "@/lib/media/upload-rules": {
+      MEDIA_MAX_BYTES: 52_428_800,
       MEDIA_PRIVATE_BUCKET: "media-private",
       assertOwnedStoragePath() {},
       buildPrivateMediaPath() {},
