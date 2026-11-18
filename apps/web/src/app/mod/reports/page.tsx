@@ -1,7 +1,10 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { StatePanel } from "@/components/state-panel";
 import { loadReportQueue } from "@/lib/media/report-queue";
+
+export const metadata: Metadata = { title: "Reports" };
 
 export default async function ModReportsPage({searchParams}:{searchParams:Promise<{after?:string}>}) {
   const {after} = await searchParams;

@@ -1,7 +1,10 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { ReportTriageForm } from "@/components/mod/report-triage-form";
 import { StatePanel } from "@/components/state-panel";
 import { loadReportDetail } from "@/lib/media/report-queue";
+
+export const metadata: Metadata = { title: "Report" };
 
 export default async function ModReportDetailPage({params,searchParams}:{
   params:Promise<{id:string}>;searchParams:Promise<{after?:string}>;
