@@ -97,7 +97,34 @@ for(const date of ["2024-02-29","2000-02-29","0001-01-01","9999-12-31"])test(`va
 test("no date keeps original unfiltered limit; exact safe projection/proxy and tie ordering",async()=>{const s=setup({rows:[row("z"),row("a")]});const r=await s.load(galleryPath).listPublicGalleryForBeach("rincon",{limit:500,offset:0});assert.deepEqual(Array.from(r.items,(i:any)=>i.id),["a","z"]);assert.ok(s.calls.some(c=>c[1]==="range"&&c[2]===0&&c[3]===95));assert.equal(r.items[0].publicUrl,"/api/media/a/content");assert.ok(!JSON.stringify(r).includes("NEVER-PROJECT"));assert.equal(s.calls.find(c=>c[1]==="select")[2],"id, beach_slug, beach_name, media_type, photographer_display_name, capture_local_date, width_px, height_px, duration_seconds");assert.ok(!s.calls.some(c=>c[1]==="eq"&&c[2]==="capture_local_date"));});
 test("actual loader distinguishes empty, backend error and no private error leak",async()=>{for(const error of [false,true]){const s=setup({rows:[],error});const r=await s.load(galleryPath).listPublicGalleryForBeach("rincon",{captureLocalDate:"2024-02-29"});assert.equal(r.ok,!error);assert.equal(r.items.length,0);assert.ok(!JSON.stringify(r).includes("PRIVATE_BACKEND_ERROR"));}});
 test("actual beach page renders guest GET date form, reset, approved card and credit",async()=>{const s=setup({forbidAuth:true,rows:[...newer(),row("older-target")]});const tree=await s.load(beachPath).default({params:Promise.resolve({slug:"rincon"}),searchParams:Promise.resolve({captureDate:"2024-02-29"})});const html=renderToStaticMarkup(tree);assert.match(html,/method="get"/);assert.match(html,/type="date"/);assert.match(html,/name="captureDate"/);assert.match(html,/htmlFor=|for="capture-date"/);assert.match(html,/value="2024-02-29"/);assert.match(html,/Clear date filter/);assert.match(html,/href="\/beaches\/rincon\/media\/older-target\?captureDate=2024-02-29"/);assert.match(html,/Synthetic photographer/);assert.equal(s.authCalls(),0);});
-for(const value of [["2024-02-29","2024-03-01"],["2024-02-29"],"2023-02-29","bad"," ",""])test(`actual beach page rejects duplicate/invalid GET ${JSON.stringify(value)}`,async()=>{const s=setup({forbidAuth:true});const html=renderToStaticMarkup(await s.load(beachPath).default({params:Promise.resolve({slug:"rincon"}),searchParams:Promise.resolve({captureDate:value})}));assert.match(html,/role="alert"/);assert.match(html,/YYYY-MM-DD|valid capture date/);assert.equal(s.calls.length,0);});
+for(const value of [["2024-02-29","2024-03-01"],["2024-02-29"],"2023-02-29","bad"," "])test(`actual beach page rejects duplicate/invalid GET ${JSON.stringify(value)}`,async()=>{const s=setup({forbidAuth:true});const html=renderToStaticMarkup(await s.load(beachPath).default({params:Promise.resolve({slug:"rincon"}),searchParams:Promise.resolve({captureDate:value})}));assert.match(html,/role="alert"/);assert.match(html,/YYYY-MM-DD|valid capture date/);assert.equal(s.calls.length,0);});
+// HERO-69: invalid input is one field error, never a gallery outage.
+for(const value of ["2026-02-30","2026-1-5",["2026-11-17","2026-11-18"],["2024-02-29"],[""]," ","bad"])test(`HERO-69 invalid date ${JSON.stringify(value)} renders one field alert without outage or retry`,async()=>{
+ const s=setup({forbidAuth:true});
+ const html=renderToStaticMarkup(await s.load(beachPath).default({params:Promise.resolve({slug:"rincon"}),searchParams:Promise.resolve({captureDate:value})}));
+ assert.equal(s.calls.length,0,"no gallery query for invalid input");
+ assert.equal((html.match(/role="alert"/g)??[]).length,1,"exactly one alert");
+ assert.match(html,/<p id="capture-date-error" role="alert"[^>]*>Choose one valid capture date in YYYY-MM-DD format\.<\/p>/);
+ assert.match(html,/<input id="capture-date"[^>]*aria-invalid="true"[^>]*aria-describedby="capture-date-error"/);
+ assert.doesNotMatch(html,/Gallery unavailable|Try again|No public media/);
+ assert.match(html,/href="\/beaches\/rincon"[^>]*>Clear date filter<\/a>/);
+});
+test("HERO-69 a single empty date is the omitted filter",async()=>{
+ const render=async(searchParams:any)=>{const s=setup({forbidAuth:true,rows:[row("beach-wide","2025-01-01"),row("older","2024-02-29")]});const html=renderToStaticMarkup(await s.load(beachPath).default({params:Promise.resolve({slug:"rincon"}),searchParams:Promise.resolve(searchParams)}));return {s,html};};
+ const empty=await render({captureDate:""}),omitted=await render({});
+ assert.equal(empty.html,omitted.html);
+ assert.equal(JSON.stringify(empty.s.calls),JSON.stringify(omitted.s.calls));
+ assert.ok(!empty.s.calls.some((c:any)=>c[1]==="eq"&&c[2]==="capture_local_date"),"no date predicate");
+ assert.doesNotMatch(empty.html,/role="alert"|aria-invalid|Gallery unavailable/);
+ assert.match(empty.html,/beach-wide/);assert.match(empty.html,/older/);
+});
+test("HERO-69 real loader failure keeps outage panel and date-preserving retry",async()=>{
+ const s=setup({forbidAuth:true,rows:[],error:true});
+ const html=renderToStaticMarkup(await s.load(beachPath).default({params:Promise.resolve({slug:"rincon"}),searchParams:Promise.resolve({captureDate:"2024-02-29"})}));
+ assert.match(html,/Gallery unavailable/);
+ assert.match(html,/<form action="\/beaches\/rincon" method="get"><input type="hidden" name="captureDate" value="2024-02-29"\/><button type="submit"[^>]*>Try again<\/button><\/form>/);
+ assert.doesNotMatch(html,/id="capture-date-error"|aria-invalid/);
+});
 test("actual beach page omitted date and valid empty/error retain reset and gallery states",async()=>{for(const error of [false,true]){const s=setup({rows:[],error});const html=renderToStaticMarkup(await s.load(beachPath).default({params:Promise.resolve({slug:"rincon"}),searchParams:Promise.resolve({})}));assert.match(html,error?/Gallery unavailable/:/No public media yet/);assert.match(html,/Clear date filter/);assert.ok(!s.calls.some(c=>c[1]==="eq"&&c[2]==="capture_local_date"));}});
 test("actual results caller filters before range despite failed private match and links public date browse",async()=>{const s=setup({rows:[...newer(),row("older-target")]});const html=renderToStaticMarkup(await s.load(resultsPath).default({searchParams:Promise.resolve({requestId:REQUEST,status:"match_failed"})}));assert.match(html,/older-target/);assert.match(html,/href="\/beaches\/rincon\?captureDate=2024-02-29"/);assert.match(html,/PRIVATE SECTION UNCHANGED/);assert.ok(s.calls.some(c=>c[0]==="footage_search_requests"&&c[1]==="eq"&&c[2]==="surfer_id"&&c[3]===USER));assert.equal(s.rendered[0].ok,false);});
 test("actual results caller retains loader error versus valid empty",async()=>{for(const error of [false,true]){const s=setup({rows:[],error});const html=renderToStaticMarkup(await s.load(resultsPath).default({searchParams:Promise.resolve({requestId:REQUEST})}));assert.match(html,error?/Gallery unavailable/:/No public media for this date/);}});

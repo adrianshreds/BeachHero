@@ -40,20 +40,23 @@ export default async function BeachDetailPage({ params, searchParams }: BeachPag
   }
 
   const { captureDate, page: pageParam } = await searchParams;
-  const dateError = captureDate !== undefined && !isValidCaptureLocalDate(captureDate);
+  // A single empty value means "no date filter", matching the beach search entry.
+  const dateOmitted = captureDate === undefined || captureDate === "";
+  const dateError = !dateOmitted && !isValidCaptureLocalDate(captureDate);
   const selectedDate = isValidCaptureLocalDate(captureDate) ? captureDate : undefined;
   const page = parseGalleryPage(pageParam);
+  // Invalid input is a field error, not a gallery outage: no query and no outage panel.
   // One extra row tells us whether a next page exists without a count query.
-  const fetched: PublicGalleryResult = dateError
-    ? { ok: false, items: [], message: "Choose one valid capture date in YYYY-MM-DD format." }
+  const fetched: PublicGalleryResult | null = dateError
+    ? null
     : await listPublicGalleryForBeach(slug, {
         captureLocalDate: selectedDate,
         offset: (page - 1) * PUBLIC_GALLERY_PAGE_SIZE,
         limit: PUBLIC_GALLERY_PAGE_SIZE + 1,
       });
   // Never link past the last addressable page: page MAX+1 would parse back to page 1.
-  const hasNextPage = fetched.ok && fetched.items.length > PUBLIC_GALLERY_PAGE_SIZE && page < PUBLIC_GALLERY_MAX_PAGE;
-  const gallery: PublicGalleryResult = fetched.ok
+  const hasNextPage = !!fetched?.ok && fetched.items.length > PUBLIC_GALLERY_PAGE_SIZE && page < PUBLIC_GALLERY_MAX_PAGE;
+  const gallery: PublicGalleryResult | null = fetched?.ok
     ? { ok: true, items: fetched.items.slice(0, PUBLIC_GALLERY_PAGE_SIZE) }
     : fetched;
 
@@ -121,14 +124,16 @@ export default async function BeachDetailPage({ params, searchParams }: BeachPag
           <button type="submit" className="border border-zinc-900 px-4 py-2 text-sm font-medium">Filter public media</button>
           <Link href={`/beaches/${slug}`} className="px-2 py-2 text-sm underline">Clear date filter</Link>
         </form>
-        <PublicGallery
-          beachName={beach.name}
-          beachSlug={slug}
-          captureLocalDate={selectedDate}
-          page={page}
-          hasNextPage={hasNextPage}
-          result={gallery}
-        />
+        {gallery ? (
+          <PublicGallery
+            beachName={beach.name}
+            beachSlug={slug}
+            captureLocalDate={selectedDate}
+            page={page}
+            hasNextPage={hasNextPage}
+            result={gallery}
+          />
+        ) : null}
 
         <section
           aria-labelledby="privacy-heading"
