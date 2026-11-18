@@ -56,9 +56,11 @@ export function nextSavedUploadState(
   previous: SavedUploadState | undefined,
   result: UploadFailure,
 ): SavedUploadState | undefined {
-  // A validation refusal is definite (including the server's HERO-43 stored
-  // video duration refusal): nothing is saved for retry.
-  if (result.stage === "validation") return undefined;
+  // A validation refusal is definite, and so is the server's HERO-43 stored
+  // video duration refusal at either stage: nothing is saved for retry. At the
+  // publication stage the server confirmed the video is not public first, so
+  // any earlier "may already be public" uncertainty ends here too.
+  if (result.stage === "validation" || result.refusal === "video_duration") return undefined;
   const mediaId = result.mediaId ?? previous?.mediaId;
   if (!mediaId) return undefined;
   const sameAsPrevious = previous !== undefined && previous.mediaId === mediaId;
@@ -75,6 +77,11 @@ export function nextSavedUploadState(
   const carried = sameAsPrevious && previous.stage === stage && previous.uncertain;
   const lost = stage === "finalize" ? result.finalization === "unknown" : result.publication === "unknown";
   return { mediaId, stage, uncertain: lost || carried };
+}
+
+/** Copy after a definite HERO-43 duration refusal: no retry, ask for a replacement. */
+export function durationRefusalMessage(result: UploadFailure): string {
+  return `${result.message} This file will not be retried or uploaded again from here. Choose a clip of 20 seconds or less to upload it as a new file.`;
 }
 
 /** Copy for a saved-but-incomplete upload. Never claims visibility from an error. */
@@ -147,6 +154,11 @@ export function SingleUploadForm({
   // Synchronous: set when a transfer's outcome is unknown, cleared only by a new
   // file selection. Blocks replay through current and stale submit handlers.
   const unknownTransferRef = useRef<string | null>(null);
+  // Synchronous: set after the server's definite duration refusal, cleared only
+  // by a new file selection. The refused file stays in the input, so without
+  // this a stale or repeated submit would upload the same file again.
+  const refusedRef = useRef(false);
+  const [refused, setRefused] = useState(false);
   // Selection generation: a submit handler captured before the latest file
   // selection is stale and must never send (it may close over an older saved id).
   const [selectionGeneration, setSelectionGeneration] = useState(0);
@@ -168,6 +180,7 @@ export function SingleUploadForm({
 
   async function runUpload(form: HTMLFormElement, file: File) {
     if (unknownTransferRef.current) return;
+    if (refusedRef.current) return;
     // Independent of the ref: a captured unknown stage never authorizes a send.
     if (saved?.stage === "upload") return;
     const acquired = lock.acquire();
@@ -224,6 +237,20 @@ export function SingleUploadForm({
       });
       setStage(null);
 
+      if (!result.ok && result.refusal === "video_duration") {
+        // Definite: end retries for this file and its saved id, drop stale
+        // uncertainty, and ask for a replacement instead of re-uploading it.
+        refusedRef.current = true;
+        setRefused(true);
+        setPhase("error");
+        setMessage(durationRefusalMessage(result));
+        setFileError(true);
+        setSaved(undefined);
+        if (result.mediaId) setLastMediaId(result.mediaId);
+        setRetryFile(null);
+        return;
+      }
+
       if (!result.ok) {
         const next = nextSavedUploadState(saved, result);
         if (next?.stage === "upload") unknownTransferRef.current = next.mediaId;
@@ -243,7 +270,9 @@ export function SingleUploadForm({
       // navigates explicitly (the "Back to drop" link remains available).
       const stayForUnresolved = Boolean(surfDropId) && unresolved.length > 0;
       setMessage(
-        (result.publication === "published"
+        (result.alreadyPublic
+          ? "Already public: this saved file was published earlier, so nothing changed. Reports and takedowns still apply."
+          : result.publication === "published"
           ? "Uploaded and published publicly. Reports and takedowns still apply."
           : "Uploaded to private storage. Not visible in public galleries.") +
           (stayForUnresolved
@@ -280,6 +309,7 @@ export function SingleUploadForm({
         const form = event.currentTarget;
         const fileInput = form.elements.namedItem("file") as HTMLInputElement;
         if (unknownTransferRef.current) return;
+        if (refusedRef.current) return;
         if (selectionGeneration !== selectionGenerationRef.current) return;
         const file = fileInput.files?.[0] ?? retryFile;
         if (!file) {
@@ -364,6 +394,8 @@ export function SingleUploadForm({
               setUnresolved((prev) => [...prev.filter((entry) => entry.mediaId !== record.mediaId), record]);
             }
             unknownTransferRef.current = null;
+            refusedRef.current = false;
+            setRefused(false);
             selectionGenerationRef.current += 1;
             setSelectionGeneration(selectionGenerationRef.current);
             setSaved(undefined);
@@ -380,8 +412,9 @@ export function SingleUploadForm({
           JPEG, PNG, WebP, MP4, or MOV up to{" "}
           {Math.floor(MEDIA_MAX_BYTES / (1024 * 1024))} MB. Stored in private
           Storage first. Videos must be 20 seconds or less. Trim longer clips before
-          uploading; BeachHero does not trim videos automatically. These are
-          browser checks only; the server does not verify video length.
+          uploading; BeachHero does not trim videos automatically. Your browser
+          checks first, and BeachHero measures the stored video again before it
+          is ready or published.
         </span>
       </div>
 
@@ -408,7 +441,7 @@ export function SingleUploadForm({
         <button
           type="submit"
           className={primaryButtonClass}
-          disabled={busy || unknownTransfer}
+          disabled={busy || unknownTransfer || refused}
         >
           {phase === "uploading"
             ? stage === "publishing" ? "Requesting publication…"
@@ -416,6 +449,8 @@ export function SingleUploadForm({
               : "Checking file and uploading…"
             : unknownTransfer
               ? "Upload outcome unknown (choose a new file to upload)"
+            : refused
+              ? "Choose a clip of 20 seconds or less"
             : savedMediaId
               ? savedStage === "finalize" ? "Retry finalizing saved file"
                 : publishSelected ? "Retry publication for saved media"

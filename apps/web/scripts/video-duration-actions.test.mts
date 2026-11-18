@@ -130,11 +130,18 @@ test("publish: a ready 21 s video (finalized before this check) is refused befor
   assert.equal(result.ok, false);
   assert.equal(result.rejection, "video_duration");
   assert.deepEqual(f.calls.rpc, []);
+  // The video is already ready: the copy says it stays private and was not
+  // made public, never that it was "not made ready".
+  assert.match(result.message ?? "", /stays private/);
+  assert.match(result.message ?? "", /longer than 20 seconds/);
+  assert.doesNotMatch(result.message ?? "", /not made ready/);
 });
 
 test("publish: a 20 s video and a photo still publish", async () => {
   const v = fakeClient({ contentType: "video/mp4", mediaType: "video", status: "ready", stored: fixture("synthetic-20s.mp4") });
-  assert.equal((await (await loadStudioActions(v.client, OWNER)).requestMediaPublicationAction(MEDIA)).ok, true);
+  const fresh = await (await loadStudioActions(v.client, OWNER)).requestMediaPublicationAction(MEDIA);
+  assert.equal(fresh.ok, true);
+  assert.equal(fresh.alreadyPublic, undefined, "a new publication is not reported as an earlier one");
   assert.deepEqual(v.calls.rpc, ["publish_owned_media"]);
   const p = fakeClient({ contentType: "image/png", mediaType: "photo", status: "ready" });
   assert.equal((await (await loadStudioActions(p.client, OWNER)).requestMediaPublicationAction(MEDIA)).ok, true);
@@ -156,6 +163,7 @@ test("publish: a retry on a video that is already public reports it as published
   assert.equal(result.ok, true, result.message);
   assert.equal(result.rejection, undefined);
   assert.match(result.message ?? "", /Already published/);
+  assert.equal(result.alreadyPublic, true, "typed so the forms can confirm the existing publication");
   assert.deepEqual(f.calls.downloads, []);
   assert.deepEqual(f.calls.rpc, [], "no publication call is made for an already-public video");
 });

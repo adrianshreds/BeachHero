@@ -44,7 +44,24 @@ export type StudioActionResult = {
    * are over 20 seconds or their length cannot be verified. Nothing changed.
    */
   rejection?: "video_duration";
+  /**
+   * Publication only: the video was already public before this request, so
+   * nothing was sent and nothing changed. Report the existing publication.
+   */
+  alreadyPublic?: true;
 };
+
+/**
+ * Publication-path copy for a typed duration refusal. Only returned after the
+ * public lookup answered "not public" and no publication request was sent, so
+ * it may say the video is not public. The video may already be ready, so it
+ * never says the file was "not made ready".
+ */
+function publicationDurationMessage(reason: string): string {
+  return reason === "too_long"
+    ? "Not published. BeachHero measured the stored video and it is longer than 20 seconds, so it stays private and was not made public. Trim the clip to 20 seconds or less and upload it as a new file; BeachHero does not trim videos automatically."
+    : "Not published. BeachHero could not confirm from the stored file that this video is 20 seconds or less, so it stays private and was not made public. Export a new MP4 or MOV of 20 seconds or less and upload it as a new file.";
+}
 
 function isVideoContentType(value: string | null | undefined): boolean {
   return typeof value === "string" && value.trim().toLowerCase().startsWith("video/");
@@ -377,7 +394,7 @@ export async function requestMediaPublicationAction(
       };
     }
     if (current.data === true) {
-      return { ok: true, mediaId, message: "Already published publicly. Nothing changed." };
+      return { ok: true, mediaId, alreadyPublic: true, message: "Already published publicly. Nothing changed." };
     }
     const duration = await verifyStoredVideoDuration(supabase.storage, {
       bucket: media.storage_bucket,
@@ -387,7 +404,7 @@ export async function requestMediaPublicationAction(
     });
     if (!duration.ok) {
       return duration.verdict === "rejected"
-        ? { ok: false, mediaId, rejection: "video_duration", message: duration.message }
+        ? { ok: false, mediaId, rejection: "video_duration", message: publicationDurationMessage(duration.reason) }
         : { ok: false, mediaId, message: duration.message };
     }
   }

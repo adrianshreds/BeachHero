@@ -23,10 +23,27 @@ export type UploadClientInput = {
 export type UploadStage = "checking" | "uploading" | "finalizing" | "publishing";
 
 export type UploadClientResult =
-  | { ok: true; mediaId: string; publication?: "published" | "private" }
+  | {
+      ok: true;
+      mediaId: string;
+      publication?: "published" | "private";
+      /**
+       * With `publication: "published"`: the server found the video already
+       * public before this request and sent nothing. It was published earlier.
+       */
+      alreadyPublic?: true;
+    }
   | {
       ok: false;
       message: string;
+      /**
+       * Definite server refusal (HERO-43): the stored video bytes measured over
+       * 20 seconds or unmeasurable. Retrying the same saved file or re-uploading
+       * the same file cannot succeed, so callers end retries and ask for a
+       * replacement file. With `stage: "publication"` the server first confirmed
+       * the video is not public, so any earlier publication uncertainty is over.
+       */
+      refusal?: "video_duration";
       stage?: "validation" | "upload" | "finalize" | "publication";
       mediaId?: string;
       /**
@@ -38,8 +55,8 @@ export type UploadClientResult =
       /**
        * `unknown`: no trustworthy outcome — thrown, or a returned failure the action
        * cannot classify (refusals and RPC/fetch errors share one shape); it may be public.
-       * `not_confirmed`: the server's typed HERO-43 refusal measured the stored video
-       * before publishing and sent no publication request.
+       * `not_confirmed`: publication was not confirmed. With `refusal`, the server
+       * confirmed the video is not public, measured it and sent no publication request.
        * `not_requested`: publish is unchecked, so no publication request was sent;
        * the saved file's existing status is unchanged (and possibly still unknown).
        */
@@ -121,13 +138,16 @@ async function publishSaved(mediaId: string, onStage?: UploadClientInput["onStag
         stage: "publication",
         mediaId,
         publication: "not_confirmed",
-        message: `Not published. ${result.message ?? ""}`.trim(),
+        refusal: "video_duration",
+        message: result.message ?? "Not published. This video is longer than 20 seconds or its length could not be confirmed, so it stays private.",
       };
     }
     // The action returns one `{ ok: false, message }` shape for refusals and for
     // RPC/fetch errors; without a typed discriminator it may already be public.
     if (!result.ok) return publicationUnknown(mediaId, result.message ?? "no reason returned");
-    return { ok: true, mediaId, publication: "published" };
+    return result.alreadyPublic
+      ? { ok: true, mediaId, publication: "published", alreadyPublic: true }
+      : { ok: true, mediaId, publication: "published" };
   } catch {
     return publicationUnknown(mediaId, "no response");
   }
@@ -156,6 +176,7 @@ async function finalizeSaved(input: UploadClientInput, mediaId: string): Promise
         ok: false,
         stage: "validation",
         finalization: "rejected",
+        refusal: "video_duration",
         message: finalized.message ?? "Videos must be 20 seconds or less.",
       };
     }
