@@ -31,16 +31,16 @@ jobs:
         run: npm ci
       - name: Load historical fixtures before retirement
         env:
-          PGDATABASE: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+          REVIEW_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
         run: |
           set -eu
           supabase db reset --version 20261103210000
           node apps/web/scripts/verify-4244.mjs seed
-          psql -Xv ON_ERROR_STOP=1 -f scripts/verify-4244/seed.sql
-          psql -XAt -v ON_ERROR_STOP=1 -f scripts/verify-4244/snapshot.sql > /tmp/history-before
+          psql "$REVIEW_DATABASE_URL" -Xv ON_ERROR_STOP=1 -f scripts/verify-4244/seed.sql
+          psql "$REVIEW_DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -f scripts/verify-4244/snapshot.sql > /tmp/history-before
           awk -F'|' 'NF!=3 || $2<1 || !$3 {exit 1} END {if (NR!=7) exit 1}' /tmp/history-before
           supabase migration up --local
-          psql -XAt -v ON_ERROR_STOP=1 -f scripts/verify-4244/snapshot.sql > /tmp/history-after
+          psql "$REVIEW_DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -f scripts/verify-4244/snapshot.sql > /tmp/history-after
           diff /tmp/history-before /tmp/history-after
       - name: Build web
         working-directory: apps/web
@@ -60,11 +60,11 @@ jobs:
             sleep 1
           done
           curl -sf -o /dev/null --max-time 2 http://127.0.0.1:3000/privacy
-          export PGDATABASE=postgresql://postgres:postgres@127.0.0.1:54322/postgres
-          export CLAIM_ID=$(psql -XAtc 'select id from public.identity_claims limit 1')
-          export SESSION_ID=$(psql -XAtc 'select id from public.surf_sessions limit 1')
+          export REVIEW_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres
+          export CLAIM_ID=$(psql "$REVIEW_DATABASE_URL" -XAtc 'select id from public.identity_claims limit 1')
+          export SESSION_ID=$(psql "$REVIEW_DATABASE_URL" -XAtc 'select id from public.surf_sessions limit 1')
           node scripts/verify-4244.mjs verify
-          psql -XAt -v ON_ERROR_STOP=1 -f ../../scripts/verify-4244/snapshot.sql > /tmp/history-final
+          psql "$REVIEW_DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -f ../../scripts/verify-4244/snapshot.sql > /tmp/history-final
           diff /tmp/history-before /tmp/history-final
           cat /tmp/history-final
       - name: Stop local Supabase
