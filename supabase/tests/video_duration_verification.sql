@@ -3,6 +3,9 @@
 -- Rollback-owned synthetic fixture (@example.test users, synthetic Storage
 -- rows). Storage rows here are metadata only; the physical object + Storage
 -- API lifecycle is covered by apps/web/scripts/video-duration.integration.mts.
+-- Every role switch also sets the matching JWT claims: the owner's claims only
+-- while acting as that owner, service_role claims for the server, and none after
+-- reset role, so trusted (postgres) steps are never mistaken for a client.
 begin;
 set local lock_timeout='3s';
 set local statement_timeout='20s';
@@ -63,18 +66,17 @@ begin
  end if;
 
  -- Missing: owner finalize of an unmeasured video is refused.
- perform set_config('request.jwt.claim.sub',uowner::text,true);perform set_config('request.jwt.claim.role','authenticated',true);perform set_config('request.jwt.claims',json_build_object('sub',uowner,'role','authenticated')::text,true);
- execute 'set local role authenticated';
+ perform set_config('request.jwt.claim.sub',uowner::text,true);perform set_config('request.jwt.claim.role','authenticated',true);perform set_config('request.jwt.claims',json_build_object('sub',uowner,'role','authenticated')::text,true);execute 'set local role authenticated';
  denied:=false;begin perform public.finalize_media_upload(v1); exception when sqlstate 'P0001' then if sqlerrm<>'trusted server-measured video duration is missing or stale' then raise; end if; denied:=true; end;
  if not denied then raise exception 'unmeasured video finalized'; end if;
  denied:=false;begin perform public.record_video_duration_verification(v1,o1,'ver-a',20000,1000); exception when insufficient_privilege then denied:=true; end;
  if not denied then raise exception 'authenticated forged a measurement'; end if;
  denied:=false;begin perform public.trusted_media_object_identity(v1); exception when insufficient_privilege then denied:=true; end;
  if not denied then raise exception 'authenticated read an object identity'; end if;
- execute 'reset role';
+ execute 'reset role';perform set_config('request.jwt.claim.sub','',true);perform set_config('request.jwt.claim.role','',true);perform set_config('request.jwt.claims','{}',true);
 
  -- Server (service_role) recording: exact rational boundary and version binding.
- execute 'set local role service_role';
+ perform set_config('request.jwt.claim.sub','',true);perform set_config('request.jwt.claim.role','service_role',true);perform set_config('request.jwt.claims','{"role":"service_role"}',true);execute 'set local role service_role';
  if (public.trusted_media_object_identity(v1)->>'object_version') is distinct from 'ver-a'
   or (public.trusted_media_object_identity(v1)->>'object_id')::uuid is distinct from o1
   or (public.trusted_media_object_identity(v1)->>'object_size')::bigint is distinct from 1024
@@ -95,14 +97,14 @@ begin
  if not denied then raise exception 'photo measurement recorded'; end if;
  perform public.record_video_duration_verification(v1,o1,'ver-a',20000,1000);  -- exactly 20 s
  perform public.record_video_duration_verification(v5,o5,'ver-a',20000,1000);
- execute 'reset role';
+ execute 'reset role';perform set_config('request.jwt.claim.sub','',true);perform set_config('request.jwt.claim.role','',true);perform set_config('request.jwt.claims','{}',true);
 
  -- Stale: the object is overwritten (new version) after measurement.
  update storage.objects set version='ver-b' where id=o1;
- execute 'set local role authenticated';
+ perform set_config('request.jwt.claim.sub',uowner::text,true);perform set_config('request.jwt.claim.role','authenticated',true);perform set_config('request.jwt.claims',json_build_object('sub',uowner,'role','authenticated')::text,true);execute 'set local role authenticated';
  denied:=false;begin perform public.finalize_media_upload(v1); exception when sqlstate 'P0001' then if sqlerrm<>'trusted server-measured video duration is missing or stale' then raise; end if; denied:=true; end;
  if not denied then raise exception 'stale measurement finalized'; end if;
- execute 'reset role';
+ execute 'reset role';perform set_config('request.jwt.claim.sub','',true);perform set_config('request.jwt.claim.role','',true);perform set_config('request.jwt.claims','{}',true);
  -- Same version but a different size is also stale.
  update storage.objects set version='ver-a', metadata='{"size":1025,"mimetype":"video/mp4"}' where id=o1;
  if public.media_video_duration_trusted(v1,'video','video/mp4','media-private',uowner||'/'||v1||'.mp4',true) then raise exception 'size change not stale'; end if;
@@ -114,7 +116,7 @@ begin
  delete from storage.objects where id=o5;
  insert into storage.objects(bucket_id,name,owner,owner_id,metadata,version)
  values('media-private',uowner||'/'||v5||'.mp4',uowner,uowner::text,'{"size":1024,"mimetype":"video/mp4"}','ver-a');
- execute 'set local role authenticated';
+ perform set_config('request.jwt.claim.sub',uowner::text,true);perform set_config('request.jwt.claim.role','authenticated',true);perform set_config('request.jwt.claims',json_build_object('sub',uowner,'role','authenticated')::text,true);execute 'set local role authenticated';
  denied:=false;begin perform public.finalize_media_upload(v5); exception when sqlstate 'P0001' then if sqlerrm<>'trusted server-measured video duration is missing or stale' then raise; end if; denied:=true; end;
  if not denied then raise exception 'replaced object finalized on the old measurement'; end if;
 
@@ -126,16 +128,16 @@ begin
  if not public.public_media_eligible(v1) or not public.public_media_eligible(p1) then raise exception 'published media not eligible'; end if;
  if not exists(select 1 from public.media_public_gallery where id=v1) then raise exception 'gallery disagrees with eligibility'; end if;
  if public.publish_owned_media(v1)<>v1 then raise exception 'publish retry not idempotent'; end if;
- execute 'reset role';
+ execute 'reset role';perform set_config('request.jwt.claim.sub','',true);perform set_config('request.jwt.claim.role','',true);perform set_config('request.jwt.claims','{}',true);
 
  -- Replacement after publication ends eligibility and blocks re-publication.
  update storage.objects set version='ver-c' where id=o1;
  if public.public_media_eligible(v1) then raise exception 'replaced published video still eligible'; end if;
  if exists(select 1 from public.media_public_gallery where id=v1) then raise exception 'replaced video still in gallery'; end if;
- execute 'set local role authenticated';
+ perform set_config('request.jwt.claim.sub',uowner::text,true);perform set_config('request.jwt.claim.role','authenticated',true);perform set_config('request.jwt.claims',json_build_object('sub',uowner,'role','authenticated')::text,true);execute 'set local role authenticated';
  denied:=false;begin perform public.publish_owned_media(v1); exception when sqlstate 'P0001' then if sqlerrm<>'trusted server-measured video duration is missing or stale' then raise; end if; denied:=true; end;
  if not denied then raise exception 'replaced video re-published'; end if;
- execute 'reset role';
+ execute 'reset role';perform set_config('request.jwt.claim.sub','',true);perform set_config('request.jwt.claim.role','',true);perform set_config('request.jwt.claims','{}',true);
  if (select status from public.media_assets where id=v1)<>'ready' then raise exception 'replaced row was altered'; end if;
  if not exists(select 1 from public.owner_media_publications where media_id=v1) then raise exception 'publication receipt removed'; end if;
 
