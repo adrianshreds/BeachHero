@@ -1,4 +1,7 @@
+import type { Metadata } from "next";
 import { PageHeader } from "@/components/page-header";
+
+export const metadata: Metadata = { title: "Sessions" };
 
 // Retired page: parent access gates remain; do not fetch private history.
 export default function RetiredPage() {
