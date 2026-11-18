@@ -1,0 +1,77 @@
+name: HERO-40 live verify (disposable local Supabase, do not merge)
+
+# Verification-only workflow for the q/HERO-40-verify branch. Boots the same
+# disposable local Supabase stack as supabase.yml with demo keys, builds and
+# starts the web app locally, and uses synthetic @example.test accounts and
+# synthetic bytes. No hosted project, no secrets, no deployment.
+on:
+  push:
+    branches: [q/HERO-40-verify]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Owner publication + anonymous retrieval (local Supabase + next start)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+      SUPABASE_SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Start local Supabase
+        run: supabase start
+      - name: Reset database (apply migrations + seed)
+        run: supabase db reset
+      - name: Unregistered owner publication SQL fixtures (rollback-owned, informational)
+        continue-on-error: true
+        run: |
+          DB=postgresql://postgres:postgres@127.0.0.1:54322/postgres
+          rc=0
+          for f in owner_publication owner_publication_linked_drop single_account_optional_time; do
+            if psql "$DB" -v ON_ERROR_STOP=1 -q -f "supabase/tests/$f.sql"; then echo "PASS $f"; else echo "FAIL $f"; rc=1; fi
+          done
+          exit $rc
+      - name: Reset database again before live run
+        run: supabase db reset
+      - name: Install web dependencies
+        working-directory: apps/web
+        run: npm ci
+      - name: Owner publication unit suite
+        working-directory: apps/web
+        run: npm run test:owner-publication
+      - name: Build web
+        working-directory: apps/web
+        run: npm run build
+      - name: HERO-40 live owner publication + anonymous retrieval
+        working-directory: apps/web
+        env:
+          HERO40_HTTP_BASE_URL: http://127.0.0.1:3000
+        run: |
+          set -euo pipefail
+          node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000 > /tmp/next.log 2>&1 &
+          SERVER=$!
+          trap 'kill $SERVER 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null --max-time 2 http://127.0.0.1:3000/privacy && break
+            kill -0 $SERVER || { cat /tmp/next.log; exit 1; }
+            sleep 1
+          done
+          curl -sf -o /dev/null --max-time 2 http://127.0.0.1:3000/privacy
+          node --experimental-strip-types --test scripts/hero40-live-verify.integration.mts
+      - name: Next server log
+        if: always()
+        run: tail -n 80 /tmp/next.log || true
+      - name: Stop local Supabase
+        if: always()
+        run: supabase stop
