@@ -167,6 +167,44 @@ test('viewer: signed-in member gets give or withdraw; the owner gets no button',
   assert.match(html, /Other members can give your media a shaka/);
 });
 
+test('viewer: a Supabase anonymous session gets the sign-in link, not the give button (QA #69)', async () => {
+  const html = await renderViewer({ user: { id: 'anon-session', is_anonymous: true }, rpc: async () => ({ data: summaryRow(2), error: null }) });
+  assert.match(html, /2 shakas/);
+  assert.match(html, />Sign in to give a shaka<\/a>/);
+  assert.doesNotMatch(html, /Give a shaka<\/button>/);
+  assert.doesNotMatch(html, /name="intent"/);
+});
+
+test('action: a Supabase anonymous session is refused before any shaka RPC', async () => {
+  const calls = [];
+  const s = setup({ user: { id: 'anon-session', is_anonymous: true }, calls, rpc: async () => ({ data: summaryRow(1, true), error: null }) });
+  const { setMediaShakaAction } = s.load('@/app/actions/media-shaka');
+  const fd = new FormData(); fd.set('media_id', MEDIA_ID); fd.set('intent', 'give');
+  const result = await setMediaShakaAction({ ok: false, message: null, summary: null }, fd);
+  assert.equal(result.ok, false);
+  assert.equal(result.message, 'Sign in to give a shaka.');
+  assert.equal(calls.filter(([name]) => /shaka/.test(name) && name !== 'media_shaka_summary').length, 0);
+});
+
+test('panel view: closing after publication withdrawal hides the count and every control (QA #69)', () => {
+  const s = setup().load('@/lib/media/shaka-summary');
+  const summary = { count: 4, viewerHasShaka: true, viewerIsOwner: false };
+  assert.deepEqual({ ...s.shakaPanelView({ closed: true, summary, member: true }) }, { showCount: false, control: 'none' });
+  assert.deepEqual({ ...s.shakaPanelView({ closed: true, summary: { ...summary, viewerIsOwner: true }, member: true }) }, { showCount: false, control: 'none' });
+  assert.deepEqual({ ...s.shakaPanelView({ closed: false, summary, member: true }) }, { showCount: true, control: 'toggle' });
+  assert.deepEqual({ ...s.shakaPanelView({ closed: false, summary, member: false }) }, { showCount: true, control: 'sign-in' });
+  assert.deepEqual({ ...s.shakaPanelView({ closed: false, summary: { ...summary, viewerIsOwner: true }, member: true }) }, { showCount: true, control: 'owner-note' });
+  assert.equal(s.isShakaMember(null), false);
+  assert.equal(s.isShakaMember({ id: 'a', is_anonymous: true }), false);
+  assert.equal(s.isShakaMember({ id: 'm', is_anonymous: false }), true);
+  assert.equal(s.isShakaMember({ id: 'm' }), true);
+  // The component renders the count only through the view, and the status/alert regions stay outside it.
+  const src = readFileSync('src/components/media-shaka.tsx', 'utf8');
+  assert.match(src, /view\.showCount \? \(\s*<p id=\{ids\.count\}/);
+  assert.equal((src.match(/shakaCountLabel\(/g) ?? []).length, 1);
+  assert.match(src, /role="status"/);
+});
+
 test('shaka panel keeps live regions mounted and labels the button by the count', async () => {
   const html = await renderViewer({ user: { id: 'u' }, rpc: async () => ({ data: summaryRow(1), error: null }) });
   assert.match(html, /role="status"/);

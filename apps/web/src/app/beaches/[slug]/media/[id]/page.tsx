@@ -9,6 +9,7 @@ import { secondaryButtonClass } from "@/components/ui-links";
 import { getBeachBySlug } from "@/data/beaches";
 import { getPublicGalleryItem } from "@/lib/media/gallery";
 import { getMediaShakaSummary } from "@/lib/media/shakas";
+import { isShakaMember } from "@/lib/media/shaka-summary";
 import { isRetryablePublicMediaFailure } from "@/lib/media/public-media-failure";
 import { gallerySearchQuery, publicMediaNavigation } from "@/lib/media/public-navigation";
 import { appendSafeNext, safeRedirectPath } from "@/lib/auth/safe-redirect";
@@ -167,7 +168,7 @@ export default async function PublicMediaDetailPage({
         <MediaShaka
           mediaId={item.id}
           initialSummary={shakaSummary}
-          signedIn={Boolean(user)}
+          signedIn={isShakaMember(user)}
           signInHref={appendSafeNext("/sign-in", safeRedirectPath(navigation.detailHref))}
         />
       ) : null}

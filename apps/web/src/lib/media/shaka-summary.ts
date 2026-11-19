@@ -52,3 +52,25 @@ export function shakaErrorMessage(message: string | undefined): string {
   if (text.includes("not available for shakas")) return SHAKA_UNAVAILABLE_MESSAGE;
   return SHAKA_FAILED_MESSAGE;
 }
+
+export type ShakaPanelControl = "none" | "owner-note" | "toggle" | "sign-in";
+
+/**
+ * What the shaka panel shows. Once the server says the item is no longer public
+ * the panel is closed: no count and no control, only the status announcement.
+ * A Supabase anonymous session is not a member, so it gets the sign-in link.
+ */
+export function shakaPanelView(input: {
+  closed: boolean;
+  summary: ShakaSummary;
+  member: boolean;
+}): { showCount: boolean; control: ShakaPanelControl } {
+  if (input.closed) return { showCount: false, control: "none" };
+  if (input.summary.viewerIsOwner) return { showCount: true, control: "owner-note" };
+  return { showCount: true, control: input.member ? "toggle" : "sign-in" };
+}
+
+/** A signed-in, non-anonymous account (Supabase anonymous sessions are not members). */
+export function isShakaMember(user: { is_anonymous?: boolean | null } | null | undefined): boolean {
+  return Boolean(user) && user?.is_anonymous !== true;
+}

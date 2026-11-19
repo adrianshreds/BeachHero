@@ -5,6 +5,7 @@ import { isMediaUuid } from "@/lib/media/owner-media-status";
 import {
   SHAKA_FAILED_MESSAGE,
   SHAKA_SIGN_IN_MESSAGE,
+  isShakaMember,
   parseShakaIntent,
   parseShakaSummary,
   shakaErrorMessage,
@@ -30,7 +31,7 @@ export async function setMediaShakaAction(
     const {
       data: { user },
     } = await supabase.auth.getUser();
-    if (!user) {
+    if (!isShakaMember(user)) {
       return { ok: false, message: SHAKA_SIGN_IN_MESSAGE, summary: null };
     }
 
