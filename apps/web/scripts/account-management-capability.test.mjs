@@ -110,6 +110,9 @@ const REVIEWED_WINDOW = Object.freeze({
   "20261118100000_costa_ballena_pilot_beaches.sql": "fd5fed517702089ac24b6f2de9a505ca271929f49d94648385f403212de14f29",
   // HERO-80, hand-pinned for review; see docs/HERO80_TRUSTED_VIDEO_DURATION.md.
   "20261118200000_hero80_trusted_video_duration.sql": "9dac83b9019cb562d4956de30b57ad9ba2ac5e71eee99e8755aa1608ee7e250b",
+  // HERO-81, hand-pinned for review: media_shakas table (no client grants) and
+  // give/withdraw/summary SECURITY DEFINER functions gated by public_media_eligible.
+  "20261118210000_hero81_media_shakas.sql": "68a2f465a158c16ecd873510d809decbfc005737c841c57fcfa4c6b64ada47af",
 });
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 

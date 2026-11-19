@@ -260,6 +260,7 @@ if (!existsSync(workflow)) {
     "media_galleries_and_footage_inbox.sql",
     "rls_footage_matching.sql",
     "video_duration_verification.sql",
+    "media_shakas.sql",
     "rls_moderation_reports.sql",
     "costa_ballena_pilot_beaches.sql",
     "node scripts/run-retirement-tap.mjs",
@@ -272,6 +273,7 @@ if (!existsSync(workflow)) {
     "test:find-footage",
     "test:invite-http",
     "test:moderation-reports",
+    "test:media-shakas",
   ]) {
     if (!registered(needle)) {
       fail(`supabase workflow missing executable RLS step marker: ${needle}`);

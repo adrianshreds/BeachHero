@@ -245,6 +245,14 @@ jobs:
           -v ON_ERROR_STOP=1
           -f supabase/tests/video_duration_verification.sql
 
+      - name: Media shakas SQL (HERO-81)
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/media_shakas.sql
+
       - name: Privacy-safe historical footage matching (HERO-16)
         env:
           PGPASSWORD: postgres
@@ -445,6 +453,14 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU
         run: npm run test:video-duration-live
 
+      - name: Media shakas concurrent API (HERO-81)
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+          SUPABASE_SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU
+        run: npm run test:media-shakas
+
       - name: Moderation reports authenticated API (HERO-19)
         working-directory: apps/web
         env:
@@ -492,6 +508,38 @@ jobs:
                        left join public.media_video_duration_verifications v on v.media_id = b.id
                        where v.source is distinct from 'legacy_public')
             then raise exception 're-apply backfill did not grandfather every public video as legacy_public'; end if;
+          end $$;
+          SQL
+
+      - name: HERO-81 rollback rehearsal (down, verify, re-apply, verify)
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -X -v ON_ERROR_STOP=1 <<'SQL'
+          create temp table hero81_before as
+            select id from public.media_assets where public.public_media_eligible(id);
+          \i supabase/rollbacks/20261118210000_hero81_media_shakas.down.sql
+          do $$ begin
+            if to_regclass('public.media_shakas') is not null
+              or to_regprocedure('public.give_media_shaka(uuid)') is not null
+              or to_regprocedure('public.withdraw_media_shaka(uuid)') is not null
+              or to_regprocedure('public.media_shaka_summary(uuid)') is not null
+              or to_regprocedure('public.media_shaka_summary_for(uuid,uuid)') is not null
+              or to_regprocedure('public.media_shaka_actor()') is not null
+            then raise exception 'HERO-81 rollback incomplete'; end if;
+            if exists (select 1 from hero81_before b where not public.public_media_eligible(b.id))
+            then raise exception 'HERO-81 rollback changed public eligibility'; end if;
+          end $$;
+          \i supabase/migrations/20261118210000_hero81_media_shakas.sql
+          do $$ begin
+            if to_regclass('public.media_shakas') is null
+              or not has_function_privilege('anon','public.media_shaka_summary(uuid)','EXECUTE')
+              or not has_function_privilege('authenticated','public.give_media_shaka(uuid)','EXECUTE')
+              or has_function_privilege('anon','public.give_media_shaka(uuid)','EXECUTE')
+              or has_table_privilege('authenticated','public.media_shakas','SELECT')
+            then raise exception 'HERO-81 re-apply did not restore the expected grants'; end if;
+            if exists (select 1 from hero81_before b where not public.public_media_eligible(b.id))
+            then raise exception 'HERO-81 re-apply changed public eligibility'; end if;
           end $$;
           SQL
 
