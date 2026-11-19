@@ -3,7 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { Suspense } from "react";
 import { OfflineNotice } from "@/components/offline-notice";
 import { SiteFooter } from "@/components/site-footer";
-import { SiteHeader } from "@/components/site-header";
+import { SiteHeaderSession } from "@/components/site-header-session";
 import { getPublicSiteOrigin } from "@/lib/public-site";
 import "./globals.css";
 
@@ -43,7 +43,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     >
       <body className="flex min-h-full flex-col bg-zinc-50 text-zinc-900">
         <Suspense fallback={<header className="border-b border-zinc-200 bg-zinc-50 h-14" />}>
-          <SiteHeader />
+          <SiteHeaderSession />
         </Suspense>
         <OfflineNotice />
         <div className="flex flex-1 flex-col">{children}</div>

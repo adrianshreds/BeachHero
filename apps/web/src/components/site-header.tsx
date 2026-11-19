@@ -13,6 +13,19 @@ const NAV_LINKS = [
 
 const SIGN_IN_HREF = "/sign-in";
 
+/**
+ * Signed-in header state, supplied per request by the server wrapper
+ * (SiteHeaderSession). `null`/absent means a guest: only "Sign in" is shown.
+ * Links are already filtered to destinations this account may open.
+ */
+export type SiteHeaderAccount = {
+  links: readonly { href: string; label: string }[];
+  signOutAction: () => void | Promise<void>;
+};
+
+const SIGN_OUT_CLASS =
+  "rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900";
+
 function linkClass(active: boolean) {
   return [
     "rounded-md px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900",
@@ -22,8 +35,22 @@ function linkClass(active: boolean) {
   ].join(" ");
 }
 
-export function SiteHeader() {
+export function SiteHeader({
+  account = null,
+}: { account?: SiteHeaderAccount | null } = {}) {
   const pathname = usePathname();
+  // Signed-in headers carry more links, so the inline nav waits for lg.
+  const signedIn = account !== null;
+  const desktopNavClass = signedIn
+    ? "hidden items-center gap-1 lg:flex"
+    : "hidden items-center gap-1 md:flex";
+  const toggleClass = [
+    "inline-flex items-center rounded-md border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-800",
+    signedIn ? "lg:hidden" : "md:hidden",
+  ].join(" ");
+  const mobileMenuClass = signedIn
+    ? "border-t border-zinc-200 lg:hidden"
+    : "border-t border-zinc-200 md:hidden";
   const [open, setOpen] = useState(false);
   const menuId = useId();
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -63,10 +90,7 @@ export function SiteHeader() {
           </span>
         </Link>
 
-        <nav
-          aria-label="Primary"
-          className="hidden items-center gap-1 md:flex"
-        >
+        <nav aria-label="Primary" className={desktopNavClass}>
           {NAV_LINKS.map((link) => (
             <Link
               key={link.href}
@@ -77,18 +101,41 @@ export function SiteHeader() {
               {link.label}
             </Link>
           ))}
-          <Link
-            href={SIGN_IN_HREF}
-            className="ml-2 rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
-          >
-            Sign in
-          </Link>
+          {account ? (
+            <>
+              {account.links.map((link, index) => (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  className={[
+                    linkClass(isActive(link.href)),
+                    index === 0 ? "ml-2" : "",
+                  ].join(" ")}
+                  aria-current={pathname === link.href ? "page" : undefined}
+                >
+                  {link.label}
+                </Link>
+              ))}
+              <form action={account.signOutAction} className="ml-2">
+                <button type="submit" className={SIGN_OUT_CLASS}>
+                  Sign out
+                </button>
+              </form>
+            </>
+          ) : (
+            <Link
+              href={SIGN_IN_HREF}
+              className="ml-2 rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+            >
+              Sign in
+            </Link>
+          )}
         </nav>
 
         <button
           ref={toggleRef}
           type="button"
-          className="inline-flex items-center rounded-md border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-800 md:hidden"
+          className={toggleClass}
           aria-expanded={open}
           aria-controls={menuId}
           onClick={() => setOpen((value) => !value)}
@@ -100,7 +147,7 @@ export function SiteHeader() {
       <div
         id={menuId}
         hidden={!open}
-        className="border-t border-zinc-200 md:hidden"
+        className={mobileMenuClass}
       >
         <nav
           aria-label="Mobile primary"
@@ -117,13 +164,40 @@ export function SiteHeader() {
               {link.label}
             </Link>
           ))}
-          <Link
-            href={SIGN_IN_HREF}
-            className={linkClass(false)}
-            onClick={() => setOpen(false)}
-          >
-            Sign in
-          </Link>
+          {account ? (
+            <>
+              {account.links.map((link) => (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  className={linkClass(isActive(link.href))}
+                  aria-current={pathname === link.href ? "page" : undefined}
+                  onClick={() => setOpen(false)}
+                >
+                  {link.label}
+                </Link>
+              ))}
+              <form
+                action={account.signOutAction}
+                onSubmit={() => setOpen(false)}
+              >
+                <button
+                  type="submit"
+                  className={`${linkClass(false)} w-full text-left`}
+                >
+                  Sign out
+                </button>
+              </form>
+            </>
+          ) : (
+            <Link
+              href={SIGN_IN_HREF}
+              className={linkClass(false)}
+              onClick={() => setOpen(false)}
+            >
+              Sign in
+            </Link>
+          )}
         </nav>
       </div>
     </header>

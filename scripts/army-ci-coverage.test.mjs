@@ -232,7 +232,7 @@ test("existing Supabase SQL suites, retirement TAP runner and permissions are pr
     "rls_media_ownership", "rls_surf_drop_capture_lock", "rls_surf_session_manual",
     "rls_surf_session_confirmation", "surfhero_monthly_rankings", "media_galleries_and_footage_inbox",
     "rls_footage_matching", "rls_moderation_reports", "display_name_privacy",
-    "video_duration_verification",
+    "video_duration_verification", "media_shakas",
   ]) assert.ok(yml.includes(`-f supabase/tests/${sql}.sql`), `SQL suite ${sql} dropped`);
   assert.ok(yml.includes("run: node scripts/run-retirement-tap.mjs"), "retirement TAP dropped");
   assert.ok(!/^permissions:/m.test(yml) && !/^permissions:/m.test(web()), "workflow permissions introduced/changed");

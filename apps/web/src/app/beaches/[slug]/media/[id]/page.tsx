@@ -3,10 +3,13 @@ import Link from "next/link";
 import { PublicMediaPreview } from "@/components/public-media-preview";
 import { notFound } from "next/navigation";
 import { MediaReportForm } from "@/components/media-report-form";
+import { MediaShaka } from "@/components/media-shaka";
 import { StatePanel } from "@/components/state-panel";
 import { secondaryButtonClass } from "@/components/ui-links";
 import { getBeachBySlug } from "@/data/beaches";
 import { getPublicGalleryItem } from "@/lib/media/gallery";
+import { getMediaShakaSummary } from "@/lib/media/shakas";
+import { isShakaMember } from "@/lib/media/shaka-summary";
 import { isRetryablePublicMediaFailure } from "@/lib/media/public-media-failure";
 import { gallerySearchQuery, publicMediaNavigation } from "@/lib/media/public-navigation";
 import { appendSafeNext, safeRedirectPath } from "@/lib/auth/safe-redirect";
@@ -108,6 +111,8 @@ export default async function PublicMediaDetailPage({
   } = await supabase.auth.getUser();
   const showReport = query.report === "1";
   const returnTo = navigation.detailHref;
+  // HERO-81: the shaka panel is optional; viewing never depends on it.
+  const shakaSummary = await getMediaShakaSummary(item.id);
 
   return (
     <main className="mx-auto w-full min-w-0 max-w-3xl break-words space-y-8 px-4 py-10 sm:px-6 sm:py-14">
@@ -158,6 +163,15 @@ export default async function PublicMediaDetailPage({
           on this page.
         </figcaption>
       </figure>
+
+      {shakaSummary ? (
+        <MediaShaka
+          mediaId={item.id}
+          initialSummary={shakaSummary}
+          signedIn={isShakaMember(user)}
+          signInHref={appendSafeNext("/sign-in", safeRedirectPath(navigation.detailHref))}
+        />
+      ) : null}
 
       <div className="flex flex-wrap gap-3">
         <Link href={navigation.beachHref} className={secondaryButtonClass}>
