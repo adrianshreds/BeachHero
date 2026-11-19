@@ -1,16 +1,19 @@
 /**
  * HERO-81 authenticated API tests against local Supabase: concurrent shaka
  * requests, publication withdrawal racing new shakas, and access controls.
- * Synthetic @example.test accounts and bytes only.
+ * Also: two disposable accounts give, reload and withdraw independently,
+ * then every fixture is deleted. Synthetic @example.test accounts and bytes only.
  *
  *   npm run test:media-shakas
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
   createAnonClient,
+  localAnonKey,
+  localSupabaseUrl,
   createServiceClient,
   createSignedInTestUser,
 } from "./lib/supabase-test.ts";
@@ -22,6 +25,21 @@ async function summary(client: SupabaseClient, mediaId: string): Promise<Summary
   assert.equal(error, null, error?.message);
   return (data ?? []) as Summary[];
 }
+
+// A page reload: a brand-new client with no shared state signs in again, so
+// every value it reads comes from the database, not from the first session.
+async function reloadSession(user: { email: string; password: string; userId: string }): Promise<SupabaseClient> {
+  const client = createClient(localSupabaseUrl, localAnonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const signedIn = await client.auth.signInWithPassword({ email: user.email, password: user.password });
+  assert.equal(signedIn.error, null, signedIn.error?.message);
+  assert.equal(signedIn.data.user?.id, user.userId, "reload must sign in the same account");
+  return client;
+}
+
+const view = (shaka_count: number, viewer_has_shaka: boolean): Summary[] =>
+  [{ shaka_count, viewer_has_shaka, viewer_is_owner: false }];
 
 async function seedOwnerPublishedPhoto(owner: { client: SupabaseClient; userId: string }, beachId: string) {
   const admin = createServiceClient();
@@ -142,6 +160,111 @@ describe("HERO-81 media shakas API", () => {
     for (const [i, l] of late.entries()) {
       assert.equal((await summary(l.client, mediaId))[0].viewer_has_shaka, !lateResults[i].error,
         "a late give's visible state must match its reported result");
+    }
+  });
+
+  it("two accounts give, reload and withdraw shakas independently, then fixtures are removed", async () => {
+    const admin = createServiceClient();
+    const { data: beach, error: beachError } = await admin.from("beaches").select("id").eq("is_public", true).limit(1).single();
+    assert.equal(beachError, null, beachError?.message);
+
+    const users: Awaited<ReturnType<typeof createSignedInTestUser>>[] = [];
+    let mediaId: string | undefined;
+    let storagePath: string | undefined;
+    try {
+      const owner = await createSignedInTestUser({ label: "hero81-2u-owner", roles: [] });
+      users.push(owner);
+      const alice = await createSignedInTestUser({ label: "hero81-2u-a", roles: ["surfer"] });
+      users.push(alice);
+      const bob = await createSignedInTestUser({ label: "hero81-2u-b", roles: ["surfer"] });
+      users.push(bob);
+      mediaId = await seedOwnerPublishedPhoto(owner, beach!.id);
+      storagePath = `${owner.userId}/2026/${mediaId}.jpg`;
+      const anon = createAnonClient();
+
+      // Fresh published media: nobody has given a shaka.
+      assert.deepEqual(await summary(alice.client, mediaId), view(0, false));
+      assert.deepEqual(await summary(bob.client, mediaId), view(0, false));
+
+      // A gives. A sees its own shaka; B sees the count but not as its own.
+      const aGive = await alice.client.rpc("give_media_shaka", { p_media_id: mediaId });
+      assert.equal(aGive.error, null, aGive.error?.message);
+      assert.deepEqual(aGive.data, view(1, true), "give returns the giver's new state");
+      assert.deepEqual(await summary(bob.client, mediaId), view(1, false));
+
+      // B gives independently.
+      const bGive = await bob.client.rpc("give_media_shaka", { p_media_id: mediaId });
+      assert.equal(bGive.error, null, bGive.error?.message);
+      assert.deepEqual(bGive.data, view(2, true));
+      assert.deepEqual(await summary(alice.client, mediaId), view(2, true));
+
+      // Both reload: the state survives a brand-new session for each account
+      // and a signed-out visitor sees the same count.
+      const aliceReloaded = await reloadSession(alice);
+      const bobReloaded = await reloadSession(bob);
+      assert.deepEqual(await summary(aliceReloaded, mediaId), view(2, true));
+      assert.deepEqual(await summary(bobReloaded, mediaId), view(2, true));
+      assert.deepEqual(await summary(anon, mediaId), view(2, false));
+
+      // A withdraws from the reloaded session. Only A's shaka goes.
+      const aWithdraw = await aliceReloaded.rpc("withdraw_media_shaka", { p_media_id: mediaId });
+      assert.equal(aWithdraw.error, null, aWithdraw.error?.message);
+      assert.deepEqual(aWithdraw.data, view(1, false), "withdraw returns the withdrawer's new state");
+      // A repeated withdrawal is a no-op and cannot touch B's shaka.
+      const aAgain = await aliceReloaded.rpc("withdraw_media_shaka", { p_media_id: mediaId });
+      assert.equal(aAgain.error, null, aAgain.error?.message);
+      assert.deepEqual(aAgain.data, view(1, false));
+      assert.deepEqual(await summary(bobReloaded, mediaId), view(1, true), "A's withdrawal must not remove B's shaka");
+
+      // Reload again: A's withdrawal and B's shaka both persist.
+      assert.deepEqual(await summary(await reloadSession(alice), mediaId), view(1, false));
+      assert.deepEqual(await summary(await reloadSession(bob), mediaId), view(1, true));
+
+      // B withdraws; A gives again from its original session. Each account
+      // controls only its own shaka.
+      const bWithdraw = await bobReloaded.rpc("withdraw_media_shaka", { p_media_id: mediaId });
+      assert.equal(bWithdraw.error, null, bWithdraw.error?.message);
+      assert.deepEqual(bWithdraw.data, view(0, false));
+      const aRegive = await alice.client.rpc("give_media_shaka", { p_media_id: mediaId });
+      assert.equal(aRegive.error, null, aRegive.error?.message);
+      assert.deepEqual(aRegive.data, view(1, true));
+      assert.deepEqual(await summary(await reloadSession(bob), mediaId), view(1, false));
+
+      // A withdraws: back to zero for everyone, after another reload.
+      const aFinal = await alice.client.rpc("withdraw_media_shaka", { p_media_id: mediaId });
+      assert.equal(aFinal.error, null, aFinal.error?.message);
+      assert.deepEqual(aFinal.data, view(0, false));
+      assert.deepEqual(await summary(await reloadSession(alice), mediaId), view(0, false));
+      assert.deepEqual(await summary(await reloadSession(bob), mediaId), view(0, false));
+      assert.deepEqual(await summary(anon, mediaId), view(0, false));
+      assert.deepEqual(await summary(owner.client, mediaId),
+        [{ shaka_count: 0, viewer_has_shaka: false, viewer_is_owner: true }]);
+    } finally {
+      // Remove every fixture this test created: the media row (its shakas
+      // cascade), the stored bytes, then the accounts.
+      const errors: string[] = [];
+      if (mediaId) {
+        const del = await admin.from("media_assets").delete().eq("id", mediaId);
+        if (del.error) errors.push(`media row: ${del.error.message}`);
+      }
+      if (storagePath) {
+        const rm = await admin.storage.from("media-private").remove([storagePath]);
+        if (rm.error) errors.push(`storage object: ${rm.error.message}`);
+      }
+      for (const user of users) {
+        const { error } = await admin.auth.admin.deleteUser(user.userId);
+        if (error) errors.push(`user ${user.email}: ${error.message}`);
+      }
+      assert.deepEqual(errors, [], "fixture cleanup failed");
+      if (mediaId) {
+        const left = await admin.from("media_assets").select("id").eq("id", mediaId);
+        assert.equal(left.error, null, left.error?.message);
+        assert.deepEqual(left.data, [], "fixture media row must be gone");
+      }
+      for (const user of users) {
+        const gone = await admin.auth.admin.getUserById(user.userId);
+        assert.ok(gone.error || !gone.data.user, `fixture account ${user.email} must be gone`);
+      }
     }
   });
 });
