@@ -128,11 +128,10 @@ const retryButton = /<button type="submit" class="btn">Finish securing file<\/bu
 test('form: unknown state says it could not be confirmed, warns about earlier links and keeps retry', () => {
   const html = renderForm('unknown');
   assert.match(html, /data-storage-state="unknown"/);
-  assert.match(html, /could not confirm whether the stored file is secured/);
-  assert.match(html, /a link shared before the hide may still work/);
+  // Exact wording from the TES-3 brief.
+  assert.match(html, /<p class="text-sm text-zinc-900" data-storage-state="unknown">We couldn’t confirm the file’s status\. Previously shared links may still work\. Use ‘Finish securing file’ to check again\.<\/p>/);
   assert.doesNotMatch(html, /not secured yet/);
   // No promise about the file that an unconfirmed state cannot back up.
-  assert.match(html, /Use &quot;Finish securing file&quot; to check again\./);
   assert.doesNotMatch(html, /never deletes|keeps the original|Nothing was lost/);
   assert.match(html, retryButton);
   assert.match(html, new RegExp(`name="media_id" value="${MEDIA}"`));
