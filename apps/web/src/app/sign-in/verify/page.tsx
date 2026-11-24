@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import { sendEmailOtpAction, verifyEmailOtpAction } from "@/app/actions/auth";
 import { AuthForm } from "@/components/auth-form";
 import { appendSafeNext, safeRedirectPath } from "@/lib/auth/safe-redirect";
@@ -7,16 +8,37 @@ type VerifyPageProps = {
   searchParams: Promise<{ email?: string; next?: string }>;
 };
 
-export default async function VerifySignInPage({ searchParams }: VerifyPageProps) {
-  const params = await searchParams;
-  const email = params.email?.trim() ?? "";
-  const next = safeRedirectPath(params.next);
-
+// Same split as /sign-in: a URL-free shell, with the `email`/`next`-dependent
+// forms and links streamed in below Suspense.
+export default function VerifySignInPage({ searchParams }: VerifyPageProps) {
   return (
     <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 py-12 sm:px-6">
       <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">
         Enter your code
       </h1>
+      <Suspense fallback={<VerifyFallback />}>
+        <VerifyContent searchParams={searchParams} />
+      </Suspense>
+    </main>
+  );
+}
+
+function VerifyFallback() {
+  return (
+    <div aria-busy="true">
+      <p className="mt-2 text-sm text-zinc-600">Loading…</p>
+      <div className="mt-8 h-40 rounded-lg border border-zinc-200 bg-white p-6 shadow-sm" />
+    </div>
+  );
+}
+
+async function VerifyContent({ searchParams }: VerifyPageProps) {
+  const params = await searchParams;
+  const email = params.email?.trim() ?? "";
+  const next = safeRedirectPath(params.next);
+
+  return (
+    <>
       <p className="mt-2 text-sm text-zinc-600">
         {email
           ? `We sent a one-time code to ${email}. It expires after a short time.`
@@ -68,6 +90,6 @@ export default async function VerifySignInPage({ searchParams }: VerifyPageProps
           Use a different email
         </Link>
       </p>
-    </main>
+    </>
   );
 }

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import {
   sendEmailOtpAction,
   signInWithPasswordAction,
@@ -10,16 +11,38 @@ type SignInPageProps = {
   searchParams: Promise<{ next?: string; mode?: string }>;
 };
 
-export default async function SignInPage({ searchParams }: SignInPageProps) {
-  const params = await searchParams;
-  const passwordMode = params.mode === "password";
-  const next = safeRedirectPath(params.next);
-
+// The page shell renders without reading the URL. Everything that depends on
+// `mode` or `next` streams in below Suspense, so navigation stays instant
+// under Cache Components and dev no longer reports URL data outside Suspense.
+export default function SignInPage({ searchParams }: SignInPageProps) {
   return (
     <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 py-12 sm:px-6">
       <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">
         Sign in to BeachHero
       </h1>
+      <Suspense fallback={<SignInFallback />}>
+        <SignInContent searchParams={searchParams} />
+      </Suspense>
+    </main>
+  );
+}
+
+function SignInFallback() {
+  return (
+    <div aria-busy="true">
+      <p className="mt-2 text-sm text-zinc-600">Loading sign-in…</p>
+      <div className="mt-8 h-40 rounded-lg border border-zinc-200 bg-white p-6 shadow-sm" />
+    </div>
+  );
+}
+
+async function SignInContent({ searchParams }: SignInPageProps) {
+  const params = await searchParams;
+  const passwordMode = params.mode === "password";
+  const next = safeRedirectPath(params.next);
+
+  return (
+    <>
       <p className="mt-2 text-sm text-zinc-600">
         {passwordMode
           ? "Use the optional password you added in Settings. Email-code sign-in remains available."
@@ -99,6 +122,6 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
           </>
         )}
       </p>
-    </main>
+    </>
   );
 }

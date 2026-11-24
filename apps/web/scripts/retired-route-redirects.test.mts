@@ -14,6 +14,7 @@ import vm from "node:vm";
 import { test } from "node:test";
 import ts from "typescript";
 import { renderToStaticMarkup } from "react-dom/server";
+import { prerenderToNodeStream } from "react-dom/static";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -282,11 +283,41 @@ test("sendEmailOtpAction: retired next is carried as same-origin path; hostile n
   }
 });
 
+// Sign-in pages stream their URL-dependent content below Suspense, so render to
+// completion (all boundaries resolved) before inspecting forms and links.
+async function renderComplete(element: any): Promise<string> {
+  const { prelude } = await prerenderToNodeStream(element);
+  let html = "";
+  for await (const chunk of prelude) html += chunk.toString();
+  return html;
+}
+
+// HERO-45: the sign-in shell must not read searchParams. With a URL promise
+// that never settles, the heading and Suspense fallback still render
+// synchronously and no query-dependent form or link leaks into the shell.
+for (const [page, heading] of [["src/app/sign-in/page.tsx", "Sign in to BeachHero"], ["src/app/sign-in/verify/page.tsx", "Enter your code"]] as const) {
+  test(`${page}: shell renders without awaiting searchParams`, () => {
+    const h = harness();
+    let read = false;
+    const pending = new Promise(() => {});
+    const searchParams = new Proxy(pending, { get(target, key) { if (key === "then") read = true; const v = Reflect.get(target, key); return typeof v === "function" ? v.bind(target) : v; } });
+    const element = h.load(page).default({ searchParams });
+    assert.equal(typeof element?.then, "undefined", "page component must not be async");
+    assert.equal(read, false, "page shell must not await searchParams");
+    const html = renderToStaticMarkup(element);
+    assert.match(html, new RegExp(`<h1[^>]*>${heading}</h1>`));
+    assert.match(html, /aria-busy="true"/);
+    assert.doesNotMatch(html, /<form|name="next"|href=/);
+    assert.deepEqual(h.calls, []);
+  });
+}
+
 for (const [page, extra] of [["src/app/sign-in/page.tsx", {}], ["src/app/sign-in/page.tsx", { mode: "password" }], ["src/app/sign-in/verify/page.tsx", { email: "synthetic@example.invalid" }]] as const) {
   test(`${page} ${JSON.stringify(extra)}: legacy next round-trips only when safe`, async () => {
     for (const next of [`/app/claims/${id}`, "/mod/sessions", ...OPEN_REDIRECTS]) {
       const h = harness();
-      const html = renderToStaticMarkup(await h.load(page).default({ searchParams: Promise.resolve({ ...extra, next }) }));
+      const html = await renderComplete(h.load(page).default({ searchParams: Promise.resolve({ ...extra, next }) }));
+      assert.doesNotMatch(html, /aria-busy="true"/, "Suspense content must resolve");
       const safe = next.startsWith("/app/") || next.startsWith("/mod/");
       const hidden = [...html.matchAll(/name="next" value="([^"]*)"/g)].map((m) => m[1].replace(/&amp;/g, "&"));
       const forms = page.includes("verify") ? 2 : 1; // verify also has the resend form
