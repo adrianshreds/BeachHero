@@ -31,7 +31,8 @@
     "test:frontdoor": "node --experimental-strip-types --test scripts/mvp-integration.test.mjs scripts/public-gallery-date.test.mts scripts/marketing-home.test.mjs scripts/discovery-metadata.test.mjs scripts/gallery-recovery.test.mjs scripts/frontdoor-registration.test.mjs scripts/smoke-home-composition.test.mjs scripts/webpack-tailwind.test.mjs",
     "test:studio-usability": "node --test scripts/studio-entry-contract.test.mjs scripts/studio-library-recovery.test.mjs",
     "test:video-duration-live": "node --experimental-vm-modules --experimental-strip-types --test scripts/video-duration.integration.mts",
-    "test:media-shakas": "node --experimental-strip-types --test scripts/media-shakas.integration.mts"
+    "test:media-shakas": "node --experimental-strip-types --test scripts/media-shakas.integration.mts",
+    "test:simple-mvp": "node --experimental-vm-modules --experimental-strip-types --test scripts/simple-mvp.integration.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
