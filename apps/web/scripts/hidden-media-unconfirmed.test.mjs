@@ -131,6 +131,9 @@ test('form: unknown state says it could not be confirmed, warns about earlier li
   assert.match(html, /could not confirm whether the stored file is secured/);
   assert.match(html, /a link shared before the hide may still work/);
   assert.doesNotMatch(html, /not secured yet/);
+  // No promise about the file that an unconfirmed state cannot back up.
+  assert.match(html, /Use &quot;Finish securing file&quot; to check again\./);
+  assert.doesNotMatch(html, /never deletes|keeps the original|Nothing was lost/);
   assert.match(html, retryButton);
   assert.match(html, new RegExp(`name="media_id" value="${MEDIA}"`));
 

@@ -12,7 +12,7 @@ const NOTICE: Record<SecureHiddenStorageState, string> = {
     "The stored file is not secured yet, so a link shared before the hide may still work. Retrying is safe and keeps the original.",
   // Storage checks failed: neither "secured" nor "not secured" is known.
   unknown:
-    "We could not confirm whether the stored file is secured, so a link shared before the hide may still work. Retrying is safe and never deletes the file.",
+    "We could not confirm whether the stored file is secured, so a link shared before the hide may still work. Use \"Finish securing file\" to check again.",
 };
 
 /** TES-3 retry: finish moving a hidden item's private original out of the uploader's folder. */
