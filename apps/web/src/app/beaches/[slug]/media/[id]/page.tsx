@@ -10,6 +10,7 @@ import { getBeachBySlug } from "@/data/beaches";
 import { getPublicGalleryItem } from "@/lib/media/gallery";
 import { getMediaShakaSummary } from "@/lib/media/shakas";
 import { isShakaMember } from "@/lib/media/shaka-summary";
+import { SIMPLE_MVP_FEATURES } from "@/lib/simple-mvp";
 import { isRetryablePublicMediaFailure } from "@/lib/media/public-media-failure";
 import { gallerySearchQuery, publicMediaNavigation } from "@/lib/media/public-navigation";
 import { appendSafeNext, safeRedirectPath } from "@/lib/auth/safe-redirect";
@@ -112,7 +113,8 @@ export default async function PublicMediaDetailPage({
   const showReport = query.report === "1";
   const returnTo = navigation.detailHref;
   // HERO-81: the shaka panel is optional; viewing never depends on it.
-  const shakaSummary = await getMediaShakaSummary(item.id);
+  // TES simple MVP: hidden (no lookup) unless the flag is turned back on.
+  const shakaSummary = SIMPLE_MVP_FEATURES.shakas ? await getMediaShakaSummary(item.id) : null;
 
   return (
     <main className="mx-auto w-full min-w-0 max-w-3xl break-words space-y-8 px-4 py-10 sm:px-6 sm:py-14">

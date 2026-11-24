@@ -10,7 +10,12 @@
  *        leave exactly one published item.
  * TES-2  a signed-out visitor finds it by beach + date through the production
  *        gallery library and opens it through the production content route;
- *        empty results and wrong dates/beaches stay empty.
+ *        empty results and wrong dates/beaches stay empty; a short clip plays
+ *        with HTTP Range.
+ * TES-3  only the owner can change or remove their media; a signed-in surfer
+ *        reports it and a moderator hides it through the production actions;
+ *        hidden media is gone from the app and closed in Storage; retries are
+ *        idempotent; the previously issued URL window is recorded.
  *
  * Production modules are loaded unmodified (types stripped) with only the
  * Next.js cookie/session wrappers replaced by real Supabase clients: the
@@ -19,7 +24,8 @@
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { before, describe, it } from "node:test";
+import { readFileSync } from "node:fs";
+import { before, describe, it, type TestContext } from "node:test";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { loadAppModule } from "./lib/load-app-module.ts";
 import { loadStudioActions, type StudioActions } from "./lib/load-studio-actions.ts";
@@ -52,11 +58,17 @@ const PHOTO = Buffer.from(
   "base64",
 );
 
+// Synthetic 20 s H.264 clip shared with the HERO-80 live suite.
+const CLIP = readFileSync(new URL("./fixtures/video-duration/synthetic-20s.mp4", import.meta.url));
+
 type GalleryItem = { id: string; beachSlug: string; mediaType: string; captureLocalDate: string; publicUrl: string; photographerDisplayName: string };
 type GalleryLib = {
   listPublicGalleryForBeach(slug: string, o?: { captureLocalDate?: string }): Promise<{ ok: boolean; items: GalleryItem[]; message?: string }>;
   getPublicGalleryItem(id: string): Promise<{ ok: true; item: GalleryItem } | { ok: false; message: string }>;
 };
+type FormState = { ok: boolean; message: string | null };
+type ReportActions = { submitMediaReportAction(prev: FormState, fd: FormData): Promise<FormState> };
+type ModActions = { hideReportedMediaAction(prev: FormState, fd: FormData): Promise<FormState> };
 type ContentRoute = { GET(req: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> };
 
 async function signedInAccount(label: string, roles: string[] = [], displayName?: string) {
@@ -86,6 +98,21 @@ async function beachId(slug: string) {
   return data!.id as string;
 }
 
+/** Values built inside the vm realm have foreign prototypes; compare as plain data. */
+function plain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+function form(values: Record<string, string>) {
+  const fd = new FormData();
+  for (const [k, val] of Object.entries(values)) fd.set(k, val);
+  return fd;
+}
+function eligibleNow(r: { data: unknown; error: { message: string } | null }) {
+  assert.equal(r.error, null, r.error?.message);
+  assert.equal(typeof r.data, "boolean");
+  return r.data as boolean;
+}
+
 /** The anonymous visitor's view, through production modules only. */
 async function visitorModules() {
   const gallery = await loadAppModule<GalleryLib>("@/lib/media/gallery", { client: visitor, admin });
@@ -111,8 +138,9 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     v = await visitorModules();
   });
 
+  /** Receipts are owner-readable only (service_role has no grant by design). */
   async function publications(mediaId: string) {
-    const { data, error } = await admin
+    const { data, error } = await photographer.client
       .from("owner_media_publications")
       .select("media_id, published_at, withdrawn_at, blocked")
       .eq("media_id", mediaId);
@@ -213,21 +241,227 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
   it("TES-2: wrong date, wrong beach and empty results stay empty; bad dates are refused", async () => {
     const wrongDate = await v.gallery.listPublicGalleryForBeach(BEACH, { captureLocalDate: WRONG_DATE });
     assert.equal(wrongDate.ok, true);
-    assert.deepEqual(wrongDate.items, []);
+    assert.deepEqual(plain(wrongDate.items), []);
 
     const wrongBeach = await v.gallery.listPublicGalleryForBeach(OTHER_BEACH, { captureLocalDate: DATE });
     assert.equal(wrongBeach.ok, true);
-    assert.deepEqual(wrongBeach.items, []);
+    assert.deepEqual(plain(wrongBeach.items), []);
 
     for (const bad of ["2026-02-30", "20-11-2026", "2026-11-20T00:00"]) {
       const r = await v.gallery.listPublicGalleryForBeach(BEACH, { captureLocalDate: bad });
       assert.equal(r.ok, false, `${bad} is refused`);
-      assert.deepEqual(r.items, []);
+      assert.deepEqual(plain(r.items), []);
     }
 
     const missing = await v.gallery.getPublicGalleryItem(randomUUID());
     assert.equal(missing.ok, false);
     assert.equal((await v.open(randomUUID())).status, 404);
     assert.equal((await v.open("not-a-media-id")).status, 400);
+  });
+
+  let clipId: string;
+
+  it("TES-1: a short clip publishes once; a retry reports already public", async () => {
+    const prepared = await studio.prepareMediaUploadAction({
+      beachId: dominicalId,
+      mimeType: "video/mp4",
+      sizeBytes: CLIP.length,
+      captureLocalDate: DATE,
+      captureTakenLocal: null,
+    });
+    assert.equal(prepared.ok, true, prepared.message);
+    clipId = prepared.mediaId!;
+    const up = await photographer.client.storage
+      .from("media-private")
+      .upload(prepared.storagePath!, CLIP, { contentType: "video/mp4", upsert: false });
+    assert.equal(up.error, null, up.error?.message);
+    const fin = await studio.finalizeMediaUploadAction({ mediaId: clipId });
+    assert.equal(fin.ok, true, fin.message);
+    const pub = await studio.requestMediaPublicationAction(clipId);
+    assert.equal(pub.ok, true, pub.message);
+    const retry = (await studio.requestMediaPublicationAction(clipId)) as { ok: boolean; alreadyPublic?: boolean };
+    assert.equal(retry.ok, true);
+    assert.equal(retry.alreadyPublic, true);
+    assert.equal((await publications(clipId)).length, 1);
+  });
+
+  it("TES-2: the signed-out visitor sees photo and clip for the date and plays the clip with Range", async () => {
+    const listed = await v.gallery.listPublicGalleryForBeach(BEACH, { captureLocalDate: DATE });
+    assert.equal(listed.ok, true, listed.message);
+    const mine = listed.items.filter((i) => i.id === photoId || i.id === clipId);
+    assert.deepEqual(plain(mine.map((i) => i.mediaType)).sort(), ["photo", "video"]);
+    for (const i of listed.items) {
+      assert.deepEqual(
+        Object.keys(i).sort(),
+        ["beachName", "beachSlug", "captureLocalDate", "durationSeconds", "heightPx", "id", "mediaType", "photographerDisplayName", "publicUrl", "widthPx"],
+        "no storage path, owner id or internal status reaches the visitor",
+      );
+    }
+
+    const full = await v.open(clipId);
+    assert.equal(full.status, 200);
+    assert.equal(full.headers.get("content-type"), "video/mp4");
+    assert.equal(full.headers.get("accept-ranges"), "bytes");
+    assert.deepEqual(Buffer.from(await full.arrayBuffer()), CLIP);
+
+    const part = await v.open(clipId, { Range: "bytes=0-99" });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get("content-range"), `bytes 0-99/${CLIP.length}`);
+    assert.deepEqual(Buffer.from(await part.arrayBuffer()), CLIP.subarray(0, 100));
+  });
+
+  let other: { client: SupabaseClient; userId: string };
+  let reporter: { client: SupabaseClient; userId: string };
+  let moderator: { client: SupabaseClient; userId: string };
+  let ownerSignedUrl: string | null = null;
+
+  it("TES-3: only the owner can change, unpublish, overwrite or remove the media", async () => {
+    other = await signedInAccount("other");
+    const before = await admin.from("media_assets").select("*").eq("id", photoId).single();
+
+    const upd = await other.client.from("media_assets").update({ capture_local_date: WRONG_DATE }).eq("id", photoId).select("id");
+    assert.ok(upd.error || (upd.data ?? []).length === 0, "non-owner row update affects nothing");
+    assert.ok((await other.client.rpc("withdraw_owned_media_publication", { p_media_id: photoId })).error, "non-owner withdraw refused");
+    assert.ok((await other.client.rpc("publish_owned_media", { p_media_id: photoId })).error, "non-owner publish refused");
+    const otherStudio = await loadStudioActions(other.client, other.userId, admin);
+    assert.equal((await otherStudio.requestMediaPublicationAction(photoId)).ok, false);
+
+    assert.ok(
+      (await other.client.storage.from("media-private").upload(photoPath, Buffer.from("x"), { contentType: "image/jpeg", upsert: true })).error,
+      "non-owner overwrite refused",
+    );
+    await other.client.storage.from("media-private").remove([photoPath]);
+    assert.ok((await other.client.storage.from("media-private").download(photoPath)).error, "non-owner download refused");
+    assert.ok((await other.client.storage.from("media-private").createSignedUrl(photoPath, 60)).error, "non-owner signed URL refused");
+
+    // The owner cannot moderate their own media either.
+    const self = await photographer.client.from("media_assets").update({ moderation_status: "approved" }).eq("id", photoId).select("id");
+    assert.ok(self.error || (self.data ?? []).length === 0, "owner cannot change moderation_status");
+
+    const after = await admin.from("media_assets").select("*").eq("id", photoId).single();
+    assert.deepEqual(after.data, before.data, "row unchanged");
+    const stored = await admin.storage.from("media-private").download(photoPath);
+    assert.equal(stored.error, null, "object still present after non-owner remove");
+    assert.deepEqual(Buffer.from(await stored.data!.arrayBuffer()), PHOTO, "bytes unchanged");
+    assert.equal(eligibleNow(await visitor.rpc("public_media_eligible", { p_media_id: photoId })), true);
+
+    // For the URL-window record: the owner can mint a Storage URL for their own object.
+    const signed = await photographer.client.storage.from("media-private").createSignedUrl(photoPath, 600);
+    ownerSignedUrl = signed.data?.signedUrl ?? null;
+  });
+
+  let reportId: string;
+
+  it("TES-3: a signed-in surfer reports the photo; a signed-out visitor is asked to sign in", async () => {
+    reporter = await signedInAccount("reporter");
+    const asVisitor = await loadAppModule<ReportActions>("@/app/actions/media-report", { client: visitor });
+    const anon = await asVisitor.submitMediaReportAction({ ok: false, message: null }, form({ media_id: photoId, reason: "other" }));
+    assert.deepEqual(plain(anon), { ok: false, message: "Sign in to report media." });
+
+    const asReporter = await loadAppModule<ReportActions>("@/app/actions/media-report", { client: reporter.client, userId: reporter.userId });
+    const sent = await asReporter.submitMediaReportAction(
+      { ok: false, message: null },
+      form({ media_id: photoId, reason: "inappropriate", details: "TES synthetic report" }),
+    );
+    assert.equal(sent.ok, true, sent.message ?? "");
+
+    const { data, error } = await admin
+      .from("moderation_reports")
+      .select("id, status, reporter_id")
+      .eq("target_table", "media_assets")
+      .eq("target_id", photoId);
+    assert.equal(error, null, error?.message);
+    assert.equal(data!.length, 1);
+    assert.equal(data![0]!.status, "open");
+    assert.equal(data![0]!.reporter_id, reporter.userId);
+    reportId = data![0]!.id;
+    // Reporting alone hides nothing.
+    assert.equal(eligibleNow(await visitor.rpc("public_media_eligible", { p_media_id: photoId })), true);
+  });
+
+  it("TES-3: non-moderators and visitors cannot hide", async () => {
+    await assert.rejects(
+      (await loadAppModule<ModActions>("@/app/actions/moderation-reports", { client: reporter.client, userId: reporter.userId, roles: [] }))
+        .hideReportedMediaAction({ ok: false, message: null }, form({ media_id: photoId, report_id: reportId, notes: "x" })),
+      /NEXT_REDIRECT_OR_NOT_FOUND/,
+    );
+    for (const c of [reporter.client, photographer.client, visitor]) {
+      const r = await c.rpc("moderator_hide_media", { p_media_id: photoId, p_report_id: reportId, p_notes: "not allowed" });
+      assert.ok(r.error, "direct hide refused");
+    }
+    assert.equal(eligibleNow(await visitor.rpc("public_media_eligible", { p_media_id: photoId })), true);
+  });
+
+  it("TES-3: a moderator hides it; app and Storage close; retry is idempotent; owner cannot republish", async (t: TestContext) => {
+    moderator = await signedInAccount("moderator", ["moderator"]);
+    const mod = await loadAppModule<ModActions>("@/app/actions/moderation-reports", {
+      client: moderator.client,
+      userId: moderator.userId,
+      roles: ["moderator"],
+    });
+    const noReason = await mod.hideReportedMediaAction({ ok: false, message: null }, form({ media_id: photoId, report_id: reportId, notes: "" }));
+    assert.equal(noReason.ok, false, "a recorded reason is required");
+
+    const hidden = await mod.hideReportedMediaAction(
+      { ok: false, message: null },
+      form({ media_id: photoId, report_id: reportId, notes: "TES synthetic policy violation" }),
+    );
+    assert.deepEqual(plain(hidden), { ok: true, message: "Media hidden from the public gallery with an audit entry." });
+
+    // App: gone from the beach/date list, the viewer lookup and the content proxy.
+    const listed = await v.gallery.listPublicGalleryForBeach(BEACH, { captureLocalDate: DATE });
+    assert.equal(listed.items.some((i) => i.id === photoId), false);
+    assert.equal(listed.items.some((i) => i.id === clipId), true, "the clip is unaffected");
+    assert.equal((await v.gallery.getPublicGalleryItem(photoId)).ok, false);
+    const proxied = await v.open(photoId);
+    assert.equal(proxied.status, 404, "the app URL handed out before the hide stops working at once");
+    assert.equal(eligibleNow(await visitor.rpc("public_media_eligible", { p_media_id: photoId })), false);
+    // Storage: still closed to visitors; private original retained for the owner record.
+    assert.ok((await visitor.storage.from("media-private").download(photoPath)).error);
+    assert.equal((await admin.storage.from("media-private").download(photoPath)).error, null, "original retained privately");
+
+    const row = await admin.from("media_assets").select("moderation_status, status").eq("id", photoId).single();
+    assert.deepEqual(row.data, { moderation_status: "removed", status: "ready" });
+    const [receipt] = await publications(photoId);
+    assert.equal(receipt!.blocked, true);
+    const report = await admin.from("moderation_reports").select("status").eq("id", reportId).single();
+    assert.equal(report.data!.status, "resolved");
+    const audit = async () =>
+      (await admin.from("moderation_actions").select("action_type, target_id, moderator_id").in("target_id", [photoId, reportId])).data!;
+    const firstAudit = await audit();
+    assert.deepEqual(
+      firstAudit.map((a) => a.action_type).sort(),
+      ["media_hide", "report_triage"],
+    );
+    assert.ok(firstAudit.every((a) => a.moderator_id === moderator.userId));
+
+    // Retry: nothing changes, no new audit.
+    const again = await mod.hideReportedMediaAction(
+      { ok: false, message: null },
+      form({ media_id: photoId, report_id: reportId, notes: "TES synthetic retry" }),
+    );
+    assert.deepEqual(plain(again), { ok: true, message: "This media was already hidden. Nothing changed." });
+    assert.equal((await audit()).length, 2);
+
+    // Owner cannot bring it back.
+    const republish = await studio.requestMediaPublicationAction(photoId);
+    assert.equal(republish.ok, false);
+    assert.equal(eligibleNow(await visitor.rpc("public_media_eligible", { p_media_id: photoId })), false);
+    // A new visitor report on hidden media is refused.
+    const asReporter = await loadAppModule<ReportActions>("@/app/actions/media-report", { client: reporter.client, userId: reporter.userId });
+    assert.equal((await asReporter.submitMediaReportAction({ ok: false, message: null }, form({ media_id: photoId, reason: "other" }))).ok, false);
+
+    // URL window record. The app never issues Storage URLs: every public link is
+    // /api/media/<id>/content, re-checked per request with no-store, so its
+    // window after a hide is 0 s (asserted above). The only other URL that can
+    // exist is a Storage signed URL the OWNER mints for their own private object;
+    // it is not public and lasts until its own expiry.
+    if (ownerSignedUrl) {
+      const res = await fetch(ownerSignedUrl);
+      await res.arrayBuffer();
+      t.diagnostic(`owner-minted Storage signed URL (600 s) after hide: HTTP ${res.status}`);
+    } else {
+      t.diagnostic("owner could not mint a Storage signed URL for the private object");
+    }
   });
 });

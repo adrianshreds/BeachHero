@@ -63,6 +63,7 @@ function harness({ authorized = true, anchorTable = HOSTILE, total = 1, reports 
       if (name === "@/lib/media/report-queue") return load("lib/media/report-queue.ts");
       if (name === "@/components/state-panel") return load("components/state-panel.tsx");
       if (name === "@/components/mod/report-triage-form") return { ReportTriageForm: () => null };
+      if (name === "@/components/mod/hide-media-form") return { HideMediaForm: () => null };
       throw Error("Unexpected dependency " + name);
     } });
     return exports;

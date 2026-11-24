@@ -16,7 +16,7 @@ const ts = require('typescript');
 const MEDIA_ID = '11111111-2222-4333-8444-555555555555';
 const item = { id: MEDIA_ID, beachSlug: 'rincon', beachName: 'Rincón', mediaType: 'photo', photographerDisplayName: 'Synthetic Shooter', captureLocalDate: '2024-02-29', publicUrl: `/api/media/${MEDIA_ID}/content` };
 
-function setup({ user = null, rpc = async () => ({ data: null, error: null }), calls = [], shakaComponent } = {}) {
+function setup({ user = null, rpc = async () => ({ data: null, error: null }), calls = [], shakaComponent, shakas = true } = {}) {
   const cache = {};
   const client = {
     auth: { getUser: async () => ({ data: { user } }) },
@@ -32,6 +32,8 @@ function setup({ user = null, rpc = async () => ({ data: null, error: null }), c
     '@/components/media-report-form': { MediaReportForm: () => null },
     '@/components/public-media-preview': { PublicMediaPreview: () => null },
   };
+  // TES simple MVP hides shakas by default; HERO-81 tests run with the flag on.
+  if (shakas !== 'real') boundary['@/lib/simple-mvp'] = { SIMPLE_MVP_FEATURES: { shakas } };
   if (shakaComponent) boundary['@/components/media-shaka'] = shakaComponent;
   function load(name) {
     if (name in boundary) return boundary[name];
@@ -128,12 +130,24 @@ test('action: unpublished media closes shakas; a withdrawal there still succeeds
   assert.equal(withdraw.summary, null);
 });
 
-async function renderViewer({ user = null, rpc } = {}) {
-  const s = setup({ user, rpc });
+async function renderViewer({ user = null, rpc, shakas = true, calls } = {}) {
+  const s = setup({ user, rpc, shakas, calls });
   const Page = s.load('@/app/beaches/[slug]/media/[id]/page').default;
   const tree = await Page({ params: Promise.resolve({ slug: 'rincon', id: MEDIA_ID }), searchParams: Promise.resolve({}) });
   return renderToStaticMarkup(tree);
 }
+
+test('TES simple MVP: shakas are off by default and the viewer neither looks them up nor renders them', async () => {
+  const flags = setup({ shakas: 'real' }).load('@/lib/simple-mvp');
+  assert.equal(flags.SIMPLE_MVP_FEATURES.shakas, false);
+  for (const user of [null, { id: 'u' }]) {
+    const calls = [];
+    const html = await renderViewer({ user, shakas: false, calls, rpc: async () => ({ data: summaryRow(2), error: null }) });
+    assert.doesNotMatch(html, /shaka/i);
+    assert.match(html, /Photo credit:/);
+    assert.equal(calls.length, 0, 'no shaka summary RPC');
+  }
+});
 
 test('viewer: anonymous visitors see the count and a sign-in link that returns to the viewer', async () => {
   const html = await renderViewer({ rpc: async () => ({ data: summaryRow(2), error: null }) });

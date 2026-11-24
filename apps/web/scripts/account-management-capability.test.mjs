@@ -113,6 +113,11 @@ const REVIEWED_WINDOW = Object.freeze({
   // HERO-81, hand-pinned for review: media_shakas table (no client grants) and
   // give/withdraw/summary SECURITY DEFINER functions gated by public_media_eligible.
   "20261118210000_hero81_media_shakas.sql": "68a2f465a158c16ecd873510d809decbfc005737c841c57fcfa4c6b64ada47af",
+  // TES-3, hand-pinned for review: moderator_hide_media SECURITY DEFINER
+  // (moderator + reason required, authenticated only; sets moderation_status
+  // removed, audits, optionally resolves the triggering report). No policy,
+  // grant-to-anon or table change.
+  "20261124100000_tes_moderator_hide_media.sql": "b79f30ee8542fea1df59450978086878d3325a8c05d962cf3f18fac453e854e3",
 });
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 

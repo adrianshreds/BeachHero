@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { HideMediaForm } from "@/components/mod/hide-media-form";
 import { ReportTriageForm } from "@/components/mod/report-triage-form";
 import { StatePanel } from "@/components/state-panel";
 import { loadReportDetail } from "@/lib/media/report-queue";
@@ -56,9 +57,12 @@ export default async function ModReportDetailPage({params,searchParams}:{
         </li>)}</ul>}
       {result.auditTruncated?<p>Showing the latest 100 audit entries for displayed reports; older entries are not shown.</p>:null}
     </section>
-    <section className="space-y-2 border p-4">
-      <h2 className="font-semibold">Media removal unavailable</h2>
-      <p className="text-sm">Removal requires a recorded verified policy violation and an audited backend that revokes media access. That operation is not available here. Report counts and triage status do not prove a violation or deleted bytes. Owner unpublication is not takedown.</p>
-    </section>
+    {media ? <section className="space-y-3" aria-label="Hide media">
+      <h2 className="font-semibold">Hide media</h2>
+      {media.moderation_status === "removed"
+        ? <p role="status">This media is hidden. It is not in the public gallery and the uploader cannot republish this file.</p>
+        : <HideMediaForm mediaId={media.id} reportId={result.reports.find(r=>r.status==="open"||r.status==="in_review")?.id ?? null}/>}
+      <p className="text-xs">Report counts and triage status alone do not prove a violation. Hide only for a recorded policy violation. Owner unpublication is not a moderator hide.</p>
+    </section> : null}
   </div>;
 }
