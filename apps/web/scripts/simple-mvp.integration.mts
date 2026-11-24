@@ -13,9 +13,11 @@
  *        empty results and wrong dates/beaches stay empty; a short clip plays
  *        with HTTP Range.
  * TES-3  only the owner can change or remove their media; a signed-in surfer
- *        reports it and a moderator hides it through the production actions;
- *        hidden media is gone from the app and closed in Storage; retries are
- *        idempotent; the previously issued URL window is recorded.
+ *        reports it; resolving a report alone hides nothing; a moderator hides
+ *        it through the explicit hide action; hidden media is gone from the app
+ *        and closed in Storage; retries are idempotent; the owner cannot
+ *        republish that record but a fresh upload is a separate record; the
+ *        previously issued URL window is recorded.
  *
  * Production modules are loaded unmodified (types stripped) with only the
  * Next.js cookie/session wrappers replaced by real Supabase clients: the
@@ -68,7 +70,10 @@ type GalleryLib = {
 };
 type FormState = { ok: boolean; message: string | null };
 type ReportActions = { submitMediaReportAction(prev: FormState, fd: FormData): Promise<FormState> };
-type ModActions = { hideReportedMediaAction(prev: FormState, fd: FormData): Promise<FormState> };
+type ModActions = {
+  hideReportedMediaAction(prev: FormState, fd: FormData): Promise<FormState>;
+  triageModerationReportAction(prev: FormState, fd: FormData): Promise<FormState>;
+};
 type ContentRoute = { GET(req: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> };
 
 async function signedInAccount(label: string, roles: string[] = [], displayName?: string) {
@@ -392,8 +397,50 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.equal(eligibleNow(await visitor.rpc("public_media_eligible", { p_media_id: photoId })), true);
   });
 
-  it("TES-3: a moderator hides it; app and Storage close; retry is idempotent; owner cannot republish", async (t: TestContext) => {
+  it("TES-3: resolving a report alone does not hide the footage", async () => {
     moderator = await signedInAccount("moderator", ["moderator"]);
+    const asReporter = await loadAppModule<ReportActions>("@/app/actions/media-report", { client: reporter.client, userId: reporter.userId });
+    const sent = await asReporter.submitMediaReportAction(
+      { ok: false, message: null },
+      form({ media_id: clipId, reason: "other", details: "TES synthetic clip report" }),
+    );
+    assert.equal(sent.ok, true, sent.message ?? "");
+    const { data, error } = await admin
+      .from("moderation_reports")
+      .select("id")
+      .eq("target_table", "media_assets")
+      .eq("target_id", clipId);
+    assert.equal(error, null, error?.message);
+    assert.equal(data!.length, 1);
+    const clipReportId = data![0]!.id as string;
+
+    const mod = await loadAppModule<ModActions>("@/app/actions/moderation-reports", {
+      client: moderator.client,
+      userId: moderator.userId,
+      roles: ["moderator"],
+    });
+    const resolved = await mod.triageModerationReportAction(
+      { ok: false, message: null },
+      form({ report_id: clipReportId, status: "resolved", notes: "TES synthetic: no violation" }),
+    );
+    assert.equal(resolved.ok, true, resolved.message ?? "");
+    const report = await admin.from("moderation_reports").select("status").eq("id", clipReportId).single();
+    assert.equal(report.data!.status, "resolved");
+
+    // Footage untouched: still eligible, listed and playable; no hide audit.
+    assert.equal(eligibleNow(await visitor.rpc("public_media_eligible", { p_media_id: clipId })), true);
+    const row = await admin.from("media_assets").select("moderation_status").eq("id", clipId).single();
+    assert.notEqual(row.data!.moderation_status, "removed");
+    const listed = await v.gallery.listPublicGalleryForBeach(BEACH, { captureLocalDate: DATE });
+    assert.equal(listed.items.some((i) => i.id === clipId), true);
+    const res = await v.open(clipId);
+    assert.equal(res.status, 200);
+    await res.arrayBuffer();
+    const hides = await admin.from("moderation_actions").select("id").eq("action_type", "media_hide").eq("target_id", clipId);
+    assert.equal(hides.data!.length, 0);
+  });
+
+  it("TES-3: a moderator hides it; app and Storage close; retry is idempotent; owner cannot republish", async (t: TestContext) => {
     const mod = await loadAppModule<ModActions>("@/app/actions/moderation-reports", {
       client: moderator.client,
       userId: moderator.userId,
@@ -463,5 +510,34 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     } else {
       t.diagnostic("owner could not mint a Storage signed URL for the private object");
     }
+  });
+
+  it("TES-3: a fresh upload after a hide is a separate record and publishes normally", async () => {
+    const prepared = await studio.prepareMediaUploadAction({
+      beachId: dominicalId,
+      mimeType: "image/jpeg",
+      sizeBytes: PHOTO.length,
+      captureLocalDate: DATE,
+      captureTakenLocal: null,
+    });
+    assert.equal(prepared.ok, true, prepared.message);
+    const freshId = prepared.mediaId!;
+    assert.notEqual(freshId, photoId, "a new media record");
+    assert.notEqual(prepared.storagePath, photoPath, "a new storage object");
+    const uploaded = await photographer.client.storage
+      .from("media-private")
+      .upload(prepared.storagePath!, PHOTO, { contentType: "image/jpeg", upsert: false });
+    assert.equal(uploaded.error, null, uploaded.error?.message);
+    assert.equal((await studio.finalizeMediaUploadAction({ mediaId: freshId })).ok, true);
+    const published = await studio.requestMediaPublicationAction(freshId);
+    assert.equal(published.ok, true, published.message);
+
+    const listed = await v.gallery.listPublicGalleryForBeach(BEACH, { captureLocalDate: DATE });
+    assert.equal(listed.items.some((i) => i.id === freshId), true, "fresh record is discoverable");
+    assert.equal(listed.items.some((i) => i.id === photoId), false, "hidden record stays hidden");
+    const res = await v.open(freshId);
+    assert.equal(res.status, 200);
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), PHOTO);
+    assert.equal((await v.open(photoId)).status, 404);
   });
 });
