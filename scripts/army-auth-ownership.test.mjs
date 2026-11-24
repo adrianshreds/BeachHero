@@ -67,6 +67,9 @@ async function harness(options = {}) {
     // HERO-80: the service-role client is only for video duration records;
     // these photo/ownership fixtures must never reach it.
     '@/lib/supabase/admin': { createAdminClient: () => { throw new Error('ownership fixtures must not use the service role'); } },
+    // TES-3: hide moves the private file with the service role; the triage
+    // and guard fixtures here never hide, so any call is a failure.
+    '@/lib/media/hidden-media-storage': { secureHiddenMediaStorage: async () => { throw new Error('ownership fixtures must not secure hidden media'); } },
   };
   function moduleFor(url) {
     const key = url.href;
