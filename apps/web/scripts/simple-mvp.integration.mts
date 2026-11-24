@@ -513,10 +513,13 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
   });
 
   it("TES-3: a moderator hides it; app and Storage close; shared links stop; retry is idempotent; owner cannot republish", async () => {
+    // The hide action moves the private original with the server's
+    // service-role client, so it gets the same admin client production uses.
     const mod = await loadAppModule<ModActions>("@/app/actions/moderation-reports", {
       client: moderator.client,
       userId: moderator.userId,
       roles: ["moderator"],
+      admin,
     });
     const noReason = await mod.hideReportedMediaAction({ ok: false, message: null }, form({ media_id: photoId, report_id: reportId, notes: "" }));
     assert.equal(noReason.ok, false, "a recorded reason is required");
