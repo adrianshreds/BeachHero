@@ -65,7 +65,7 @@ export default async function ModReportDetailPage({params,searchParams}:{
       {media.moderation_status === "removed"
         ? <>
           <p role="status">This media is hidden. It is not in the public gallery and the uploader cannot republish this file.{hiddenStorage==="secured"?" Links shared before the hide no longer work.":""}</p>
-          {hiddenStorage==="secured"?null:<SecureHiddenMediaForm mediaId={media.id}/>}
+          {hiddenStorage==="secured"?null:<SecureHiddenMediaForm mediaId={media.id} storageState={hiddenStorage==="pending"?"pending":"unknown"}/>}
         </>
         // Bound to the report this page is for, never another report on the page.
         : <HideMediaForm mediaId={media.id} reportId={id}/>}

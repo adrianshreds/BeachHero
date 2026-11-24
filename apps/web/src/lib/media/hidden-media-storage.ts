@@ -19,6 +19,11 @@ import { createAdminClient } from "@/lib/supabase/admin";
  * in one database transaction, so the object is at exactly one of the two
  * paths, never lost. Anything ambiguous is reported as not secured and changes
  * nothing.
+ *
+ * Failure reasons are honest about what is known: `storage_error` means the
+ * original was confirmed still at the owner path (so earlier links still
+ * work); `unconfirmed` means Storage could not say where the file is (for
+ * example both checks answered 503), so it may or may not be secured.
  */
 export const HIDDEN_MEDIA_PREFIX = "hidden";
 
@@ -29,7 +34,7 @@ export function hiddenMediaPath(mediaId: string, storagePath: string): string {
 
 export type SecureHiddenMediaResult =
   | { ok: true; moved: boolean }
-  | { ok: false; reason: "not_found" | "not_hidden" | "storage_error" };
+  | { ok: false; reason: "not_found" | "not_hidden" | "storage_error" | "unconfirmed" };
 
 export type HiddenMediaStorageState = "secured" | "pending" | "unknown";
 
@@ -50,16 +55,16 @@ async function objectExists(bucket: Bucket, path: string): Promise<boolean | nul
 }
 
 async function loadHiddenRow(admin: Admin, mediaId: string):
-  Promise<{ row: HiddenRow } | { reason: "not_found" | "not_hidden" | "storage_error" }> {
+  Promise<{ row: HiddenRow } | { reason: "not_found" | "not_hidden" | "unconfirmed" }> {
   const { data: row, error } = await admin
     .from("media_assets")
     .select("id, storage_bucket, storage_path, moderation_status")
     .eq("id", mediaId)
     .maybeSingle();
-  if (error) return { reason: "storage_error" };
+  if (error) return { reason: "unconfirmed" };
   if (!row) return { reason: "not_found" };
   if (row.moderation_status !== "removed") return { reason: "not_hidden" };
-  if (typeof row.storage_path !== "string" || !row.storage_path) return { reason: "storage_error" };
+  if (typeof row.storage_path !== "string" || !row.storage_path) return { reason: "unconfirmed" };
   return { row: row as HiddenRow };
 }
 
@@ -83,14 +88,14 @@ export async function secureHiddenMediaStorage(mediaId: string): Promise<SecureH
     // Legacy public-bucket objects are renamed by the HERO-15 takedown trigger
     // in the same transaction as the hide, which already breaks path-bound URLs.
     if (row.storage_bucket === "media-public") return { ok: true, moved: false };
-    if (row.storage_bucket !== "media-private") return { ok: false, reason: "storage_error" };
+    if (row.storage_bucket !== "media-private") return { ok: false, reason: "unconfirmed" };
 
     const bucket = admin.storage.from("media-private");
     const where = await locate(bucket, row);
     // Already secured by an earlier attempt (or its reply was lost).
     if (where.atOriginal === false && where.atHidden === true) return { ok: true, moved: false };
     // Only move a present original into an empty hidden slot. Never overwrite.
-    if (where.atOriginal !== true || where.atHidden !== false) return { ok: false, reason: "storage_error" };
+    if (where.atOriginal !== true || where.atHidden !== false) return notMoved(where);
 
     const moved = await bucket.move(row.storage_path, where.destination);
     if (!moved.error) return { ok: true, moved: true };
@@ -98,10 +103,15 @@ export async function secureHiddenMediaStorage(mediaId: string): Promise<SecureH
     // The move may have committed even though its reply failed.
     const after = await locate(bucket, row);
     if (after.atOriginal === false && after.atHidden === true) return { ok: true, moved: true };
-    return { ok: false, reason: "storage_error" };
+    return notMoved(after);
   } catch {
-    return { ok: false, reason: "storage_error" };
+    return { ok: false, reason: "unconfirmed" };
   }
+}
+
+/** Not secured for certain only when the original was seen at the owner path. */
+function notMoved(where: { atOriginal: boolean | null }): SecureHiddenMediaResult {
+  return { ok: false, reason: where.atOriginal === true ? "storage_error" : "unconfirmed" };
 }
 
 /** For the moderator page: whether a hidden item's original has left the owner path. */

@@ -86,7 +86,7 @@ function harness({ rows = [], authorized = true, user = true, rpcError = null, q
       if(name==="@/components/mod/report-triage-form") return {ReportTriageForm:()=>null};
       // TES-3: the hide form's own behavior is the hideReportedMediaAction tests below.
       if(name==="@/components/mod/hide-media-form") return {HideMediaForm:p=>jsxRuntime.jsx("hide-media-form",{"data-media":p.mediaId,"data-report":p.reportId??"none"})};
-      if(name==="@/components/mod/secure-hidden-media-form") return {SecureHiddenMediaForm:p=>jsxRuntime.jsx("secure-hidden-media-form",{"data-media":p.mediaId})};
+      if(name==="@/components/mod/secure-hidden-media-form") return {SecureHiddenMediaForm:p=>jsxRuntime.jsx("secure-hidden-media-form",{"data-media":p.mediaId,"data-state":p.storageState})};
       // TES-3: real Storage moves are covered by the live simple-mvp suite.
       if(name==="@/lib/media/hidden-media-storage") return {
         hiddenMediaStorageState:async id=>{calls.push(["storage-state",id]);return hiddenState;},
@@ -299,7 +299,8 @@ test("TES-3: detail page binds hide to the report it shows, and offers a retry u
   // Hidden but the file move is pending or could not be checked: offer the retry.
   for(const hiddenState of ["pending","unknown"]){
     html=await renderDetail(harness({rows,hiddenState,media:{id:"media-a",media_type:"photo",moderation_status:"removed"}}));
-    assert.match(html,/<secure-hidden-media-form data-media="media-a">/,hiddenState);
+    // The retry form is told whether the file is confirmed pending or could not be checked.
+    assert.match(html,new RegExp(`<secure-hidden-media-form data-media="media-a" data-state="${hiddenState}">`),hiddenState);
     assert.doesNotMatch(html,/Links shared before the hide no longer work/);
   }
   html=await renderDetail(harness({rows,mediaError:true}));

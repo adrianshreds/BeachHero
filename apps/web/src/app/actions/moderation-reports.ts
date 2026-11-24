@@ -70,6 +70,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export type HideMediaState = {
   ok: boolean;
   message: string | null;
+  /** Set when the stored file is not known to be secured: confirmed pending, or unknown. */
+  storage?: "pending" | "unknown";
 };
 
 /**
@@ -123,7 +125,9 @@ export async function hideReportedMediaAction(
   // can retry (resubmitting hide or "Finish securing file").
   const secured = await secureHiddenMediaStorage(mediaId);
   if (!secured.ok) {
-    return { ok: false, message: NOT_SECURED_MESSAGE };
+    return secured.reason === "storage_error"
+      ? { ok: false, message: NOT_SECURED_MESSAGE, storage: "pending" }
+      : { ok: false, message: UNCONFIRMED_HIDE_MESSAGE, storage: "unknown" };
   }
   if (outcome === "already_hidden") {
     return {
@@ -142,6 +146,11 @@ export async function hideReportedMediaAction(
 
 const NOT_SECURED_MESSAGE =
   "Hidden from the public gallery, but the stored file is not secured yet, so a link shared earlier may still work. Use \"Finish securing file\" to retry. The original is kept.";
+
+// Storage could not say where the file is (for example, its checks failed), so
+// do not claim it is secured or that it is not.
+const UNCONFIRMED_HIDE_MESSAGE =
+  "Hidden from the public gallery, but we could not confirm whether the stored file is secured, so a link shared earlier may still work. Use \"Finish securing file\" to check again.";
 
 /**
  * TES-3 retry path: finish moving a hidden item's private original out of the
@@ -168,5 +177,16 @@ export async function secureHiddenMediaAction(
   }
   if (secured.reason === "not_hidden") return { ok: false, message: "This media is not hidden." };
   if (secured.reason === "not_found") return { ok: false, message: "Media not found." };
-  return { ok: false, message: "Could not secure the stored file. Nothing was lost; try again." };
+  if (secured.reason === "unconfirmed") {
+    return {
+      ok: false,
+      message: "Could not confirm whether the stored file is secured, so a link shared before the hide may still work. Try again.",
+      storage: "unknown",
+    };
+  }
+  return {
+    ok: false,
+    message: "Could not secure the stored file. Nothing was lost; try again.",
+    storage: "pending",
+  };
 }
