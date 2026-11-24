@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
+import { secureHiddenMediaStorage } from "@/lib/media/hidden-media-storage";
 import { createClient } from "@/lib/supabase/server";
 
 const ALLOWED_STATUS = new Set([
@@ -115,11 +116,57 @@ export async function hideReportedMediaAction(
   revalidatePath("/mod/reports");
   if (reportId) revalidatePath(`/mod/reports/${reportId}`);
   const outcome = (data as { outcome?: string } | null)?.outcome;
+
+  // Success means links shared before the hide stop working too, so the
+  // private original must leave the uploader's folder. If that step fails the
+  // media stays hidden in the app, the original is kept, and the moderator
+  // can retry (resubmitting hide or "Finish securing file").
+  const secured = await secureHiddenMediaStorage(mediaId);
+  if (!secured.ok) {
+    return { ok: false, message: NOT_SECURED_MESSAGE };
+  }
+  if (outcome === "already_hidden") {
+    return {
+      ok: true,
+      message: secured.moved
+        ? "This media was already hidden. Its stored file is now secured."
+        : "This media was already hidden. Nothing changed.",
+    };
+  }
   return {
     ok: true,
     message:
-      outcome === "already_hidden"
-        ? "This media was already hidden. Nothing changed."
-        : "Media hidden from the public gallery with an audit entry.",
+      "Media hidden from the public gallery with an audit entry. Links shared before the hide no longer work.",
   };
+}
+
+const NOT_SECURED_MESSAGE =
+  "Hidden from the public gallery, but the stored file is not secured yet, so a link shared earlier may still work. Use \"Finish securing file\" to retry. The original is kept.";
+
+/**
+ * TES-3 retry path: finish moving a hidden item's private original out of the
+ * uploader's folder. Only acts on media a moderator already hid. Safe to repeat.
+ */
+export async function secureHiddenMediaAction(
+  _prev: HideMediaState,
+  formData: FormData,
+): Promise<HideMediaState> {
+  await requireRolesOrRedirect(["moderator"], { nextPath: "/mod/reports" });
+
+  const mediaId = String(formData.get("media_id") ?? "").trim();
+  if (!UUID_RE.test(mediaId)) {
+    return { ok: false, message: "This media could not be identified." };
+  }
+
+  const secured = await secureHiddenMediaStorage(mediaId);
+  revalidatePath("/mod/reports");
+  if (secured.ok) {
+    return {
+      ok: true,
+      message: "The stored file is secured. Links shared before the hide no longer work.",
+    };
+  }
+  if (secured.reason === "not_hidden") return { ok: false, message: "This media is not hidden." };
+  if (secured.reason === "not_found") return { ok: false, message: "Media not found." };
+  return { ok: false, message: "Could not secure the stored file. Nothing was lost; try again." };
 }

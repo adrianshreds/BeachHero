@@ -118,6 +118,12 @@ const REVIEWED_WINDOW = Object.freeze({
   // removed, audits, optionally resolves the triggering report). No policy,
   // grant-to-anon or table change.
   "20261124100000_tes_moderator_hide_media.sql": "b79f30ee8542fea1df59450978086878d3325a8c05d962cf3f18fac453e854e3",
+  // TES-3, hand-pinned for review: two RESTRICTIVE storage.objects policies
+  // (insert, update; anon + authenticated; media-private only) refusing writes
+  // to the caller's own hidden media path, plus their SECURITY DEFINER helper
+  // media_private_path_is_hidden(text) scoped to auth.uid()'s own rows. Only
+  // narrows access; no grant to tables, no permissive policy.
+  "20261124110000_tes_hidden_media_path_closed.sql": "e1d09c9e196cb1a54d688b25b3fab89e21c309603b28f2063292b943cc0fe41b",
 });
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
@@ -205,10 +211,18 @@ test("never widens: no permissive policy added/changed/dropped, other commands u
   const added = [...after.policies.keys()].filter((k) => !prior.policies.has(k));
   assert.deepEqual(added.sort(), [
     "media_assets_owner_delete_capability@public.media_assets",
+    // TES-3 (20261124110000, hand-pinned above): RESTRICTIVE only, so they can
+    // only narrow access. Asserted restrictive below.
+    "media_private_hidden_path_insert_closed@storage.objects",
+    "media_private_hidden_path_update_closed@storage.objects",
     "media_private_owner_delete_capability@storage.objects",
     "media_private_owner_update_capability@storage.objects",
     "surf_drops_owner_delete_capability@public.surf_drops",
   ]);
+  for (const k of ["media_private_hidden_path_insert_closed@storage.objects", "media_private_hidden_path_update_closed@storage.objects"]) {
+    assert.ok(isRestrictive(after.policies.get(k).text), `${k} must be restrictive`);
+    assert.equal(after.policies.get(k).file, "20261124110000_tes_hidden_media_path_closed.sql");
+  }
   const sql = strip(read(NEW));
   assert.doesNotMatch(sql, /drop\s+policy|alter\s+policy|disable\s+row|no\s+force|grant\s+(?!execute)/i);
   assert.doesNotMatch(sql, /\b(insert\s+into|update\s+public\.|delete\s+from)\b(?![\s\S]*?\$\$)/i);

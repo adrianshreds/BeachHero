@@ -7,7 +7,7 @@ import ts from "typescript";
 import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 
-function harness({ rows = [], authorized = true, user = true, rpcError = null, queryError = false, pageCap = 200, media = null, publicAllowed = false, auditFailure = false, audits = [], mediaError = false, rpcThrows = false } = {}) {
+function harness({ rows = [], authorized = true, user = true, rpcError = null, queryError = false, pageCap = 200, media = null, publicAllowed = false, auditFailure = false, audits = [], mediaError = false, rpcThrows = false, hiddenState = "secured", secureResult = { ok: true, moved: true } } = {}) {
   const calls = [];
   function query(table) {
     let cursor = "", size = 200; const filters = [], memberships = [], orders = [];
@@ -86,6 +86,12 @@ function harness({ rows = [], authorized = true, user = true, rpcError = null, q
       if(name==="@/components/mod/report-triage-form") return {ReportTriageForm:()=>null};
       // TES-3: the hide form's own behavior is the hideReportedMediaAction tests below.
       if(name==="@/components/mod/hide-media-form") return {HideMediaForm:p=>jsxRuntime.jsx("hide-media-form",{"data-media":p.mediaId,"data-report":p.reportId??"none"})};
+      if(name==="@/components/mod/secure-hidden-media-form") return {SecureHiddenMediaForm:p=>jsxRuntime.jsx("secure-hidden-media-form",{"data-media":p.mediaId})};
+      // TES-3: real Storage moves are covered by the live simple-mvp suite.
+      if(name==="@/lib/media/hidden-media-storage") return {
+        hiddenMediaStorageState:async id=>{calls.push(["storage-state",id]);return hiddenState;},
+        secureHiddenMediaStorage:async id=>{calls.push(["secure",id]);return secureResult;},
+      };
       if(name==="@/lib/supabase/server") return {createClient: async () => {calls.push(["client"]); return client;}};
       if(name==="next/cache") return {revalidatePath:p=>calls.push(["refresh",p])};
       throw Error("Unexpected dependency "+name);
@@ -273,16 +279,29 @@ test("dismissal calls only audited triage, never publication or removal",async()
   assert.equal(result.ok,true);assert.match(result.message,/does not take down/);
   const rpc=h.calls.filter(c=>c[0]==="rpc");assert.equal(rpc.length,1);assert.equal(rpc[0][1],"triage_moderation_report");assert.equal(rpc[0][2].p_notes,"Internal context");
 });
-test("TES-3: detail page offers hide for live media with the open report, and shows hidden media as hidden",async()=>{
+test("TES-3: detail page binds hide to the report it shows, and offers a retry until a hidden file is secured",async()=>{
   const rows=[{...row(1),status:"resolved"},row(2)];
-  let html=await renderDetail(harness({rows,media:{id:"media-a",media_type:"photo",moderation_status:"pending"},publicAllowed:true}));
-  assert.match(html,/<hide-media-form data-media="media-a" data-report="00000000-0000-4000-8000-000000000002">/);
+  // Bound to this page's own report, never another open report listed on it.
+  let h=harness({rows,media:{id:"media-a",media_type:"photo",moderation_status:"pending"},publicAllowed:true});
+  let html=await renderDetail(h,R(1));
+  assert.match(html,/<hide-media-form data-media="media-a" data-report="00000000-0000-4000-8000-000000000001">/);
   assert.doesNotMatch(html,/Media removal unavailable/);
-  html=await renderDetail(harness({rows:[{...row(1),status:"dismissed"}],media:{id:"media-a",media_type:"photo",moderation_status:"approved"}}));
-  assert.match(html,/data-report="none"/);
-  html=await renderDetail(harness({rows,media:{id:"media-a",media_type:"photo",moderation_status:"removed"}}));
+  assert.equal(h.calls.some(c=>c[0]==="storage-state"),false,"no Storage check for live media");
+  html=await renderDetail(harness({rows,media:{id:"media-a",media_type:"photo",moderation_status:"pending"}}),R(2));
+  assert.match(html,/data-report="00000000-0000-4000-8000-000000000002"/);
+  // Hidden and secured: no hide, no retry.
+  h=harness({rows,media:{id:"media-a",media_type:"photo",moderation_status:"removed"}});
+  html=await renderDetail(h);
   assert.doesNotMatch(html,/<hide-media-form/);
-  assert.match(html,/This media is hidden/);
+  assert.doesNotMatch(html,/<secure-hidden-media-form/);
+  assert.match(html,/This media is hidden/);assert.match(html,/Links shared before the hide no longer work/);
+  assert.deepEqual(h.calls.filter(c=>c[0]==="storage-state").map(c=>c[1]),["media-a"]);
+  // Hidden but the file move is pending or could not be checked: offer the retry.
+  for(const hiddenState of ["pending","unknown"]){
+    html=await renderDetail(harness({rows,hiddenState,media:{id:"media-a",media_type:"photo",moderation_status:"removed"}}));
+    assert.match(html,/<secure-hidden-media-form data-media="media-a">/,hiddenState);
+    assert.doesNotMatch(html,/Links shared before the hide no longer work/);
+  }
   html=await renderDetail(harness({rows,mediaError:true}));
   assert.doesNotMatch(html,/<hide-media-form/,"no hide control without loaded media details");
 });
@@ -298,7 +317,9 @@ test("TES-3: hide calls only the audited hide RPC, requires a reason and reports
     assert.equal(result.ok,false);assert.equal(h.calls.some(c=>c[0]==="rpc"),false);
   }
   h=harness();result=await h.load("app/actions/moderation-reports.ts").hideReportedMediaAction({},form(" Policy breach "));
-  assert.equal(result.ok,true);
+  assert.equal(result.ok,true);assert.match(result.message,/Links shared before the hide no longer work/);
+  assert.deepEqual(h.calls.filter(c=>c[0]==="secure").map(c=>c[1]),[M],"the stored file is secured after the hide");
+  assert.ok(h.calls.findIndex(c=>c[0]==="rpc")<h.calls.findIndex(c=>c[0]==="secure"),"database hide first, then the file move");
   const rpc=h.calls.filter(c=>c[0]==="rpc");assert.equal(rpc.length,1);assert.equal(rpc[0][1],"moderator_hide_media");
   assert.deepEqual({...rpc[0][2]},{p_media_id:M,p_report_id:REP,p_notes:"Policy breach"});
   assert.ok(h.calls.some(c=>c[0]==="refresh"&&c[1]==="/mod/reports/"+REP));
@@ -306,8 +327,29 @@ test("TES-3: hide calls only the audited hide RPC, requires a reason and reports
   assert.equal(h.calls.filter(c=>c[0]==="rpc")[0][2].p_report_id,null);
   h=harness({rpcError:{message:"moderator role required"}});result=await h.load("app/actions/moderation-reports.ts").hideReportedMediaAction({},form("x"));
   assert.equal(result.ok,false);assert.equal(result.message,"Moderator access required.");assert.equal(h.calls.some(c=>c[0]==="refresh"),false);
+  assert.equal(h.calls.some(c=>c[0]==="secure"),false,"no file move when the hide failed");
+  // Hidden in the database but the file move failed: say so, never claim links are dead.
+  h=harness({secureResult:{ok:false,reason:"storage_error"}});result=await h.load("app/actions/moderation-reports.ts").hideReportedMediaAction({},form("x"));
+  assert.equal(result.ok,false);assert.match(result.message,/not secured yet/);assert.match(result.message,/original is kept/);
   h=harness({authorized:false});await assert.rejects(()=>h.load("app/actions/moderation-reports.ts").hideReportedMediaAction({},form("x")),/denied/);
   assert.equal(h.calls.some(c=>c[0]==="client"),false);
+});
+test("TES-3: the retry secures only valid ids, needs a moderator and reports each outcome",async()=>{
+  const M="11111111-1111-4111-8111-111111111111";
+  const fd=id=>{const f=new FormData();f.set("media_id",id);return f;};
+  let h=harness();let result=await h.load("app/actions/moderation-reports.ts").secureHiddenMediaAction({},fd("nope"));
+  assert.equal(result.ok,false);assert.equal(h.calls.some(c=>c[0]==="secure"),false);
+  for(const [secureResult,ok,message] of [
+    [{ok:true,moved:true},true,/secured/],[{ok:true,moved:false},true,/secured/],
+    [{ok:false,reason:"not_hidden"},false,/not hidden/],[{ok:false,reason:"not_found"},false,/not found/],
+    [{ok:false,reason:"storage_error"},false,/Nothing was lost/],
+  ]){
+    h=harness({secureResult});result=await h.load("app/actions/moderation-reports.ts").secureHiddenMediaAction({},fd(M));
+    assert.equal(result.ok,ok);assert.match(result.message,message);
+    assert.deepEqual(h.calls.filter(c=>c[0]==="secure").map(c=>c[1]),[M]);
+  }
+  h=harness({authorized:false});await assert.rejects(()=>h.load("app/actions/moderation-reports.ts").secureHiddenMediaAction({},fd(M)),/denied/);
+  assert.equal(h.calls.some(c=>c[0]==="secure"),false);
 });
 test("nonmoderator triage cannot acquire DB client",async()=>{
   const h=harness({authorized:false});await assert.rejects(()=>h.load("app/actions/moderation-reports.ts").triageModerationReportAction({},new FormData()),/denied/);

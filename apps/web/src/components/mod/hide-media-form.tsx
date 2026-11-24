@@ -27,7 +27,8 @@ export function HideMediaForm({ mediaId, reportId }: { mediaId: string; reportId
       <h3 className="text-sm font-semibold text-zinc-900">Hide this media</h3>
       <p id={`${base}-hint`} className="text-xs leading-5 text-zinc-500">
         Removes it from the public gallery and blocks the uploader from republishing this
-        file. {reportId ? "One open report for this media is resolved in the same step. " : ""}
+        file. Links shared before the hide stop working.{" "}
+        {reportId ? "This report is resolved in the same step if it is still open. " : ""}
         The private original is kept. Recorded in the moderation audit.
       </p>
       <div className="space-y-1">

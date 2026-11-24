@@ -15,9 +15,11 @@
  * TES-3  only the owner can change or remove their media; a signed-in surfer
  *        reports it; resolving a report alone hides nothing; a moderator hides
  *        it through the explicit hide action; hidden media is gone from the app
- *        and closed in Storage; retries are idempotent; the owner cannot
- *        republish that record but a fresh upload is a separate record; the
- *        previously issued URL window is recorded.
+ *        and closed in Storage; Storage signed URLs shared before the hide stop
+ *        serving photo and video bytes (full and Range); an interrupted hide
+ *        keeps the private original and a retry finishes securing it; retries
+ *        are idempotent; the owner cannot republish that record or re-upload
+ *        to its path, but a fresh upload is a separate record.
  *
  * Production modules are loaded unmodified (types stripped) with only the
  * Next.js cookie/session wrappers replaced by real Supabase clients: the
@@ -27,7 +29,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { before, describe, it, type TestContext } from "node:test";
+import { before, describe, it } from "node:test";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { loadAppModule } from "./lib/load-app-module.ts";
 import { loadStudioActions, type StudioActions } from "./lib/load-studio-actions.ts";
@@ -72,8 +74,11 @@ type FormState = { ok: boolean; message: string | null };
 type ReportActions = { submitMediaReportAction(prev: FormState, fd: FormData): Promise<FormState> };
 type ModActions = {
   hideReportedMediaAction(prev: FormState, fd: FormData): Promise<FormState>;
+  secureHiddenMediaAction(prev: FormState, fd: FormData): Promise<FormState>;
   triageModerationReportAction(prev: FormState, fd: FormData): Promise<FormState>;
 };
+type StorageBucket = ReturnType<SupabaseClient["storage"]["from"]>;
+type MoveResult = Awaited<ReturnType<StorageBucket["move"]>>;
 type ContentRoute = { GET(req: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> };
 
 async function signedInAccount(label: string, roles: string[] = [], displayName?: string) {
@@ -116,6 +121,57 @@ function eligibleNow(r: { data: unknown; error: { message: string } | null }) {
   assert.equal(r.error, null, r.error?.message);
   assert.equal(typeof r.data, "boolean");
   return r.data as boolean;
+}
+
+/**
+ * The real service-role client with only Storage `move` replaced, to simulate a
+ * hide whose storage step is interrupted. Everything else is the real client.
+ */
+function adminWithMove(move: (real: StorageBucket, from: string, to: string) => Promise<MoveResult>): SupabaseClient {
+  const bind = <T extends object>(target: T, prop: string | symbol) => {
+    const value = Reflect.get(target, prop);
+    return typeof value === "function" ? value.bind(target) : value;
+  };
+  return new Proxy(admin, {
+    get(target, prop) {
+      if (prop !== "storage") return bind(target, prop);
+      const storage = target.storage;
+      return new Proxy(storage, {
+        get(st, p) {
+          if (p !== "from") return bind(st, p);
+          return (id: string) => {
+            const real = st.from(id);
+            return new Proxy(real, {
+              get(b, q) {
+                return q === "move" ? (from: string, to: string) => move(real, from, to) : bind(b, q);
+              },
+            });
+          };
+        },
+      });
+    },
+  });
+}
+
+/** A Storage signed URL shared before a hide: full GET and a Range read. */
+async function fetchShared(signedUrl: string) {
+  const full = await fetch(signedUrl);
+  const fullBytes = Buffer.from(await full.arrayBuffer());
+  const part = await fetch(signedUrl, { headers: { Range: "bytes=0-99" } });
+  const partBytes = Buffer.from(await part.arrayBuffer());
+  return { full: full.status, fullBytes, part: part.status, partBytes };
+}
+async function assertSharedUrlRevoked(signedUrl: string, label: string) {
+  const r = await fetchShared(signedUrl);
+  assert.ok(r.full >= 400, `${label}: full GET of a pre-hide signed URL must fail, got HTTP ${r.full}`);
+  assert.ok(r.part >= 400, `${label}: Range GET of a pre-hide signed URL must fail, got HTTP ${r.part}`);
+}
+const HIDDEN_PREFIX = "hidden";
+const hiddenPathFor = (mediaId: string, storagePath: string) =>
+  `${HIDDEN_PREFIX}/${mediaId}/${storagePath.split("/").filter(Boolean).pop()}`;
+async function adminBytes(path: string) {
+  const r = await admin.storage.from("media-private").download(path);
+  return r.error ? null : Buffer.from(await r.data!.arrayBuffer());
 }
 
 /** The anonymous visitor's view, through production modules only. */
@@ -265,6 +321,7 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
   });
 
   let clipId: string;
+  let clipPath: string;
 
   it("TES-1: a short clip publishes once; a retry reports already public", async () => {
     const prepared = await studio.prepareMediaUploadAction({
@@ -276,6 +333,7 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     });
     assert.equal(prepared.ok, true, prepared.message);
     clipId = prepared.mediaId!;
+    clipPath = prepared.storagePath!;
     const up = await photographer.client.storage
       .from("media-private")
       .upload(prepared.storagePath!, CLIP, { contentType: "video/mp4", upsert: false });
@@ -318,7 +376,8 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
   let other: { client: SupabaseClient; userId: string };
   let reporter: { client: SupabaseClient; userId: string };
   let moderator: { client: SupabaseClient; userId: string };
-  let ownerSignedUrl: string | null = null;
+  let ownerSignedUrl: string;
+  let clipSignedUrl: string;
 
   it("TES-3: only the owner can change, unpublish, overwrite or remove the media", async () => {
     other = await signedInAccount("other");
@@ -350,9 +409,22 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.deepEqual(Buffer.from(await stored.data!.arrayBuffer()), PHOTO, "bytes unchanged");
     assert.equal(eligibleNow(await visitor.rpc("public_media_eligible", { p_media_id: photoId })), true);
 
-    // For the URL-window record: the owner can mint a Storage URL for their own object.
+    // The owner can mint Storage signed URLs for their own objects and share
+    // them. Both work before any hide, including Range reads.
     const signed = await photographer.client.storage.from("media-private").createSignedUrl(photoPath, 600);
-    ownerSignedUrl = signed.data?.signedUrl ?? null;
+    assert.equal(signed.error, null, signed.error?.message);
+    ownerSignedUrl = signed.data!.signedUrl;
+    const signedClip = await photographer.client.storage.from("media-private").createSignedUrl(clipPath, 600);
+    assert.equal(signedClip.error, null, signedClip.error?.message);
+    clipSignedUrl = signedClip.data!.signedUrl;
+    const photoBefore = await fetchShared(ownerSignedUrl);
+    assert.equal(photoBefore.full, 200);
+    assert.deepEqual(photoBefore.fullBytes, PHOTO);
+    assert.equal(photoBefore.part, 206);
+    const clipBefore = await fetchShared(clipSignedUrl);
+    assert.equal(clipBefore.full, 200);
+    assert.equal(clipBefore.part, 206);
+    assert.deepEqual(clipBefore.partBytes, CLIP.subarray(0, 100));
   });
 
   let reportId: string;
@@ -440,7 +512,7 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.equal(hides.data!.length, 0);
   });
 
-  it("TES-3: a moderator hides it; app and Storage close; retry is idempotent; owner cannot republish", async (t: TestContext) => {
+  it("TES-3: a moderator hides it; app and Storage close; shared links stop; retry is idempotent; owner cannot republish", async () => {
     const mod = await loadAppModule<ModActions>("@/app/actions/moderation-reports", {
       client: moderator.client,
       userId: moderator.userId,
@@ -453,7 +525,10 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
       { ok: false, message: null },
       form({ media_id: photoId, report_id: reportId, notes: "TES synthetic policy violation" }),
     );
-    assert.deepEqual(plain(hidden), { ok: true, message: "Media hidden from the public gallery with an audit entry." });
+    assert.deepEqual(plain(hidden), {
+      ok: true,
+      message: "Media hidden from the public gallery with an audit entry. Links shared before the hide no longer work.",
+    });
 
     // App: gone from the beach/date list, the viewer lookup and the content proxy.
     const listed = await v.gallery.listPublicGalleryForBeach(BEACH, { captureLocalDate: DATE });
@@ -463,9 +538,27 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     const proxied = await v.open(photoId);
     assert.equal(proxied.status, 404, "the app URL handed out before the hide stops working at once");
     assert.equal(eligibleNow(await visitor.rpc("public_media_eligible", { p_media_id: photoId })), false);
-    // Storage: still closed to visitors; private original retained for the owner record.
-    assert.ok((await visitor.storage.from("media-private").download(photoPath)).error);
-    assert.equal((await admin.storage.from("media-private").download(photoPath)).error, null, "original retained privately");
+    // Storage: a signed URL the owner shared before the hide stops serving, full and Range.
+    await assertSharedUrlRevoked(ownerSignedUrl, "photo");
+    // The private original is retained, byte for byte, outside the owner's folder.
+    const hiddenPath = hiddenPathFor(photoId, photoPath);
+    assert.deepEqual(await adminBytes(hiddenPath), PHOTO, "original retained privately");
+    assert.equal(await adminBytes(photoPath), null, "nothing left at the shared path");
+    // Nobody but moderators and server code can reach the hidden copy.
+    for (const c of [visitor, photographer.client, other.client, reporter.client]) {
+      assert.ok((await c.storage.from("media-private").download(hiddenPath)).error, "hidden copy closed");
+      assert.ok((await c.storage.from("media-private").createSignedUrl(hiddenPath, 60)).error, "no signed URL for the hidden copy");
+    }
+    const modRead = await moderator.client.storage.from("media-private").download(hiddenPath);
+    assert.equal(modRead.error, null, "moderators keep private read for review");
+    // The owner cannot put bytes back where the shared link points.
+    for (const upsert of [false, true]) {
+      const back = await photographer.client.storage
+        .from("media-private")
+        .upload(photoPath, PHOTO, { contentType: "image/jpeg", upsert });
+      assert.ok(back.error, `owner re-upload to the hidden item's path refused (upsert ${upsert})`);
+    }
+    await assertSharedUrlRevoked(ownerSignedUrl, "photo after re-upload attempt");
 
     const row = await admin.from("media_assets").select("moderation_status, status").eq("id", photoId).single();
     assert.deepEqual(row.data, { moderation_status: "removed", status: "ready" });
@@ -489,6 +582,7 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     );
     assert.deepEqual(plain(again), { ok: true, message: "This media was already hidden. Nothing changed." });
     assert.equal((await audit()).length, 2);
+    assert.deepEqual(await adminBytes(hiddenPath), PHOTO, "retry keeps the original");
 
     // Owner cannot bring it back.
     const republish = await studio.requestMediaPublicationAction(photoId);
@@ -498,18 +592,76 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     const asReporter = await loadAppModule<ReportActions>("@/app/actions/media-report", { client: reporter.client, userId: reporter.userId });
     assert.equal((await asReporter.submitMediaReportAction({ ok: false, message: null }, form({ media_id: photoId, reason: "other" }))).ok, false);
 
-    // URL window record. The app never issues Storage URLs: every public link is
-    // /api/media/<id>/content, re-checked per request with no-store, so its
-    // window after a hide is 0 s (asserted above). The only other URL that can
-    // exist is a Storage signed URL the OWNER mints for their own private object;
-    // it is not public and lasts until its own expiry.
-    if (ownerSignedUrl) {
-      const res = await fetch(ownerSignedUrl);
-      await res.arrayBuffer();
-      t.diagnostic(`owner-minted Storage signed URL (600 s) after hide: HTTP ${res.status}`);
-    } else {
-      t.diagnostic("owner could not mint a Storage signed URL for the private object");
-    }
+  });
+
+  it("TES-3: hide is bound to its own report; an interrupted video hide keeps the original and a retry secures it", async () => {
+    const asMod = (adminClient: SupabaseClient) =>
+      loadAppModule<ModActions>("@/app/actions/moderation-reports", {
+        client: moderator.client,
+        userId: moderator.userId,
+        roles: ["moderator"],
+        admin: adminClient,
+      });
+
+    // A report about different media cannot be used to hide this clip.
+    const mismatched = await (await asMod(admin)).hideReportedMediaAction(
+      { ok: false, message: null },
+      form({ media_id: clipId, report_id: reportId, notes: "TES synthetic mismatched report" }),
+    );
+    assert.deepEqual(plain(mismatched), { ok: false, message: "Media or report not found." });
+    assert.equal(eligibleNow(await visitor.rpc("public_media_eligible", { p_media_id: clipId })), true, "nothing changed");
+
+    // 1. The storage step fails: the clip is hidden in the app, the action says the
+    //    file is not secured, and the original is untouched at its path.
+    let moveCalls = 0;
+    const failing = await asMod(adminWithMove(async () => {
+      moveCalls += 1;
+      return { data: null, error: new Error("TES synthetic interrupted move") } as unknown as MoveResult;
+    }));
+    const interrupted = await failing.hideReportedMediaAction(
+      { ok: false, message: null },
+      form({ media_id: clipId, notes: "TES synthetic clip violation" }),
+    );
+    assert.equal(moveCalls, 1);
+    assert.equal(interrupted.ok, false);
+    assert.match(interrupted.message ?? "", /not secured yet/);
+    assert.equal(eligibleNow(await visitor.rpc("public_media_eligible", { p_media_id: clipId })), false);
+    assert.equal((await v.open(clipId)).status, 404, "app URL closed regardless");
+    assert.deepEqual(await adminBytes(clipPath), CLIP, "original kept at its path");
+    assert.equal(await adminBytes(hiddenPathFor(clipId, clipPath)), null);
+
+    // 2. Retry where the move commits but its reply is lost: reported as secured.
+    const lostReply = await asMod(adminWithMove(async (real, from, to) => {
+      const r = await real.move(from, to);
+      assert.equal(r.error, null, r.error?.message);
+      return { data: null, error: new Error("TES synthetic lost reply") } as unknown as MoveResult;
+    }));
+    const retried = await lostReply.secureHiddenMediaAction({ ok: false, message: null }, form({ media_id: clipId }));
+    assert.deepEqual(plain(retried), {
+      ok: true,
+      message: "The stored file is secured. Links shared before the hide no longer work.",
+    });
+    await assertSharedUrlRevoked(clipSignedUrl, "video");
+    assert.deepEqual(await adminBytes(hiddenPathFor(clipId, clipPath)), CLIP, "video original retained byte for byte");
+    assert.equal(await adminBytes(clipPath), null);
+
+    // 3. Further retries change nothing and never lose the original.
+    const real = await asMod(admin);
+    const secureAgain = await real.secureHiddenMediaAction({ ok: false, message: null }, form({ media_id: clipId }));
+    assert.equal(secureAgain.ok, true);
+    const hideAgain = await real.hideReportedMediaAction(
+      { ok: false, message: null },
+      form({ media_id: clipId, notes: "TES synthetic retry" }),
+    );
+    assert.deepEqual(plain(hideAgain), { ok: true, message: "This media was already hidden. Nothing changed." });
+    assert.deepEqual(await adminBytes(hiddenPathFor(clipId, clipPath)), CLIP);
+    await assertSharedUrlRevoked(clipSignedUrl, "video after retries");
+    const hides = await admin.from("moderation_actions").select("id").eq("action_type", "media_hide").eq("target_id", clipId);
+    assert.equal(hides.data!.length, 1, "one hide audit for the clip");
+
+    // Securing unknown media is refused and moves nothing.
+    const notHidden = await real.secureHiddenMediaAction({ ok: false, message: null }, form({ media_id: randomUUID() }));
+    assert.deepEqual(plain(notHidden), { ok: false, message: "Media not found." });
   });
 
   it("TES-3: a fresh upload after a hide is a separate record and publishes normally", async () => {

@@ -551,6 +551,35 @@ jobs:
           end $$;
           SQL
 
+      - name: TES-3 hidden-path rollback rehearsal (down, verify, re-apply, verify)
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -X -v ON_ERROR_STOP=1 <<'SQL'
+          create temp table tes3_hidden_before as
+            select id from public.media_assets where moderation_status = 'removed';
+          \i supabase/rollbacks/20261124110000_tes_hidden_media_path_closed.down.sql
+          do $$ begin
+            if to_regprocedure('public.media_private_path_is_hidden(text)') is not null
+              or exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects'
+                         and policyname in ('media_private_hidden_path_insert_closed', 'media_private_hidden_path_update_closed'))
+            then raise exception 'TES-3 hidden-path rollback incomplete'; end if;
+            if exists (select 1 from tes3_hidden_before b join public.media_assets m on m.id = b.id
+                       where m.moderation_status <> 'removed')
+            then raise exception 'TES-3 rollback changed a hidden item'; end if;
+          end $$;
+          \i supabase/migrations/20261124110000_tes_hidden_media_path_closed.sql
+          do $$ begin
+            if (select count(*) from tes3_hidden_before) = 0
+            then raise exception 'rehearsal expects hidden media from the TES live suite'; end if;
+            if (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects'
+                and permissive = 'RESTRICTIVE'
+                and policyname in ('media_private_hidden_path_insert_closed', 'media_private_hidden_path_update_closed')) <> 2
+              or not has_function_privilege('authenticated', 'public.media_private_path_is_hidden(text)', 'EXECUTE')
+            then raise exception 'TES-3 re-apply did not restore the restrictive policies'; end if;
+          end $$;
+          SQL
+
       - name: Offline validator (post-migration)
         run: node scripts/validate-supabase.mjs
 

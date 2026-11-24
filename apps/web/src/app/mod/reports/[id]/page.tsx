@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { HideMediaForm } from "@/components/mod/hide-media-form";
+import { SecureHiddenMediaForm } from "@/components/mod/secure-hidden-media-form";
 import { ReportTriageForm } from "@/components/mod/report-triage-form";
 import { StatePanel } from "@/components/state-panel";
+import { hiddenMediaStorageState } from "@/lib/media/hidden-media-storage";
 import { loadReportDetail } from "@/lib/media/report-queue";
 
 export default async function ModReportDetailPage({params,searchParams}:{
@@ -11,6 +13,7 @@ export default async function ModReportDetailPage({params,searchParams}:{
   const result=await loadReportDetail(id,typeof after==="string"?after:"");
   if(!result.ok) return <StatePanel variant="error" title="Reports unavailable" description={result.message}/>;
   const media=result.media;
+  const hiddenStorage=media?.moderation_status==="removed"?await hiddenMediaStorageState(media.id):null;
   return <div className="space-y-8">
     <Link href="/mod/reports" className="underline">← Report groups</Link>
     <h1 className="text-2xl font-semibold">Reports for this target</h1>
@@ -60,8 +63,12 @@ export default async function ModReportDetailPage({params,searchParams}:{
     {media ? <section className="space-y-3" aria-label="Hide media">
       <h2 className="font-semibold">Hide media</h2>
       {media.moderation_status === "removed"
-        ? <p role="status">This media is hidden. It is not in the public gallery and the uploader cannot republish this file.</p>
-        : <HideMediaForm mediaId={media.id} reportId={result.reports.find(r=>r.status==="open"||r.status==="in_review")?.id ?? null}/>}
+        ? <>
+          <p role="status">This media is hidden. It is not in the public gallery and the uploader cannot republish this file.{hiddenStorage==="secured"?" Links shared before the hide no longer work.":""}</p>
+          {hiddenStorage==="secured"?null:<SecureHiddenMediaForm mediaId={media.id}/>}
+        </>
+        // Bound to the report this page is for, never another report on the page.
+        : <HideMediaForm mediaId={media.id} reportId={id}/>}
       <p className="text-xs">Report counts and triage status alone do not prove a violation. Hide only for a recorded policy violation. Owner unpublication is not a moderator hide.</p>
     </section> : null}
   </div>;
