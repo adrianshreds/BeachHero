@@ -66,8 +66,11 @@ jobs:
         working-directory: candidate
         run: |
           set -euo pipefail
+          # A fresh start already applies every migration and seed.sql; a
+          # follow-up db reset restarts containers and can race on ports.
           supabase start
-          supabase db reset
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -tAX \
+            -c "select count(*) from supabase_migrations.schema_migrations"
           supabase status -o env > "$RUNNER_TEMP/sb.env"
           grep -oE '^[A-Z_]+=' "$RUNNER_TEMP/sb.env" | tr '\n' ' '; echo
 
