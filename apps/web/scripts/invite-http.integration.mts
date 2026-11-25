@@ -25,16 +25,6 @@ function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-function cookieValue(setCookie: string | null, name: string): string | null {
-  if (!setCookie) return null;
-  const parts = setCookie.split(/,(?=\s*[^;=]+=)/);
-  for (const part of parts) {
-    const match = part.trim().match(new RegExp(`^${name}=([^;]+)`));
-    if (match) return decodeURIComponent(match[1]!);
-  }
-  return null;
-}
-
 function allSetCookies(res: Response): string {
   return (
     res.headers.getSetCookie?.().join(", ") ??
@@ -147,12 +137,20 @@ describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
     );
     const location = claim.headers.get("location") ?? "";
     const redirected = new URL(location, base);
-    assert.equal(redirected.pathname, "/sign-in");
-    assert.equal(redirected.searchParams.get("next"), "/onboarding/find-footage");
+    // Simple MVP: a valid invite opens public discovery for its beach and
+    // date, never sign-in into deferred find-footage matching.
+    assert.equal(redirected.origin, new URL(base).origin);
+    assert.equal(redirected.pathname, "/beaches/rincon");
+    assert.equal(redirected.searchParams.get("captureDate"), "2028-09-01");
+    assert.ok(!redirected.searchParams.has("next"));
 
     const setCookie = allSetCookies(claim);
-    const hashCookie = cookieValue(setCookie, "bh_invite_hash");
-    assert.equal(hashCookie, tokenHash);
+    assert.match(
+      setCookie,
+      /bh_invite_hash=;[^,]*max-age=0/i,
+      `valid invite must expire, not store, the invite hash: ${setCookie}`,
+    );
+    assert.ok(!setCookie.includes(tokenHash), "must not store the token hash");
     assert.ok(
       !setCookie.includes("referralTokenId"),
       "must not set JSON provenance cookie fields",

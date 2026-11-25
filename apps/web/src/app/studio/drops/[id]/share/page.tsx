@@ -55,8 +55,8 @@ export default async function SurfDropSharePage({ params }: SharePageProps) {
         description={
           <>
             Create a scoped invite for {beachName} on {drop.capture_local_date}.
-            The link prefills find-footage only — it never unlocks private media
-            or proves a surfer appeared in a photo.
+            The link opens the public gallery for this beach and date. It never
+            unlocks private media or proves a surfer appeared in a photo.
           </>
         }
         actions={
@@ -81,7 +81,7 @@ export default async function SurfDropSharePage({ params }: SharePageProps) {
       <StatePanel
         variant="empty"
         title="Privacy reminder"
-        description="Show the QR at the booth or share the link. Raw invite secrets are displayed once when created. Expired or revoked invites degrade to general onboarding."
+        description="Show the QR at the booth or share the link. Raw invite secrets are displayed once when created. Expired or revoked invites show an unavailable notice with a link to browse beaches."
       />
     </div>
   );

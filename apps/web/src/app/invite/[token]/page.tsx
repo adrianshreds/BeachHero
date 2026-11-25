@@ -3,7 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { resolveInviteToken } from "@/lib/referrals/prefill";
 import { isPlausibleReferralToken } from "@/lib/referrals/token";
-import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
+import { primaryButtonClass } from "@/components/ui-links";
 
 export const metadata: Metadata = {
   title: "Photographer invite",
@@ -31,14 +31,8 @@ export default async function InviteLandingPage({ params }: InvitePageProps) {
           This invite is invalid, expired, or revoked.
         </p>
         <div className="mt-8 flex flex-wrap gap-3">
-          <Link
-            href="/sign-in?next=%2Fonboarding%2Ffind-footage"
-            className={primaryButtonClass}
-          >
-            Sign in
-          </Link>
-          <Link href="/beaches" className={secondaryButtonClass}>
-            Beaches
+          <Link href="/beaches" className={primaryButtonClass}>
+            Browse beaches
           </Link>
         </div>
       </main>

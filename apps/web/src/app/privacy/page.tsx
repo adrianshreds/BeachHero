@@ -26,14 +26,17 @@ export default function PrivacyPage() {
             app does not track you in the background.
           </li>
           <li>
-            Private visit evidence and private media match candidates are never
-            published.
+            Photos and clips appear in public discovery only after the
+            photographer publishes them. Shared invite links open a
+            beach&apos;s public gallery and never unlock private media.
           </li>
           <li>
             SurfHero rankings are not part of this MVP. Historical private
             session records are not displayed.
           </li>
-          <li>Footage matching is opt-in and claims need independent review.</li>
+          <li>
+            Footage matching and identity claims are not part of this MVP.
+          </li>
         </ul>
       </section>
       <section aria-labelledby="privacy-status" className="max-w-2xl space-y-3">
