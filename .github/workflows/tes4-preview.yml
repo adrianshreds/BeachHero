@@ -300,10 +300,22 @@ jobs:
             echo "### Synthetic accounts (exist only in this run)"
             echo
             cat "$RUNNER_TEMP/accounts.md"
-          } >> "$GITHUB_STEP_SUMMARY"
+          } > "$RUNNER_TEMP/preview.md"
+          cat "$RUNNER_TEMP/preview.md" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/preview-details"
+          cp "$RUNNER_TEMP/preview.md" "$RUNNER_TEMP/preview-details/preview.md"
           echo "App: $APP_PUBLIC_URL"
           cat "$RUNNER_TEMP/accounts.md"
           echo "Deployed candidate: $(git -C .. rev-parse HEAD) BUILD_ID=$(cat .next/BUILD_ID)"
+
+      # Job logs are only readable after the job ends, so the URLs and the
+      # run-scoped synthetic accounts are published as a short-lived artifact.
+      - name: Upload preview details
+        uses: actions/upload-artifact@v4
+        with:
+          name: tes4-preview-details
+          path: ${{ runner.temp }}/preview-details/preview.md
+          retention-days: 1
 
       - name: Keep preview alive
         run: |
