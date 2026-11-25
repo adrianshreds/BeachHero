@@ -135,11 +135,12 @@ describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
       claim.status === 307 || claim.status === 302 || claim.status === 303,
       `expected redirect, got ${claim.status}`,
     );
-    const location = claim.headers.get("location") ?? "";
-    const redirected = new URL(location, base);
+    // Same-origin check through the shared guard: it throws on any other
+    // scheme, port or host, and accepts the 127.0.0.1/localhost alias that
+    // Next.js may write into Location. A literal origin compare does not.
+    const redirected = resolveSameOriginRedirect(claim.headers.get("location"), base);
     // Simple MVP: a valid invite opens public discovery for its beach and
     // date, never sign-in into deferred find-footage matching.
-    assert.equal(redirected.origin, new URL(base).origin);
     assert.equal(redirected.pathname, "/beaches/rincon");
     assert.equal(redirected.searchParams.get("captureDate"), "2028-09-01");
     assert.ok(!redirected.searchParams.has("next"));

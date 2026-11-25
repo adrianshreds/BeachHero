@@ -148,6 +148,22 @@ describe("invite-http integration source keeps the guard on every cookie-forward
     }
   });
 
+  it("validates the guest claim redirect with the guard, not a literal origin compare", () => {
+    const claimFetch = source.indexOf("/api/invite/${encodeURIComponent(rawToken)}`, {");
+    const guard = source.indexOf(
+      'const redirected = resolveSameOriginRedirect(claim.headers.get("location"), base);',
+    );
+    assert.ok(claimFetch > 0 && guard > claimFetch, "claim redirect must go through resolveSameOriginRedirect");
+    assert.doesNotMatch(source, /redirected\.origin,\s*new URL\(base\)\.origin/);
+    const after = source.slice(guard);
+    assert.match(after, /redirected\.pathname, "\/beaches\/rincon"/);
+    assert.match(after, /redirected\.searchParams\.get\("captureDate"\), "2028-09-01"/);
+    assert.match(after, /bh_invite_hash=;\[\^,\]\*max-age=0/);
+    assert.match(after, /revokedLoc\.pathname, "\/invite\/invalid"/);
+    const hops = [...source.matchAll(/resolveSameOriginRedirect\(/g)];
+    assert.equal(hops.length, 3, `expected claim + 2 cookie-forwarding hops, got ${hops.length}`);
+  });
+
   it("preserves the original origin-check assertions", () => {
     assert.match(source, /keeps invite clear redirects on the BeachHero origin/);
     assert.match(source, /left BeachHero origin/);
