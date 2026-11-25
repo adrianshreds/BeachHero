@@ -191,7 +191,12 @@ describe("HERO-24 invite HTTP claim journey", { skip: !base }, () => {
       `${base}/api/invite/${encodeURIComponent(rawToken)}`,
       { redirect: "manual", headers: { Accept: "text/html" } },
     );
-    const revokedLoc = new URL(revoked.headers.get("location") ?? "", base);
+    assert.ok(
+      revoked.status === 307 || revoked.status === 302 || revoked.status === 303,
+      `revoked invite expected redirect, got ${revoked.status}`,
+    );
+    // Same guard as the valid claim: rejects any other scheme, port or host.
+    const revokedLoc = resolveSameOriginRedirect(revoked.headers.get("location"), base);
     assert.equal(revokedLoc.pathname, "/invite/invalid");
   });
 

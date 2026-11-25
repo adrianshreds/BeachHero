@@ -161,7 +161,28 @@ describe("invite-http integration source keeps the guard on every cookie-forward
     assert.match(after, /bh_invite_hash=;\[\^,\]\*max-age=0/);
     assert.match(after, /revokedLoc\.pathname, "\/invite\/invalid"/);
     const hops = [...source.matchAll(/resolveSameOriginRedirect\(/g)];
-    assert.equal(hops.length, 3, `expected claim + 2 cookie-forwarding hops, got ${hops.length}`);
+    assert.equal(
+      hops.length,
+      4,
+      `expected claim + revoked claim + 2 cookie-forwarding hops, got ${hops.length}`,
+    );
+  });
+
+  it("checks the revoked claim's redirect status and validates its Location with the guard", () => {
+    const revokedFetch = source.indexOf("const revoked = await fetch(");
+    assert.ok(revokedFetch > 0, "revoked claim fetch missing");
+    const after = source.slice(revokedFetch);
+    const status = after.indexOf(
+      "revoked.status === 307 || revoked.status === 302 || revoked.status === 303",
+    );
+    const guard = after.indexOf(
+      'const revokedLoc = resolveSameOriginRedirect(revoked.headers.get("location"), base);',
+    );
+    const path = after.indexOf('assert.equal(revokedLoc.pathname, "/invite/invalid");');
+    assert.ok(status > 0, "revoked claim must assert an accepted redirect status");
+    assert.ok(guard > status, "revoked Location must go through resolveSameOriginRedirect");
+    assert.ok(path > guard, "revoked claim must still land on /invite/invalid");
+    assert.doesNotMatch(source, /const revokedLoc = new URL\(/);
   });
 
   it("preserves the original origin-check assertions", () => {
