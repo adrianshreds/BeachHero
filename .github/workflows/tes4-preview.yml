@@ -1,0 +1,322 @@
+# TES-4 disposable hosted preview. Not production, not a deployment of main.
+#
+# Runs only on pushes to preview/** branches. It checks out the pinned
+# candidate SHA, starts a throwaway local Supabase stack inside this runner
+# (migrations + seed only, synthetic accounts), builds and starts the web app,
+# and exposes two temporary Cloudflare quick-tunnel URLs for the duration of
+# the job. Everything is destroyed when the job ends. No repository secrets,
+# hosted Supabase, Vercel or real user data are used.
+#
+# Public Supabase traffic goes through a filter that only forwards
+# /auth/v1 (non-admin), /rest/v1 and /storage/v1 with an anon key or a token
+# for a live session in this run's auth.sessions. Service-role and any other
+# JWT roles are refused at the edge. The Next.js server reaches Supabase
+# through a loopback-only TLS terminator, so its service-role key never
+# crosses the tunnel.
+name: TES-4 preview
+
+on:
+  push:
+    branches: ["preview/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tes4-preview
+  cancel-in-progress: true
+
+env:
+  CANDIDATE_SHA: b5c9d1d084b01528a4d38ab99d0b3147d0f54a89
+  CLOUDFLARED_VERSION: "2026.11.2"
+  KEEPALIVE_MINUTES: "120"
+
+jobs:
+  preview:
+    name: Disposable preview (candidate stack + quick tunnels)
+    runs-on: ubuntu-latest
+    timeout-minutes: 160
+    steps:
+      - name: Checkout pinned candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+
+      - name: Verify deployed head
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          echo "candidate HEAD=$head"
+          test "$head" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Start disposable local Supabase
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          supabase start
+          supabase db reset
+          supabase status -o env > "$RUNNER_TEMP/sb.env"
+          grep -oE '^[A-Z_]+=' "$RUNNER_TEMP/sb.env" | tr '\n' ' '; echo
+
+      - name: Install cloudflared
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/cloudflared" \
+            "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"
+          chmod +x "$RUNNER_TEMP/cloudflared"
+          "$RUNNER_TEMP/cloudflared" --version
+
+      - name: Write edge filter and loopback TLS proxy
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/sbproxy.mjs" <<'JS'
+          import http from "node:http";
+          import https from "node:https";
+          import fs from "node:fs";
+          import { execFileSync } from "node:child_process";
+
+          const UPSTREAM = { host: "127.0.0.1", port: 54321 };
+          const mode = process.argv[2]; // "edge" or "tls"
+          const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          const sessionCache = new Map();
+
+          function claims(token) {
+            if (!token) return null;
+            const parts = token.split(".");
+            if (parts.length !== 3) return null;
+            try { return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")); }
+            catch { return null; }
+          }
+
+          function liveSession(sub, sid) {
+            if (!UUID.test(sub || "") || !UUID.test(sid || "")) return false;
+            const key = `${sub}:${sid}`;
+            const hit = sessionCache.get(key);
+            if (hit && hit.until > Date.now()) return hit.ok;
+            let ok = false;
+            try {
+              const out = execFileSync("psql", [
+                "postgresql://postgres:postgres@127.0.0.1:54322/postgres", "-tAX", "-c",
+                `select count(*) from auth.sessions where id = '${sid}' and user_id = '${sub}'`,
+              ], { encoding: "utf8", timeout: 5000 });
+              ok = out.trim() === "1";
+            } catch { ok = false; }
+            sessionCache.set(key, { ok, until: Date.now() + 30_000 });
+            return ok;
+          }
+
+          function edgeAllowed(req) {
+            const path = (req.url || "").split("?")[0];
+            const allowedPath =
+              (path.startsWith("/auth/v1/") && !path.startsWith("/auth/v1/admin")) ||
+              path.startsWith("/rest/v1/") || path.startsWith("/storage/v1/");
+            if (!allowedPath) return "path";
+            const apikey = req.headers["apikey"];
+            if (apikey) {
+              if (String(apikey).startsWith("sb_publishable_")) { /* ok */ }
+              else if (claims(String(apikey))?.role !== "anon") return "apikey";
+            }
+            const auth = req.headers["authorization"];
+            if (auth) {
+              const m = /^Bearer\s+(.+)$/i.exec(String(auth));
+              if (!m) return "authorization";
+              if (m[1].startsWith("sb_publishable_")) return null;
+              const c = claims(m[1]);
+              if (!c) return "authorization";
+              if (c.role === "anon") return null;
+              if (c.role === "authenticated" && liveSession(c.sub, c.session_id)) return null;
+              return "role";
+            }
+            return null;
+          }
+
+          function forward(req, res) {
+            const headers = { ...req.headers, host: `${UPSTREAM.host}:${UPSTREAM.port}` };
+            const up = http.request({ ...UPSTREAM, method: req.method, path: req.url, headers }, (r) => {
+              res.writeHead(r.statusCode || 502, r.headers);
+              r.pipe(res);
+            });
+            up.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+            req.pipe(up);
+          }
+
+          if (mode === "edge") {
+            http.createServer((req, res) => {
+              const denied = edgeAllowed(req);
+              if (denied) {
+                console.log(`deny ${denied} ${req.method} ${(req.url || "").split("?")[0]}`);
+                res.writeHead(403, { "content-type": "application/json", "access-control-allow-origin": "*" });
+                res.end(JSON.stringify({ error: "preview edge filter", reason: denied }));
+                return;
+              }
+              forward(req, res);
+            }).listen(54400, "127.0.0.1", () => console.log("edge filter on 127.0.0.1:54400"));
+          } else {
+            https.createServer({ key: fs.readFileSync(process.argv[3]), cert: fs.readFileSync(process.argv[4]) }, forward)
+              .listen(443, "127.0.0.1", () => console.log("loopback tls on 127.0.0.1:443"));
+          }
+          JS
+
+      - name: Start edge filter and Supabase quick tunnel
+        run: |
+          set -euo pipefail
+          nohup node "$RUNNER_TEMP/sbproxy.mjs" edge > "$RUNNER_TEMP/edge.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/edge.pid"
+          nohup "$RUNNER_TEMP/cloudflared" tunnel --no-autoupdate --url http://127.0.0.1:54400 \
+            > "$RUNNER_TEMP/cf-sb.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/cf-sb.pid"
+          for i in $(seq 1 60); do
+            url="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/cf-sb.log" | head -1 || true)"
+            [ -n "$url" ] && break; sleep 2
+          done
+          test -n "$url"
+          echo "SB_PUBLIC_URL=$url" >> "$GITHUB_ENV"
+          echo "SB_HOST=${url#https://}" >> "$GITHUB_ENV"
+          echo "Supabase tunnel: $url"
+
+      - name: Route server-side Supabase traffic over loopback
+        run: |
+          set -euo pipefail
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$SB_HOST" \
+            -addext "subjectAltName=DNS:$SB_HOST" \
+            -keyout "$RUNNER_TEMP/tls.key" -out "$RUNNER_TEMP/tls.crt" 2>/dev/null
+          echo "127.0.0.1 $SB_HOST" | sudo tee -a /etc/hosts
+          sudo nohup "$(command -v node)" "$RUNNER_TEMP/sbproxy.mjs" tls "$RUNNER_TEMP/tls.key" "$RUNNER_TEMP/tls.crt" \
+            > "$RUNNER_TEMP/tls.log" 2>&1 &
+          sleep 2
+          curl -fsS --cacert "$RUNNER_TEMP/tls.crt" "https://$SB_HOST/auth/v1/health" \
+            -H "apikey: $(grep '^ANON_KEY=' "$RUNNER_TEMP/sb.env" | cut -d= -f2- | tr -d '"')"
+          echo
+
+      - name: Create synthetic accounts
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/sb.env"; set +a
+          node --input-type=module > "$RUNNER_TEMP/accounts.md" <<'JS'
+          import { randomBytes } from "node:crypto";
+          const base = "http://127.0.0.1:54321";
+          const key = process.env.SERVICE_ROLE_KEY;
+          const h = { apikey: key, authorization: `Bearer ${key}`, "content-type": "application/json" };
+          const people = [
+            { label: "Photographer (uploads and publishes)", email: "photographer@preview.beachhero.test", name: "Synthetic Photographer", roles: [] },
+            { label: "Reporter (signed-in viewer who reports)", email: "reporter@preview.beachhero.test", name: "Synthetic Reporter", roles: [] },
+            { label: "Moderator (reviews reports, hides media)", email: "moderator@preview.beachhero.test", name: "Synthetic Moderator", roles: ["moderator"] },
+          ];
+          const lines = ["| Account | Email | Password |", "| --- | --- | --- |"];
+          for (const p of people) {
+            const password = `Preview${randomBytes(9).toString("hex")}`;
+            const r = await fetch(`${base}/auth/v1/admin/users`, { method: "POST", headers: h,
+              body: JSON.stringify({ email: p.email, password, email_confirm: true }) });
+            if (!r.ok) throw new Error(`create ${p.email}: ${r.status} ${await r.text()}`);
+            const u = await r.json();
+            const pr = await fetch(`${base}/rest/v1/profiles?id=eq.${u.id}`, { method: "PATCH", headers: h,
+              body: JSON.stringify({ display_name: p.name }) });
+            if (!pr.ok) console.error(`profile ${p.email}: ${pr.status}`);
+            for (const role of p.roles) {
+              const rr = await fetch(`${base}/rest/v1/user_roles`, { method: "POST", headers: h,
+                body: JSON.stringify({ user_id: u.id, role }) });
+              if (!rr.ok) throw new Error(`role ${role}: ${rr.status} ${await rr.text()}`);
+            }
+            lines.push(`| ${p.label} | \`${p.email}\` | \`${password}\` |`);
+          }
+          console.log(lines.join("\n"));
+          JS
+          echo "created $(grep -c '@preview.beachhero.test' "$RUNNER_TEMP/accounts.md") synthetic accounts"
+
+      - name: Install and build web
+        working-directory: candidate/apps/web
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/sb.env"; set +a
+          export NEXT_PUBLIC_SUPABASE_URL="$SB_PUBLIC_URL"
+          export NEXT_PUBLIC_SUPABASE_ANON_KEY="$ANON_KEY"
+          export NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$ANON_KEY"
+          export SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
+          unset NEXT_PUBLIC_SITE_URL
+          npm ci
+          npm run build
+          echo "BUILD_ID=$(cat .next/BUILD_ID)"
+
+      - name: Start web and app quick tunnel
+        working-directory: candidate/apps/web
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/sb.env"; set +a
+          export NEXT_PUBLIC_SUPABASE_URL="$SB_PUBLIC_URL"
+          export NEXT_PUBLIC_SUPABASE_ANON_KEY="$ANON_KEY"
+          export NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$ANON_KEY"
+          export SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
+          export NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/tls.crt"
+          unset NEXT_PUBLIC_SITE_URL
+          nohup node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000 \
+            > "$RUNNER_TEMP/web.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/web.pid"
+          for i in $(seq 1 60); do
+            curl -fsS -o /dev/null http://127.0.0.1:3000/privacy && break; sleep 1
+          done
+          curl -fsS -o /dev/null http://127.0.0.1:3000/privacy
+          nohup "$RUNNER_TEMP/cloudflared" tunnel --no-autoupdate --url http://127.0.0.1:3000 \
+            > "$RUNNER_TEMP/cf-web.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/cf-web.pid"
+          for i in $(seq 1 60); do
+            url="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/cf-web.log" | head -1 || true)"
+            [ -n "$url" ] && break; sleep 2
+          done
+          test -n "$url"
+          echo "APP_PUBLIC_URL=$url" >> "$GITHUB_ENV"
+          echo "App tunnel: $url"
+
+      - name: Publish preview details
+        working-directory: candidate/apps/web
+        run: |
+          set -euo pipefail
+          {
+            echo "## TES-4 disposable preview"
+            echo
+            echo "- App: $APP_PUBLIC_URL"
+            echo "- Supabase (filtered edge, browser only): $SB_PUBLIC_URL"
+            echo "- Deployed candidate: \`$(git -C .. rev-parse HEAD)\`"
+            echo "- Next.js BUILD_ID: \`$(cat .next/BUILD_ID)\`"
+            echo "- Backend: disposable local Supabase inside this runner, migrations + seed only, destroyed when the job ends"
+            echo "- Expires: about ${KEEPALIVE_MINUTES} minutes after this step ($(date -u -d "+${KEEPALIVE_MINUTES} minutes" +%H:%MZ))"
+            echo
+            echo "### Synthetic accounts (exist only in this run)"
+            echo
+            cat "$RUNNER_TEMP/accounts.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "App: $APP_PUBLIC_URL"
+          cat "$RUNNER_TEMP/accounts.md"
+          echo "Deployed candidate: $(git -C .. rev-parse HEAD) BUILD_ID=$(cat .next/BUILD_ID)"
+
+      - name: Keep preview alive
+        run: |
+          set -uo pipefail
+          end=$(( $(date +%s) + KEEPALIVE_MINUTES * 60 ))
+          while [ "$(date +%s)" -lt "$end" ]; do
+            for p in web cf-web cf-sb edge; do
+              if ! kill -0 "$(cat "$RUNNER_TEMP/$p.pid")" 2>/dev/null; then
+                echo "process $p exited"; tail -n 50 "$RUNNER_TEMP/$p.log" || true; exit 1
+              fi
+            done
+            sleep 30
+          done
+          echo "keepalive window finished"
+
+      - name: Logs
+        if: always()
+        run: |
+          for f in edge tls web; do echo "== $f"; tail -n 80 "$RUNNER_TEMP/$f.log" 2>/dev/null || true; done
