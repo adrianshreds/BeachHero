@@ -234,11 +234,101 @@ jobs:
                 body: JSON.stringify({ user_id: u.id, role }) });
               if (!rr.ok) throw new Error(`role ${role}: ${rr.status} ${await rr.text()}`);
             }
+            if (p.email.startsWith("photographer@")) {
+              const fs = await import("node:fs");
+              fs.writeFileSync(`${process.env.RUNNER_TEMP}/photographer.json`, JSON.stringify({ email: p.email, password }), { mode: 0o600 });
+            }
             lines.push(`| ${p.label} | \`${p.email}\` | \`${password}\` |`);
           }
           console.log(lines.join("\n"));
           JS
           echo "created $(grep -c '@preview.beachhero.test' "$RUNNER_TEMP/accounts.md") synthetic accounts"
+
+      # One synthetic clip, created through the same owner path the app uses:
+      # photographer session (RLS) reserves the row and uploads to the private
+      # bucket, the server-only duration check is recorded with the candidate's
+      # own parser, then the photographer finalizes and publishes via the RPCs.
+      - name: Seed one synthetic clip
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg; }
+          ffmpeg -loglevel error -f lavfi -i "testsrc2=size=640x360:rate=24" \
+            -f lavfi -i "sine=frequency=440:sample_rate=44100" -t 6 \
+            -c:v libx264 -pix_fmt yuv420p -preset veryfast -c:a aac -b:a 64k \
+            -movflags +faststart -shortest "$RUNNER_TEMP/seed-clip.mp4"
+          set -a; . "$RUNNER_TEMP/sb.env"; set +a
+          export SEED_BEACH_SLUG="playa-hermosa-osa"
+          export SEED_CAPTURE_DATE="$(TZ=America/Costa_Rica date +%F)"
+          cat > "$RUNNER_TEMP/seed.mjs" <<'JS'
+          import fs from "node:fs";
+          import { createHash, randomUUID } from "node:crypto";
+          import { pathToFileURL } from "node:url";
+          const { checkVideoDurationBytes } = await import(
+            pathToFileURL(`${process.cwd()}/apps/web/src/lib/media/video-duration.ts`).href);
+          const base = "http://127.0.0.1:54321";
+          const anon = process.env.ANON_KEY, service = process.env.SERVICE_ROLE_KEY;
+          const slug = process.env.SEED_BEACH_SLUG, date = process.env.SEED_CAPTURE_DATE;
+          const creds = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/photographer.json`, "utf8"));
+          const bytes = fs.readFileSync(`${process.env.RUNNER_TEMP}/seed-clip.mp4`);
+          const sha = createHash("sha256").update(bytes).digest("hex");
+          async function call(url, init, what) {
+            const r = await fetch(url, init);
+            const t = await r.text();
+            if (!r.ok) throw new Error(`${what}: ${r.status} ${t}`);
+            return t ? JSON.parse(t) : null;
+          }
+          const tok = await call(`${base}/auth/v1/token?grant_type=password`, { method: "POST",
+            headers: { apikey: anon, "content-type": "application/json" }, body: JSON.stringify(creds) }, "sign in");
+          const uid = tok.user.id;
+          const user = { apikey: anon, authorization: `Bearer ${tok.access_token}`, "content-type": "application/json" };
+          const admin = { apikey: service, authorization: `Bearer ${service}`, "content-type": "application/json" };
+          const [beach] = await call(`${base}/rest/v1/beaches?slug=eq.${slug}&is_public=eq.true&select=id,name,timezone`,
+            { headers: { apikey: anon } }, "beach");
+          if (!beach) throw new Error(`beach ${slug} missing`);
+          const mediaId = randomUUID();
+          const path = `${uid}/${new Date().getUTCFullYear()}/${mediaId}.mp4`;
+          await call(`${base}/rest/v1/media_assets`, { method: "POST", headers: { ...user, prefer: "return=minimal" },
+            body: JSON.stringify({ id: mediaId, photographer_id: uid, beach_id: beach.id, surf_drop_id: null,
+              media_type: "video", storage_bucket: "media-private", storage_path: path, visibility: "public",
+              moderation_status: "pending", status: "uploading", capture_taken_at: null,
+              capture_local_date: date, declared_byte_size: bytes.length, content_type: "video/mp4" }) }, "reserve");
+          await call(`${base}/storage/v1/object/media-private/${path}`, { method: "POST",
+            headers: { apikey: anon, authorization: user.authorization, "content-type": "video/mp4", "x-upsert": "false" },
+            body: bytes }, "upload");
+          const ident = () => call(`${base}/rest/v1/rpc/trusted_media_object_identity`, { method: "POST", headers: admin,
+            body: JSON.stringify({ p_media_id: mediaId }) }, "identity");
+          const before = await ident();
+          const stored = new Uint8Array(await (await fetch(`${base}/storage/v1/object/media-private/${path}`,
+            { headers: { apikey: anon, authorization: user.authorization } })).arrayBuffer());
+          if (createHash("sha256").update(stored).digest("hex") !== sha) throw new Error("stored bytes differ");
+          const d = checkVideoDurationBytes(stored);
+          if (!d.ok) throw new Error(`duration: ${JSON.stringify(d)}`);
+          const after = await ident();
+          if (before.object_id !== after.object_id || before.object_version !== after.object_version) throw new Error("object changed");
+          await call(`${base}/rest/v1/rpc/record_video_duration_verification`, { method: "POST", headers: admin,
+            body: JSON.stringify({ p_media_id: mediaId, p_object_id: before.object_id, p_object_version: before.object_version,
+              p_duration_units: d.units, p_duration_timescale: d.timescale }) }, "record duration");
+          await call(`${base}/rest/v1/rpc/finalize_media_upload`, { method: "POST", headers: user,
+            body: JSON.stringify({ p_media_id: mediaId }) }, "finalize");
+          const pub = await call(`${base}/rest/v1/rpc/publish_owned_media`, { method: "POST", headers: user,
+            body: JSON.stringify({ p_media_id: mediaId }) }, "publish");
+          if (pub !== mediaId) throw new Error(`publish returned ${pub}`);
+          const found = await call(`${base}/rest/v1/media_public_gallery?beach_slug=eq.${slug}&capture_local_date=eq.${date}&select=id`,
+            { headers: { apikey: anon } }, "anon gallery");
+          if (!found.some((r) => r.id === mediaId)) throw new Error("clip not visible to anon gallery");
+          fs.writeFileSync(`${process.env.RUNNER_TEMP}/seed.env`, `SEED_MEDIA_ID=${mediaId}\nSEED_SHA256=${sha}\nSEED_BYTES=${bytes.length}\nSEED_BEACH_SLUG_OUT=${slug}\nSEED_DATE_OUT=${date}\n`);
+          console.log([
+            `- Beach: ${beach.name} (\`${slug}\`, ${beach.timezone})`,
+            `- Capture date (beach-local): ${date}, time unknown`,
+            `- Media id: \`${mediaId}\``,
+            `- Clip: ${d.seconds}s MP4, ${bytes.length} bytes, sha256 \`${sha}\``,
+            `- Owner: Synthetic Photographer; published via publish_owned_media; anon gallery query returns it`,
+          ].join("\n"));
+          JS
+          node --experimental-strip-types "$RUNNER_TEMP/seed.mjs" > "$RUNNER_TEMP/seed.md"
+          cat "$RUNNER_TEMP/seed.md"
+          cat "$RUNNER_TEMP/seed.env" >> "$GITHUB_ENV"
 
       - name: Install and build web
         working-directory: candidate/apps/web
@@ -296,6 +386,12 @@ jobs:
             echo "- Next.js BUILD_ID: \`$(cat .next/BUILD_ID)\`"
             echo "- Backend: disposable local Supabase inside this runner, migrations + seed only, destroyed when the job ends"
             echo "- Expires: about ${KEEPALIVE_MINUTES} minutes after this step ($(date -u -d "+${KEEPALIVE_MINUTES} minutes" +%H:%MZ))"
+            echo
+            echo "### Seeded synthetic clip"
+            echo
+            cat "$RUNNER_TEMP/seed.md"
+            echo "- Beach page: $APP_PUBLIC_URL/beaches/$SEED_BEACH_SLUG_OUT?captureDate=$SEED_DATE_OUT"
+            echo "- Clip page: $APP_PUBLIC_URL/beaches/$SEED_BEACH_SLUG_OUT/media/$SEED_MEDIA_ID"
             echo
             echo "### Synthetic accounts (exist only in this run)"
             echo
