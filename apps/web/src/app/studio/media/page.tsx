@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
+import { DeleteHiddenUploadForm } from "@/components/studio/delete-hidden-upload-form";
 import { MediaModerationControls } from "@/components/studio/media-moderation-controls";
 import { StatePanel } from "@/components/state-panel";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/ui-links";
@@ -109,6 +110,7 @@ export default async function StudioMediaLibraryPage() {
                   moderationStatus={item.moderation_status}
                   status={item.status}
                 />
+                {item.moderation_status === "removed" ? <DeleteHiddenUploadForm mediaId={item.id} /> : null}
               </li>
             );
           })}

@@ -13,6 +13,7 @@ const cache = new Map();
 let result;
 let calls;
 let controls;
+let deletions;
 const owner = 'owner-sentinel';
 const query = Object.fromEntries(['select', 'eq', 'order', 'limit'].map(method => [method, (...args) => {
   calls.push([method, ...args]);
@@ -34,6 +35,10 @@ const boundaries = {
     controls.push(props);
     return React.createElement('span', null, 'Owner controls');
   } },
+  '@/components/studio/delete-hidden-upload-form': { DeleteHiddenUploadForm: props => {
+    deletions.push(props);
+    return React.createElement('span', null, 'Delete hidden upload');
+  } },
 };
 function load(name) {
   if (name in boundaries) return boundaries[name];
@@ -54,6 +59,7 @@ async function render(response) {
   result = response;
   calls = [];
   controls = [];
+  deletions = [];
   const html = renderToStaticMarkup(await Page());
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
     ['guard', 'signed-in-account', { nextPath: '/studio/media' }],
@@ -97,4 +103,11 @@ test('owned library distinguishes failed/empty reads and safely renders recovery
     assert.match(html, /Owner controls/);
     assert.doesNotMatch(html, /INVALID_DATE_SENTINEL|1970-01-01|No media yet|Retry/);
   }
+});
+
+test('TES-3: only uploads hidden by moderation offer permanent deletion, bound to their own id', async () => {
+  const row = { id: 'media-fixture', media_type: 'photo', visibility: 'private', moderation_status: 'approved', status: 'ready', capture_local_date: '2026-11-15', uploaded_at: '2026-11-15T12:34:56+02:00', storage_bucket: 'media-private', surf_drop_id: null, beaches: { name: 'Test Cove' }, owner_media_publications: null };
+  const data = ['pending', 'approved', 'rejected', 'removed'].map(moderation_status => ({ ...row, id: `media-${moderation_status}`, moderation_status }));
+  await render({ data, error: null });
+  assert.deepEqual(JSON.parse(JSON.stringify(deletions)), [{ mediaId: 'media-removed' }]);
 });

@@ -4,6 +4,7 @@ import {
   signOutAction,
 } from "@/app/actions/auth";
 import { AuthForm } from "@/components/auth-form";
+import { DeleteAccountForm } from "@/components/delete-account-form";
 import {
   fetchProfile,
   shouldShowPasswordPrompt,
@@ -111,6 +112,15 @@ export default async function SecuritySettingsPage() {
             ) : null}
           </>
         )}
+      </section>
+
+      <section className="mt-6 rounded-lg border border-red-200 bg-white p-6 shadow-sm">
+        <h2 className="text-base font-semibold text-zinc-900">Delete account</h2>
+        <p className="mt-2 text-sm text-zinc-600">
+          Permanently deletes your account, your uploads and every stored file,
+          including uploads hidden by moderation. This cannot be undone.
+        </p>
+        <DeleteAccountForm />
       </section>
     </main>
   );

@@ -19,7 +19,9 @@
  *        serving photo and video bytes (full and Range); an interrupted hide
  *        keeps the private original and a retry finishes securing it; retries
  *        are idempotent; the owner cannot republish that record or re-upload
- *        to its path, but a fresh upload is a separate record.
+ *        to its path, but a fresh upload is a separate record. The owner's
+ *        deletion of a hidden upload, or of their account, removes the hidden
+ *        original from Storage; a Storage failure keeps the record to retry.
  *
  * Production modules are loaded unmodified (types stripped) with only the
  * Next.js cookie/session wrappers replaced by real Supabase clients: the
@@ -77,6 +79,10 @@ type ModActions = {
   secureHiddenMediaAction(prev: FormState, fd: FormData): Promise<FormState>;
   triageModerationReportAction(prev: FormState, fd: FormData): Promise<FormState>;
 };
+type DeletionActions = {
+  deleteHiddenUploadAction(prev: FormState, fd: FormData): Promise<FormState>;
+  deleteAccountAction(prev: FormState | null, fd: FormData): Promise<FormState & { redirectTo?: string }>;
+};
 type StorageBucket = ReturnType<SupabaseClient["storage"]["from"]>;
 type MoveResult = Awaited<ReturnType<StorageBucket["move"]>>;
 type ContentRoute = { GET(req: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> };
@@ -124,10 +130,13 @@ function eligibleNow(r: { data: unknown; error: { message: string } | null }) {
 }
 
 /**
- * The real service-role client with only Storage `move` replaced, to simulate a
- * hide whose storage step is interrupted. Everything else is the real client.
+ * The real service-role client with one Storage bucket method replaced, to
+ * simulate a failing storage step. Everything else is the real client.
  */
-function adminWithMove(move: (real: StorageBucket, from: string, to: string) => Promise<MoveResult>): SupabaseClient {
+function adminWithBucketMethod(
+  method: "move" | "remove",
+  replacement: (real: StorageBucket, ...args: never[]) => Promise<unknown>,
+): SupabaseClient {
   const bind = <T extends object>(target: T, prop: string | symbol) => {
     const value = Reflect.get(target, prop);
     return typeof value === "function" ? value.bind(target) : value;
@@ -143,7 +152,7 @@ function adminWithMove(move: (real: StorageBucket, from: string, to: string) => 
             const real = st.from(id);
             return new Proxy(real, {
               get(b, q) {
-                return q === "move" ? (from: string, to: string) => move(real, from, to) : bind(b, q);
+                return q === method ? (...args: never[]) => replacement(real, ...args) : bind(b, q);
               },
             });
           };
@@ -151,6 +160,10 @@ function adminWithMove(move: (real: StorageBucket, from: string, to: string) => 
       });
     },
   });
+}
+
+function adminWithMove(move: (real: StorageBucket, from: string, to: string) => Promise<MoveResult>): SupabaseClient {
+  return adminWithBucketMethod("move", move);
 }
 
 /** A Storage signed URL shared before a hide: full GET and a Range read. */
@@ -667,6 +680,8 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.deepEqual(plain(notHidden), { ok: false, message: "Media not found." });
   });
 
+  let freshId: string;
+
   it("TES-3: a fresh upload after a hide is a separate record and publishes normally", async () => {
     const prepared = await studio.prepareMediaUploadAction({
       beachId: dominicalId,
@@ -676,7 +691,7 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
       captureTakenLocal: null,
     });
     assert.equal(prepared.ok, true, prepared.message);
-    const freshId = prepared.mediaId!;
+    freshId = prepared.mediaId!;
     assert.notEqual(freshId, photoId, "a new media record");
     assert.notEqual(prepared.storagePath, photoPath, "a new storage object");
     const uploaded = await photographer.client.storage
@@ -694,5 +709,217 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.equal(res.status, 200);
     assert.deepEqual(Buffer.from(await res.arrayBuffer()), PHOTO);
     assert.equal((await v.open(photoId)).status, 404);
+  });
+
+  /** Every object below a media-private/media-public/avatars folder; a Storage error fails the test. */
+  async function objectsUnder(folder: string, bucket = "media-private"): Promise<string[]> {
+    const { data, error } = await admin.storage.from(bucket).list(folder, { limit: 100 });
+    assert.equal(error, null, error?.message);
+    const found: string[] = [];
+    for (const e of data!) {
+      const path = `${folder}/${e.name}`;
+      if (e.id === null) found.push(...(await objectsUnder(path, bucket)));
+      else found.push(path);
+    }
+    return found;
+  }
+  const failedRemove = () =>
+    adminWithBucketMethod("remove", async () => ({ data: null, error: new Error("TES synthetic Storage outage") }));
+  const deletionActions = (as: { client: SupabaseClient; userId: string } | null, adminClient: SupabaseClient = admin) =>
+    loadAppModule<DeletionActions>("@/app/actions/owner-deletion", {
+      client: as?.client ?? visitor,
+      userId: as?.userId ?? null,
+      admin: adminClient,
+    });
+  const idle: FormState = { ok: false, message: null };
+  const deleteForm = (id: string) => form({ media_id: id, confirm: "yes" });
+  async function mediaRow(id: string) {
+    const { data, error } = await admin.from("media_assets").select("id").eq("id", id);
+    assert.equal(error, null, error?.message);
+    return data!.length;
+  }
+  async function hideAudits(ids: string[]) {
+    const { data, error } = await admin.from("moderation_actions").select("id").eq("action_type", "media_hide").in("target_id", ids);
+    assert.equal(error, null, error?.message);
+    return data!.length;
+  }
+  /** Reserve, upload, finalize and publish one photo through the Studio actions. */
+  async function publishPhoto(as: { client: SupabaseClient; userId: string }) {
+    const s = await loadStudioActions(as.client, as.userId, admin);
+    const prepared = await s.prepareMediaUploadAction({
+      beachId: dominicalId,
+      mimeType: "image/jpeg",
+      sizeBytes: PHOTO.length,
+      captureLocalDate: DATE,
+      captureTakenLocal: null,
+    });
+    assert.equal(prepared.ok, true, prepared.message);
+    const id = prepared.mediaId!;
+    const path = prepared.storagePath!;
+    const up = await as.client.storage.from("media-private").upload(path, PHOTO, { contentType: "image/jpeg", upsert: false });
+    assert.equal(up.error, null, up.error?.message);
+    assert.equal((await s.finalizeMediaUploadAction({ mediaId: id })).ok, true);
+    const pub = await s.requestMediaPublicationAction(id);
+    assert.equal(pub.ok, true, pub.message);
+    return { id, path };
+  }
+  async function hide(id: string, adminClient: SupabaseClient = admin) {
+    const mod = await loadAppModule<ModActions>("@/app/actions/moderation-reports", {
+      client: moderator.client,
+      userId: moderator.userId,
+      roles: ["moderator"],
+      admin: adminClient,
+    });
+    return mod.hideReportedMediaAction(idle, form({ media_id: id, notes: "TES synthetic policy violation" }));
+  }
+
+  it("TES-3: owner deletion of a hidden upload is refused for anyone else, without confirmation, and for visible media", async () => {
+    await assert.rejects((await deletionActions(null)).deleteHiddenUploadAction(idle, deleteForm(photoId)), /NEXT_REDIRECT_OR_NOT_FOUND/);
+    for (const as of [other, reporter, moderator]) {
+      const r = await (await deletionActions(as)).deleteHiddenUploadAction(idle, deleteForm(photoId));
+      assert.deepEqual(plain(r), { ok: false, message: "Upload not found for your account. It may already be deleted." });
+    }
+    const mine = await deletionActions(photographer);
+    const unconfirmed = await mine.deleteHiddenUploadAction(idle, form({ media_id: photoId }));
+    assert.equal(unconfirmed.ok, false);
+    const visible = await mine.deleteHiddenUploadAction(idle, deleteForm(freshId));
+    assert.deepEqual(plain(visible), { ok: false, message: "Only uploads hidden by moderation can be deleted here." });
+    assert.equal(await mediaRow(photoId), 1);
+    assert.equal(await mediaRow(freshId), 1);
+    assert.deepEqual(await adminBytes(hiddenPathFor(photoId, photoPath)), PHOTO, "hidden original untouched");
+    assert.equal((await v.open(freshId)).status, 200, "visible media untouched");
+  });
+
+  it("TES-3: a Storage failure during owner deletion keeps the record and the hidden original", async () => {
+    const r = await (await deletionActions(photographer, failedRemove())).deleteHiddenUploadAction(idle, deleteForm(photoId));
+    assert.deepEqual(plain(r), {
+      ok: false,
+      message: "Could not confirm the stored file was removed, so this upload stays listed. Try again.",
+    });
+    assert.equal(await mediaRow(photoId), 1, "record kept for a retry");
+    assert.deepEqual(await adminBytes(hiddenPathFor(photoId, photoPath)), PHOTO);
+  });
+
+  it("TES-3: owner deletion of a hidden photo and clip removes the hidden originals from Storage", async () => {
+    const audits = await hideAudits([photoId, clipId]);
+    assert.equal(audits, 2);
+    const mine = await deletionActions(photographer);
+    for (const [id, path, bytes, signedUrl] of [
+      [photoId, photoPath, PHOTO, ownerSignedUrl],
+      [clipId, clipPath, CLIP, clipSignedUrl],
+    ] as const) {
+      assert.deepEqual(await objectsUnder(`${HIDDEN_PREFIX}/${id}`), [hiddenPathFor(id, path)], "present before deletion");
+      assert.deepEqual(await adminBytes(hiddenPathFor(id, path)), bytes);
+
+      const r = await mine.deleteHiddenUploadAction(idle, deleteForm(id));
+      assert.deepEqual(plain(r), { ok: true, message: "Upload deleted. Its stored file was removed." });
+
+      assert.deepEqual(await objectsUnder(`${HIDDEN_PREFIX}/${id}`), [], "hidden original removed from Storage");
+      assert.equal(await adminBytes(hiddenPathFor(id, path)), null, "hidden original cannot be downloaded");
+      assert.equal(await adminBytes(path), null, "nothing at the owner path");
+      assert.ok((await moderator.client.storage.from("media-private").download(hiddenPathFor(id, path))).error);
+      assert.equal(await mediaRow(id), 0, "record deleted");
+      await assertSharedUrlRevoked(signedUrl, `${id} after owner deletion`);
+
+      const again = await mine.deleteHiddenUploadAction(idle, deleteForm(id));
+      assert.deepEqual(plain(again), { ok: false, message: "Upload not found for your account. It may already be deleted." });
+    }
+    assert.equal(await hideAudits([photoId, clipId]), audits, "moderation audit kept");
+    const kept = await v.open(freshId);
+    assert.equal(kept.status, 200, "the owner's other upload is untouched");
+    assert.deepEqual(Buffer.from(await kept.arrayBuffer()), PHOTO);
+  });
+
+  it("TES-3: owner deletion also removes an original whose hide was interrupted", async () => {
+    const p = await publishPhoto(photographer);
+    const interrupted = await hide(p.id, adminWithMove(async () =>
+      ({ data: null, error: new Error("TES synthetic interrupted move") }) as unknown as MoveResult));
+    assert.equal(interrupted.ok, false);
+    assert.deepEqual(await adminBytes(p.path), PHOTO, "still at the owner path");
+    const r = await (await deletionActions(photographer)).deleteHiddenUploadAction(idle, deleteForm(p.id));
+    assert.equal(r.ok, true, r.message ?? "");
+    assert.equal(await adminBytes(p.path), null);
+    assert.deepEqual(await objectsUnder(`${HIDDEN_PREFIX}/${p.id}`), []);
+    assert.equal(await mediaRow(p.id), 0);
+  });
+
+  it("TES-3: account deletion removes hidden originals and every stored file, and nobody else's", async () => {
+    const leaver = await signedInAccount("leaver", [], "TES Synthetic Leaver");
+    const hiddenPhoto = await publishPhoto(leaver);
+    const interrupted = await publishPhoto(leaver);
+    const visible = await publishPhoto(leaver);
+    const bystander = await publishPhoto(other);
+    const avatar = `${leaver.userId}/avatar.jpg`;
+    const av = await leaver.client.storage.from("avatars").upload(avatar, PHOTO, { contentType: "image/jpeg" });
+    assert.equal(av.error, null, av.error?.message);
+    const signed = await leaver.client.storage.from("media-private").createSignedUrl(hiddenPhoto.path, 600);
+    assert.equal(signed.error, null, signed.error?.message);
+
+    for (const p of [hiddenPhoto, bystander]) {
+      const h = await hide(p.id);
+      assert.equal(h.ok, true, h.message ?? "");
+      assert.deepEqual(await adminBytes(hiddenPathFor(p.id, p.path)), PHOTO, "hidden original present before deletion");
+    }
+    assert.equal((await hide(interrupted.id, adminWithMove(async () =>
+      ({ data: null, error: new Error("TES synthetic interrupted move") }) as unknown as MoveResult))).ok, false);
+    const audits = await hideAudits([hiddenPhoto.id, interrupted.id]);
+    assert.equal(audits, 2);
+    const ownedBefore = (await objectsUnder(leaver.userId)).sort();
+    assert.deepEqual(ownedBefore, [interrupted.path, visible.path].sort());
+
+    const confirm = form({ confirmation: "DELETE" });
+    const untouched = async (why: string) => {
+      const user = await admin.auth.admin.getUserById(leaver.userId);
+      assert.equal(user.error, null, `${why}: account kept`);
+      assert.deepEqual((await objectsUnder(leaver.userId)).sort(), ownedBefore, why);
+      assert.deepEqual(await adminBytes(hiddenPathFor(hiddenPhoto.id, hiddenPhoto.path)), PHOTO, why);
+    };
+
+    // Refusals change nothing: signed out, unconfirmed, and a moderator's own account.
+    await assert.rejects((await deletionActions(null)).deleteAccountAction(idle, confirm), /NEXT_REDIRECT_OR_NOT_FOUND/);
+    for (const bad of [form({}), form({ confirmation: "delete" }), form({ confirmation: "yes", user_id: leaver.userId })]) {
+      assert.deepEqual(plain(await (await deletionActions(leaver)).deleteAccountAction(idle, bad)), { ok: false, message: "Type DELETE to confirm." });
+    }
+    const asModerator = await (await deletionActions(moderator)).deleteAccountAction(idle, confirm);
+    assert.equal(asModerator.ok, false);
+    assert.match(asModerator.message ?? "", /Nothing was deleted/);
+    assert.equal((await admin.auth.admin.getUserById(moderator.userId)).error, null);
+    await untouched("after refusals");
+
+    // Storage cannot remove: the account and its records stay.
+    const failed = await (await deletionActions(leaver, failedRemove())).deleteAccountAction(idle, confirm);
+    assert.equal(failed.ok, false);
+    assert.match(failed.message ?? "", /your account was kept/);
+    await untouched("after a Storage failure");
+    assert.equal(await mediaRow(hiddenPhoto.id), 1);
+
+    // Retry succeeds.
+    const done = await (await deletionActions(leaver)).deleteAccountAction(idle, confirm);
+    assert.deepEqual(plain(done), { ok: true, message: "Account deleted. Your stored files were removed.", redirectTo: "/" });
+    for (const p of [hiddenPhoto, interrupted, visible]) {
+      assert.deepEqual(await objectsUnder(`${HIDDEN_PREFIX}/${p.id}`), [], "no hidden original left in Storage");
+      assert.equal(await adminBytes(hiddenPathFor(p.id, p.path)), null);
+      assert.equal(await adminBytes(p.path), null);
+      assert.equal(await mediaRow(p.id), 0);
+      assert.equal((await v.open(p.id)).status, 404);
+    }
+    for (const bucket of ["media-private", "media-public", "avatars"]) {
+      assert.deepEqual(await objectsUnder(leaver.userId, bucket), [], `${bucket} folder empty`);
+    }
+    await assertSharedUrlRevoked(signed.data!.signedUrl, "photo after account deletion");
+    assert.equal((await admin.auth.admin.getUserById(leaver.userId)).error?.status, 404, "Auth user deleted");
+    const profile = await admin.from("profiles").select("id").eq("id", leaver.userId);
+    assert.equal(profile.error, null, profile.error?.message);
+    assert.equal(profile.data!.length, 0, "profile deleted");
+    assert.equal(await hideAudits([hiddenPhoto.id, interrupted.id]), audits, "moderation audit kept");
+
+    // The session that outlives the account cannot store anything new.
+    const late = await leaver.client.storage.from("media-private").upload(visible.path, PHOTO, { contentType: "image/jpeg" });
+    assert.ok(late.error, "a deleted account's leftover session cannot upload");
+
+    // Other accounts keep their hidden and visible media.
+    assert.deepEqual(await adminBytes(hiddenPathFor(bystander.id, bystander.path)), PHOTO, "another account's hidden original kept");
+    assert.equal(await mediaRow(bystander.id), 1);
+    assert.equal((await v.open(freshId)).status, 200);
   });
 });
