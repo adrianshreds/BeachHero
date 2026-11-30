@@ -122,8 +122,6 @@ const CLEANUPS = "account_storage_cleanups";
  * closes it.
  */
 const LATE_UPLOAD_WINDOW_MS = 24 * 60 * 60 * 1000;
-/** The most rows one API read returns (max_rows in supabase/config.toml). */
-const CLEANUP_LIMIT = 1000;
 
 /** False unless the durable cleanup record can be read: never delete without it. */
 export async function accountCleanupAvailable(): Promise<boolean> {
@@ -172,12 +170,7 @@ export async function finishAccountCleanup(
     if (error || !row) return outcome;
     outcome = "open";
 
-    // Every attempt first goes to the back of the list, still due, so failing
-    // records cannot keep the rest off a full list. Best effort: within a list
-    // every record is attempted whether or not this write works.
     const startedAt = Date.now();
-    await admin.from(CLEANUPS).update({ check_after: new Date(startedAt).toISOString() }).eq("user_id", userId);
-
     const windowEnds = Date.parse(row.deleted_at) + LATE_UPLOAD_WINDOW_MS;
     if (!Array.isArray(row.media_ids) || Number.isNaN(windowEnds)) return outcome;
     // Never sweep the folders of an account that still exists.
@@ -197,16 +190,23 @@ export async function finishAccountCleanup(
   }
 }
 
-/** Deleted accounts whose cleanup is due now, oldest first, or null when unreadable. */
+/**
+ * Every deleted account whose cleanup is due now, or null when they could not
+ * all be read. Pages by id, so no record depends on updating another to be seen.
+ */
 export async function dueAccountCleanups(): Promise<string[] | null> {
   try {
-    const { data, error } = await createAdminClient()
-      .from(CLEANUPS)
-      .select("user_id")
-      .lte("check_after", new Date().toISOString())
-      .order("check_after", { ascending: true })
-      .limit(CLEANUP_LIMIT);
-    return error || !data ? null : data.map((r) => r.user_id as string);
+    const admin = createAdminClient();
+    const now = new Date().toISOString();
+    const ids: string[] = [];
+    for (;;) {
+      let query = admin.from(CLEANUPS).select("user_id").lte("check_after", now);
+      if (ids.length > 0) query = query.gt("user_id", ids[ids.length - 1]!);
+      const { data, error } = await query.order("user_id", { ascending: true }).limit(PAGE);
+      if (error || !data) return null;
+      if (data.length === 0) return ids;
+      ids.push(...data.map((r) => r.user_id as string));
+    }
   } catch {
     return null;
   }
