@@ -957,7 +957,9 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.equal(r.ok, false);
     assert.equal(r.accountDeleted, true, r.message ?? "");
     assert.equal(r.redirectTo, undefined);
-    assert.equal((await admin.auth.admin.getUserById(leaver.userId)).error?.status, 404, "account is gone");
+    const gone = (await admin.auth.admin.getUserById(leaver.userId)).error;
+    assert.equal(gone?.status, 404, "account is gone");
+    assert.equal(gone?.code, "user_not_found", "the code the cleanup requires before it removes files");
     assert.ok(late);
     const { id, path } = late as { id: string; path: string };
     assert.deepEqual(await adminBytes(hiddenPathFor(id, path)), PHOTO, "the late hidden original is still stored");

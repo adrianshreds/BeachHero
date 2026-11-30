@@ -18,7 +18,7 @@ export async function finishAccountCleanupsAction(): Promise<AccountCleanupState
 
   let failed = 0;
   for (const userId of due) {
-    if (!(await finishAccountCleanup(userId))) failed += 1;
+    if ((await finishAccountCleanup(userId)) !== "finished") failed += 1;
   }
   revalidatePath("/mod/account-cleanup");
   if (failed > 0) {
@@ -27,5 +27,14 @@ export async function finishAccountCleanupsAction(): Promise<AccountCleanupState
       message: `Could not confirm file removal for ${failed} of ${due.length} deleted accounts. They stay listed. Try again.`,
     };
   }
-  return { ok: true, message: due.length > 0 ? "Files of deleted accounts are confirmed removed." : "No cleanup is due." };
+  if (due.length === 0) return { ok: true, message: "No cleanup is due." };
+  // One run takes a batch: do not imply that the rest is done.
+  const remaining = await dueAccountCleanups();
+  return {
+    ok: true,
+    message:
+      remaining?.length === 0
+        ? "Files of deleted accounts are confirmed removed."
+        : `Confirmed for ${due.length} deleted accounts. More may be due: run it again.`,
+  };
 }

@@ -34,6 +34,9 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
     failRemove: false,
     failList: false,
     failTable: "",
+    failWrite: "",
+    /** What Auth answers for a user it does not have. */
+    missingUser: { status: 404, code: "user_not_found" } as { status: number; code?: string },
     deleteUserError: false,
     commitDeleteUser: true,
     /** Runs just before the account's records go: the last moment media can change. */
@@ -47,10 +50,12 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
     let del = false;
     let patch: Record<string, unknown> | null = null;
     let max = Infinity;
+    let by = "id";
     const run = () => {
       if (w.failTable === name) return { data: null, error: { message: "synthetic" } };
+      if (w.failWrite === name && (del || patch)) return { data: null, error: { message: "synthetic" } };
       const all = w.tables[name] ?? [];
-      const hit = all.filter((r) => filters.every((f) => f(r))).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      const hit = all.filter((r) => filters.every((f) => f(r))).sort((a, b) => String(a[by]).localeCompare(String(b[by])));
       if (patch) for (const r of hit) Object.assign(r, patch);
       if (del) {
         w.log.push(`delete ${name}`);
@@ -66,7 +71,7 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
       eq: (k: string, v: unknown) => { filters.push((r) => r[k] === v); return q; },
       neq: (k: string, v: unknown) => { filters.push((r) => r[k] !== v); return q; },
       gt: (k: string, v: string) => { filters.push((r) => String(r[k]) > v); return q; },
-      order: () => q,
+      order: (k: string) => { by = k; return q; },
       limit: (n: number) => { max = n; return q; },
       maybeSingle: async () => { const r = run(); return { data: r.data?.[0] ?? null, error: r.error }; },
       then: (done: (v: unknown) => unknown) => Promise.resolve(run()).then(done),
@@ -120,7 +125,7 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
           return { error: w.deleteUserError ? { message: "synthetic", status: 500 } : null };
         },
         async getUserById(id: string) {
-          return w.users.has(id) ? { data: {}, error: null } : { data: null, error: { status: 404 } };
+          return w.users.has(id) ? { data: {}, error: null } : { data: null, error: w.missingUser };
         },
       },
     },
@@ -341,7 +346,8 @@ test("account: a failed final cleanup is not success, and a moderator retry fini
     assert.equal(r.ok, false, fault);
     assert.equal(r.accountDeleted, true);
     assert.equal(r.redirectTo, undefined);
-    assert.match(r.message ?? "", /could not confirm that every stored file was removed/);
+    if (fault === "failTable") assert.doesNotMatch(r.message ?? "", /is recorded|moderators/, "no promise without the record");
+    else assert.match(r.message ?? "", /could not confirm that the file cleanup finished\. It is recorded/);
     assert.equal(w.signOuts, 0, "the message is not lost to a signed-out page");
     assert.equal(w.users.has(OWNER), false);
     assert.ok(left(w).includes(hidden(LATE)), fault);
@@ -375,6 +381,25 @@ test("account: a deletion that wrote no cleanup record is not reported as clean"
   const r = await (await actions(w)).deleteAccountAction(null, confirm);
   assert.equal(r.ok, false);
   assert.equal(r.accountDeleted, true);
+  assert.doesNotMatch(r.message ?? "", /is recorded|moderators/, "nobody has anything to follow up from");
+});
+
+test("account: a 404 that does not say the user is missing is not proof of deletion", async () => {
+  for (const missingUser of [{ status: 404 }, { status: 404, code: "not_found" }, { status: 500, code: "user_not_found" }]) {
+    const w = accountWorld();
+    w.missingUser = missingUser;
+    w.deleteUserError = true;
+    const r = await (await actions(w)).deleteAccountAction(null, confirm);
+    assert.equal(r.ok, false);
+    assert.equal(r.accountDeleted, undefined);
+    assert.match(r.message ?? "", /not confirmed/);
+    // The moderator retry does not sweep on that answer either.
+    w.objects["media-private"]!.add(hidden(MEDIA));
+    const before = left(w);
+    assert.equal((await (await cleanup(w)).finishAccountCleanupsAction()).ok, false);
+    assert.deepEqual(left(w), before);
+    assert.equal(records(w).length, 1);
+  }
 });
 
 test("cleanup: an upload that lands after the final sweep is caught by the later check, then the record closes", async () => {
@@ -419,4 +444,50 @@ test("cleanup: one account that cannot be confirmed does not stop the others", a
   assert.equal(r.ok, false);
   assert.match(r.message ?? "", /1 of 2/);
   assert.deepEqual(left(w), []);
+});
+
+test("cleanup: a record that could not be moved on is not reported as finished", async () => {
+  for (const hours of [0, 25]) {
+    const w = accountWorld();
+    assert.equal((await (await actions(w)).deleteAccountAction(null, confirm)).ok, true);
+    age(w, hours);
+    w.failWrite = "account_storage_cleanups";
+    const mod = await cleanup(w);
+    assert.equal((await mod.finishAccountCleanupsAction()).ok, false, `${hours}h`);
+    assert.equal(records(w).length, 1);
+    w.failWrite = "";
+    assert.equal((await mod.finishAccountCleanupsAction()).ok, true, `${hours}h`);
+    assert.equal(records(w).length, hours > 24 ? 0 : 1);
+  }
+});
+
+test("cleanup: a full batch of records that keep failing does not starve newer ones", async () => {
+  const w = world({ "media-private": [hidden(MEDIA)] });
+  w.users.delete(OWNER);
+  const at = (ms: number) => new Date(Date.now() - ms).toISOString();
+  for (let i = 0; i < 25; i += 1) {
+    const user_id = `00000000-0000-4000-a000-${String(i).padStart(12, "0")}`;
+    w.users.add(user_id); // still exists, so its cleanup can never be confirmed
+    records(w).push({ user_id, media_ids: [], deleted_at: at(60_000), check_after: at(60_000 - i) });
+  }
+  records(w).push({ user_id: OWNER, media_ids: [MEDIA], deleted_at: at(5_000), check_after: at(5_000) });
+  const mod = await cleanup(w);
+  assert.match((await mod.finishAccountCleanupsAction()).message ?? "", /25 of 25/);
+  assert.deepEqual(left(w), [hidden(MEDIA)]);
+  assert.match((await mod.finishAccountCleanupsAction()).message ?? "", /24 of 25/);
+  assert.deepEqual(left(w), [], "the newer record is reached on the next run");
+  const now = new Date().toISOString();
+  assert.equal(records(w).filter((r) => String(r.check_after) <= now).length, 25, "failed records stay due");
+});
+
+test("cleanup: a confirmed batch does not claim that later records are done", async () => {
+  const w = world({});
+  const past = new Date(Date.now() - 1000).toISOString();
+  for (let i = 0; i < 26; i += 1) {
+    const user_id = `00000000-0000-4000-a000-${String(i).padStart(12, "0")}`;
+    records(w).push({ user_id, media_ids: [], deleted_at: past, check_after: past });
+  }
+  const mod = await cleanup(w);
+  assert.match((await mod.finishAccountCleanupsAction()).message ?? "", /Confirmed for 25.*run it again/);
+  assert.equal((await mod.finishAccountCleanupsAction()).message, "Files of deleted accounts are confirmed removed.");
 });

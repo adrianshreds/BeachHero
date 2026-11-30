@@ -134,13 +134,33 @@ export async function accountCleanupAvailable(): Promise<boolean> {
   }
 }
 
+/** True only when Auth says this user does not exist; any other 404 or error proves nothing. */
+export async function accountIsGone(userId: string): Promise<boolean> {
+  try {
+    const { error } = await createAdminClient().auth.admin.getUserById(userId);
+    return error?.status === 404 && error.code === "user_not_found";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * finished: Storage confirmed everything is gone and the record was moved on.
+ * open: not confirmed, and the record was read, so a retry will find it.
+ * unrecorded: the record is missing or could not be read.
+ */
+export type AccountCleanupOutcome = "finished" | "open" | "unrecorded";
+
 /**
  * Finish a deleted account's Storage cleanup from the record its deletion
  * wrote, which holds every media id the account had at that moment, however
- * late it was created or hidden. Idempotent. True only when Storage confirmed
- * everything is gone; otherwise the record stays due for a retry.
+ * late it was created or hidden. Idempotent.
  */
-export async function finishAccountCleanup(userId: string, alsoMediaIds: readonly string[] = []): Promise<boolean> {
+export async function finishAccountCleanup(
+  userId: string,
+  alsoMediaIds: readonly string[] = [],
+): Promise<AccountCleanupOutcome> {
+  let outcome: AccountCleanupOutcome = "unrecorded";
   try {
     const admin = createAdminClient();
     const { data: row, error } = await admin
@@ -148,25 +168,30 @@ export async function finishAccountCleanup(userId: string, alsoMediaIds: readonl
       .select("user_id, media_ids, deleted_at")
       .eq("user_id", userId)
       .maybeSingle();
-    if (error || !row) return false;
-    const windowEnds = Date.parse(row.deleted_at) + LATE_UPLOAD_WINDOW_MS;
-    if (!Array.isArray(row.media_ids) || Number.isNaN(windowEnds)) return false;
-    // Never sweep the folders of an account that still exists.
-    const account = await admin.auth.admin.getUserById(userId);
-    if (account.error?.status !== 404) return false;
+    if (error || !row) return outcome;
+    outcome = "open";
 
+    // Every attempt first goes to the back of the queue, still due, so records
+    // that keep failing (or stall the request) cannot hold back the others.
     const startedAt = Date.now();
-    const mediaIds = [...new Set([...(row.media_ids as string[]), ...alsoMediaIds])];
-    if (!(await removeAccountStorage(userId, mediaIds))) return false;
+    await admin.from(CLEANUPS).update({ check_after: new Date(startedAt).toISOString() }).eq("user_id", userId);
 
-    // If this write fails the record simply stays due and is swept again.
-    if (startedAt >= windowEnds) await admin.from(CLEANUPS).delete().eq("user_id", userId);
-    else {
-      await admin.from(CLEANUPS).update({ check_after: new Date(windowEnds).toISOString() }).eq("user_id", userId);
-    }
-    return true;
+    const windowEnds = Date.parse(row.deleted_at) + LATE_UPLOAD_WINDOW_MS;
+    if (!Array.isArray(row.media_ids) || Number.isNaN(windowEnds)) return outcome;
+    // Never sweep the folders of an account that still exists.
+    if (!(await accountIsGone(userId))) return outcome;
+
+    const mediaIds = [...new Set([...(row.media_ids as string[]), ...alsoMediaIds])];
+    if (!(await removeAccountStorage(userId, mediaIds))) return outcome;
+
+    // A record that could not be moved on stays due, so it is not finished.
+    const written =
+      startedAt >= windowEnds
+        ? await admin.from(CLEANUPS).delete().eq("user_id", userId)
+        : await admin.from(CLEANUPS).update({ check_after: new Date(windowEnds).toISOString() }).eq("user_id", userId);
+    return written.error ? outcome : "finished";
   } catch {
-    return false;
+    return outcome;
   }
 }
 

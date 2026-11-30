@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import {
   accountCleanupAvailable,
+  accountIsGone,
   finishAccountCleanup,
   ownedMediaIds,
   removeAccountStorage,
@@ -131,7 +132,8 @@ async function accountDeletionCheck(
  * (migration 20261130110000), so the final sweep covers media created or hidden
  * after the first one, and survives this request. If that sweep cannot confirm,
  * the action reports it and the record stays due: there is no account left to
- * retry from, so moderators finish it (finishAccountCleanupsAction).
+ * retry from, so moderators finish it (finishAccountCleanupsAction). It only
+ * promises that when the record was actually read.
  */
 export async function deleteAccountAction(
   _prev: OwnerDeletionState | null,
@@ -167,8 +169,7 @@ export async function deleteAccountAction(
   const { error } = await admin.auth.admin.deleteUser(userId);
   if (error) {
     // The deletion may have committed even though its reply failed.
-    const after = await admin.auth.admin.getUserById(userId);
-    if (after.error?.status !== 404) {
+    if (!(await accountIsGone(userId))) {
       return {
         ok: false,
         message: "Your stored files were removed, but the account deletion was not confirmed. Try again to finish.",
@@ -178,14 +179,17 @@ export async function deleteAccountAction(
 
   // Anything that landed between the sweep and the deletion (an upload or a
   // hide in flight) is cleared now, from the ids recorded with the deletion.
-  if (!(await finishAccountCleanup(userId, mediaIds))) {
+  const cleanup = await finishAccountCleanup(userId, mediaIds);
+  if (cleanup !== "finished") {
     // Not signed out or revalidated here: either would re-render this page as
     // signed out and drop the message. The session has no account behind it.
     return {
       ok: false,
       accountDeleted: true,
       message:
-        "Your account was deleted, but we could not confirm that every stored file was removed. The remaining cleanup is recorded for BeachHero moderators to finish. You can sign out now.",
+        cleanup === "open"
+          ? "Your account was deleted, but we could not confirm that the file cleanup finished. It is recorded for BeachHero moderators to finish. You can sign out now."
+          : "Your account was deleted, but we could not confirm that every stored file was removed, or that the remaining cleanup was recorded. You can sign out now.",
     };
   }
   const supabase = await createClient();
