@@ -16,6 +16,13 @@ export async function finishAccountCleanupsAction(): Promise<AccountCleanupState
   const due = await dueAccountCleanups();
   if (!due) return { ok: false, message: "Could not read the cleanup list. Nothing was changed. Try again." };
 
+  // Everything on the list is attempted in one run, so a record that cannot be
+  // updated never holds back another. Random order, so a run that is cut short
+  // does not keep stopping at the same records.
+  for (let i = due.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [due[i], due[j]] = [due[j], due[i]];
+  }
   let failed = 0;
   for (const userId of due) {
     if ((await finishAccountCleanup(userId)) !== "finished") failed += 1;
@@ -28,7 +35,7 @@ export async function finishAccountCleanupsAction(): Promise<AccountCleanupState
     };
   }
   if (due.length === 0) return { ok: true, message: "No cleanup is due." };
-  // One run takes a batch: do not imply that the rest is done.
+  // The list is capped: do not imply that anything beyond it is done.
   const remaining = await dueAccountCleanups();
   return {
     ok: true,

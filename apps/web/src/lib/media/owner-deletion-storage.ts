@@ -122,7 +122,8 @@ const CLEANUPS = "account_storage_cleanups";
  * closes it.
  */
 const LATE_UPLOAD_WINDOW_MS = 24 * 60 * 60 * 1000;
-const CLEANUP_BATCH = 25;
+/** The most rows one API read returns (max_rows in supabase/config.toml). */
+const CLEANUP_LIMIT = 1000;
 
 /** False unless the durable cleanup record can be read: never delete without it. */
 export async function accountCleanupAvailable(): Promise<boolean> {
@@ -171,8 +172,9 @@ export async function finishAccountCleanup(
     if (error || !row) return outcome;
     outcome = "open";
 
-    // Every attempt first goes to the back of the queue, still due, so records
-    // that keep failing (or stall the request) cannot hold back the others.
+    // Every attempt first goes to the back of the list, still due, so failing
+    // records cannot keep the rest off a full list. Best effort: within a list
+    // every record is attempted whether or not this write works.
     const startedAt = Date.now();
     await admin.from(CLEANUPS).update({ check_after: new Date(startedAt).toISOString() }).eq("user_id", userId);
 
@@ -203,7 +205,7 @@ export async function dueAccountCleanups(): Promise<string[] | null> {
       .select("user_id")
       .lte("check_after", new Date().toISOString())
       .order("check_after", { ascending: true })
-      .limit(CLEANUP_BATCH);
+      .limit(CLEANUP_LIMIT);
     return error || !data ? null : data.map((r) => r.user_id as string);
   } catch {
     return null;

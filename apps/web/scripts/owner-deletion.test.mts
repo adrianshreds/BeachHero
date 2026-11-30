@@ -35,6 +35,8 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
     failList: false,
     failTable: "",
     failWrite: "",
+    failWriteFor: (() => false) as (row: Record<string, unknown>) => boolean,
+    onAccountRead: (): Promise<void> | void => {},
     /** What Auth answers for a user it does not have. */
     missingUser: { status: 404, code: "user_not_found" } as { status: number; code?: string },
     deleteUserError: false,
@@ -56,6 +58,7 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
       if (w.failWrite === name && (del || patch)) return { data: null, error: { message: "synthetic" } };
       const all = w.tables[name] ?? [];
       const hit = all.filter((r) => filters.every((f) => f(r))).sort((a, b) => String(a[by]).localeCompare(String(b[by])));
+      if ((del || patch) && hit.some((r) => w.failWriteFor(r))) return { data: null, error: { message: "synthetic" } };
       if (patch) for (const r of hit) Object.assign(r, patch);
       if (del) {
         w.log.push(`delete ${name}`);
@@ -125,6 +128,7 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
           return { error: w.deleteUserError ? { message: "synthetic", status: 500 } : null };
         },
         async getUserById(id: string) {
+          await w.onAccountRead();
           return w.users.has(id) ? { data: {}, error: null } : { data: null, error: w.missingUser };
         },
       },
@@ -461,33 +465,62 @@ test("cleanup: a record that could not be moved on is not reported as finished",
   }
 });
 
-test("cleanup: a full batch of records that keep failing does not starve newer ones", async () => {
-  const w = world({ "media-private": [hidden(MEDIA)] });
-  w.users.delete(OWNER);
+/** `n` due records, older than OWNER's, whose cleanup can never be confirmed. */
+function stuck(w: ReturnType<typeof world>, n: number) {
   const at = (ms: number) => new Date(Date.now() - ms).toISOString();
-  for (let i = 0; i < 25; i += 1) {
+  for (let i = 0; i < n; i += 1) {
     const user_id = `00000000-0000-4000-a000-${String(i).padStart(12, "0")}`;
-    w.users.add(user_id); // still exists, so its cleanup can never be confirmed
-    records(w).push({ user_id, media_ids: [], deleted_at: at(60_000), check_after: at(60_000 - i) });
+    w.users.add(user_id); // the account still exists
+    records(w).push({ user_id, media_ids: [], deleted_at: at(60_000), check_after: at(60_000) });
   }
   records(w).push({ user_id: OWNER, media_ids: [MEDIA], deleted_at: at(5_000), check_after: at(5_000) });
-  const mod = await cleanup(w);
-  assert.match((await mod.finishAccountCleanupsAction()).message ?? "", /25 of 25/);
-  assert.deepEqual(left(w), [hidden(MEDIA)]);
-  assert.match((await mod.finishAccountCleanupsAction()).message ?? "", /24 of 25/);
-  assert.deepEqual(left(w), [], "the newer record is reached on the next run");
-  const now = new Date().toISOString();
-  assert.equal(records(w).filter((r) => String(r.check_after) <= now).length, 25, "failed records stay due");
+}
+const due = (w: ReturnType<typeof world>) => records(w).filter((r) => String(r.check_after) <= new Date().toISOString());
+
+test("cleanup: records that keep failing do not starve newer ones, even when they cannot be updated", async () => {
+  for (const unwritable of [false, true]) {
+    const w = world({ "media-private": [hidden(MEDIA)] });
+    w.users.delete(OWNER);
+    stuck(w, 25);
+    if (unwritable) w.failWriteFor = (r) => r.user_id !== OWNER;
+    const r = await (await cleanup(w)).finishAccountCleanupsAction();
+    assert.equal(r.ok, false);
+    assert.match(r.message ?? "", /25 of 26/);
+    assert.deepEqual(left(w), [], "the newer record is reached in the same run");
+    assert.equal(due(w).length, 25, "failed records stay due");
+  }
 });
 
-test("cleanup: a confirmed batch does not claim that later records are done", async () => {
-  const w = world({});
-  const past = new Date(Date.now() - 1000).toISOString();
-  for (let i = 0; i < 26; i += 1) {
-    const user_id = `00000000-0000-4000-a000-${String(i).padStart(12, "0")}`;
-    records(w).push({ user_id, media_ids: [], deleted_at: past, check_after: past });
+test("cleanup: a run that is cut short every time still reaches every record", async () => {
+  const w = world({ "media-private": [hidden(MEDIA)] });
+  w.users.delete(OWNER);
+  stuck(w, 5);
+  w.failWriteFor = (r) => r.user_id !== OWNER;
+  let runs = 0;
+  // Each request dies after one attempt; 200 misses in a row is (5/6)^200.
+  for (; runs < 200 && left(w).length > 0; runs += 1) {
+    let attempts = 0;
+    w.onAccountRead = () => {
+      attempts += 1;
+      if (attempts > 1) return new Promise(() => {}); // the request never gets further
+    };
+    const run = (await cleanup(w)).finishAccountCleanupsAction();
+    await Promise.race([run, new Promise((r) => setTimeout(r, 5))]);
   }
+  assert.deepEqual(left(w), [], `reached after ${runs} runs`);
+});
+
+test("cleanup: failing records beyond a full list rotate, and a full list does not claim the rest is done", async () => {
+  const w = world({ "media-private": [hidden(MEDIA)] });
+  w.users.delete(OWNER);
+  stuck(w, 1000);
   const mod = await cleanup(w);
-  assert.match((await mod.finishAccountCleanupsAction()).message ?? "", /Confirmed for 25.*run it again/);
+  assert.match((await mod.finishAccountCleanupsAction()).message ?? "", /1000 of 1000/);
+  assert.deepEqual(left(w), [hidden(MEDIA)]);
+  await mod.finishAccountCleanupsAction();
+  assert.deepEqual(left(w), [], "reached on the next run");
+  for (const id of w.users) if (id !== OTHER) w.users.delete(id);
+  records(w).push({ user_id: OWNER, media_ids: [], deleted_at: due(w)[0]!.deleted_at, check_after: new Date(Date.now() - 1).toISOString() });
+  assert.match((await mod.finishAccountCleanupsAction()).message ?? "", /Confirmed for 1000.*run it again/);
   assert.equal((await mod.finishAccountCleanupsAction()).message, "Files of deleted accounts are confirmed removed.");
 });
