@@ -114,6 +114,77 @@ export async function ownedMediaIds(userId: string): Promise<string[] | null> {
   }
 }
 
+/** Where migration 20261130110000 records what a deleted account still has stored. */
+const CLEANUPS = "account_storage_cleanups";
+/**
+ * An upload that started before the deletion can still land after it. The
+ * record stays open this long past the deletion, then one more confirmed sweep
+ * closes it.
+ */
+const LATE_UPLOAD_WINDOW_MS = 24 * 60 * 60 * 1000;
+const CLEANUP_BATCH = 25;
+
+/** False unless the durable cleanup record can be read: never delete without it. */
+export async function accountCleanupAvailable(): Promise<boolean> {
+  try {
+    const { error } = await createAdminClient().from(CLEANUPS).select("user_id").limit(1);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Finish a deleted account's Storage cleanup from the record its deletion
+ * wrote, which holds every media id the account had at that moment, however
+ * late it was created or hidden. Idempotent. True only when Storage confirmed
+ * everything is gone; otherwise the record stays due for a retry.
+ */
+export async function finishAccountCleanup(userId: string, alsoMediaIds: readonly string[] = []): Promise<boolean> {
+  try {
+    const admin = createAdminClient();
+    const { data: row, error } = await admin
+      .from(CLEANUPS)
+      .select("user_id, media_ids, deleted_at")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (error || !row) return false;
+    const windowEnds = Date.parse(row.deleted_at) + LATE_UPLOAD_WINDOW_MS;
+    if (!Array.isArray(row.media_ids) || Number.isNaN(windowEnds)) return false;
+    // Never sweep the folders of an account that still exists.
+    const account = await admin.auth.admin.getUserById(userId);
+    if (account.error?.status !== 404) return false;
+
+    const startedAt = Date.now();
+    const mediaIds = [...new Set([...(row.media_ids as string[]), ...alsoMediaIds])];
+    if (!(await removeAccountStorage(userId, mediaIds))) return false;
+
+    // If this write fails the record simply stays due and is swept again.
+    if (startedAt >= windowEnds) await admin.from(CLEANUPS).delete().eq("user_id", userId);
+    else {
+      await admin.from(CLEANUPS).update({ check_after: new Date(windowEnds).toISOString() }).eq("user_id", userId);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Deleted accounts whose cleanup is due now, oldest first, or null when unreadable. */
+export async function dueAccountCleanups(): Promise<string[] | null> {
+  try {
+    const { data, error } = await createAdminClient()
+      .from(CLEANUPS)
+      .select("user_id")
+      .lte("check_after", new Date().toISOString())
+      .order("check_after", { ascending: true })
+      .limit(CLEANUP_BATCH);
+    return error || !data ? null : data.map((r) => r.user_id as string);
+  } catch {
+    return null;
+  }
+}
+
 /** True only when the account's folders and its hidden originals are confirmed empty. */
 export async function removeAccountStorage(userId: string, mediaIds: readonly string[]): Promise<boolean> {
   try {

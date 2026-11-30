@@ -253,6 +253,14 @@ jobs:
           -v ON_ERROR_STOP=1
           -f supabase/tests/media_shakas.sql
 
+      - name: Account storage cleanup SQL (TES-3)
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/account_storage_cleanup.sql
+
       - name: Privacy-safe historical footage matching (HERO-16)
         env:
           PGPASSWORD: postgres

@@ -10,6 +10,8 @@ export function DeleteAccountForm() {
   const router = useRouter();
   const { state, pending, onSubmit } = useReliableForm(deleteAccountAction);
   const redirectTo = state.ok ? (state as OwnerDeletionState).redirectTo : undefined;
+  // The account is gone but a file cleanup is still open: nothing to retry here.
+  const finished = state.ok || (state as OwnerDeletionState).accountDeleted === true;
   useEffect(() => {
     if (redirectTo) {
       router.replace(redirectTo);
@@ -36,7 +38,7 @@ export function DeleteAccountForm() {
       </p>
       <button
         type="submit"
-        disabled={pending || state.ok}
+        disabled={pending || finished}
         className="rounded-md border border-red-700 px-3 py-2 text-sm font-medium text-red-800 disabled:opacity-60"
       >
         {pending ? "Deleting…" : "Delete my account"}

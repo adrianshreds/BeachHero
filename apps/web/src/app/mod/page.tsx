@@ -28,6 +28,19 @@ export default function ModHomePage() {
             Open reports
           </Link>
         </li>
+        <li className="border border-zinc-200 bg-white p-5">
+          <h2 className="text-lg font-semibold text-zinc-900">
+            <Link href="/mod/account-cleanup" className="hover:underline">
+              Deleted accounts
+            </Link>
+          </h2>
+          <p className="mt-2 text-sm leading-6 text-zinc-600">
+            Finish removing the stored files of accounts that were deleted.
+          </p>
+          <Link href="/mod/account-cleanup" className={`${secondaryButtonClass} mt-4 inline-flex`}>
+            Open cleanup
+          </Link>
+        </li>
       </ul>
     </>
   );

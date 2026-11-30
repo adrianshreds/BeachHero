@@ -124,6 +124,11 @@ const REVIEWED_WINDOW = Object.freeze({
   // media_private_path_is_hidden(text) scoped to auth.uid()'s own rows. Only
   // narrows access; no grant to tables, no permissive policy.
   "20261124110000_tes_hidden_media_path_closed.sql": "e1d09c9e196cb1a54d688b25b3fab89e21c309603b28f2063292b943cc0fe41b",
+  // TES-3, hand-pinned for review: account_storage_cleanups table (RLS on, no
+  // policy, no client grant; service_role select/update/delete only) and a
+  // SECURITY DEFINER BEFORE DELETE trigger on profiles that records the media
+  // ids of the account being deleted. No existing policy or grant changes.
+  "20261130110000_tes_account_storage_cleanup.sql": "05a85b3d4376aa9ac18afc4a1f48c309dc160bf436745a74b692205fca9a02c7",
 });
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 

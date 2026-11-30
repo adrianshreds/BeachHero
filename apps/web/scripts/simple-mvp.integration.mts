@@ -22,6 +22,8 @@
  *        to its path, but a fresh upload is a separate record. The owner's
  *        deletion of a hidden upload, or of their account, removes the hidden
  *        original from Storage; a Storage failure keeps the record to retry.
+ *        Media created and hidden while the account is being deleted is still
+ *        removed, and a failed final cleanup is finished by a moderator.
  *
  * Production modules are loaded unmodified (types stripped) with only the
  * Next.js cookie/session wrappers replaced by real Supabase clients: the
@@ -81,7 +83,7 @@ type ModActions = {
 };
 type DeletionActions = {
   deleteHiddenUploadAction(prev: FormState, fd: FormData): Promise<FormState>;
-  deleteAccountAction(prev: FormState | null, fd: FormData): Promise<FormState & { redirectTo?: string }>;
+  deleteAccountAction(prev: FormState | null, fd: FormData): Promise<FormState & { redirectTo?: string; accountDeleted?: boolean }>;
 };
 type StorageBucket = ReturnType<SupabaseClient["storage"]["from"]>;
 type MoveResult = Awaited<ReturnType<StorageBucket["move"]>>;
@@ -921,5 +923,65 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.deepEqual(await adminBytes(hiddenPathFor(bystander.id, bystander.path)), PHOTO, "another account's hidden original kept");
     assert.equal(await mediaRow(bystander.id), 1);
     assert.equal((await v.open(freshId)).status, 200);
+  });
+
+  it("TES-3: media hidden mid-deletion and a failed final cleanup are finished by a moderator", async () => {
+    const leaver = await signedInAccount("leaver-late", [], "TES Synthetic Late Leaver");
+    const first = await publishPhoto(leaver);
+    let outage = false;
+    let late: { id: string; path: string } | null = null;
+    // Between the first sweep and the deletion: a new upload is published and
+    // hidden. Storage stops removing once the account is gone.
+    const flaky = adminWithBucketMethod("remove", (real, ...args) =>
+      outage
+        ? Promise.resolve({ data: null, error: new Error("TES synthetic Storage outage") })
+        : real.remove(...(args as unknown as [string[]])));
+    const racing = new Proxy(flaky, {
+      get(target, prop) {
+        if (prop !== "auth") return Reflect.get(target, prop);
+        return {
+          admin: {
+            getUserById: (id: string) => admin.auth.admin.getUserById(id),
+            deleteUser: async (id: string) => {
+              late = await publishPhoto(leaver);
+              assert.equal((await hide(late.id)).ok, true);
+              const deleted = await admin.auth.admin.deleteUser(id);
+              outage = true;
+              return deleted;
+            },
+          },
+        };
+      },
+    });
+    const r = await (await deletionActions(leaver, racing)).deleteAccountAction(idle, form({ confirmation: "DELETE" }));
+    assert.equal(r.ok, false);
+    assert.equal(r.accountDeleted, true, r.message ?? "");
+    assert.equal(r.redirectTo, undefined);
+    assert.equal((await admin.auth.admin.getUserById(leaver.userId)).error?.status, 404, "account is gone");
+    assert.ok(late);
+    const { id, path } = late as { id: string; path: string };
+    assert.deepEqual(await adminBytes(hiddenPathFor(id, path)), PHOTO, "the late hidden original is still stored");
+    const recorded = await admin.from("account_storage_cleanups").select("media_ids").eq("user_id", leaver.userId).single();
+    assert.equal(recorded.error, null, recorded.error?.message);
+    assert.deepEqual([...recorded.data!.media_ids].sort(), [first.id, id].sort());
+    for (const who of [visitor, photographer.client, moderator.client]) {
+      assert.ok((await who.from("account_storage_cleanups").select("user_id")).error, "no client can read cleanups");
+    }
+
+    const cleanup = (roles: string[]) =>
+      loadAppModule<{ finishAccountCleanupsAction(): Promise<FormState> }>("@/app/actions/account-cleanup", {
+        client: moderator.client,
+        userId: moderator.userId,
+        roles,
+        admin,
+      });
+    await assert.rejects((await cleanup([])).finishAccountCleanupsAction(), /NEXT_REDIRECT_OR_NOT_FOUND/);
+    const done = await (await cleanup(["moderator"])).finishAccountCleanupsAction();
+    assert.equal(done.ok, true, done.message ?? "");
+    assert.equal(await adminBytes(hiddenPathFor(id, path)), null, "late hidden original removed");
+    assert.deepEqual(await objectsUnder(`${HIDDEN_PREFIX}/${id}`), []);
+    assert.deepEqual(await objectsUnder(leaver.userId), []);
+    const after = await admin.from("account_storage_cleanups").select("check_after").eq("user_id", leaver.userId).single();
+    assert.ok(Date.parse(after.data!.check_after) > Date.now(), "one more check stays scheduled for late uploads");
   });
 });

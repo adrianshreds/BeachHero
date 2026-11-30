@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import {
+  accountCleanupAvailable,
+  finishAccountCleanup,
   ownedMediaIds,
   removeAccountStorage,
   removeUploadStorage,
@@ -10,7 +12,7 @@ import {
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
-export type OwnerDeletionState = { ok: boolean; message: string | null; redirectTo?: string };
+export type OwnerDeletionState = { ok: boolean; message: string | null; redirectTo?: string; accountDeleted?: boolean };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -124,6 +126,12 @@ async function accountDeletionCheck(
  * stored files, including hidden originals, are removed and confirmed first;
  * then the Auth user, which cascades to the profile and media records. If
  * Storage cannot confirm, the account stays and the same action retries.
+ *
+ * Deleting the profile also records every media id it has at that moment
+ * (migration 20261130110000), so the final sweep covers media created or hidden
+ * after the first one, and survives this request. If that sweep cannot confirm,
+ * the action reports it and the record stays due: there is no account left to
+ * retry from, so moderators finish it (finishAccountCleanupsAction).
  */
 export async function deleteAccountAction(
   _prev: OwnerDeletionState | null,
@@ -143,7 +151,8 @@ export async function deleteAccountAction(
       message: "This account has moderation or ranking records that must be kept, so it cannot be deleted here. Nothing was deleted.",
     };
   }
-  const mediaIds = check === "clear" ? await ownedMediaIds(userId) : null;
+  const ready = check === "clear" && (await accountCleanupAvailable());
+  const mediaIds = ready ? await ownedMediaIds(userId) : null;
   if (!mediaIds) {
     return { ok: false, message: "Could not check this account. Nothing was deleted. Try again." };
   }
@@ -167,16 +176,20 @@ export async function deleteAccountAction(
     }
   }
 
-  // Anything that landed between the sweep and the deletion (an upload in
-  // flight) is cleared now that the account no longer exists.
-  const swept = await removeAccountStorage(userId, mediaIds);
+  // Anything that landed between the sweep and the deletion (an upload or a
+  // hide in flight) is cleared now, from the ids recorded with the deletion.
+  if (!(await finishAccountCleanup(userId, mediaIds))) {
+    // Not signed out or revalidated here: either would re-render this page as
+    // signed out and drop the message. The session has no account behind it.
+    return {
+      ok: false,
+      accountDeleted: true,
+      message:
+        "Your account was deleted, but we could not confirm that every stored file was removed. The remaining cleanup is recorded for BeachHero moderators to finish. You can sign out now.",
+    };
+  }
   const supabase = await createClient();
   await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
   revalidatePath("/", "layout");
-  return swept
-    ? { ok: true, message: "Account deleted. Your stored files were removed.", redirectTo: "/" }
-    : {
-        ok: true,
-        message: "Account deleted. Your stored files were removed, but a final check for uploads still in progress did not complete.",
-      };
+  return { ok: true, message: "Account deleted. Your stored files were removed.", redirectTo: "/" };
 }

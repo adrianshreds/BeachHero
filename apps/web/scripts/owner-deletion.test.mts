@@ -18,7 +18,7 @@ const own = (id: string, owner = OWNER) => `${owner}/2026/${id}.jpg`;
 const hidden = (id: string) => `hidden/${id}/${id}.jpg`;
 
 type Row = Record<string, unknown> & { id: string; photographer_id: string };
-type State = { ok: boolean; message: string | null; redirectTo?: string };
+type State = { ok: boolean; message: string | null; redirectTo?: string; accountDeleted?: boolean };
 type Actions = {
   deleteHiddenUploadAction(prev: State, fd: FormData): Promise<State>;
   deleteAccountAction(prev: State | null, fd: FormData): Promise<State>;
@@ -27,7 +27,7 @@ type Actions = {
 function world(objects: Record<string, string[]>, tables: Record<string, Array<Record<string, unknown>>> = {}) {
   const w = {
     objects: Object.fromEntries(["media-private", "media-public", "avatars"].map((b) => [b, new Set(objects[b] ?? [])])),
-    tables: { media_assets: [] as Row[], user_roles: [], ...tables } as Record<string, Array<Record<string, unknown>>>,
+    tables: { media_assets: [] as Row[], user_roles: [], account_storage_cleanups: [], ...tables } as Record<string, Array<Record<string, unknown>>>,
     users: new Set([OWNER, OTHER]),
     log: [] as string[],
     onList: (_folder: string) => {},
@@ -36,15 +36,22 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
     failTable: "",
     deleteUserError: false,
     commitDeleteUser: true,
+    /** Runs just before the account's records go: the last moment media can change. */
+    beforeCascade: () => {},
+    /** Runs once the account is gone, before the final sweep. */
+    afterCascade: () => {},
+    signOuts: 0,
   };
   const query = (name: string) => {
     const filters: Array<(r: Record<string, unknown>) => boolean> = [];
     let del = false;
+    let patch: Record<string, unknown> | null = null;
     let max = Infinity;
     const run = () => {
       if (w.failTable === name) return { data: null, error: { message: "synthetic" } };
       const all = w.tables[name] ?? [];
       const hit = all.filter((r) => filters.every((f) => f(r))).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      if (patch) for (const r of hit) Object.assign(r, patch);
       if (del) {
         w.log.push(`delete ${name}`);
         w.tables[name] = all.filter((r) => !hit.includes(r));
@@ -54,6 +61,8 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
     const q = {
       select: () => q,
       delete: () => { del = true; return q; },
+      update: (p: Record<string, unknown>) => { patch = p; return q; },
+      lte: (k: string, v: string) => { filters.push((r) => String(r[k]) <= v); return q; },
       eq: (k: string, v: unknown) => { filters.push((r) => r[k] === v); return q; },
       neq: (k: string, v: unknown) => { filters.push((r) => r[k] !== v); return q; },
       gt: (k: string, v: string) => { filters.push((r) => String(r[k]) > v); return q; },
@@ -94,8 +103,19 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
         async deleteUser(id: string) {
           w.log.push("delete user");
           if (w.commitDeleteUser) {
+            w.beforeCascade();
+            // What migration 20261130110000's trigger does in the same transaction
+            // (the real one is tested in supabase/tests/account_storage_cleanup.sql).
+            const now = new Date().toISOString();
+            w.tables.account_storage_cleanups!.push({
+              user_id: id,
+              media_ids: w.tables.media_assets!.filter((r) => r.photographer_id === id).map((r) => r.id),
+              deleted_at: now,
+              check_after: now,
+            });
             w.users.delete(id);
             w.tables.media_assets = w.tables.media_assets!.filter((r) => r.photographer_id !== id);
+            w.afterCascade();
           }
           return { error: w.deleteUserError ? { message: "synthetic", status: 500 } : null };
         },
@@ -111,9 +131,16 @@ const media = (id: string, owner = OWNER, moderation_status = "removed", extra =
   ({ id, photographer_id: owner, storage_bucket: "media-private", storage_path: own(id, owner), moderation_status, ...extra });
 const actions = (w: ReturnType<typeof world>, userId = OWNER) =>
   loadAppModule<Actions>("@/app/actions/owner-deletion", {
-    client: { auth: { signOut: async () => ({ error: null }) } },
+    client: { auth: { signOut: async () => { w.signOuts += 1; return { error: null }; } } },
     admin: w.admin,
     userId,
+  });
+const cleanup = (w: ReturnType<typeof world>, roles = ["moderator"]) =>
+  loadAppModule<{ finishAccountCleanupsAction(): Promise<State> }>("@/app/actions/account-cleanup", {
+    client: {},
+    admin: w.admin,
+    userId: OTHER,
+    roles,
   });
 function form(values: Record<string, string>) {
   const fd = new FormData();
@@ -246,6 +273,8 @@ test("account: without confirmation, or when blocked or unreadable, nothing is r
     (w) => { w.tables.moderation_actions = [{ moderator_id: OWNER }]; return confirm; },
     (w) => { w.failTable = "user_roles"; return confirm; },
     (w) => { w.failTable = "media_assets"; return confirm; },
+    // Without the durable record a failed cleanup could not be finished later.
+    (w) => { w.failTable = "account_storage_cleanups"; return confirm; },
   ];
   for (const setup of cases) {
     const w = accountWorld();
@@ -265,4 +294,129 @@ test("account: a lost reply after the deletion committed is success; an uncommit
     assert.equal(r.ok, committed, r.message ?? "");
     assert.deepEqual(left(w), OTHER_FILES);
   }
+});
+
+const LATE = "00000000-0000-4000-8000-0000000000d4";
+const records = (w: ReturnType<typeof world>) => w.tables.account_storage_cleanups!;
+/** Move every open record so that its deletion happened `hours` ago and its next check is due. */
+function age(w: ReturnType<typeof world>, hours: number) {
+  for (const r of records(w)) {
+    r.deleted_at = new Date(Date.now() - hours * 3_600_000).toISOString();
+    r.check_after = new Date(Date.now() - 1000).toISOString();
+  }
+}
+
+test("account: media created and hidden after the first sweep is removed too", async () => {
+  const w = accountWorld();
+  w.beforeCascade = () => {
+    // Uploaded in another tab, then hidden and moved, all after the first listing.
+    w.tables.media_assets!.push(media(LATE));
+    w.objects["media-private"]!.add(hidden(LATE));
+  };
+  const r = await (await actions(w)).deleteAccountAction(null, confirm);
+  assert.equal(r.ok, true, r.message ?? "");
+  assert.deepEqual(left(w), OTHER_FILES);
+});
+
+test("account: media hidden, and a file uploaded, during the final step are removed too", async () => {
+  const w = accountWorld();
+  w.beforeCascade = () => { w.objects["media-private"]!.add(hidden(VISIBLE)); };
+  w.afterCascade = () => { w.objects["media-private"]!.add(own(LATE)); };
+  assert.equal((await (await actions(w)).deleteAccountAction(null, confirm)).ok, true);
+  assert.deepEqual(left(w), OTHER_FILES);
+});
+
+test("account: a failed final cleanup is not success, and a moderator retry finishes it", async () => {
+  for (const fault of ["failRemove", "failList", "failTable"] as const) {
+    const w = accountWorld();
+    w.beforeCascade = () => {
+      w.tables.media_assets!.push(media(LATE));
+      w.objects["media-private"]!.add(hidden(LATE));
+    };
+    w.afterCascade = () => {
+      if (fault === "failTable") w.failTable = "account_storage_cleanups";
+      else w[fault] = true;
+    };
+    const r = await (await actions(w)).deleteAccountAction(null, confirm);
+    assert.equal(r.ok, false, fault);
+    assert.equal(r.accountDeleted, true);
+    assert.equal(r.redirectTo, undefined);
+    assert.match(r.message ?? "", /could not confirm that every stored file was removed/);
+    assert.equal(w.signOuts, 0, "the message is not lost to a signed-out page");
+    assert.equal(w.users.has(OWNER), false);
+    assert.ok(left(w).includes(hidden(LATE)), fault);
+
+    // The retry runs in a later request, with nothing but the stored record.
+    const mod = await cleanup(w);
+    const still = await mod.finishAccountCleanupsAction();
+    assert.equal(still.ok, false, fault);
+    assert.equal(records(w).length, 1, "stays listed while Storage cannot confirm");
+    w.failTable = "";
+    w.failRemove = w.failList = false;
+    const done = await mod.finishAccountCleanupsAction();
+    assert.equal(done.ok, true, done.message ?? "");
+    assert.deepEqual(left(w), OTHER_FILES, fault);
+  }
+});
+
+test("account: a lost reply followed by a failed final cleanup is not success", async () => {
+  const w = accountWorld();
+  w.deleteUserError = true;
+  w.afterCascade = () => { w.objects["media-private"]!.add(own(LATE)); w.failRemove = true; };
+  const r = await (await actions(w)).deleteAccountAction(null, confirm);
+  assert.equal(r.ok, false);
+  assert.equal(r.accountDeleted, true);
+  assert.equal(records(w).length, 1);
+});
+
+test("account: a deletion that wrote no cleanup record is not reported as clean", async () => {
+  const w = accountWorld();
+  w.afterCascade = () => { w.tables.account_storage_cleanups = []; };
+  const r = await (await actions(w)).deleteAccountAction(null, confirm);
+  assert.equal(r.ok, false);
+  assert.equal(r.accountDeleted, true);
+});
+
+test("cleanup: an upload that lands after the final sweep is caught by the later check, then the record closes", async () => {
+  const w = accountWorld();
+  assert.equal((await (await actions(w)).deleteAccountAction(null, confirm)).ok, true);
+  assert.equal(records(w).length, 1, "kept open for the upload window");
+  w.objects["media-private"]!.add(own(LATE));
+  const mod = await cleanup(w);
+  assert.equal((await mod.finishAccountCleanupsAction()).message, "No cleanup is due.");
+  age(w, 23);
+  assert.equal((await mod.finishAccountCleanupsAction()).ok, true);
+  assert.deepEqual(left(w), OTHER_FILES);
+  assert.equal(records(w).length, 1, "a sweep inside the window does not close the record");
+  w.objects["media-private"]!.add(hidden(MEDIA));
+  age(w, 25);
+  assert.equal((await mod.finishAccountCleanupsAction()).ok, true);
+  assert.deepEqual(left(w), OTHER_FILES);
+  assert.deepEqual(records(w), [], "closed after a confirmed sweep past the window");
+});
+
+test("cleanup: only moderators can run it, and an existing account is never swept", async () => {
+  const w = accountWorld();
+  const past = new Date(Date.now() - 1000).toISOString();
+  records(w).push({ user_id: OWNER, media_ids: [MEDIA], deleted_at: past, check_after: past });
+  const before = left(w);
+  await assert.rejects((await cleanup(w, [])).finishAccountCleanupsAction(), /NEXT_REDIRECT_OR_NOT_FOUND/);
+  const r = await (await cleanup(w)).finishAccountCleanupsAction();
+  assert.equal(r.ok, false);
+  assert.deepEqual(left(w), before);
+  assert.equal(records(w).length, 1);
+});
+
+test("cleanup: one account that cannot be confirmed does not stop the others", async () => {
+  const w = world({ "media-private": [hidden(MEDIA)] });
+  w.users.delete(OWNER);
+  const past = new Date(Date.now() - 1000).toISOString();
+  records(w).push(
+    { user_id: OTHER, media_ids: [], deleted_at: past, check_after: past },
+    { user_id: OWNER, media_ids: [MEDIA], deleted_at: past, check_after: past },
+  );
+  const r = await (await cleanup(w)).finishAccountCleanupsAction();
+  assert.equal(r.ok, false);
+  assert.match(r.message ?? "", /1 of 2/);
+  assert.deepEqual(left(w), []);
 });
