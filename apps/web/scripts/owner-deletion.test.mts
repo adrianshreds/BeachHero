@@ -232,6 +232,20 @@ test("upload: a legacy public original and its revoked copy are removed, and onl
   assert.deepEqual(left(w), [own(VISIBLE)]);
 });
 
+test("upload: every revoked copy is removed, past the first listing page, and nothing that only looks alike", async () => {
+  const path = own(MEDIA);
+  const copies = Array.from({ length: 205 }, (_, i) => `${path}.revoked-${String(i).padStart(4, "0")}`);
+  // These sort before the copies, so they fill whole pages that contain nothing to remove.
+  const alike = Array.from({ length: 205 }, (_, i) => `${path}.a-${String(i).padStart(4, "0")}`);
+  const w = world(
+    { "media-public": [path, ...copies, ...alike] },
+    { media_assets: [media(MEDIA, OWNER, "removed", { storage_bucket: "media-public" })] },
+  );
+  const r = await (await actions(w)).deleteHiddenUploadAction(idle, yes(MEDIA));
+  assert.equal(r.ok, true, r.message ?? "");
+  assert.deepEqual(left(w), alike);
+});
+
 const accountWorld = () =>
   world(
     {
@@ -282,6 +296,9 @@ test("account: without confirmation, or when blocked or unreadable, nothing is r
     () => form({ confirmation: "delete" }),
     (w) => { w.tables.user_roles = [{ user_id: OWNER, role: "moderator" }]; return confirm; },
     (w) => { w.tables.moderation_actions = [{ moderator_id: OWNER }]; return confirm; },
+    // Auth refuses to delete someone who filed a report, so no file may go first.
+    (w) => { w.tables.moderation_reports = [{ reporter_id: OWNER }]; return confirm; },
+    (w) => { w.failTable = "moderation_reports"; return confirm; },
     (w) => { w.failTable = "user_roles"; return confirm; },
     (w) => { w.failTable = "media_assets"; return confirm; },
     // Without the durable record a failed cleanup could not be finished later.

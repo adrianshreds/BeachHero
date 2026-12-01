@@ -823,6 +823,20 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
       assert.equal(await mediaRow(id), 0, "record deleted");
       await assertSharedUrlRevoked(signedUrl, `${id} after owner deletion`);
 
+      // The vacated path stays closed to its owner, so the shared link cannot come back.
+      const type = { contentType: path === clipPath ? "video/mp4" : "image/jpeg" };
+      const mineBucket = photographer.client.storage.from("media-private");
+      for (const upsert of [false, true]) {
+        assert.ok((await mineBucket.upload(path, bytes, { ...type, upsert })).error, `re-upload refused (upsert ${upsert})`);
+      }
+      const spare = `${photographer.userId}/tes-spare-${id}${path.slice(path.lastIndexOf("."))}`;
+      const spareUp = await mineBucket.upload(spare, bytes, type);
+      assert.equal(spareUp.error, null, `an unrelated path still works: ${spareUp.error?.message}`);
+      assert.ok((await mineBucket.move(spare, path)).error, "moving another file onto it is refused");
+      assert.equal(await adminBytes(path), null, "nothing at the owner path after re-upload attempts");
+      await assertSharedUrlRevoked(signedUrl, `${id} after re-upload attempts`);
+      assert.equal((await admin.storage.from("media-private").remove([spare])).error, null);
+
       const again = await mine.deleteHiddenUploadAction(idle, deleteForm(id));
       assert.deepEqual(plain(again), { ok: false, message: "Upload not found for your account. It may already be deleted." });
     }
@@ -886,6 +900,15 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.equal(asModerator.ok, false);
     assert.match(asModerator.message ?? "", /Nothing was deleted/);
     assert.equal((await admin.auth.admin.getUserById(moderator.userId)).error, null);
+    // Auth cannot delete someone who filed a report, so nothing of theirs may be removed first.
+    const reporterAvatar = `${reporter.userId}/avatar.jpg`;
+    const ra = await reporter.client.storage.from("avatars").upload(reporterAvatar, PHOTO, { contentType: "image/jpeg" });
+    assert.equal(ra.error, null, ra.error?.message);
+    const asReporter = await (await deletionActions(reporter)).deleteAccountAction(idle, confirm);
+    assert.equal(asReporter.ok, false);
+    assert.match(asReporter.message ?? "", /Nothing was deleted/);
+    assert.equal((await admin.auth.admin.getUserById(reporter.userId)).error, null);
+    assert.deepEqual(await objectsUnder(reporter.userId, "avatars"), [reporterAvatar], "reporter's files kept");
     await untouched("after refusals");
 
     // Storage cannot remove: the account and its records stay.
@@ -894,6 +917,18 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.match(failed.message ?? "", /your account was kept/);
     await untouched("after a Storage failure");
     assert.equal(await mediaRow(hiddenPhoto.id), 1);
+
+    // A second device, whose access token is still valid after the account is gone.
+    // The action only signs out its own session, so this one is never cleared locally.
+    const session = await leaver.client.auth.getSession();
+    const token = session.data.session!.access_token;
+    const device = createClient(url, anonKey, { ...noPersist, global: { headers: { Authorization: `Bearer ${token}` } } });
+    const probe = `${leaver.userId}/tes-probe.jpg`;
+    for (const bucket of ["media-private", "avatars"]) {
+      const before = await device.storage.from(bucket).upload(probe, PHOTO, { contentType: "image/jpeg" });
+      assert.equal(before.error, null, `${bucket}: the token works before deletion: ${before.error?.message}`);
+      assert.equal((await admin.storage.from(bucket).remove([probe])).error, null);
+    }
 
     // Retry succeeds.
     const done = await (await deletionActions(leaver)).deleteAccountAction(idle, confirm);
@@ -915,9 +950,42 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.equal(profile.data!.length, 0, "profile deleted");
     assert.equal(await hideAudits([hiddenPhoto.id, interrupted.id]), audits, "moderation audit kept");
 
-    // The session that outlives the account cannot store anything new.
-    const late = await leaver.client.storage.from("media-private").upload(visible.path, PHOTO, { contentType: "image/jpeg" });
-    assert.ok(late.error, "a deleted account's leftover session cannot upload");
+    // The token that outlives the account cannot store private media, at a new or an old path.
+    assert.ok(JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()).exp * 1000 > Date.now(), "token unexpired");
+    for (const path of [probe, visible.path, hiddenPhoto.path]) {
+      for (const upsert of [false, true]) {
+        const late = await device.storage.from("media-private").upload(path, PHOTO, { contentType: "image/jpeg", upsert });
+        assert.ok(late.error, `leftover token cannot upload ${path} (upsert ${upsert})`);
+      }
+    }
+    assert.deepEqual(await objectsUnder(leaver.userId), [], "media-private still empty");
+    await assertSharedUrlRevoked(signed.data!.signedUrl, "photo after leftover-token uploads");
+    // The avatars policy checks the folder only, so whatever lands there must go in the later check.
+    await device.storage.from("avatars").upload(avatar, PHOTO, { contentType: "image/jpeg" });
+    const stray = await admin.storage.from("avatars").upload(probe, PHOTO, { contentType: "image/jpeg" });
+    assert.equal(stray.error, null, stray.error?.message);
+    const aged = await admin
+      .from("account_storage_cleanups")
+      .update({
+        deleted_at: new Date(Date.now() - 25 * 3_600_000).toISOString(),
+        check_after: new Date(Date.now() - 60_000).toISOString(),
+      })
+      .eq("user_id", leaver.userId)
+      .select("user_id");
+    assert.equal(aged.error, null, aged.error?.message);
+    assert.equal(aged.data!.length, 1, "the record is still open for the later check");
+    const laterCheck = await loadAppModule<{ finishAccountCleanupsAction(): Promise<FormState> }>("@/app/actions/account-cleanup", {
+      client: moderator.client,
+      userId: moderator.userId,
+      roles: ["moderator"],
+      admin,
+    });
+    const swept = await laterCheck.finishAccountCleanupsAction();
+    assert.equal(swept.ok, true, swept.message ?? "");
+    assert.deepEqual(await objectsUnder(leaver.userId, "avatars"), [], "late files removed");
+    const closed = await admin.from("account_storage_cleanups").select("user_id").eq("user_id", leaver.userId);
+    assert.equal(closed.error, null, closed.error?.message);
+    assert.equal(closed.data!.length, 0, "record closed after the later check");
 
     // Other accounts keep their hidden and visible media.
     assert.deepEqual(await adminBytes(hiddenPathFor(bystander.id, bystander.path)), PHOTO, "another account's hidden original kept");

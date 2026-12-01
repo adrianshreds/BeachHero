@@ -261,6 +261,14 @@ jobs:
           -v ON_ERROR_STOP=1
           -f supabase/tests/account_storage_cleanup.sql
 
+      - name: Deleted hidden path stays closed SQL (TES-3)
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/deleted_hidden_media_path.sql
+
       - name: Privacy-safe historical footage matching (HERO-16)
         env:
           PGPASSWORD: postgres
@@ -586,6 +594,36 @@ jobs:
               or not has_function_privilege('authenticated', 'public.media_private_path_is_hidden(text)', 'EXECUTE')
             then raise exception 'TES-3 re-apply did not restore the restrictive policies'; end if;
           end $$;
+          SQL
+
+      - name: TES-3 deleted-hidden-path rollback rehearsal (down, verify, re-apply, verify)
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -X -v ON_ERROR_STOP=1 <<'SQL'
+          create temp table tes3_paths_before as select * from public.deleted_hidden_media_paths;
+          \i supabase/rollbacks/20261201100000_tes_deleted_hidden_path_closed.down.sql
+          do $$ begin
+            if to_regprocedure('public.media_private_path_was_hidden(text)') is not null
+              or to_regprocedure('public.record_deleted_hidden_media_path()') is not null
+              or exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects'
+                         and policyname like 'media_private_deleted_hidden_path_%')
+              or exists (select 1 from pg_trigger where tgname = 'media_assets_record_deleted_hidden_path')
+            then raise exception 'TES-3 deleted-hidden-path rollback incomplete'; end if;
+          end $$;
+          \i supabase/migrations/20261201100000_tes_deleted_hidden_path_closed.sql
+          do $$ begin
+            if (select count(*) from tes3_paths_before) = 0
+            then raise exception 'rehearsal expects deleted hidden media from the TES live suite'; end if;
+            if exists (select * from tes3_paths_before except select * from public.deleted_hidden_media_paths)
+            then raise exception 'TES-3 rollback lost recorded paths'; end if;
+            if (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects'
+                and permissive = 'RESTRICTIVE' and policyname like 'media_private_deleted_hidden_path_%') <> 2
+              or not exists (select 1 from pg_trigger where tgname = 'media_assets_record_deleted_hidden_path')
+              or not has_function_privilege('authenticated', 'public.media_private_path_was_hidden(text)', 'EXECUTE')
+            then raise exception 'TES-3 re-apply did not restore the closed paths'; end if;
+          end $$;
+          \i supabase/tests/deleted_hidden_media_path.sql
           SQL
 
       - name: Offline validator (post-migration)

@@ -52,11 +52,20 @@ async function listUpload(bucket: Bucket, storagePath: string): Promise<string[]
   const cut = storagePath.lastIndexOf("/");
   const folder = storagePath.slice(0, cut);
   const file = storagePath.slice(cut + 1);
-  const { data, error } = await bucket.list(folder, { limit: PAGE, search: file });
-  if (error || !data) throw error ?? new Error("storage listing unavailable");
-  return data
-    .filter((e) => e.id !== null && (e.name === file || e.name.startsWith(`${file}.revoked-`)))
-    .map((e) => `${folder}/${e.name}`);
+  const found: string[] = [];
+  for (let offset = 0; ; offset += PAGE) {
+    const { data, error } = await bucket.list(folder, {
+      limit: PAGE,
+      offset,
+      search: file,
+      sortBy: { column: "name", order: "asc" },
+    });
+    if (error || !data) throw error ?? new Error("storage listing unavailable");
+    for (const e of data) {
+      if (e.id !== null && (e.name === file || e.name.startsWith(`${file}.revoked-`))) found.push(`${folder}/${e.name}`);
+    }
+    if (data.length < PAGE) return found;
+  }
 }
 
 /** Remove everything `list` finds until a fresh listing is empty. */

@@ -129,6 +129,13 @@ const REVIEWED_WINDOW = Object.freeze({
   // SECURITY DEFINER BEFORE DELETE trigger on profiles that records the media
   // ids of the account being deleted. No existing policy or grant changes.
   "20261130110000_tes_account_storage_cleanup.sql": "05a85b3d4376aa9ac18afc4a1f48c309dc160bf436745a74b692205fca9a02c7",
+  // TES-3, hand-pinned for review: deleted_hidden_media_paths table (RLS on, no
+  // policy, no grants), a SECURITY DEFINER AFTER DELETE trigger on media_assets
+  // that records the path of a deleted hidden item, and two RESTRICTIVE
+  // storage.objects policies (insert, update; anon + authenticated;
+  // media-private only) refusing writes to the caller's own recorded paths, with
+  // their SECURITY DEFINER helper scoped to auth.uid(). Only narrows access.
+  "20261201100000_tes_deleted_hidden_path_closed.sql": "044f78870e570632b633f56c5ec22051e6b19c2ec0043cd5196022c6bc8202c8",
 });
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
@@ -216,17 +223,26 @@ test("never widens: no permissive policy added/changed/dropped, other commands u
   const added = [...after.policies.keys()].filter((k) => !prior.policies.has(k));
   assert.deepEqual(added.sort(), [
     "media_assets_owner_delete_capability@public.media_assets",
-    // TES-3 (20261124110000, hand-pinned above): RESTRICTIVE only, so they can
+    // TES-3 (20261201100000 and 20261124110000, hand-pinned above): RESTRICTIVE only, so they can
     // only narrow access. Asserted restrictive below.
+    "media_private_deleted_hidden_path_insert_closed@storage.objects",
+    "media_private_deleted_hidden_path_update_closed@storage.objects",
     "media_private_hidden_path_insert_closed@storage.objects",
     "media_private_hidden_path_update_closed@storage.objects",
     "media_private_owner_delete_capability@storage.objects",
     "media_private_owner_update_capability@storage.objects",
     "surf_drops_owner_delete_capability@public.surf_drops",
   ]);
-  for (const k of ["media_private_hidden_path_insert_closed@storage.objects", "media_private_hidden_path_update_closed@storage.objects"]) {
-    assert.ok(isRestrictive(after.policies.get(k).text), `${k} must be restrictive`);
-    assert.equal(after.policies.get(k).file, "20261124110000_tes_hidden_media_path_closed.sql");
+  for (const [prefix, file] of [
+    ["media_private_hidden_path", "20261124110000_tes_hidden_media_path_closed.sql"],
+    ["media_private_deleted_hidden_path", "20261201100000_tes_deleted_hidden_path_closed.sql"],
+  ]) {
+    for (const cmd of ["insert", "update"]) {
+      const { text, file: from } = after.policies.get(`${prefix}_${cmd}_closed@storage.objects`);
+      assert.ok(isRestrictive(text), `${prefix} ${cmd} must be restrictive`);
+      assert.equal(cmdOf(text), cmd);
+      assert.equal(from, file);
+    }
   }
   const sql = strip(read(NEW));
   assert.doesNotMatch(sql, /drop\s+policy|alter\s+policy|disable\s+row|no\s+force|grant\s+(?!execute)/i);

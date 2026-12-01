@@ -78,9 +78,14 @@ export async function deleteHiddenUploadAction(
 /**
  * Records that must outlive the account and reference it without a cascade.
  * Checked before any file is touched so a blocked account loses nothing.
+ *
+ * moderation_reports clears its reporter on delete, but its provenance guard
+ * (20261102150000) refuses that change, so Auth would refuse the deletion after
+ * the files were gone.
  */
 const RETAINED_REFERENCES: ReadonlyArray<readonly [table: string, column: string]> = [
   ["moderation_actions", "moderator_id"],
+  ["moderation_reports", "reporter_id"],
   ["surfhero_monthly_standings", "surfer_id"],
   ["surfhero_month_closures", "closed_by"],
   ["surfhero_month_archive_entries", "surfer_id"],
