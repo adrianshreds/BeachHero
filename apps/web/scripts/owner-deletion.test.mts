@@ -51,6 +51,10 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
     /** Claims success without having written anything. */
     prepareWritesNothing: false,
     failDue: false,
+    /** account_cleanup_media_ids: refused, or no such function; no reply. */
+    failIds: null as null | "error" | "throw",
+    /** used_media_ids: every id ever inserted, with its owner, whatever happened to the record. */
+    used: new Map<string, string>(),
     /** False: the profile trigger of 20261130110000 did not run. */
     triggerRuns: true,
     deleteUserError: false,
@@ -99,6 +103,10 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
     return q;
   };
   const idsOf = (id: string) => w.tables.media_assets!.filter((r) => r.photographer_id === id).map((r) => r.id as string);
+  /** What the insert trigger of 20261201120000 has done by now. */
+  const register = () => {
+    for (const r of w.tables.media_assets!) if (!w.used.has(String(r.id))) w.used.set(String(r.id), String(r.photographer_id));
+  };
   /** What both migrations' upserts do; the real ones are tested in supabase/tests/. */
   const record = (id: string, deleted_at: string | null) => {
     const old = w.tables.account_storage_cleanups!.find((r) => r.user_id === id);
@@ -119,6 +127,16 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
         if (w.failPrepare || w.failTable === "media_assets" || !w.users.has(id)) return refused;
         w.log.push("record intent");
         return { data: w.prepareWritesNothing ? idsOf(id) : record(id, null), error: null };
+      }
+      if (name === "account_cleanup_media_ids") {
+        if (w.failIds === "throw") throw new Error("synthetic network failure");
+        if (w.failIds) return refused;
+        register();
+        const id = String(args.p_user_id);
+        const registered = [...w.used].filter(([, owner]) => owner === id).map(([media]) => media);
+        const row = w.tables.account_storage_cleanups!.find((r) => r.user_id === id);
+        if (row) row.media_ids = [...new Set([...(row.media_ids as string[]), ...registered])];
+        return { data: row ? [...(row.media_ids as string[])] : registered, error: null };
       }
       assert.equal(name, "due_account_storage_cleanups");
       if (w.failDue) return refused;
@@ -159,6 +177,7 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
           w.log.push("delete user");
           if (w.commitDeleteUser) {
             w.beforeCascade();
+            register();
             // What migration 20261130110000's trigger does in the same transaction
             // (the real one is tested in supabase/tests/account_storage_cleanup.sql).
             if (w.triggerRuns) record(id, new Date().toISOString());
@@ -460,6 +479,9 @@ test("account: without confirmation, or when blocked or unreadable, nothing is r
     // Without the durable record a failed cleanup could not be finished later.
     (w) => { w.failPrepare = "error"; return confirm; },
     (w) => { w.failPrepare = "throw"; return confirm; },
+    // Without every id the account ever used, a late hidden original could stay.
+    (w) => { w.failIds = "error"; return confirm; },
+    (w) => { w.failIds = "throw"; return confirm; },
     // Reported as written, but it cannot be read back.
     (w) => { w.prepareWritesNothing = true; return confirm; },
     (w) => { w.failTable = "account_storage_cleanups"; return confirm; },
@@ -471,6 +493,7 @@ test("account: without confirmation, or when blocked or unreadable, nothing is r
     assert.deepEqual(left(w), before);
     assert.ok(w.users.has(OWNER));
     assert.deepEqual(w.log.filter((l) => l !== "record intent"), [], "Auth was never asked and nothing was removed");
+    w.failIds = null;
     assert.equal((await (await cleanup(w)).finishAccountCleanupsAction()).ok, true, "nothing is due");
     assert.deepEqual(left(w), before);
   }
@@ -596,6 +619,96 @@ test("account: when the deletion itself records nothing, the intent alone finish
     assert.deepEqual(left(w), OTHER_FILES);
     assert.deepEqual(records(w), []);
   }
+});
+
+/** Uploaded, hidden and moved after the intent was written, just before the account's records go. */
+const uploadAndHideLate = (w: ReturnType<typeof world>) => () => {
+  w.tables.media_assets!.push(media(LATE));
+  w.objects["media-private"]!.add(hidden(LATE));
+};
+
+test("account: media created and hidden after the intent is removed even when the deletion itself records nothing", async () => {
+  for (const fault of ["none", "lost reply", "failRemove", "failIds", "request died"] as const) {
+    const w = accountWorld();
+    w.triggerRuns = false;
+    w.beforeCascade = uploadAndHideLate(w);
+    if (fault === "lost reply") w.deleteUserError = true;
+    w.afterCascade = () => {
+      if (fault === "failRemove") w.failRemove = true;
+      if (fault === "failIds") w.failIds = "error";
+    };
+    if (fault === "request died") {
+      w.deleteUserError = true;
+      w.onAccountRead = () => { throw new Error("synthetic 503"); };
+    }
+    const r = await (await actions(w)).deleteAccountAction(null, confirm);
+    const finished = fault === "none" || fault === "lost reply";
+    assert.equal(r.ok, finished, `${fault}: ${r.message}`);
+    assert.equal(w.users.has(OWNER), false);
+    assert.equal(left(w).includes(hidden(LATE)), !finished, fault);
+
+    // A later request, with nothing but the stored record and registered ids.
+    w.onAccountRead = () => {};
+    const mod = await cleanup(w);
+    if (fault === "failIds") {
+      assert.equal((await mod.finishAccountCleanupsAction()).ok, false, "unread ids are not a finished cleanup");
+      assert.ok(left(w).includes(hidden(LATE)));
+      assert.equal(records(w)[0]!.deleted_at, null, "the record is not moved on");
+    }
+    w.failRemove = false;
+    w.failIds = null;
+    if (!finished) assert.equal((await mod.finishAccountCleanupsAction()).ok, true, fault);
+    assert.deepEqual(left(w), OTHER_FILES, fault);
+    assert.deepEqual([...(records(w)[0]!.media_ids as string[])].sort(), [MEDIA, VISIBLE, LATE].sort(), "durably included");
+
+    // The check past the upload window still covers it, then the record closes.
+    w.objects["media-private"]!.add(hidden(LATE));
+    age(w, 25);
+    assert.equal((await mod.finishAccountCleanupsAction()).ok, true);
+    assert.deepEqual(left(w), OTHER_FILES, fault);
+    assert.deepEqual(records(w), [], fault);
+  }
+});
+
+test("account: a late upload is kept, and stays recorded, when Auth refuses the deletion", async () => {
+  for (const throws of [false, true]) {
+    const w = accountWorld();
+    w.triggerRuns = false;
+    w.commitDeleteUser = false;
+    w.deleteUserError = !throws;
+    w.throwDeleteUser = throws;
+    const real = w.admin.auth.admin.deleteUser;
+    let before: string[] = [];
+    w.admin.auth.admin.deleteUser = async (id: string) => {
+      uploadAndHideLate(w)();
+      before = left(w);
+      return real(id);
+    };
+    const a = await actions(w);
+    assert.deepEqual({ ...(await a.deleteAccountAction(null, confirm)) }, { ok: false, message: "Your account was not deleted and no files were removed. Try again." });
+    assert.deepEqual(w.log, ["record intent", "delete user"], "no Storage removal was even attempted");
+    assert.deepEqual(records(w).map((r) => [r.user_id, r.deleted_at]), [[OWNER, null]], "only the intent");
+    assert.equal((await (await cleanup(w)).finishAccountCleanupsAction()).message, "No cleanup is due.");
+    assert.deepEqual(left(w), before);
+    assert.equal(w.tables.media_assets!.length, 4, "every media record stays");
+
+    w.admin.auth.admin.deleteUser = real;
+    w.commitDeleteUser = true;
+    w.deleteUserError = w.throwDeleteUser = false;
+    assert.equal((await a.deleteAccountAction(null, confirm)).ok, true);
+    assert.deepEqual(left(w), OTHER_FILES);
+  }
+});
+
+test("account: a late upload is removed even when something else also removed the record", async () => {
+  const w = accountWorld();
+  w.triggerRuns = false;
+  w.beforeCascade = uploadAndHideLate(w);
+  w.afterCascade = () => { w.tables.account_storage_cleanups = []; };
+  const r = await (await actions(w)).deleteAccountAction(null, confirm);
+  assert.equal(r.ok, false);
+  assert.doesNotMatch(r.message ?? "", /is recorded|moderators/);
+  assert.deepEqual(left(w), OTHER_FILES);
 });
 
 test("account: an attempt repeated after a refusal keeps the ids of both", async () => {

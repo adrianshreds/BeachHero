@@ -1232,14 +1232,14 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     const kept = await publishPhoto(owner);
     const hiddenOne = await publishPhoto(owner);
     assert.equal((await hide(hiddenOne.id)).ok, true);
-    const withoutRecord = (prepare: () => Promise<unknown>) => {
+    const withoutRecord = (prepare: () => Promise<unknown>, replaced = "prepare_account_storage_cleanup") => {
       let asked = 0;
       const base = withDeleteUser(admin, async (id) => { asked += 1; return admin.auth.admin.deleteUser(id); });
       const client = new Proxy(base, {
         get(target, prop) {
           if (prop === "rpc") {
             return (name: string, args: object) =>
-              name === "prepare_account_storage_cleanup" ? prepare() : admin.rpc(name, args);
+              name === replaced ? prepare() : admin.rpc(name, args);
           }
           return Reflect.get(target, prop);
         },
@@ -1264,16 +1264,28 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
       assert.deepEqual(await adminBytes(hiddenPathFor(hiddenOne.id, hiddenOne.path)), PHOTO, why);
       assert.equal((await v.open(kept.id)).status, 200, why);
     }
-    // Only the service role may prepare a deletion, list what is due, or (nobody) read the used ids.
+    // Prepared, but the ids registered since could not be read later either.
+    for (const fail of [async () => ({ data: null, error: { message: "TES synthetic refusal" } }), async () => { throw new Error("TES synthetic outage"); }]) {
+      const { client, asked } = withoutRecord(fail, "account_cleanup_media_ids");
+      const r = await (await deletionActions(owner, client)).deleteAccountAction(idle, form({ confirmation: "DELETE" }));
+      assert.deepEqual(plain(r), { ok: false, message: "Could not check this account. Nothing was deleted. Try again." });
+      assert.equal(asked(), 0);
+      await onlyAnIntent(owner.userId, [kept.id, hiddenOne.id], "registered ids unavailable");
+      assert.deepEqual(await adminBytes(hiddenPathFor(hiddenOne.id, hiddenOne.path)), PHOTO);
+      assert.equal((await v.open(kept.id)).status, 200);
+    }
+    // Only the service role may prepare a deletion, read an account's ids, list what is due, or (nobody) read the used ids.
     for (const who of [visitor, owner.client, moderator.client]) {
       assert.ok((await who.rpc("prepare_account_storage_cleanup", { p_user_id: owner.userId })).error);
+      assert.ok((await who.rpc("account_cleanup_media_ids", { p_user_id: owner.userId })).error);
       assert.ok((await who.rpc("due_account_storage_cleanups")).error);
     }
     for (const who of [visitor, owner.client, moderator.client, admin]) {
       assert.ok((await who.from("used_media_ids").select("media_id")).error);
       assert.ok((await who.from("used_media_ids").delete().eq("media_id", kept.id)).error);
+      assert.ok((await who.from("used_media_ids").update({ owner_id: null }).eq("media_id", kept.id)).error);
     }
-    assert.deepEqual(await cleanupRecords(owner.userId), []);
+    await onlyAnIntent(owner.userId, [kept.id, hiddenOne.id], "unchanged by any client");
   });
 
   it("TES-3: a prepared deletion whose own record is incomplete is finished from the record", async () => {
@@ -1316,6 +1328,62 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     const [record] = await cleanupRecords(leaver.userId);
     assert.ok(Date.parse(record!.deleted_at) <= Date.now());
     assert.ok(Date.parse(record!.check_after) > Date.now() + 23 * 3_600_000, "one more check past the upload window");
+  });
+
+  it("TES-3: media created and hidden after the intent is removed even when the deletion itself records nothing", async () => {
+    const bystander = await signedInAccount("late-bystander", [], "TES Synthetic Late Bystander");
+    const theirs = await publishPhoto(bystander);
+    assert.equal((await hide(theirs.id)).ok, true);
+    for (const outageAfterDelete of [false, true]) {
+      const why = outageAfterDelete ? "finished by a moderator" : "finished by the action";
+      const leaver = await signedInAccount(`late-intent-${outageAfterDelete ? "b" : "a"}`, [], "TES Synthetic Late Intent");
+      const first = await publishPhoto(leaver);
+      let outage = false;
+      let late: { id: string; path: string } | null = null;
+      const flaky = adminWithBucketMethod("remove", (real, ...args) =>
+        outage
+          ? Promise.resolve({ data: null, error: new Error("TES synthetic Storage outage") })
+          : real.remove(...(args as unknown as [string[]])));
+      const racing = withDeleteUser(flaky, async (id) => {
+        await onlyAnIntent(id, [first.id], "prepared before the late upload");
+        late = await publishPhoto(leaver);
+        assert.equal((await hide(late.id)).ok, true);
+        const deleted = await admin.auth.admin.deleteUser(id);
+        assert.equal(deleted.error, null, deleted.error?.message);
+        // Back to what was prepared, as if the profile trigger had not run.
+        const back = await admin.from("account_storage_cleanups")
+          .update({ media_ids: [first.id], deleted_at: null }).eq("user_id", id).select("user_id");
+        assert.equal(back.error, null, back.error?.message);
+        assert.equal(back.data!.length, 1);
+        outage = outageAfterDelete;
+        return deleted;
+      });
+      const r = await (await deletionActions(leaver, racing)).deleteAccountAction(idle, form({ confirmation: "DELETE" }));
+      assert.ok(late);
+      const { id, path } = late as { id: string; path: string };
+      const latePath = hiddenPathFor(id, path);
+      assert.equal(r.ok, !outageAfterDelete, r.message ?? "");
+      assert.equal(await mediaRow(id), 0);
+      if (outageAfterDelete) {
+        assert.equal(r.accountDeleted, true);
+        assert.deepEqual(await adminBytes(latePath), PHOTO, "the late hidden original is still stored");
+        assert.ok((await dueCleanups()).includes(leaver.userId));
+        const mod = await loadAppModule<{ finishAccountCleanupsAction(): Promise<FormState> }>("@/app/actions/account-cleanup", {
+          client: moderator.client,
+          userId: moderator.userId,
+          roles: ["moderator"],
+          admin,
+        });
+        await cleanupFinishesAll(() => mod.finishAccountCleanupsAction());
+      }
+      assert.equal(await adminBytes(latePath), null, why);
+      assert.deepEqual(await objectsUnder(`${HIDDEN_PREFIX}/${id}`), [], why);
+      assert.deepEqual(await objectsUnder(leaver.userId), [], why);
+      const [record] = await cleanupRecords(leaver.userId);
+      assert.deepEqual([...record!.media_ids].sort(), [first.id, id].sort(), `${why}: durably included`);
+      assert.ok(Date.parse(record!.check_after) > Date.now() + 23 * 3_600_000, "one more check past the upload window");
+      assert.deepEqual(await adminBytes(hiddenPathFor(theirs.id, theirs.path)), PHOTO, "another account's hidden original is kept");
+    }
   });
 
   it("TES-3: a hidden media id is never used again, so a late or repeated cleanup meets no new owner", async () => {

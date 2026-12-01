@@ -642,9 +642,19 @@ jobs:
           PGPASSWORD: postgres
         run: |
           psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -X -v ON_ERROR_STOP=1 <<'SQL'
-          create temp table tes3_used_before as select * from public.used_media_ids;
+          create temp table tes3_used_before as select media_id from public.used_media_ids;
           create temp table tes3_records_before as select c.user_id, c.media_ids from public.account_storage_cleanups c
             where c.deleted_at is not null or not exists (select 1 from auth.users u where u.id = c.user_id);
+          -- The newest first: 20261201120000 replaces a function of 20261201110000.
+          \i supabase/rollbacks/20261201120000_tes_account_cleanup_late_ids.down.sql
+          do $$ begin
+            if to_regprocedure('public.account_cleanup_media_ids(uuid)') is not null
+              or to_regprocedure('public.forget_cleaned_account()') is not null
+              or exists (select 1 from pg_trigger where tgname = 'account_storage_cleanups_forget_owner')
+              or exists (select 1 from pg_attribute where attrelid = 'public.used_media_ids'::regclass and attname = 'owner_id' and not attisdropped)
+              or pg_get_functiondef('public.register_media_id()'::regprocedure) ~ 'owner_id'
+            then raise exception 'TES-3 late-ids rollback incomplete'; end if;
+          end $$;
           \i supabase/rollbacks/20261201110000_tes_account_cleanup_intent.down.sql
           do $$ begin
             if to_regprocedure('public.prepare_account_storage_cleanup(uuid)') is not null
@@ -658,13 +668,19 @@ jobs:
           end $$;
           \i supabase/tests/account_storage_cleanup.sql
           \i supabase/migrations/20261201110000_tes_account_cleanup_intent.sql
+          \i supabase/migrations/20261201120000_tes_account_cleanup_late_ids.sql
           do $$ begin
             if (select count(*) from tes3_used_before) = 0 or (select count(*) from tes3_records_before) = 0
             then raise exception 'rehearsal expects used ids and cleanup records from the TES live suite'; end if;
-            if exists (select * from tes3_used_before except select * from public.used_media_ids)
+            if exists (select * from tes3_used_before except select media_id from public.used_media_ids)
             then raise exception 'TES-3 rollback lost used ids'; end if;
-            if exists (select * from tes3_records_before except select user_id, media_ids from public.account_storage_cleanups)
+            -- The rollback adds every registered id to the records, and removes none.
+            if exists (select 1 from tes3_records_before b where not exists (
+              select 1 from public.account_storage_cleanups c where c.user_id = b.user_id and c.media_ids @> b.media_ids))
             then raise exception 'TES-3 rollback lost cleanup records'; end if;
+            if exists (select 1 from public.media_assets m where not exists (
+              select 1 from public.used_media_ids u where u.media_id = m.id and u.owner_id = m.photographer_id))
+            then raise exception 'TES-3 re-apply lost the owner of existing media'; end if;
           end $$;
           \i supabase/tests/account_cleanup_intent.sql
           SQL

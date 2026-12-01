@@ -144,6 +144,12 @@ const REVIEWED_WINDOW = Object.freeze({
   // (prepare_account_storage_cleanup, due_account_storage_cleanups). No existing
   // policy, client grant or function changes.
   "20261201110000_tes_account_cleanup_intent.sql": "2cda25cababd68660e593efb8e9510e965499b3f1c85ba44aa7c30027e40a0f8",
+  // TES-3: used_media_ids gains owner_id (still no API access), written by the
+  // same insert trigger; a service_role-only SECURITY DEFINER function
+  // (account_cleanup_media_ids) adds an account's registered ids to its cleanup
+  // record; a delete trigger on account_storage_cleanups forgets the owner when
+  // a gone account's cleanup closes. No policy or client grant changes.
+  "20261201120000_tes_account_cleanup_late_ids.sql": "51e33bf4428526a6b46b133c89f43e6f1df9831b34e22e798bc2be9f5e430929",
 });
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
