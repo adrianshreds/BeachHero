@@ -727,6 +727,41 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
   }
   const failedRemove = () =>
     adminWithBucketMethod("remove", async () => ({ data: null, error: new Error("TES synthetic Storage outage") }));
+  // The SQL tests that run before this suite delete and re-create these fixed
+  // accounts in the same database, so each has a cleanup record and a live account.
+  const RECREATED_FIXTURES = [
+    "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1",
+    "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2",
+    "cccccccc-cccc-cccc-cccc-ccccccccccc3",
+    "dddddddd-dddd-dddd-dddd-ddddddddddd4",
+  ];
+  const dueCleanups = async () => {
+    const due = await admin
+      .from("account_storage_cleanups")
+      .select("user_id")
+      .lte("check_after", new Date().toISOString())
+      .order("user_id");
+    assert.equal(due.error, null, due.error?.message);
+    return due.data!.map((r) => r.user_id as string);
+  };
+  /** Runs a moderator cleanup that must finish every due record except those of the live fixture accounts. */
+  const cleanupFinishesAllButLiveFixtures = async (run: () => Promise<FormState>) => {
+    const before = await dueCleanups();
+    const live = before.filter((id) => RECREATED_FIXTURES.includes(id));
+    const profiles = await admin.from("profiles").select("id").in("id", live);
+    assert.equal(profiles.error, null, profiles.error?.message);
+    assert.equal(profiles.data!.length, live.length, "every excepted record belongs to an account that exists");
+    const result = await run();
+    if (live.length === 0) assert.equal(result.ok, true, result.message ?? "");
+    else {
+      assert.deepEqual(plain(result), {
+        ok: false,
+        message: `Could not confirm file removal for ${live.length} of ${before.length} deleted accounts. They stay listed. Try again.`,
+      });
+    }
+    assert.deepEqual(await dueCleanups(), live, "only records of accounts that exist again stay due");
+  };
+
   const deletionActions = (as: { client: SupabaseClient; userId: string } | null, adminClient: SupabaseClient = admin) =>
     loadAppModule<DeletionActions>("@/app/actions/owner-deletion", {
       client: as?.client ?? visitor,
@@ -961,7 +996,9 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.deepEqual(await objectsUnder(leaver.userId), [], "media-private still empty");
     await assertSharedUrlRevoked(signed.data!.signedUrl, "photo after leftover-token uploads");
     // The avatars policy checks the folder only, so whatever lands there must go in the later check.
-    await device.storage.from("avatars").upload(avatar, PHOTO, { contentType: "image/jpeg" });
+    const lateAvatar = await device.storage.from("avatars").upload(avatar, PHOTO, { contentType: "image/jpeg" });
+    assert.deepEqual(await objectsUnder(leaver.userId, "avatars"), lateAvatar.error ? [] : [avatar], "the late avatar's result matches Storage");
+    console.log(`TES-3 leftover-token avatar upload: ${lateAvatar.error ? `refused (${lateAvatar.error.message})` : "stored"}`);
     const stray = await admin.storage.from("avatars").upload(probe, PHOTO, { contentType: "image/jpeg" });
     assert.equal(stray.error, null, stray.error?.message);
     const aged = await admin
@@ -980,8 +1017,8 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
       roles: ["moderator"],
       admin,
     });
-    const swept = await laterCheck.finishAccountCleanupsAction();
-    assert.equal(swept.ok, true, swept.message ?? "");
+    assert.ok((await dueCleanups()).includes(leaver.userId), "the leaver's record is due");
+    await cleanupFinishesAllButLiveFixtures(() => laterCheck.finishAccountCleanupsAction());
     assert.deepEqual(await objectsUnder(leaver.userId, "avatars"), [], "late files removed");
     const closed = await admin.from("account_storage_cleanups").select("user_id").eq("user_id", leaver.userId);
     assert.equal(closed.error, null, closed.error?.message);
@@ -1046,8 +1083,9 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
         admin,
       });
     await assert.rejects((await cleanup([])).finishAccountCleanupsAction(), /NEXT_REDIRECT_OR_NOT_FOUND/);
-    const done = await (await cleanup(["moderator"])).finishAccountCleanupsAction();
-    assert.equal(done.ok, true, done.message ?? "");
+    assert.ok((await dueCleanups()).includes(leaver.userId), "the leaver's record is due");
+    const asModerator = await cleanup(["moderator"]);
+    await cleanupFinishesAllButLiveFixtures(() => asModerator.finishAccountCleanupsAction());
     assert.equal(await adminBytes(hiddenPathFor(id, path)), null, "late hidden original removed");
     assert.deepEqual(await objectsUnder(`${HIDDEN_PREFIX}/${id}`), []);
     assert.deepEqual(await objectsUnder(leaver.userId), []);
