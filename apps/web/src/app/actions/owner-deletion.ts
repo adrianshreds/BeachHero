@@ -4,11 +4,11 @@ import { revalidatePath } from "next/cache";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import {
   accountCleanupAvailable,
-  accountIsGone,
+  accountState,
   finishAccountCleanup,
   ownedMediaIds,
-  removeAccountStorage,
   removeUploadStorage,
+  sweepUnrecordedAccount,
 } from "@/lib/media/owner-deletion-storage";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
@@ -77,11 +77,12 @@ export async function deleteHiddenUploadAction(
 
 /**
  * Records that must outlive the account and reference it without a cascade.
- * Checked before any file is touched so a blocked account loses nothing.
+ * Checked first so a blocked account gets a clear answer. Auth refuses the
+ * deletion anyway when one of these appears after the check, and then nothing
+ * is lost either: no file is touched before Auth confirms.
  *
  * moderation_reports clears its reporter on delete, but its provenance guard
- * (20261102150000) refuses that change, so Auth would refuse the deletion after
- * the files were gone.
+ * (20261102150000) refuses that change, so Auth refuses the deletion.
  */
 const RETAINED_REFERENCES: ReadonlyArray<readonly [table: string, column: string]> = [
   ["moderation_actions", "moderator_id"],
@@ -128,17 +129,18 @@ async function accountDeletionCheck(
 }
 
 /**
- * TES-3: the signed-in person permanently deletes their own account. Their
- * stored files, including hidden originals, are removed and confirmed first;
- * then the Auth user, which cascades to the profile and media records. If
- * Storage cannot confirm, the account stays and the same action retries.
+ * TES-3: the signed-in person permanently deletes their own account. The Auth
+ * user goes first, which cascades to the profile and media records. Stored
+ * files are touched only once Auth says the account is gone: a deletion that
+ * Auth refuses (for example a report filed after the check above) or that
+ * cannot be confirmed keeps every file.
  *
- * Deleting the profile also records every media id it has at that moment
- * (migration 20261130110000), so the final sweep covers media created or hidden
- * after the first one, and survives this request. If that sweep cannot confirm,
- * the action reports it and the record stays due: there is no account left to
- * retry from, so moderators finish it (finishAccountCleanupsAction). It only
- * promises that when the record was actually read.
+ * Deleting the profile records every media id it has at that moment in the same
+ * transaction (migration 20261130110000), so the sweep covers media created or
+ * hidden until then and survives this request. If the sweep cannot confirm, the
+ * action says so and the record stays due: there is no account left to retry
+ * from, so moderators finish it (finishAccountCleanupsAction). It only promises
+ * that when the record was actually read.
  */
 export async function deleteAccountAction(
   _prev: OwnerDeletionState | null,
@@ -164,27 +166,26 @@ export async function deleteAccountAction(
     return { ok: false, message: "Could not check this account. Nothing was deleted. Try again." };
   }
 
-  if (!(await removeAccountStorage(userId, mediaIds))) {
-    return {
-      ok: false,
-      message: "Could not confirm all stored files were removed, so your account was kept. Some files may already be gone. Try again.",
-    };
-  }
-
-  const { error } = await admin.auth.admin.deleteUser(userId);
-  if (error) {
+  // A thrown or lost reply is an error here too: only Auth's own answer counts.
+  const deletion = await admin.auth.admin.deleteUser(userId).catch(() => ({ error: true }));
+  if (deletion.error) {
     // The deletion may have committed even though its reply failed.
-    if (!(await accountIsGone(userId))) {
+    const state = await accountState(userId);
+    if (state !== "gone") {
       return {
         ok: false,
-        message: "Your stored files were removed, but the account deletion was not confirmed. Try again to finish.",
+        message:
+          state === "exists"
+            ? "Your account was not deleted and no files were removed. Try again."
+            : "We could not confirm whether your account was deleted. No files were removed. Try again.",
       };
     }
   }
 
-  // Anything that landed between the sweep and the deletion (an upload or a
-  // hide in flight) is cleared now, from the ids recorded with the deletion.
-  const cleanup = await finishAccountCleanup(userId, mediaIds);
+  // Swept from the ids recorded with the deletion.
+  const cleanup = await finishAccountCleanup(userId);
+  // Nothing durable to retry from: remove what this request still knows about.
+  if (cleanup === "unrecorded") await sweepUnrecordedAccount(userId, mediaIds);
   if (cleanup !== "finished") {
     // Not signed out or revalidated here: either would re-render this page as
     // signed out and drop the message. The session has no account behind it.

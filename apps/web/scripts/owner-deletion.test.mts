@@ -1,7 +1,9 @@
 /**
- * TES-3 offline: an owner's deletion of a hidden upload, or of their account,
- * removes the hidden original from Storage before the record, and keeps the
- * record whenever Storage cannot confirm. Real action and library modules with
+ * TES-3 offline: an owner's deletion of a hidden upload removes the hidden
+ * original from Storage before the record, and keeps the record whenever
+ * Storage cannot confirm. Account deletion touches no file until Auth confirms
+ * the account is gone; its durable record is then retried until Storage
+ * confirms, for that account's files only. Real action and library modules with
  * an in-memory Storage/table/Auth fake; synthetic ids only. The live versions
  * are in simple-mvp.integration.mts.
  */
@@ -32,6 +34,8 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
     log: [] as string[],
     onList: (_folder: string) => {},
     failRemove: false,
+    /** Fails one location only: bucket, folder or path. */
+    failRemoveFor: (() => false) as (bucket: string, path: string) => boolean,
     failList: false,
     failTable: "",
     failWrite: "",
@@ -42,6 +46,7 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
     missingUser: { status: 404, code: "user_not_found" } as { status: number; code?: string },
     deleteUserError: false,
     commitDeleteUser: true,
+    throwDeleteUser: false,
     /** Runs just before the account's records go: the last moment media can change. */
     beforeCascade: () => {},
     /** Runs once the account is gone, before the final sweep. */
@@ -74,6 +79,7 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
       update: (p: Record<string, unknown>) => { patch = p; return q; },
       lte: (k: string, v: string) => { filters.push((r) => String(r[k]) <= v); return q; },
       eq: (k: string, v: unknown) => { filters.push((r) => r[k] === v); return q; },
+      in: (k: string, v: unknown[]) => { filters.push((r) => v.includes(r[k])); return q; },
       neq: (k: string, v: unknown) => { filters.push((r) => r[k] !== v); return q; },
       gt: (k: string, v: string) => { filters.push((r) => String(r[k]) > v); return q; },
       order: (k: string) => { by = k; return q; },
@@ -103,6 +109,7 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
         },
         async remove(paths: string[]) {
           if (w.failRemove) return { data: null, error: new Error("synthetic 503") };
+          if (paths.some((p) => w.failRemoveFor(name, p))) return { data: null, error: new Error("synthetic 503") };
           for (const p of paths) { w.objects[name]!.delete(p); w.log.push(`remove ${name}/${p}`); }
           return { data: [], error: null };
         },
@@ -127,11 +134,12 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
             w.tables.media_assets = w.tables.media_assets!.filter((r) => r.photographer_id !== id);
             w.afterCascade();
           }
+          if (w.throwDeleteUser) throw new Error("synthetic network failure");
           return { error: w.deleteUserError ? { message: "synthetic", status: 500 } : null };
         },
         async getUserById(id: string) {
           await w.onAccountRead();
-          return w.users.has(id) ? { data: {}, error: null } : { data: null, error: w.missingUser };
+          return w.users.has(id) ? { data: { user: { id } }, error: null } : { data: null, error: w.missingUser };
         },
       },
     },
@@ -258,12 +266,14 @@ const accountWorld = () =>
 const OTHER_FILES = [hidden(FOREIGN), own(FOREIGN, OTHER), `${OTHER}/avatar.jpg`].sort();
 const confirm = form({ confirmation: "DELETE" });
 
-test("account: every stored file including hidden originals goes before the user; others are untouched", async () => {
+test("account: the user goes first, then every stored file including hidden originals; others are untouched", async () => {
   const w = accountWorld();
   const r = await (await actions(w)).deleteAccountAction(null, confirm);
   assert.equal(r.ok, true, r.message ?? "");
   assert.equal(r.redirectTo, "/");
-  assert.ok(w.log.indexOf(`remove media-private/${hidden(MEDIA)}`) < w.log.indexOf("delete user"));
+  assert.equal(w.log[0], "delete user");
+  assert.ok(w.log.includes(`remove media-private/${hidden(MEDIA)}`));
+  assert.ok(w.log.includes(`remove media-public/${own(VISIBLE)}.revoked-1`));
   assert.deepEqual(left(w), OTHER_FILES);
   assert.deepEqual([...w.users], [OTHER]);
 });
@@ -275,19 +285,132 @@ test("account: hidden originals past the first page of media are removed too", a
   assert.deepEqual(left(w), []);
 });
 
-test("account: Storage failure keeps the account, and a retry finishes", async () => {
-  for (const fault of ["failRemove", "failList"] as const) {
+test("account: a deletion Auth refuses keeps every file, records nothing, and a retry finishes", async () => {
+  for (const throws of [false, true]) {
     const w = accountWorld();
-    w[fault] = true;
+    const before = left(w);
+    w.commitDeleteUser = false;
+    w.deleteUserError = !throws;
+    w.throwDeleteUser = throws;
     const a = await actions(w);
-    const failed = await a.deleteAccountAction(null, confirm);
-    assert.equal(failed.ok, false);
-    assert.match(failed.message ?? "", /account was kept/);
-    assert.ok(w.users.has(OWNER));
-    w[fault] = false;
+    const refused = await a.deleteAccountAction(null, confirm);
+    assert.deepEqual({ ...refused }, { ok: false, message: "Your account was not deleted and no files were removed. Try again." });
+    assert.deepEqual(w.log, ["delete user"], "no Storage removal was even attempted");
+    assert.deepEqual(left(w), before);
+    assert.deepEqual([...w.users], [OWNER, OTHER]);
+    assert.deepEqual(records(w), []);
+    assert.equal(w.signOuts, 0);
+    // Nothing is listed, so a moderator cleanup removes nothing either.
+    assert.equal((await (await cleanup(w)).finishAccountCleanupsAction()).message, "No cleanup is due.");
+    assert.deepEqual(left(w), before);
+
+    w.commitDeleteUser = true;
+    w.deleteUserError = w.throwDeleteUser = false;
     assert.equal((await a.deleteAccountAction(null, confirm)).ok, true);
     assert.deepEqual(left(w), OTHER_FILES);
   }
+});
+
+test("account: a report filed after the check, which Auth refuses, costs no file", async () => {
+  const w = accountWorld();
+  const before = left(w);
+  const real = w.admin.auth.admin.deleteUser;
+  w.admin.auth.admin.deleteUser = async (id: string) => {
+    w.tables.moderation_reports = [{ reporter_id: id }];
+    w.commitDeleteUser = false;
+    w.deleteUserError = true;
+    return real(id);
+  };
+  const a = await actions(w);
+  assert.match((await a.deleteAccountAction(null, confirm)).message ?? "", /was not deleted and no files were removed/);
+  assert.deepEqual(left(w), before);
+  assert.match((await a.deleteAccountAction(null, confirm)).message ?? "", /must be kept/);
+  assert.deepEqual(left(w), before);
+});
+
+test("account: an unknown outcome removes nothing, and the record finishes it if the deletion did commit", async () => {
+  for (const committed of [true, false]) {
+    const w = accountWorld();
+    const before = left(w);
+    w.deleteUserError = true;
+    w.commitDeleteUser = committed;
+    w.onAccountRead = () => { throw new Error("synthetic 503"); };
+    const r = await (await actions(w)).deleteAccountAction(null, confirm);
+    assert.equal(r.ok, false);
+    assert.match(r.message ?? "", /could not confirm whether your account was deleted\. No files were removed/);
+    assert.deepEqual(left(w), before);
+    w.onAccountRead = () => {};
+    assert.equal((await (await cleanup(w)).finishAccountCleanupsAction()).ok, true);
+    assert.deepEqual(left(w), committed ? OTHER_FILES : before);
+  }
+});
+
+test("account: a partial Storage failure leaves only that location, and retries finish it without touching others", async () => {
+  const failures: Array<[string, (bucket: string, path: string) => boolean, string[]]> = [
+    ["hidden", (_b, p) => p.startsWith("hidden/"), [hidden(MEDIA)]],
+    ["owner folder", (b, p) => b === "media-private" && p.startsWith(OWNER), [own(VISIBLE)]],
+    ["avatars", (b) => b === "avatars", [`${OWNER}/avatar.jpg`]],
+  ];
+  for (const [name, fails, kept] of failures) {
+    const w = accountWorld();
+    w.failRemoveFor = fails;
+    const r = await (await actions(w)).deleteAccountAction(null, confirm);
+    assert.equal(r.ok, false, name);
+    assert.equal(r.accountDeleted, true);
+    assert.match(r.message ?? "", /is recorded for BeachHero moderators/);
+    assert.deepEqual(left(w), [...OTHER_FILES, ...kept].sort(), name);
+    const mod = await cleanup(w);
+    assert.equal((await mod.finishAccountCleanupsAction()).ok, false, "still failing");
+    assert.equal(due(w).length, 1, "stays due");
+    w.failRemoveFor = () => false;
+    for (let i = 0; i < 2; i += 1) {
+      assert.equal((await mod.finishAccountCleanupsAction()).ok, true);
+      age(w, 1); // a repeat inside the window
+      assert.deepEqual(left(w), OTHER_FILES, name);
+      assert.equal(w.tables.media_assets!.length, 1, "the other account's record stays");
+    }
+  }
+});
+
+test("cleanup: two deleted accounts are swept separately; one failing keeps only its own files listed", async () => {
+  const THIRD = "00000000-0000-4000-8000-00000000000c";
+  const w = accountWorld();
+  w.users.add(THIRD);
+  w.tables.media_assets!.push(media(LATE, THIRD));
+  w.objects["media-private"]!.add(hidden(LATE)).add(own(LATE, THIRD));
+  w.failRemove = true;
+  for (const id of [OWNER, THIRD]) {
+    assert.equal((await (await actions(w, id)).deleteAccountAction(null, confirm)).accountDeleted, true);
+  }
+  w.failRemove = false;
+  w.failRemoveFor = (_b, p) => p.includes(LATE);
+  const mod = await cleanup(w);
+  assert.match((await mod.finishAccountCleanupsAction()).message ?? "", /1 of 2/);
+  assert.deepEqual(left(w), [...OTHER_FILES, hidden(LATE), own(LATE, THIRD)].sort());
+  w.failRemoveFor = () => false;
+  assert.equal((await mod.finishAccountCleanupsAction()).ok, true);
+  assert.deepEqual(left(w), OTHER_FILES);
+});
+
+test("cleanup: an id that another account's record uses now is left alone and stays listed", async () => {
+  const w = accountWorld();
+  w.failRemove = true;
+  assert.equal((await (await actions(w)).deleteAccountAction(null, confirm)).accountDeleted, true);
+  w.failRemove = false;
+  // Media ids are chosen by the client, so a freed one can be used again.
+  w.tables.media_assets!.push(media(MEDIA, OTHER));
+  const mod = await cleanup(w);
+  assert.equal((await mod.finishAccountCleanupsAction()).ok, false);
+  assert.deepEqual(left(w), [...OTHER_FILES, hidden(MEDIA)].sort(), "everything else of the deleted account is gone");
+  assert.equal(due(w).length, 1);
+  // Unreadable media records prove nothing: nothing hidden is removed.
+  w.tables.media_assets = w.tables.media_assets!.filter((r) => r.id !== MEDIA);
+  w.failTable = "media_assets";
+  assert.equal((await mod.finishAccountCleanupsAction()).ok, false);
+  assert.ok(left(w).includes(hidden(MEDIA)));
+  w.failTable = "";
+  assert.equal((await mod.finishAccountCleanupsAction()).ok, true);
+  assert.deepEqual(left(w), OTHER_FILES);
 });
 
 test("account: without confirmation, or when blocked or unreadable, nothing is removed", async () => {
@@ -296,7 +419,7 @@ test("account: without confirmation, or when blocked or unreadable, nothing is r
     () => form({ confirmation: "delete" }),
     (w) => { w.tables.user_roles = [{ user_id: OWNER, role: "moderator" }]; return confirm; },
     (w) => { w.tables.moderation_actions = [{ moderator_id: OWNER }]; return confirm; },
-    // Auth refuses to delete someone who filed a report, so no file may go first.
+    // Auth refuses to delete someone who filed a report: said before anything starts.
     (w) => { w.tables.moderation_reports = [{ reporter_id: OWNER }]; return confirm; },
     (w) => { w.failTable = "moderation_reports"; return confirm; },
     (w) => { w.failTable = "user_roles"; return confirm; },
@@ -310,6 +433,7 @@ test("account: without confirmation, or when blocked or unreadable, nothing is r
     assert.equal(r.ok, false);
     assert.deepEqual(left(w), before);
     assert.ok(w.users.has(OWNER));
+    assert.deepEqual(w.log, []);
   }
 });
 
@@ -320,7 +444,7 @@ test("account: a lost reply after the deletion committed is success; an uncommit
     w.commitDeleteUser = committed;
     const r = await (await actions(w)).deleteAccountAction(null, confirm);
     assert.equal(r.ok, committed, r.message ?? "");
-    assert.deepEqual(left(w), OTHER_FILES);
+    assert.deepEqual(left(w), committed ? OTHER_FILES : left(accountWorld()));
   }
 });
 
@@ -334,10 +458,10 @@ function age(w: ReturnType<typeof world>, hours: number) {
   }
 }
 
-test("account: media created and hidden after the first sweep is removed too", async () => {
+test("account: media created and hidden after the first check is removed too", async () => {
   const w = accountWorld();
   w.beforeCascade = () => {
-    // Uploaded in another tab, then hidden and moved, all after the first listing.
+    // Uploaded in another tab, then hidden and moved, all after the ids were first read.
     w.tables.media_assets!.push(media(LATE));
     w.objects["media-private"]!.add(hidden(LATE));
   };
@@ -405,6 +529,7 @@ test("account: a deletion that wrote no cleanup record is not reported as clean"
   assert.equal(r.ok, false);
   assert.equal(r.accountDeleted, true);
   assert.doesNotMatch(r.message ?? "", /is recorded|moderators/, "nobody has anything to follow up from");
+  assert.deepEqual(left(w), OTHER_FILES, "but this request still removes what it knew about");
 });
 
 test("account: a 404 that does not say the user is missing is not proof of deletion", async () => {
@@ -415,10 +540,10 @@ test("account: a 404 that does not say the user is missing is not proof of delet
     const r = await (await actions(w)).deleteAccountAction(null, confirm);
     assert.equal(r.ok, false);
     assert.equal(r.accountDeleted, undefined);
-    assert.match(r.message ?? "", /not confirmed/);
-    // The moderator retry does not sweep on that answer either.
-    w.objects["media-private"]!.add(hidden(MEDIA));
-    const before = left(w);
+    assert.match(r.message ?? "", /could not confirm whether/);
+    const before = left(accountWorld());
+    assert.deepEqual(left(w), before, "nothing removed on that answer");
+    // The moderator retry does not sweep on it either.
     assert.equal((await (await cleanup(w)).finishAccountCleanupsAction()).ok, false);
     assert.deepEqual(left(w), before);
     assert.equal(records(w).length, 1);

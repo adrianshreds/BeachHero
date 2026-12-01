@@ -12,7 +12,8 @@ import { assertOwnedStoragePath } from "@/lib/media/upload-rules";
  * Objects are removed through the Storage API (SQL deletes leave the bytes and
  * are blocked by Storage). Every removal is then confirmed by listing again:
  * only a successful, empty listing counts as removed. Any Storage error means
- * "not confirmed", and the caller must then keep the database record.
+ * "not confirmed", and the caller must then keep the database record it can
+ * retry from (the media row, or the account's cleanup record).
  *
  * The owner location is always cleared and confirmed BEFORE the hidden one. A
  * hide that is still securing the file moves it in that direction only, so a
@@ -142,13 +143,17 @@ export async function accountCleanupAvailable(): Promise<boolean> {
   }
 }
 
-/** True only when Auth says this user does not exist; any other 404 or error proves nothing. */
-export async function accountIsGone(userId: string): Promise<boolean> {
+/**
+ * gone: Auth itself says this user does not exist. exists: Auth returned it.
+ * Any other 404 or error proves nothing.
+ */
+export async function accountState(userId: string): Promise<"gone" | "exists" | "unknown"> {
   try {
-    const { error } = await createAdminClient().auth.admin.getUserById(userId);
-    return error?.status === 404 && error.code === "user_not_found";
+    const { data, error } = await createAdminClient().auth.admin.getUserById(userId);
+    if (error) return error.status === 404 && error.code === "user_not_found" ? "gone" : "unknown";
+    return data?.user?.id === userId ? "exists" : "unknown";
   } catch {
-    return false;
+    return "unknown";
   }
 }
 
@@ -162,12 +167,10 @@ export type AccountCleanupOutcome = "finished" | "open" | "unrecorded";
 /**
  * Finish a deleted account's Storage cleanup from the record its deletion
  * wrote, which holds every media id the account had at that moment, however
- * late it was created or hidden. Idempotent.
+ * late it was created or hidden. Scoped to that account's own folders and ids,
+ * and idempotent: safe to repeat after any partial failure.
  */
-export async function finishAccountCleanup(
-  userId: string,
-  alsoMediaIds: readonly string[] = [],
-): Promise<AccountCleanupOutcome> {
+export async function finishAccountCleanup(userId: string): Promise<AccountCleanupOutcome> {
   let outcome: AccountCleanupOutcome = "unrecorded";
   try {
     const admin = createAdminClient();
@@ -183,10 +186,8 @@ export async function finishAccountCleanup(
     const windowEnds = Date.parse(row.deleted_at) + LATE_UPLOAD_WINDOW_MS;
     if (!Array.isArray(row.media_ids) || Number.isNaN(windowEnds)) return outcome;
     // Never sweep the folders of an account that still exists.
-    if (!(await accountIsGone(userId))) return outcome;
-
-    const mediaIds = [...new Set([...(row.media_ids as string[]), ...alsoMediaIds])];
-    if (!(await removeAccountStorage(userId, mediaIds))) return outcome;
+    if ((await accountState(userId)) !== "gone") return outcome;
+    if (!(await removeAccountStorage(userId, row.media_ids as string[]))) return outcome;
 
     // A record that could not be moved on stays due, so it is not finished.
     const written =
@@ -197,6 +198,14 @@ export async function finishAccountCleanup(
   } catch {
     return outcome;
   }
+}
+
+/**
+ * Best effort for a deleted account whose record is missing or unreadable, from
+ * the ids read before the deletion. Never reported as finished.
+ */
+export async function sweepUnrecordedAccount(userId: string, mediaIds: readonly string[]): Promise<void> {
+  if ((await accountState(userId)) === "gone") await removeAccountStorage(userId, mediaIds);
 }
 
 /**
@@ -221,21 +230,44 @@ export async function dueAccountCleanups(): Promise<string[] | null> {
   }
 }
 
-/** True only when the account's folders and its hidden originals are confirmed empty. */
-export async function removeAccountStorage(userId: string, mediaIds: readonly string[]): Promise<boolean> {
+/**
+ * For accounts that are gone. True only when the account's folders and its
+ * hidden originals are confirmed empty. A location that fails does not hold
+ * back the others; the order (owner folders first) is kept.
+ */
+async function removeAccountStorage(userId: string, mediaIds: readonly string[]): Promise<boolean> {
+  if (!UUID_RE.test(userId) || !mediaIds.every((id) => UUID_RE.test(id))) return false;
+  const admin = createAdminClient();
+  let confirmed = true;
+  const attempt = async (bucket: Bucket, folder: string) => {
+    try {
+      if (!(await clear(bucket, () => listTree(bucket, folder)))) confirmed = false;
+    } catch {
+      confirmed = false;
+    }
+  };
+  for (const name of OWNER_BUCKETS) await attempt(admin.storage.from(name), userId);
+
+  const hidden = admin.storage.from("media-private");
+  for (let i = 0; i < mediaIds.length; i += PAGE) {
+    const ids = mediaIds.slice(i, i + PAGE);
+    // The deleted account's records are gone, so a record with one of these ids
+    // is someone else's new upload: its hidden folder is not ours to clear.
+    const taken = await liveMediaIds(admin, ids);
+    for (const id of ids) {
+      if (!taken || taken.has(id)) confirmed = false;
+      else await attempt(hidden, `${HIDDEN_MEDIA_PREFIX}/${id}`);
+    }
+  }
+  return confirmed;
+}
+
+/** Which of these ids have a media record now, or null when that cannot be read. */
+async function liveMediaIds(admin: Admin, ids: readonly string[]): Promise<Set<string> | null> {
   try {
-    if (!UUID_RE.test(userId) || !mediaIds.every((id) => UUID_RE.test(id))) return false;
-    const { storage } = createAdminClient();
-    for (const name of OWNER_BUCKETS) {
-      const bucket = storage.from(name);
-      if (!(await clear(bucket, () => listTree(bucket, userId)))) return false;
-    }
-    const hidden = storage.from("media-private");
-    for (const id of mediaIds) {
-      if (!(await clear(hidden, () => listTree(hidden, `${HIDDEN_MEDIA_PREFIX}/${id}`)))) return false;
-    }
-    return true;
+    const { data, error } = await admin.from("media_assets").select("id").in("id", [...ids]);
+    return error || !data ? null : new Set(data.map((r) => r.id as string));
   } catch {
-    return false;
+    return null;
   }
 }

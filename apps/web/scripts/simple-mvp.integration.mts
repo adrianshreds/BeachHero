@@ -21,8 +21,8 @@
  *        are idempotent; the owner cannot republish that record or re-upload
  *        to its path, but a fresh upload is a separate record. The owner's
  *        deletion of a hidden upload, or of their account, removes the hidden
- *        original from Storage; a Storage failure keeps the record to retry.
- *        Media created and hidden while the account is being deleted is still
+ *        original from Storage; a Storage failure keeps a record to retry from.
+ *        An account deletion that Auth refuses removes no file. Media created and hidden while the account is being deleted is still
  *        removed, and a failed final cleanup is finished by a moderator.
  *
  * Production modules are loaded unmodified (types stripped) with only the
@@ -768,6 +768,20 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
       userId: as?.userId ?? null,
       admin: adminClient,
     });
+  /** The real admin client with only Auth's deleteUser replaced. */
+  const withDeleteUser = (base: SupabaseClient, deleteUser: (id: string) => Promise<unknown>) =>
+    new Proxy(base, {
+      get(target, prop) {
+        if (prop === "auth") return { admin: { getUserById: (id: string) => admin.auth.admin.getUserById(id), deleteUser } };
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  async function cleanupRecords(userId: string) {
+    const { data, error } = await admin.from("account_storage_cleanups").select("media_ids, check_after").eq("user_id", userId);
+    assert.equal(error, null, error?.message);
+    return data!;
+  }
   const idle: FormState = { ok: false, message: null };
   const deleteForm = (id: string) => form({ media_id: id, confirm: "yes" });
   async function mediaRow(id: string) {
@@ -935,7 +949,7 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.equal(asModerator.ok, false);
     assert.match(asModerator.message ?? "", /Nothing was deleted/);
     assert.equal((await admin.auth.admin.getUserById(moderator.userId)).error, null);
-    // Auth cannot delete someone who filed a report, so nothing of theirs may be removed first.
+    // Auth cannot delete someone who filed a report: refused before anything starts.
     const reporterAvatar = `${reporter.userId}/avatar.jpg`;
     const ra = await reporter.client.storage.from("avatars").upload(reporterAvatar, PHOTO, { contentType: "image/jpeg" });
     assert.equal(ra.error, null, ra.error?.message);
@@ -946,12 +960,13 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.deepEqual(await objectsUnder(reporter.userId, "avatars"), [reporterAvatar], "reporter's files kept");
     await untouched("after refusals");
 
-    // Storage cannot remove: the account and its records stay.
-    const failed = await (await deletionActions(leaver, failedRemove())).deleteAccountAction(idle, confirm);
-    assert.equal(failed.ok, false);
-    assert.match(failed.message ?? "", /your account was kept/);
-    await untouched("after a Storage failure");
+    // Auth does not delete the account: every file and record stays.
+    const failed = await (await deletionActions(leaver, withDeleteUser(admin, async () =>
+      ({ data: { user: null }, error: { message: "TES synthetic Auth failure", status: 500 } })))).deleteAccountAction(idle, confirm);
+    assert.deepEqual(plain(failed), { ok: false, message: "Your account was not deleted and no files were removed. Try again." });
+    await untouched("after an Auth failure");
     assert.equal(await mediaRow(hiddenPhoto.id), 1);
+    assert.deepEqual(await cleanupRecords(leaver.userId), [], "nothing recorded for an account that stays");
 
     // A second device, whose access token is still valid after the account is gone.
     // The action only signs out its own session, so this one is never cleared locally.
@@ -1035,28 +1050,18 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     const first = await publishPhoto(leaver);
     let outage = false;
     let late: { id: string; path: string } | null = null;
-    // Between the first sweep and the deletion: a new upload is published and
-    // hidden. Storage stops removing once the account is gone.
+    // Between the check and the deletion: a new upload is published and hidden.
+    // Storage stops removing once the account is gone.
     const flaky = adminWithBucketMethod("remove", (real, ...args) =>
       outage
         ? Promise.resolve({ data: null, error: new Error("TES synthetic Storage outage") })
         : real.remove(...(args as unknown as [string[]])));
-    const racing = new Proxy(flaky, {
-      get(target, prop) {
-        if (prop !== "auth") return Reflect.get(target, prop);
-        return {
-          admin: {
-            getUserById: (id: string) => admin.auth.admin.getUserById(id),
-            deleteUser: async (id: string) => {
-              late = await publishPhoto(leaver);
-              assert.equal((await hide(late.id)).ok, true);
-              const deleted = await admin.auth.admin.deleteUser(id);
-              outage = true;
-              return deleted;
-            },
-          },
-        };
-      },
+    const racing = withDeleteUser(flaky, async (id) => {
+      late = await publishPhoto(leaver);
+      assert.equal((await hide(late.id)).ok, true);
+      const deleted = await admin.auth.admin.deleteUser(id);
+      outage = true;
+      return deleted;
     });
     const r = await (await deletionActions(leaver, racing)).deleteAccountAction(idle, form({ confirmation: "DELETE" }));
     assert.equal(r.ok, false);
@@ -1068,6 +1073,8 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.ok(late);
     const { id, path } = late as { id: string; path: string };
     assert.deepEqual(await adminBytes(hiddenPathFor(id, path)), PHOTO, "the late hidden original is still stored");
+    assert.deepEqual(await adminBytes(first.path), PHOTO, "the earlier file is still stored");
+    assert.equal((await v.open(first.id)).status, 404, "but no longer served");
     const recorded = await admin.from("account_storage_cleanups").select("media_ids").eq("user_id", leaver.userId).single();
     assert.equal(recorded.error, null, recorded.error?.message);
     assert.deepEqual([...recorded.data!.media_ids].sort(), [first.id, id].sort());
@@ -1091,5 +1098,110 @@ describe("TES simple MVP: photographer publishes, signed-out surfer finds and op
     assert.deepEqual(await objectsUnder(leaver.userId), []);
     const after = await admin.from("account_storage_cleanups").select("check_after").eq("user_id", leaver.userId).single();
     assert.ok(Date.parse(after.data!.check_after) > Date.now(), "one more check stays scheduled for late uploads");
+  });
+
+  it("TES-3: a deletion the real Auth refuses keeps every file, and the owner can still use them", async () => {
+    const owner = await signedInAccount("refused", [], "TES Synthetic Refused");
+    const kept = await publishPhoto(owner);
+    const hiddenOne = await publishPhoto(owner);
+    assert.equal((await hide(hiddenOne.id)).ok, true);
+    const avatar = `${owner.userId}/avatar.jpg`;
+    const av = await owner.client.storage.from("avatars").upload(avatar, PHOTO, { contentType: "image/jpeg" });
+    assert.equal(av.error, null, av.error?.message);
+
+    // The owner files a report after the check passed; the real Auth then refuses.
+    let authError: { status?: number } | null = null;
+    const late = withDeleteUser(admin, async (id) => {
+      const reports = await loadAppModule<ReportActions>("@/app/actions/media-report", { client: owner.client, userId: owner.userId });
+      const sent = await reports.submitMediaReportAction(idle, form({ media_id: freshId, reason: "other", details: "TES synthetic late report" }));
+      assert.equal(sent.ok, true, sent.message ?? "");
+      const result = await admin.auth.admin.deleteUser(id);
+      authError = result.error;
+      return result;
+    });
+    const r = await (await deletionActions(owner, late)).deleteAccountAction(idle, form({ confirmation: "DELETE" }));
+    assert.ok(authError, "the real database constraint refused the deletion");
+    assert.deepEqual(plain(r), { ok: false, message: "Your account was not deleted and no files were removed. Try again." });
+
+    assert.equal((await admin.auth.admin.getUserById(owner.userId)).error, null, "account kept");
+    assert.deepEqual(await adminBytes(kept.path), PHOTO);
+    assert.deepEqual(await adminBytes(hiddenPathFor(hiddenOne.id, hiddenOne.path)), PHOTO);
+    assert.deepEqual(await objectsUnder(owner.userId, "avatars"), [avatar]);
+    assert.equal(await mediaRow(kept.id), 1);
+    assert.equal(await mediaRow(hiddenOne.id), 1);
+    assert.deepEqual(await cleanupRecords(owner.userId), [], "the refused transaction recorded nothing");
+    const opened = await v.open(kept.id);
+    assert.equal(opened.status, 200, "still served");
+    assert.deepEqual(Buffer.from(await opened.arrayBuffer()), PHOTO);
+    const own = await owner.client.storage.from("media-private").download(kept.path);
+    assert.equal(own.error, null, own.error?.message);
+
+    // Trying again says why, and still removes nothing.
+    const again = await (await deletionActions(owner)).deleteAccountAction(idle, form({ confirmation: "DELETE" }));
+    assert.match(again.message ?? "", /must be kept.*Nothing was deleted/);
+    assert.deepEqual(await adminBytes(kept.path), PHOTO);
+  });
+
+  it("TES-3: a partly failed cleanup is retried for that owner only, and repeating it changes nothing", async () => {
+    const leaver = await signedInAccount("partial", [], "TES Synthetic Partial");
+    const stays = await signedInAccount("stays", [], "TES Synthetic Stays");
+    const mine = await publishPhoto(leaver);
+    const mineHidden = await publishPhoto(leaver);
+    const theirs = await publishPhoto(stays);
+    const theirsHidden = await publishPhoto(stays);
+    for (const p of [mineHidden, theirsHidden]) assert.equal((await hide(p.id)).ok, true);
+    for (const as of [leaver, stays]) {
+      const up = await as.client.storage.from("avatars").upload(`${as.userId}/avatar.jpg`, PHOTO, { contentType: "image/jpeg" });
+      assert.equal(up.error, null, up.error?.message);
+    }
+    const others = async (why: string) => {
+      assert.deepEqual(await adminBytes(theirs.path), PHOTO, why);
+      assert.deepEqual(await adminBytes(hiddenPathFor(theirsHidden.id, theirsHidden.path)), PHOTO, why);
+      assert.deepEqual(await objectsUnder(stays.userId, "avatars"), [`${stays.userId}/avatar.jpg`], why);
+      assert.equal((await v.open(theirs.id)).status, 200, why);
+      assert.equal(await mediaRow(theirsHidden.id), 1, why);
+    };
+
+    // The real Auth deletes an account that still owns stored objects; only the
+    // hidden original cannot be removed.
+    const hiddenPath = hiddenPathFor(mineHidden.id, mineHidden.path);
+    const partial = adminWithBucketMethod("remove", (real, ...args) => {
+      const paths = args[0] as unknown as string[];
+      return paths.some((p) => p.startsWith(`${HIDDEN_PREFIX}/`))
+        ? Promise.resolve({ data: null, error: new Error("TES synthetic Storage outage") })
+        : real.remove(paths);
+    });
+    const r = await (await deletionActions(leaver, partial)).deleteAccountAction(idle, form({ confirmation: "DELETE" }));
+    assert.equal(r.ok, false);
+    assert.equal(r.accountDeleted, true, r.message ?? "");
+    assert.match(r.message ?? "", /is recorded for BeachHero moderators/);
+    assert.equal((await admin.auth.admin.getUserById(leaver.userId)).error?.code, "user_not_found");
+    for (const bucket of ["media-private", "media-public", "avatars"]) {
+      assert.deepEqual(await objectsUnder(leaver.userId, bucket), [], `${bucket}: the rest was removed`);
+    }
+    assert.deepEqual(await adminBytes(hiddenPath), PHOTO, "the failed one is still stored");
+    const [record] = await cleanupRecords(leaver.userId);
+    assert.deepEqual([...record!.media_ids].sort(), [mine.id, mineHidden.id].sort(), "only this owner's ids");
+    await others("after the partial failure");
+
+    const run = async () => {
+      const mod = await loadAppModule<{ finishAccountCleanupsAction(): Promise<FormState> }>("@/app/actions/account-cleanup", {
+        client: moderator.client,
+        userId: moderator.userId,
+        roles: ["moderator"],
+        admin,
+      });
+      await cleanupFinishesAllButLiveFixtures(() => mod.finishAccountCleanupsAction());
+    };
+    for (const why of ["after the retry", "after a repeat"]) {
+      const rearmed = await admin.from("account_storage_cleanups")
+        .update({ check_after: new Date(Date.now() - 60_000).toISOString() }).eq("user_id", leaver.userId).select("user_id");
+      assert.equal(rearmed.error, null, rearmed.error?.message);
+      assert.equal(rearmed.data!.length, 1, "the record is still there");
+      await run();
+      assert.equal(await adminBytes(hiddenPath), null, why);
+      assert.deepEqual(await objectsUnder(`${HIDDEN_PREFIX}/${mineHidden.id}`), [], why);
+      await others(why);
+    }
   });
 });
