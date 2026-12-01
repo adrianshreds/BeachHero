@@ -83,8 +83,8 @@ begin
   )
   returning id into search_a;
 
-  private_media := '99999999-9999-9999-9999-999999999901';
-  public_media := '99999999-9999-9999-9999-999999999902';
+  private_media := gen_random_uuid();
+  public_media := gen_random_uuid();
 
   insert into public.media_assets (
     id, photographer_id, beach_id, media_type, storage_bucket, storage_path,

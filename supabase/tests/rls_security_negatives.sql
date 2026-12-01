@@ -16,8 +16,8 @@ declare
   beach_id uuid;
   session_a uuid := 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee1';
   search_a uuid := 'ffffffff-ffff-ffff-ffff-fffffffffff1';
-  private_media uuid := '99999999-9999-9999-9999-999999999901';
-  public_media uuid := '99999999-9999-9999-9999-999999999902';
+  private_media uuid := gen_random_uuid();
+  public_media uuid := gen_random_uuid();
   v_claim_id uuid;
   v_retirement_snapshot jsonb;
   v_claim_candidate uuid := gen_random_uuid();

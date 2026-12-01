@@ -11,8 +11,9 @@ declare
   v_beach_id uuid;
   drop_open uuid := 'b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b911';
   drop_locked uuid := 'b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b912';
-  media_private uuid := 'b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b921';
-  media_public uuid := 'b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b922';
+  media_private uuid := gen_random_uuid();
+  media_public uuid := gen_random_uuid();
+  media_uploading uuid := gen_random_uuid();
   cnt integer;
   raised boolean;
 begin
@@ -180,13 +181,13 @@ begin
     storage_bucket, storage_path, visibility, moderation_status, status,
     capture_local_date, declared_byte_size, content_type
   ) values (
-    'b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b931', photo_p, v_beach_id, 'photo',
+    media_uploading, photo_p, v_beach_id, 'photo',
     'media-private', photo_p::text || '/2026/uploading-cleanup.jpg',
     'private', 'pending', 'uploading', '2026-07-01', 50, 'image/jpeg'
   );
 
   delete from public.media_assets
-  where id = 'b9b9b9b9-b9b9-b9b9-b9b9-b9b9b9b9b931';
+  where id = media_uploading;
   get diagnostics cnt = row_count;
   if cnt <> 1 then
     raise exception 'photographer should delete incomplete uploading media reservation';

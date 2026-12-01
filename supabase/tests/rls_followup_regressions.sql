@@ -13,8 +13,8 @@ declare
   mod_m uuid := 'dddddddd-dddd-dddd-dddd-ddddddddddd4';
   v_beach_id uuid;
   other_beach uuid;
-  approved_media uuid := '99999999-9999-9999-9999-999999999902';
-  pending_media uuid := '99999999-9999-9999-9999-999999999911';
+  approved_media uuid := gen_random_uuid();
+  pending_media uuid := gen_random_uuid();
   storage_path text;
   private_path text;
   unlisted_path text;

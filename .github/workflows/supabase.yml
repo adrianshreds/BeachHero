@@ -261,6 +261,17 @@ jobs:
           -v ON_ERROR_STOP=1
           -f supabase/tests/account_storage_cleanup.sql
 
+      - name: Account deletion intent and media id reuse SQL (TES-3)
+        env:
+          PGPASSWORD: postgres
+        run: >
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+          -v ON_ERROR_STOP=1
+          -f supabase/tests/account_cleanup_intent.sql
+
+      - name: Media id reuse against a concurrent deletion, two sessions (TES-3)
+        run: bash supabase/tests/media_id_reuse_race.sh "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+
       - name: Deleted hidden path stays closed SQL (TES-3)
         env:
           PGPASSWORD: postgres
@@ -624,6 +635,38 @@ jobs:
             then raise exception 'TES-3 re-apply did not restore the closed paths'; end if;
           end $$;
           \i supabase/tests/deleted_hidden_media_path.sql
+          SQL
+
+      - name: TES-3 account-cleanup-intent rollback rehearsal (down, verify, re-apply, verify)
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -X -v ON_ERROR_STOP=1 <<'SQL'
+          create temp table tes3_used_before as select * from public.used_media_ids;
+          create temp table tes3_records_before as select c.user_id, c.media_ids from public.account_storage_cleanups c
+            where c.deleted_at is not null or not exists (select 1 from auth.users u where u.id = c.user_id);
+          \i supabase/rollbacks/20261201110000_tes_account_cleanup_intent.down.sql
+          do $$ begin
+            if to_regprocedure('public.prepare_account_storage_cleanup(uuid)') is not null
+              or to_regprocedure('public.due_account_storage_cleanups(uuid,integer)') is not null
+              or to_regprocedure('public.register_media_id()') is not null
+              or to_regprocedure('public.keep_media_identity()') is not null
+              or exists (select 1 from pg_trigger where tgname in ('media_assets_register_id', 'media_assets_keep_identity'))
+              or not (select attnotnull from pg_attribute
+                      where attrelid = 'public.account_storage_cleanups'::regclass and attname = 'deleted_at')
+            then raise exception 'TES-3 intent rollback incomplete'; end if;
+          end $$;
+          \i supabase/tests/account_storage_cleanup.sql
+          \i supabase/migrations/20261201110000_tes_account_cleanup_intent.sql
+          do $$ begin
+            if (select count(*) from tes3_used_before) = 0 or (select count(*) from tes3_records_before) = 0
+            then raise exception 'rehearsal expects used ids and cleanup records from the TES live suite'; end if;
+            if exists (select * from tes3_used_before except select * from public.used_media_ids)
+            then raise exception 'TES-3 rollback lost used ids'; end if;
+            if exists (select * from tes3_records_before except select user_id, media_ids from public.account_storage_cleanups)
+            then raise exception 'TES-3 rollback lost cleanup records'; end if;
+          end $$;
+          \i supabase/tests/account_cleanup_intent.sql
           SQL
 
       - name: Offline validator (post-migration)

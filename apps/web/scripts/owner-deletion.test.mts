@@ -44,6 +44,15 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
     onAccountRead: (): Promise<void> | void => {},
     /** What Auth answers for a user it does not have. */
     missingUser: { status: 404, code: "user_not_found" } as { status: number; code?: string },
+    /** What Auth answers for one user, whatever the truth is. */
+    accountReadFails: (() => false) as (id: string) => boolean,
+    /** prepare_account_storage_cleanup: refused by the database, or no reply. */
+    failPrepare: null as null | "error" | "throw",
+    /** Claims success without having written anything. */
+    prepareWritesNothing: false,
+    failDue: false,
+    /** False: the profile trigger of 20261130110000 did not run. */
+    triggerRuns: true,
     deleteUserError: false,
     commitDeleteUser: true,
     throwDeleteUser: false,
@@ -71,7 +80,7 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
         w.log.push(`delete ${name}`);
         w.tables[name] = all.filter((r) => !hit.includes(r));
       }
-      return { data: hit.slice(0, max), error: null };
+      return { data: hit.slice(0, max).map((r) => ({ ...r })), error: null };
     };
     const q = {
       select: () => q,
@@ -89,8 +98,37 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
     };
     return q;
   };
+  const idsOf = (id: string) => w.tables.media_assets!.filter((r) => r.photographer_id === id).map((r) => r.id as string);
+  /** What both migrations' upserts do; the real ones are tested in supabase/tests/. */
+  const record = (id: string, deleted_at: string | null) => {
+    const old = w.tables.account_storage_cleanups!.find((r) => r.user_id === id);
+    const media_ids = [...new Set([...((old?.media_ids as string[]) ?? []), ...idsOf(id)])];
+    const row = { user_id: id, media_ids, deleted_at, check_after: new Date().toISOString() };
+    if (old) Object.assign(old, row);
+    else w.tables.account_storage_cleanups!.push(row);
+    return media_ids;
+  };
   const admin = {
     from: query,
+    async rpc(name: string, args: Record<string, unknown>) {
+      w.onQuery(name);
+      const refused = { data: null, error: { message: "synthetic" } };
+      if (name === "prepare_account_storage_cleanup") {
+        if (w.failPrepare === "throw") throw new Error("synthetic network failure");
+        const id = String(args.p_user_id);
+        if (w.failPrepare || w.failTable === "media_assets" || !w.users.has(id)) return refused;
+        w.log.push("record intent");
+        return { data: w.prepareWritesNothing ? idsOf(id) : record(id, null), error: null };
+      }
+      assert.equal(name, "due_account_storage_cleanups");
+      if (w.failDue) return refused;
+      const ids = w.tables.account_storage_cleanups!
+        .filter((r) => String(r.check_after) <= new Date().toISOString() && !w.users.has(String(r.user_id)))
+        .map((r) => String(r.user_id))
+        .filter((id) => args.p_after === null || id > String(args.p_after))
+        .sort();
+      return { data: ids.slice(0, Number(args.p_limit)), error: null };
+    },
     storage: {
       from: (name: string) => ({
         async list(folder: string, o: { limit: number; offset?: number; search?: string }) {
@@ -123,13 +161,7 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
             w.beforeCascade();
             // What migration 20261130110000's trigger does in the same transaction
             // (the real one is tested in supabase/tests/account_storage_cleanup.sql).
-            const now = new Date().toISOString();
-            w.tables.account_storage_cleanups!.push({
-              user_id: id,
-              media_ids: w.tables.media_assets!.filter((r) => r.photographer_id === id).map((r) => r.id),
-              deleted_at: now,
-              check_after: now,
-            });
+            if (w.triggerRuns) record(id, new Date().toISOString());
             w.users.delete(id);
             w.tables.media_assets = w.tables.media_assets!.filter((r) => r.photographer_id !== id);
             w.afterCascade();
@@ -139,6 +171,7 @@ function world(objects: Record<string, string[]>, tables: Record<string, Array<R
         },
         async getUserById(id: string) {
           await w.onAccountRead();
+          if (w.accountReadFails(id)) return { data: null, error: { status: 503 } };
           return w.users.has(id) ? { data: { user: { id } }, error: null } : { data: null, error: w.missingUser };
         },
       },
@@ -271,7 +304,7 @@ test("account: the user goes first, then every stored file including hidden orig
   const r = await (await actions(w)).deleteAccountAction(null, confirm);
   assert.equal(r.ok, true, r.message ?? "");
   assert.equal(r.redirectTo, "/");
-  assert.equal(w.log[0], "delete user");
+  assert.deepEqual(w.log.slice(0, 2), ["record intent", "delete user"]);
   assert.ok(w.log.includes(`remove media-private/${hidden(MEDIA)}`));
   assert.ok(w.log.includes(`remove media-public/${own(VISIBLE)}.revoked-1`));
   assert.deepEqual(left(w), OTHER_FILES);
@@ -285,7 +318,7 @@ test("account: hidden originals past the first page of media are removed too", a
   assert.deepEqual(left(w), []);
 });
 
-test("account: a deletion Auth refuses keeps every file, records nothing, and a retry finishes", async () => {
+test("account: a deletion Auth refuses keeps every file, lists nothing, and a retry finishes", async () => {
   for (const throws of [false, true]) {
     const w = accountWorld();
     const before = left(w);
@@ -295,12 +328,12 @@ test("account: a deletion Auth refuses keeps every file, records nothing, and a 
     const a = await actions(w);
     const refused = await a.deleteAccountAction(null, confirm);
     assert.deepEqual({ ...refused }, { ok: false, message: "Your account was not deleted and no files were removed. Try again." });
-    assert.deepEqual(w.log, ["delete user"], "no Storage removal was even attempted");
+    assert.deepEqual(w.log, ["record intent", "delete user"], "no Storage removal was even attempted");
     assert.deepEqual(left(w), before);
     assert.deepEqual([...w.users], [OWNER, OTHER]);
-    assert.deepEqual(records(w), []);
+    assert.deepEqual(records(w).map((r) => [r.user_id, r.deleted_at]), [[OWNER, null]], "only the intent");
     assert.equal(w.signOuts, 0);
-    // Nothing is listed, so a moderator cleanup removes nothing either.
+    // Nothing is listed for an account that exists, so a moderator cleanup removes nothing either.
     assert.equal((await (await cleanup(w)).finishAccountCleanupsAction()).message, "No cleanup is due.");
     assert.deepEqual(left(w), before);
 
@@ -392,12 +425,12 @@ test("cleanup: two deleted accounts are swept separately; one failing keeps only
   assert.deepEqual(left(w), OTHER_FILES);
 });
 
-test("cleanup: an id that another account's record uses now is left alone and stays listed", async () => {
+test("cleanup: an id that another account's record already shared before ids were kept is left alone", async () => {
   const w = accountWorld();
   w.failRemove = true;
   assert.equal((await (await actions(w)).deleteAccountAction(null, confirm)).accountDeleted, true);
   w.failRemove = false;
-  // Media ids are chosen by the client, so a freed one can be used again.
+  // Migration 20261201110000 refuses this now; such a record can only be older.
   w.tables.media_assets!.push(media(MEDIA, OTHER));
   const mod = await cleanup(w);
   assert.equal((await mod.finishAccountCleanupsAction()).ok, false);
@@ -425,6 +458,10 @@ test("account: without confirmation, or when blocked or unreadable, nothing is r
     (w) => { w.failTable = "user_roles"; return confirm; },
     (w) => { w.failTable = "media_assets"; return confirm; },
     // Without the durable record a failed cleanup could not be finished later.
+    (w) => { w.failPrepare = "error"; return confirm; },
+    (w) => { w.failPrepare = "throw"; return confirm; },
+    // Reported as written, but it cannot be read back.
+    (w) => { w.prepareWritesNothing = true; return confirm; },
     (w) => { w.failTable = "account_storage_cleanups"; return confirm; },
   ];
   for (const setup of cases) {
@@ -433,7 +470,9 @@ test("account: without confirmation, or when blocked or unreadable, nothing is r
     assert.equal(r.ok, false);
     assert.deepEqual(left(w), before);
     assert.ok(w.users.has(OWNER));
-    assert.deepEqual(w.log, []);
+    assert.deepEqual(w.log.filter((l) => l !== "record intent"), [], "Auth was never asked and nothing was removed");
+    assert.equal((await (await cleanup(w)).finishAccountCleanupsAction()).ok, true, "nothing is due");
+    assert.deepEqual(left(w), before);
   }
 });
 
@@ -493,16 +532,18 @@ test("account: a failed final cleanup is not success, and a moderator retry fini
     assert.equal(r.ok, false, fault);
     assert.equal(r.accountDeleted, true);
     assert.equal(r.redirectTo, undefined);
-    if (fault === "failTable") assert.doesNotMatch(r.message ?? "", /is recorded|moderators/, "no promise without the record");
-    else assert.match(r.message ?? "", /could not confirm that the file cleanup finished\. It is recorded/);
+    // Recorded and read back before Auth was asked, so that stays true when it cannot be read now.
+    assert.match(r.message ?? "", /could not confirm that the file cleanup finished\. It is recorded/);
     assert.equal(w.signOuts, 0, "the message is not lost to a signed-out page");
     assert.equal(w.users.has(OWNER), false);
     assert.ok(left(w).includes(hidden(LATE)), fault);
 
     // The retry runs in a later request, with nothing but the stored record.
     const mod = await cleanup(w);
+    if (fault === "failTable") w.failDue = true;
     const still = await mod.finishAccountCleanupsAction();
     assert.equal(still.ok, false, fault);
+    w.failDue = false;
     assert.equal(records(w).length, 1, "stays listed while Storage cannot confirm");
     w.failTable = "";
     w.failRemove = w.failList = false;
@@ -522,7 +563,86 @@ test("account: a lost reply followed by a failed final cleanup is not success", 
   assert.equal(records(w).length, 1);
 });
 
-test("account: a deletion that wrote no cleanup record is not reported as clean", async () => {
+test("account: when the deletion itself records nothing, the intent alone finishes it durably", async () => {
+  for (const fault of ["request died", "failRemove", "none"] as const) {
+    const w = accountWorld();
+    w.triggerRuns = false;
+    if (fault === "request died") {
+      w.deleteUserError = true;
+      w.onAccountRead = () => { throw new Error("synthetic 503"); };
+    } else if (fault === "failRemove") w.failRemove = true;
+    const r = await (await actions(w)).deleteAccountAction(null, confirm);
+    assert.equal(r.ok, fault === "none", fault);
+    assert.equal(w.users.has(OWNER), false);
+    assert.equal(records(w).length, 1, "the record does not depend on the trigger");
+    if (fault === "failRemove") assert.match(r.message ?? "", /is recorded for BeachHero moderators/);
+    if (fault !== "none") {
+      assert.equal(records(w)[0]!.deleted_at, null);
+      assert.ok(left(w).includes(hidden(MEDIA)));
+    }
+
+    // A later request, with nothing but that record: no media record, no account.
+    w.onAccountRead = () => {};
+    w.failRemove = false;
+    const mod = await cleanup(w);
+    assert.equal((await mod.finishAccountCleanupsAction()).ok, true);
+    assert.deepEqual(left(w), OTHER_FILES, fault);
+    // Still followed up past the upload window, then closed.
+    assert.equal(records(w).length, 1);
+    assert.ok(Date.parse(String(records(w)[0]!.check_after)) > Date.now() + 23 * 3_600_000);
+    w.objects["media-private"]!.add(hidden(MEDIA));
+    age(w, 25);
+    assert.equal((await mod.finishAccountCleanupsAction()).ok, true);
+    assert.deepEqual(left(w), OTHER_FILES);
+    assert.deepEqual(records(w), []);
+  }
+});
+
+test("account: an attempt repeated after a refusal keeps the ids of both", async () => {
+  const w = accountWorld();
+  w.commitDeleteUser = false;
+  w.deleteUserError = true;
+  const a = await actions(w);
+  assert.equal((await a.deleteAccountAction(null, confirm)).ok, false);
+  w.tables.media_assets!.push(media(LATE));
+  w.objects["media-private"]!.add(hidden(LATE));
+  w.commitDeleteUser = true;
+  w.deleteUserError = w.triggerRuns = false;
+  w.failRemove = true;
+  assert.equal((await a.deleteAccountAction(null, confirm)).accountDeleted, true);
+  assert.deepEqual([...(records(w)[0]!.media_ids as string[])].sort(), [MEDIA, VISIBLE, LATE].sort());
+  w.failRemove = false;
+  assert.equal((await (await cleanup(w)).finishAccountCleanupsAction()).ok, true);
+  assert.deepEqual(left(w), OTHER_FILES);
+});
+
+test("cleanup: a deletion that commits during a sweep's account check is swept with its own ids", async () => {
+  const w = accountWorld();
+  w.users.delete(OWNER); // listed as due: gone by then
+  records(w).push({ user_id: OWNER, media_ids: [], deleted_at: null, check_after: new Date(0).toISOString() });
+  w.onAccountRead = () => {
+    w.onAccountRead = () => {};
+    const now = new Date().toISOString();
+    Object.assign(records(w)[0]!, { media_ids: [MEDIA, VISIBLE], deleted_at: now, check_after: now });
+    w.tables.media_assets = w.tables.media_assets!.filter((r) => r.photographer_id !== OWNER);
+  };
+  await (await cleanup(w)).finishAccountCleanupsAction();
+  assert.deepEqual(left(w), OTHER_FILES);
+});
+
+test("cleanup: concurrent retries remove the deleted account's files only", async () => {
+  const w = accountWorld();
+  w.failRemove = true;
+  assert.equal((await (await actions(w)).deleteAccountAction(null, confirm)).accountDeleted, true);
+  w.failRemove = false;
+  const mod = await cleanup(w);
+  const runs = await Promise.all([1, 2, 3].map(() => mod.finishAccountCleanupsAction()));
+  assert.ok(runs.every((r) => r.ok), JSON.stringify(runs));
+  assert.deepEqual(left(w), OTHER_FILES);
+  assert.equal(records(w).length, 1);
+});
+
+test("account: a record that something else removed is not reported as clean", async () => {
   const w = accountWorld();
   w.afterCascade = () => { w.tables.account_storage_cleanups = []; };
   const r = await (await actions(w)).deleteAccountAction(null, confirm);
@@ -544,6 +664,7 @@ test("account: a 404 that does not say the user is missing is not proof of delet
     const before = left(accountWorld());
     assert.deepEqual(left(w), before, "nothing removed on that answer");
     // The moderator retry does not sweep on it either.
+    assert.equal(w.users.has(OWNER), false);
     assert.equal((await (await cleanup(w)).finishAccountCleanupsAction()).ok, false);
     assert.deepEqual(left(w), before);
     assert.equal(records(w).length, 1);
@@ -574,15 +695,21 @@ test("cleanup: only moderators can run it, and an existing account is never swep
   records(w).push({ user_id: OWNER, media_ids: [MEDIA], deleted_at: past, check_after: past });
   const before = left(w);
   await assert.rejects((await cleanup(w, [])).finishAccountCleanupsAction(), /NEXT_REDIRECT_OR_NOT_FOUND/);
-  const r = await (await cleanup(w)).finishAccountCleanupsAction();
-  assert.equal(r.ok, false);
+  const mod = await cleanup(w);
+  assert.equal((await mod.finishAccountCleanupsAction()).message, "No cleanup is due.");
+  assert.deepEqual(left(w), before);
+  // Listed as due, but Auth still has the account when it is checked.
+  w.users.delete(OWNER);
+  w.onAccountRead = () => { w.users.add(OWNER); };
+  assert.equal((await mod.finishAccountCleanupsAction()).ok, false);
   assert.deepEqual(left(w), before);
   assert.equal(records(w).length, 1);
 });
 
 test("cleanup: one account that cannot be confirmed does not stop the others", async () => {
   const w = world({ "media-private": [hidden(MEDIA)] });
-  w.users.delete(OWNER);
+  w.users.clear();
+  w.accountReadFails = (id) => id === OTHER;
   const past = new Date(Date.now() - 1000).toISOString();
   records(w).push(
     { user_id: OTHER, media_ids: [], deleted_at: past, check_after: past },
@@ -615,9 +742,10 @@ function stuck(w: ReturnType<typeof world>, n: number) {
   const at = (ms: number) => new Date(Date.now() - ms).toISOString();
   for (let i = 0; i < n; i += 1) {
     const user_id = `00000000-0000-4000-a000-${String(i).padStart(12, "0")}`;
-    w.users.add(user_id); // the account still exists
     records(w).push({ user_id, media_ids: [], deleted_at: at(60_000), check_after: at(60_000) });
   }
+  const failing = new Set(records(w).map((r) => r.user_id));
+  w.accountReadFails = (id) => failing.has(id);
   records(w).push({ user_id: LAST, media_ids: [MEDIA], deleted_at: at(5_000), check_after: at(5_000) });
 }
 const due = (w: ReturnType<typeof world>) => records(w).filter((r) => String(r.check_after) <= new Date().toISOString());
@@ -643,9 +771,9 @@ test("cleanup: when a later page of the list cannot be read, nothing is changed"
   stuck(w, 1000);
   let reads = 0;
   w.onQuery = (name) => {
-    if (name !== "account_storage_cleanups") return;
+    if (name !== "due_account_storage_cleanups") return;
     reads += 1;
-    if (reads > 1) w.failTable = name;
+    if (reads > 1) w.failDue = true;
   };
   const r = await (await cleanup(w)).finishAccountCleanupsAction();
   assert.equal(r.ok, false);

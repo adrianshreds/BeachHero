@@ -136,6 +136,14 @@ const REVIEWED_WINDOW = Object.freeze({
   // media-private only) refusing writes to the caller's own recorded paths, with
   // their SECURITY DEFINER helper scoped to auth.uid(). Only narrows access.
   "20261201100000_tes_deleted_hidden_path_closed.sql": "044f78870e570632b633f56c5ec22051e6b19c2ec0043cd5196022c6bc8202c8",
+  // TES-3, hand-pinned for review: used_media_ids table (RLS on, no policy, no
+  // grants), an AFTER INSERT trigger on media_assets (SECURITY DEFINER) that
+  // refuses an id used before and a BEFORE UPDATE trigger that refuses a change
+  // of id or owner, account_storage_cleanups.deleted_at made nullable, and two
+  // SECURITY DEFINER functions executable by service_role only
+  // (prepare_account_storage_cleanup, due_account_storage_cleanups). No existing
+  // policy, client grant or function changes.
+  "20261201110000_tes_account_cleanup_intent.sql": "2cda25cababd68660e593efb8e9510e965499b3f1c85ba44aa7c30027e40a0f8",
 });
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 

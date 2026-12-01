@@ -12,8 +12,8 @@ declare
   photo_q uuid := 'a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a902';
   v_beach_id uuid;
   drop_p uuid := 'a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a911';
-  media_p uuid := 'a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a921';
-  media_uploading uuid := 'a9a9a9a9-a9a9-a9a9-a9a9-a9a9a9a9a922';
+  media_p uuid := gen_random_uuid();
+  media_uploading uuid := gen_random_uuid();
   private_path text;
   uploading_path text;
   cnt integer;

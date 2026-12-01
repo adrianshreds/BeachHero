@@ -3,10 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { requireRolesOrRedirect } from "@/lib/auth/guards";
 import {
-  accountCleanupAvailable,
   accountState,
   finishAccountCleanup,
-  ownedMediaIds,
+  prepareAccountCleanup,
   removeUploadStorage,
   sweepUnrecordedAccount,
 } from "@/lib/media/owner-deletion-storage";
@@ -135,12 +134,14 @@ async function accountDeletionCheck(
  * Auth refuses (for example a report filed after the check above) or that
  * cannot be confirmed keeps every file.
  *
- * Deleting the profile records every media id it has at that moment in the same
- * transaction (migration 20261130110000), so the sweep covers media created or
- * hidden until then and survives this request. If the sweep cannot confirm, the
- * action says so and the record stays due: there is no account left to retry
- * from, so moderators finish it (finishAccountCleanupsAction). It only promises
- * that when the record was actually read.
+ * The cleanup is recorded before Auth is asked (migration 20261201110000); if
+ * that cannot be confirmed, nothing is deleted. Deleting the profile then adds
+ * every media id it has at that moment in the same transaction (20261130110000),
+ * so the sweep covers media created or hidden until then and survives this
+ * request. If the sweep cannot confirm, the action says so and the record stays
+ * due: there is no account left to retry from, so moderators finish it
+ * (finishAccountCleanupsAction). The record of a refused deletion is kept, but
+ * it is never due while the account exists.
  */
 export async function deleteAccountAction(
   _prev: OwnerDeletionState | null,
@@ -160,8 +161,8 @@ export async function deleteAccountAction(
       message: "This account has moderation or ranking records that must be kept, so it cannot be deleted here. Nothing was deleted.",
     };
   }
-  const ready = check === "clear" && (await accountCleanupAvailable());
-  const mediaIds = ready ? await ownedMediaIds(userId) : null;
+  // Recorded first: without a durable record Auth is not asked at all.
+  const mediaIds = check === "clear" ? await prepareAccountCleanup(userId) : null;
   if (!mediaIds) {
     return { ok: false, message: "Could not check this account. Nothing was deleted. Try again." };
   }
@@ -182,9 +183,9 @@ export async function deleteAccountAction(
     }
   }
 
-  // Swept from the ids recorded with the deletion.
+  // Swept from the recorded ids.
   const cleanup = await finishAccountCleanup(userId);
-  // Nothing durable to retry from: remove what this request still knows about.
+  // Something else removed the record: remove what this request still knows about.
   if (cleanup === "unrecorded") await sweepUnrecordedAccount(userId, mediaIds);
   if (cleanup !== "finished") {
     // Not signed out or revalidated here: either would re-render this page as

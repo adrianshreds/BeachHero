@@ -106,25 +106,7 @@ export async function removeUploadStorage(row: {
   }
 }
 
-/** Every media id of the account, or null when they could not all be read. */
-export async function ownedMediaIds(userId: string): Promise<string[] | null> {
-  try {
-    const admin = createAdminClient();
-    const ids: string[] = [];
-    for (;;) {
-      let query = admin.from("media_assets").select("id").eq("photographer_id", userId);
-      if (ids.length > 0) query = query.gt("id", ids[ids.length - 1]!);
-      const { data, error } = await query.order("id", { ascending: true }).limit(PAGE);
-      if (error || !data) return null;
-      ids.push(...data.map((r) => r.id as string));
-      if (data.length < PAGE) return ids;
-    }
-  } catch {
-    return null;
-  }
-}
-
-/** Where migration 20261130110000 records what a deleted account still has stored. */
+/** What a deleted account still has stored (migrations 20261130110000 and 20261201110000). */
 const CLEANUPS = "account_storage_cleanups";
 /**
  * An upload that started before the deletion can still land after it. The
@@ -133,13 +115,22 @@ const CLEANUPS = "account_storage_cleanups";
  */
 const LATE_UPLOAD_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-/** False unless the durable cleanup record can be read: never delete without it. */
-export async function accountCleanupAvailable(): Promise<boolean> {
+/**
+ * Durably records the account's cleanup before its deletion is attempted, and
+ * returns the recorded media ids. Null means nothing was confirmed as recorded:
+ * never delete then. The database also refuses when the deletion itself could
+ * not be recorded, or when a media id could be used twice (20261201110000).
+ */
+export async function prepareAccountCleanup(userId: string): Promise<string[] | null> {
   try {
-    const { error } = await createAdminClient().from(CLEANUPS).select("user_id").limit(1);
-    return !error;
+    const admin = createAdminClient();
+    const prepared = await admin.rpc("prepare_account_storage_cleanup", { p_user_id: userId });
+    if (prepared.error || !Array.isArray(prepared.data)) return null;
+    // Only a record that can be read back counts.
+    const { data: row, error } = await admin.from(CLEANUPS).select("media_ids").eq("user_id", userId).maybeSingle();
+    return error || !Array.isArray(row?.media_ids) ? null : (row.media_ids as string[]);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -159,50 +150,57 @@ export async function accountState(userId: string): Promise<"gone" | "exists" | 
 
 /**
  * finished: Storage confirmed everything is gone and the record was moved on.
- * open: not confirmed, and the record was read, so a retry will find it.
- * unrecorded: the record is missing or could not be read.
+ * open: not confirmed; nothing says the record is missing, so a retry can finish it.
+ * unrecorded: the record was looked for and is not there.
  */
 export type AccountCleanupOutcome = "finished" | "open" | "unrecorded";
 
 /**
- * Finish a deleted account's Storage cleanup from the record its deletion
- * wrote, which holds every media id the account had at that moment, however
- * late it was created or hidden. Scoped to that account's own folders and ids,
- * and idempotent: safe to repeat after any partial failure.
+ * Finish a deleted account's Storage cleanup from its record, which holds every
+ * media id the account had when it was deleted, however late it was created or
+ * hidden. Scoped to that account's own folders and ids, and idempotent: safe to
+ * repeat after any partial failure. Ids are never used again (20261201110000),
+ * so a repeat that runs late cannot meet someone else's file.
  */
 export async function finishAccountCleanup(userId: string): Promise<AccountCleanupOutcome> {
-  let outcome: AccountCleanupOutcome = "unrecorded";
   try {
     const admin = createAdminClient();
+    // Never sweep the folders of an account that still exists. Checked before
+    // the record is read, so the record already holds the deletion's own ids.
+    if ((await accountState(userId)) !== "gone") return "open";
     const { data: row, error } = await admin
       .from(CLEANUPS)
       .select("user_id, media_ids, deleted_at")
       .eq("user_id", userId)
       .maybeSingle();
-    if (error || !row) return outcome;
-    outcome = "open";
+    if (error) return "open";
+    if (!row) return "unrecorded";
 
     const startedAt = Date.now();
-    const windowEnds = Date.parse(row.deleted_at) + LATE_UPLOAD_WINDOW_MS;
-    if (!Array.isArray(row.media_ids) || Number.isNaN(windowEnds)) return outcome;
-    // Never sweep the folders of an account that still exists.
-    if ((await accountState(userId)) !== "gone") return outcome;
-    if (!(await removeAccountStorage(userId, row.media_ids as string[]))) return outcome;
+    // Still an intent: the deletion did not record its own time, so the upload
+    // window starts at this sweep.
+    const deletedAt = row.deleted_at === null ? startedAt : Date.parse(row.deleted_at);
+    const windowEnds = deletedAt + LATE_UPLOAD_WINDOW_MS;
+    if (!Array.isArray(row.media_ids) || Number.isNaN(windowEnds)) return "open";
+    if (!(await removeAccountStorage(userId, row.media_ids as string[]))) return "open";
 
     // A record that could not be moved on stays due, so it is not finished.
     const written =
       startedAt >= windowEnds
         ? await admin.from(CLEANUPS).delete().eq("user_id", userId)
-        : await admin.from(CLEANUPS).update({ check_after: new Date(windowEnds).toISOString() }).eq("user_id", userId);
-    return written.error ? outcome : "finished";
+        : await admin
+            .from(CLEANUPS)
+            .update({ deleted_at: new Date(deletedAt).toISOString(), check_after: new Date(windowEnds).toISOString() })
+            .eq("user_id", userId);
+    return written.error ? "open" : "finished";
   } catch {
-    return outcome;
+    return "open";
   }
 }
 
 /**
- * Best effort for a deleted account whose record is missing or unreadable, from
- * the ids read before the deletion. Never reported as finished.
+ * Best effort for a deleted account whose record was removed by something else
+ * after it was prepared, from the prepared ids. Never reported as finished.
  */
 export async function sweepUnrecordedAccount(userId: string, mediaIds: readonly string[]): Promise<void> {
   if ((await accountState(userId)) === "gone") await removeAccountStorage(userId, mediaIds);
@@ -211,19 +209,21 @@ export async function sweepUnrecordedAccount(userId: string, mediaIds: readonly 
 /**
  * Every deleted account whose cleanup is due now, or null when they could not
  * all be read. Pages by id, so no record depends on updating another to be seen.
+ * The database leaves out accounts that still exist (an intent whose deletion
+ * was refused).
  */
 export async function dueAccountCleanups(): Promise<string[] | null> {
   try {
     const admin = createAdminClient();
-    const now = new Date().toISOString();
     const ids: string[] = [];
     for (;;) {
-      let query = admin.from(CLEANUPS).select("user_id").lte("check_after", now);
-      if (ids.length > 0) query = query.gt("user_id", ids[ids.length - 1]!);
-      const { data, error } = await query.order("user_id", { ascending: true }).limit(PAGE);
-      if (error || !data) return null;
+      const { data, error } = await admin.rpc("due_account_storage_cleanups", {
+        p_after: ids[ids.length - 1] ?? null,
+        p_limit: PAGE,
+      });
+      if (error || !Array.isArray(data)) return null;
       if (data.length === 0) return ids;
-      ids.push(...data.map((r) => r.user_id as string));
+      ids.push(...(data as string[]));
     }
   } catch {
     return null;
@@ -251,8 +251,9 @@ async function removeAccountStorage(userId: string, mediaIds: readonly string[])
   const hidden = admin.storage.from("media-private");
   for (let i = 0; i < mediaIds.length; i += PAGE) {
     const ids = mediaIds.slice(i, i + PAGE);
-    // The deleted account's records are gone, so a record with one of these ids
-    // is someone else's new upload: its hidden folder is not ours to clear.
+    // The deleted account's records are gone, and 20261201110000 refuses a used
+    // id. A record with one of these ids was made before that rule, by someone
+    // else: its hidden folder is not ours to clear.
     const taken = await liveMediaIds(admin, ids);
     for (const id of ids) {
       if (!taken || taken.has(id)) confirmed = false;
