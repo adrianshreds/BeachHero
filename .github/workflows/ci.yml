@@ -1,10 +1,11 @@
 name: CI
 
-# One unfiltered workflow so every PR gets the same two required checks.
+# One unfiltered workflow on every pushed commit. The same runs show as the
+# checks on any PR whose head is that commit, without a duplicate PR run.
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: ["**"]
+  workflow_dispatch:
 
 permissions:
   contents: read
