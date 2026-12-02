@@ -2,7 +2,7 @@
 
 Photographers publish surf photos and short clips once, tagged with a beach and a date.
 Anyone can browse a beach/date gallery, open a photo or play and seek a clip.
-Signed-in viewers can report media, and moderators can hide it. Only the owner can change or delete their own media.
+Signed-in viewers can report media, and moderators can hide it. Only the owner can change their own media, and the owner can always delete it, including after a moderator hid it.
 
 This branch replaces the earlier, larger app. That work is preserved in git history and in the
 `BeachHero-Legacy` backup repository. Out of scope here: GPS, sessions, hour tracking, ranks,
@@ -47,7 +47,37 @@ APP_URL=http://127.0.0.1:3000 \
 npm run test:integration
 ```
 
-It creates synthetic users and random bytes, and deletes them afterwards.
+It uses a synthetic 3 s test-pattern H.264 clip and a test-pattern JPEG from `apps/web/scripts/fixtures`
+(regenerate with the commands in `apps/web/scripts/fixtures/README.md`), checks real playback and
+seeking with `ffprobe`/`ffmpeg` when they are installed (`REQUIRE_FFPROBE=1` makes them mandatory, as in CI),
+and removes every synthetic account and file afterwards with the account cleanup below.
+
+## Deleting media
+
+Owners delete in three steps, all retryable (`apps/web/src/lib/media/delete.ts`):
+
+1. `begin_media_deletion(id)` marks the row (`deleting_at`). It disappears from the gallery, detail
+   page, reports and the media route at once, for everyone including moderators.
+2. The file is removed through the Storage API (never by deleting `storage.objects` rows directly).
+3. `finish_media_deletion(id)` deletes the row only after the database confirms the stored file is gone.
+   It refuses while the file still exists, so a failed or skipped Storage step is never reported as success.
+
+If a step fails, the item stays marked and hidden, and My uploads shows **Finish deleting** to retry.
+Reports on the item are removed with it. The moderation audit (`moderation_actions`) keeps the media
+id and owner id without foreign keys, so it outlives the media and the account.
+
+## Deleting an account (operator only)
+
+`media.owner_id` is `ON DELETE RESTRICT`: an Auth user who still owns media can't be deleted, so files
+are never orphaned. To remove an account and everything it uploaded:
+
+```bash
+NEXT_PUBLIC_SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... npm run delete-account -- <user uuid>
+```
+
+It marks the media, removes every file in the user's folder through the Storage API, confirms the folder
+is empty, deletes the rows, then deletes the Auth user. It is safe to re-run. There is no self-service
+account deletion in the app yet.
 
 ## Making a moderator
 
@@ -63,4 +93,7 @@ update public.profiles set is_moderator = true where id = '<auth user id>';
 - Clip length (60 s) is checked in the browser only. Size and type are also enforced by the bucket.
 - A signed Storage URL the owner made before a hide keeps working until it expires. The app itself never hands out signed URLs.
 - Signed-in users can read `owner_id` on published media. Anonymous visitors cannot.
+- While a deletion is pending, the owner can still read their own file through the Storage API (needed so the
+  Storage API can delete it). Nobody else can, and the app shows nothing.
+- Account deletion is an operator script, not a button in the app.
 - Not deployed. The migration has not been applied to a hosted Supabase project.

@@ -30,6 +30,7 @@ export default async function GalleryPage({ searchParams }: Props) {
     .from("media")
     .select("id, kind, caption")
     .eq("status", "published")
+    .is("deleting_at", null)
     .eq("beach_id", beach.id)
     .eq("captured_on", date)
     .order("published_at", { ascending: false })

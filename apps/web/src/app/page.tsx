@@ -10,6 +10,7 @@ export default async function Home() {
     .from("media")
     .select("beach_id, captured_on")
     .eq("status", "published")
+    .is("deleting_at", null)
     .order("published_at", { ascending: false })
     .limit(100);
 

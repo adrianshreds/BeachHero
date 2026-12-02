@@ -10,7 +10,7 @@ import { MAX_CAPTION, REPORT_REASONS, isUuid } from "@/lib/media/rules";
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ report?: string; mod?: string }>;
+  searchParams: Promise<{ report?: string; mod?: string; error?: string }>;
 };
 
 type Row = {
@@ -22,6 +22,7 @@ type Row = {
   caption: string | null;
   status: "draft" | "published" | "hidden";
   hidden_reason?: string | null;
+  deleting_at?: string | null;
 };
 
 const REPORT_MESSAGES: Record<string, { text: string; error?: boolean }> = {
@@ -44,7 +45,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
 
   const { supabase, user, isModerator } = await getViewer();
   const columns = user
-    ? "id, owner_id, beach_id, captured_on, kind, caption, status, hidden_reason"
+    ? "id, owner_id, beach_id, captured_on, kind, caption, status, hidden_reason, deleting_at"
     : "id, beach_id, captured_on, kind, caption, status";
   const { data } = await supabase.from("media").select(columns).eq("id", id).maybeSingle();
   if (!data) notFound();
@@ -52,6 +53,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
 
   const { data: beach } = await supabase.from("beaches").select("name").eq("id", item.beach_id).maybeSingle();
   const isOwner = Boolean(user && item.owner_id === user.id);
+  const deleting = Boolean(item.deleting_at);
   let alreadyReported = false;
   if (user && !isOwner && item.status === "published") {
     const { data: mine } = await supabase
@@ -77,7 +79,28 @@ export default async function MediaPage({ params, searchParams }: Props) {
       </p>
       <h1>{title}</h1>
 
-      {item.status === "draft" ? (
+      {query.error ? (
+        <p className="error" role="alert">
+          {query.error.slice(0, 200)}
+        </p>
+      ) : null}
+
+      {deleting ? (
+        <section className="panel error" role="status" aria-labelledby="deleting-heading">
+          <h2 id="deleting-heading">Deletion not finished</h2>
+          <p>This item is hidden from everyone while it is being deleted.</p>
+          {isOwner ? (
+            <form action={deleteMediaAction}>
+              <input type="hidden" name="id" value={id} />
+              <button type="submit" className="danger">
+                Finish deleting
+              </button>
+            </form>
+          ) : null}
+        </section>
+      ) : null}
+
+      {item.status === "draft" && !deleting ? (
         <p className="panel">Not published yet. Only you can see this.</p>
       ) : null}
       {item.status === "hidden" ? (
@@ -86,7 +109,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
         </p>
       ) : null}
 
-      {item.status !== "hidden" || isModerator ? (
+      {!deleting && (item.status !== "hidden" || isModerator) ? (
         <div className="viewer">
           {item.kind === "photo" ? (
             <img src={src} alt={title} />
@@ -100,26 +123,30 @@ export default async function MediaPage({ params, searchParams }: Props) {
         {item.kind === "clip" ? "Clip" : "Photo"} · {beach?.name ?? item.beach_id} · {formatDate(item.captured_on)}
       </p>
 
-      {isOwner && item.status === "draft" ? (
+      {isOwner && item.status === "draft" && !deleting ? (
         <form action={publishFormAction} className="panel">
           <input type="hidden" name="id" value={id} />
           <button type="submit">Publish</button>
         </form>
       ) : null}
 
-      {isOwner && item.status !== "hidden" ? (
+      {isOwner && !deleting ? (
         <section className="panel" aria-labelledby="owner-heading">
           <h2 id="owner-heading">Your upload</h2>
-          <form className="stack" action={updateCaptionAction}>
-            <input type="hidden" name="id" value={id} />
-            <label>
-              Caption
-              <textarea name="caption" defaultValue={item.caption ?? ""} maxLength={MAX_CAPTION} />
-            </label>
-            <button type="submit" className="secondary">
-              Save caption
-            </button>
-          </form>
+          {item.status !== "hidden" ? (
+            <form className="stack" action={updateCaptionAction}>
+              <input type="hidden" name="id" value={id} />
+              <label>
+                Caption
+                <textarea name="caption" defaultValue={item.caption ?? ""} maxLength={MAX_CAPTION} />
+              </label>
+              <button type="submit" className="secondary">
+                Save caption
+              </button>
+            </form>
+          ) : (
+            <p className="muted">Hidden items can&apos;t be edited or republished, but you can delete them.</p>
+          )}
           <form action={deleteMediaAction} style={{ marginTop: 12 }}>
             <input type="hidden" name="id" value={id} />
             <button type="submit" className="danger">
@@ -179,7 +206,11 @@ export default async function MediaPage({ params, searchParams }: Props) {
               {modMsg.text}
             </p>
           ) : null}
-          {item.status === "published" ? <HideForm mediaId={id} back="media" /> : <p className="muted">Status: {item.status}</p>}
+          {item.status === "published" && !deleting ? (
+            <HideForm mediaId={id} back="media" />
+          ) : (
+            <p className="muted">Status: {deleting ? "being deleted by the owner" : item.status}</p>
+          )}
         </section>
       ) : null}
     </>

@@ -1,13 +1,20 @@
 // End-to-end lifecycle against a real (local) Supabase: Auth, Postgres/RLS and
 // Storage, plus the app's HTTP routes when APP_URL is set.
-// Synthetic users and bytes only; everything created here is deleted at the end.
+// Synthetic users and synthetic media only (a 3 s test-pattern H.264 clip and a
+// test-pattern JPEG, generated with ffmpeg); everything created here is deleted
+// at the end through the same account cleanup operators use.
 //
 // Env: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
-//      SUPABASE_SERVICE_ROLE_KEY (test setup/cleanup only), APP_URL (optional).
+//      SUPABASE_SERVICE_ROLE_KEY (test setup/cleanup only), APP_URL (optional),
+//      REQUIRE_FFPROBE=1 to fail instead of skip when ffprobe/ffmpeg are missing.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { deleteMediaFlow } from "../src/lib/media/delete.ts";
+import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
 const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
@@ -36,8 +43,26 @@ async function makeUser(name: string): Promise<Actor> {
   return { id: data.user.id, client };
 }
 
-const photo = { id: randomUUID(), bytes: randomBytes(4096), type: "image/jpeg", ext: "jpg" };
-const clip = { id: randomUUID(), bytes: randomBytes(300_000), type: "video/mp4", ext: "mp4" };
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
+const photo = { id: randomUUID(), bytes: fixture("synthetic-photo.jpg"), type: "image/jpeg", ext: "jpg" };
+const clip = { id: randomUUID(), bytes: fixture("synthetic-clip.mp4"), type: "video/mp4", ext: "mp4" };
+
+const hasTool = (bin: string) => spawnSync(bin, ["-version"], { stdio: "ignore" }).status === 0;
+const mediaTools = hasTool("ffprobe") && hasTool("ffmpeg");
+const requireTools = process.env.REQUIRE_FFPROBE === "1";
+if (requireTools && !mediaTools) throw new Error("REQUIRE_FFPROBE=1 but ffprobe/ffmpeg are not installed");
+function ffprobe(target: string) {
+  const out = spawnSync(
+    "ffprobe",
+    ["-v", "error", "-show_entries", "stream=codec_name,codec_type,width,height:format=duration", "-of", "json", target],
+    { encoding: "utf8", timeout: 30_000 },
+  );
+  assert.equal(out.status, 0, `ffprobe failed: ${out.stderr}`);
+  return JSON.parse(out.stdout) as {
+    streams: { codec_name: string; codec_type: string; width?: number; height?: number }[];
+    format: { duration?: string };
+  };
+}
 const path = (m: { id: string; ext: string }) => `${actors.photographer.id}/${m.id}.${m.ext}`;
 
 before(async () => {
@@ -47,15 +72,15 @@ before(async () => {
 });
 
 after(async () => {
-  const ids = Object.values(actors).map((a) => a.id);
-  const { data: rows } = await admin.from("media").select("storage_path").in("owner_id", ids);
-  const paths = (rows ?? []).map((r) => r.storage_path as string);
-  for (const id of ids) {
-    const { data: listed } = await admin.storage.from("media").list(id);
-    for (const f of listed ?? []) paths.push(`${id}/${f.name}`);
+  const failures: string[] = [];
+  for (const [name, actor] of Object.entries(actors)) {
+    try {
+      await deleteAccountAndMedia(admin, actor.id);
+    } catch (e) {
+      failures.push(`${name}: ${(e as Error).message}`);
+    }
   }
-  if (paths.length) await admin.storage.from("media").remove([...new Set(paths)]);
-  for (const id of ids) await admin.auth.admin.deleteUser(id);
+  if (failures.length) throw new Error(`cleanup failed: ${failures.join("; ")}`);
 });
 
 test("signup creates a non-moderator profile", async () => {
@@ -134,15 +159,30 @@ test("TES-2: anonymous visitors find media by beach and date", async () => {
   assert.equal(bytes.data?.size, clip.bytes.length);
 });
 
-test("TES-2: app gallery, detail and clip playback/seek over HTTP", { skip: !appUrl && "APP_URL not set" }, async () => {
+test("TES-2: app gallery, wrong date/beach, detail and clip playback/seek over HTTP", { skip: !appUrl && "APP_URL not set" }, async () => {
   const gallery = await fetch(`${appUrl}/gallery?beach=${BEACH}&date=${DATE}`);
   assert.equal(gallery.status, 200);
   const html = await gallery.text();
-  assert.ok(html.includes(`/media/${photo.id}`) && html.includes(`/media/${clip.id}`));
+  assert.ok(html.includes(`/media/${photo.id}`) && html.includes(`/media/${clip.id}`), "gallery is missing the published items");
 
-  const detail = await fetch(`${appUrl}/media/${clip.id}`);
-  assert.equal(detail.status, 200);
-  assert.match(await detail.text(), /<video[^>]+controls/);
+  const wrongDate = await (await fetch(`${appUrl}/gallery?beach=${BEACH}&date=2026-11-22`)).text();
+  assert.equal(wrongDate.includes(`/media/${photo.id}`) || wrongDate.includes(`/media/${clip.id}`), false, "wrong date shows media");
+  const wrongBeach = await (await fetch(`${appUrl}/gallery?beach=tamarindo&date=${DATE}`)).text();
+  assert.equal(wrongBeach.includes(`/media/${photo.id}`) || wrongBeach.includes(`/media/${clip.id}`), false, "wrong beach shows media");
+
+  const photoPage = await fetch(`${appUrl}/media/${photo.id}`);
+  assert.equal(photoPage.status, 200);
+  assert.match(await photoPage.text(), new RegExp(`<img[^>]+src="/api/media/${photo.id}"`));
+  const clipPage = await fetch(`${appUrl}/media/${clip.id}`);
+  assert.equal(clipPage.status, 200);
+  const clipHtml = await clipPage.text();
+  assert.match(clipHtml, /<video[^>]+controls/);
+  assert.ok(clipHtml.includes(`/api/media/${clip.id}`));
+
+  const img = await fetch(`${appUrl}/api/media/${photo.id}`);
+  assert.equal(img.status, 200);
+  assert.equal(img.headers.get("content-type"), "image/jpeg");
+  assert.equal(Buffer.from(await img.arrayBuffer()).equals(photo.bytes), true);
 
   const full = await fetch(`${appUrl}/api/media/${clip.id}`);
   assert.equal(full.status, 200);
@@ -150,26 +190,62 @@ test("TES-2: app gallery, detail and clip playback/seek over HTTP", { skip: !app
   assert.equal(full.headers.get("content-type"), "video/mp4");
   assert.equal(Buffer.from(await full.arrayBuffer()).equals(clip.bytes), true);
 
-  const seek = await fetch(`${appUrl}/api/media/${clip.id}`, { headers: { Range: "bytes=150000-150099" } });
+  const mid = Math.floor(clip.bytes.length / 2);
+  const seek = await fetch(`${appUrl}/api/media/${clip.id}`, { headers: { Range: `bytes=${mid}-${mid + 99}` } });
   assert.equal(seek.status, 206);
-  assert.equal(seek.headers.get("content-range"), `bytes 150000-150099/${clip.bytes.length}`);
-  assert.equal(Buffer.from(await seek.arrayBuffer()).equals(clip.bytes.subarray(150000, 150100)), true);
+  assert.equal(seek.headers.get("content-range"), `bytes ${mid}-${mid + 99}/${clip.bytes.length}`);
+  assert.equal(Buffer.from(await seek.arrayBuffer()).equals(clip.bytes.subarray(mid, mid + 100)), true);
 
   const tail = await fetch(`${appUrl}/api/media/${clip.id}`, { headers: { Range: "bytes=-100" } });
   assert.equal(tail.status, 206);
+  assert.equal(Buffer.from(await tail.arrayBuffer()).equals(clip.bytes.subarray(clip.bytes.length - 100)), true);
 
   const upload = await fetch(`${appUrl}/upload`, { redirect: "manual" });
   assert.ok([302, 303, 307, 308].includes(upload.status));
   assert.match(upload.headers.get("location") ?? "", /\/login\?next=%2Fupload/);
 });
 
+test(
+  "TES-2: real playback and seek through the app's media route (ffprobe/ffmpeg)",
+  { skip: (!appUrl && "APP_URL not set") || (!mediaTools && !requireTools && "ffprobe/ffmpeg not installed") },
+  async () => {
+    const clipInfo = ffprobe(`${appUrl}/api/media/${clip.id}`);
+    const video = clipInfo.streams.find((st) => st.codec_type === "video");
+    assert.equal(video?.codec_name, "h264");
+    assert.equal(video?.width, 320);
+    assert.equal(video?.height, 180);
+    const duration = Number(clipInfo.format.duration);
+    assert.ok(duration > 2.5 && duration < 3.5, `unexpected duration ${duration}`);
+
+    // Seek to 2 s and decode a frame: the player needs Range reads for this.
+    const seek = spawnSync(
+      "ffmpeg",
+      ["-v", "error", "-ss", "2", "-i", `${appUrl}/api/media/${clip.id}`, "-frames:v", "1", "-f", "null", "-"],
+      { encoding: "utf8", timeout: 30_000 },
+    );
+    assert.equal(seek.status, 0, `seek decode failed: ${seek.stderr}`);
+
+    const photoInfo = ffprobe(`${appUrl}/api/media/${photo.id}`);
+    assert.equal(photoInfo.streams[0]?.codec_name, "mjpeg");
+    assert.equal(photoInfo.streams[0]?.width, 320);
+    assert.equal(photoInfo.streams[0]?.height, 180);
+  },
+);
+
 test("Owner-only changes: another user cannot edit or delete", async () => {
   const o = actors.other.client;
   const upd = await o.from("media").update({ caption: "vandal" }).eq("id", photo.id).select("id");
   assert.deepEqual(upd.data ?? [], []);
   const del = await o.from("media").delete().eq("id", photo.id).select("id");
-  assert.deepEqual(del.data ?? [], []);
-  await o.storage.from("media").remove([path(photo)]);
+  assert.notEqual(del.error, null, "direct row deletion must be refused");
+  const begin = await o.rpc("begin_media_deletion", { p_media_id: photo.id });
+  assert.equal(begin.error?.code, "P0002");
+  const finish = await o.rpc("finish_media_deletion", { p_media_id: photo.id });
+  assert.equal(finish.error?.code, "P0002");
+  const rm = await o.storage.from("media").remove([path(photo)]);
+  assert.deepEqual(rm.data ?? [], []);
+  const ownerDirect = await actors.photographer.client.from("media").delete().eq("id", photo.id).select("id");
+  assert.notEqual(ownerDirect.error, null, "owners delete only through the deletion RPCs");
   const stillThere = await anon.storage.from("media").download(path(photo));
   assert.equal(stillThere.error, null, "non-owner removed the bytes");
   const status = await o.from("media").update({ status: "hidden" } as never).eq("id", photo.id);
@@ -210,8 +286,10 @@ test("TES-3: only moderators hide, with a reason, idempotently", async () => {
   const retry = await m.rpc("hide_media", { p_media_id: photo.id, p_reason: "Synthetic: not a surf photo" });
   assert.equal(retry.data, "already_hidden");
 
-  const log = await m.from("moderation_actions").select("action, reason").eq("media_id", photo.id);
-  assert.deepEqual(log.data, [{ action: "hide_media", reason: "Synthetic: not a surf photo" }]);
+  const log = await m.from("moderation_actions").select("action, reason, media_owner_id").eq("media_id", photo.id);
+  assert.deepEqual(log.data, [
+    { action: "hide_media", reason: "Synthetic: not a surf photo", media_owner_id: actors.photographer.id },
+  ]);
   const rep = await m.from("reports").select("status").eq("media_id", photo.id);
   assert.deepEqual(rep.data, [{ status: "actioned" }]);
 
@@ -232,8 +310,6 @@ test("TES-3: hidden media is gone for everyone but moderators", async () => {
   assert.notEqual(ownerBytes.error, null, "owner keeps no access to hidden bytes");
   const repub = await p.rpc("publish_media", { p_media_id: photo.id });
   assert.equal(repub.error?.code, "42501");
-  const del = await p.from("media").delete().eq("id", photo.id).select("id");
-  assert.deepEqual(del.data ?? [], []);
   const mine = await p.from("media").select("status").eq("id", photo.id).single();
   assert.equal(mine.data?.status, "hidden");
 
@@ -259,12 +335,91 @@ test("TES-3: dismissing a report leaves media public", async () => {
   assert.equal(still.data?.length, 1);
 });
 
-test("Owner deletes their own published clip (row, then bytes)", async () => {
+test("Owner deletes their hidden photo; a failed Storage step is recoverable and never reported as done", async () => {
   const p = actors.photographer.client;
-  const del = await p.from("media").delete().eq("id", clip.id).select("id");
-  assert.equal(del.data?.length, 1);
-  const rm = await p.storage.from("media").remove([path(clip)]);
-  assert.equal(rm.error, null);
-  assert.equal(rm.data?.length, 1, "owner could not remove own orphaned bytes");
-  if (appUrl) assert.equal((await fetch(`${appUrl}/api/media/${clip.id}`)).status, 404);
+  const m = actors.moderator.client;
+
+  const begin = await p.rpc("begin_media_deletion", { p_media_id: photo.id });
+  assert.equal(begin.error, null, begin.error?.message);
+  assert.equal(begin.data, path(photo));
+
+  // Storage step skipped (simulates a failed removal): finishing is refused.
+  const early = await p.rpc("finish_media_deletion", { p_media_id: photo.id });
+  assert.equal(early.error?.code, "55000", "finish must refuse while the bytes exist");
+  const pending = await p.from("media").select("deleting_at").eq("id", photo.id).single();
+  assert.ok(pending.data?.deleting_at, "row must stay, marked for deletion");
+  assert.deepEqual((await anon.from("media").select("id").eq("id", photo.id)).data, []);
+  const modBytes = await m.storage.from("media").download(path(photo));
+  assert.notEqual(modBytes.error, null, "bytes being deleted are no longer served to moderators");
+
+  // Someone else trying the Storage step removes nothing and finishing still refuses.
+  const intruder = await actors.other.client.storage.from("media").remove([path(photo)]);
+  assert.deepEqual(intruder.data ?? [], []);
+  assert.equal((await p.rpc("finish_media_deletion", { p_media_id: photo.id })).error?.code, "55000");
+
+  // The owner's retry runs the full flow and only then reports success.
+  assert.deepEqual(await deleteMediaFlow(p, photo.id), { ok: true, result: "deleted" });
+  const bytes = await admin.storage.from("media").download(path(photo));
+  assert.notEqual(bytes.error, null, "stored file must be gone");
+  assert.deepEqual((await admin.from("media").select("id").eq("id", photo.id)).data, []);
+  assert.deepEqual(await deleteMediaFlow(p, photo.id), { ok: true, result: "already_deleted" });
+
+  // The moderation audit outlives the media.
+  const log = await m.from("moderation_actions").select("action, media_owner_id").eq("media_id", photo.id);
+  assert.deepEqual(log.data, [{ action: "hide_media", media_owner_id: actors.photographer.id }]);
+  if (appUrl) assert.equal((await fetch(`${appUrl}/media/${photo.id}`)).status, 404);
+});
+
+test("Owner deletes their published clip through the full flow", async () => {
+  const p = actors.photographer.client;
+  assert.deepEqual(await deleteMediaFlow(p, clip.id), { ok: true, result: "deleted" });
+  const bytes = await admin.storage.from("media").download(path(clip));
+  assert.notEqual(bytes.error, null);
+  assert.deepEqual((await anon.from("media").select("id").eq("id", clip.id)).data, []);
+  if (appUrl) {
+    assert.equal((await fetch(`${appUrl}/api/media/${clip.id}`)).status, 404);
+    const html = await (await fetch(`${appUrl}/gallery?beach=${BEACH}&date=${DATE}`)).text();
+    assert.equal(html.includes(`/media/${clip.id}`), false);
+  }
+});
+
+test("Account cleanup removes an owner with hidden media, keeps the audit", async () => {
+  const leaver = await makeUser("leaver");
+  actors.leaver = leaver;
+  const item = { id: randomUUID(), ext: "jpg" };
+  const itemPath = `${leaver.id}/${item.id}.jpg`;
+  const ins = await leaver.client.from("media").insert({
+    id: item.id,
+    beach_id: BEACH,
+    captured_on: DATE,
+    kind: "photo",
+    content_type: "image/jpeg",
+    storage_path: itemPath,
+  });
+  assert.equal(ins.error, null, ins.error?.message);
+  const up = await leaver.client.storage.from("media").upload(itemPath, photo.bytes, { contentType: "image/jpeg" });
+  assert.equal(up.error, null, up.error?.message);
+  assert.equal((await leaver.client.rpc("publish_media", { p_media_id: item.id })).data, "published");
+  const hide = await actors.moderator.client.rpc("hide_media", { p_media_id: item.id, p_reason: "Synthetic cleanup check" });
+  assert.equal(hide.data, "hidden");
+
+  // Deleting the account directly is refused while it owns media, so bytes can't be orphaned.
+  const direct = await admin.auth.admin.deleteUser(leaver.id);
+  assert.notEqual(direct.error, null, "account with media must not be deletable directly");
+  assert.equal((await admin.from("media").select("id").eq("owner_id", leaver.id)).data?.length, 1);
+
+  const report = await deleteAccountAndMedia(admin, leaver.id);
+  assert.equal(report.mediaRows, 1);
+  assert.equal(report.userDeleted, true);
+  assert.deepEqual((await admin.from("media").select("id").eq("owner_id", leaver.id)).data, []);
+  assert.deepEqual((await admin.storage.from("media").list(leaver.id)).data ?? [], []);
+  const gone = await admin.auth.admin.getUserById(leaver.id);
+  assert.notEqual(gone.error, null, "auth user must be gone");
+  const log = await actors.moderator.client.from("moderation_actions").select("media_owner_id").eq("media_id", item.id);
+  assert.deepEqual(log.data, [{ media_owner_id: leaver.id }]);
+
+  // Re-running the cleanup is harmless.
+  const again = await deleteAccountAndMedia(admin, leaver.id);
+  assert.equal(again.mediaRows, 0);
+  delete actors.leaver;
 });

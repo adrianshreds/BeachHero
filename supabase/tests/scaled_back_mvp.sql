@@ -11,6 +11,14 @@
 --   A  photo  aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
 --   B  clip   bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
 --   C  photo  cccccccc-cccc-4ccc-8ccc-cccccccccccc (fresh upload after a hide)
+--   D  photo  dddddddd-dddd-4ddd-8ddd-dddddddddddd (upload with the wrong file type)
+--   E  photo  eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee (draft deleted before any upload)
+--
+-- Storage rows: the Storage API writes storage.objects itself, and Supabase
+-- refuses direct DELETE on that table. This file therefore inserts the rows an
+-- upload would create (as the table owner) and never deletes them; it checks
+-- the delete policy through its predicate. Real Storage API uploads and
+-- removals are exercised end to end by apps/web/scripts/mvp.integration.mts.
 
 begin;
 
@@ -40,47 +48,51 @@ insert into public.media (id, beach_id, captured_on, kind, content_type, storage
   ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'dominical', date '2026-11-20', 'photo', 'image/jpeg',
    '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg', 'Synthetic photo'),
   ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'dominical', date '2026-11-20', 'clip', 'video/mp4',
-   '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4', 'Synthetic clip');
+   '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4', 'Synthetic clip'),
+  ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'dominical', date '2026-11-20', 'photo', 'image/jpeg',
+   '11111111-1111-4111-8111-111111111111/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg', 'Synthetic mismatch'),
+  ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'dominical', date '2026-11-20', 'photo', 'image/jpeg',
+   '11111111-1111-4111-8111-111111111111/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.jpg', 'Synthetic abandoned draft');
 
 do $$ begin
   -- Path in another user's folder is refused.
   begin
     insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path)
-    values ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'dominical', date '2026-11-20', 'photo', 'image/jpeg',
-            '22222222-2222-4222-8222-222222222222/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg');
+    values ('ffffffff-ffff-4fff-8fff-ffffffffffff', 'dominical', date '2026-11-20', 'photo', 'image/jpeg',
+            '22222222-2222-4222-8222-222222222222/ffffffff-ffff-4fff-8fff-ffffffffffff.jpg');
     raise exception 'FAIL: inserted media into another user''s folder';
   exception when check_violation then null; end;
 
   -- Status cannot be chosen on insert.
   begin
     insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path, status)
-    values ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'dominical', date '2026-11-20', 'photo', 'image/jpeg',
-            '11111111-1111-4111-8111-111111111111/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg', 'published');
+    values ('ffffffff-ffff-4fff-8fff-ffffffffffff', 'dominical', date '2026-11-20', 'photo', 'image/jpeg',
+            '11111111-1111-4111-8111-111111111111/ffffffff-ffff-4fff-8fff-ffffffffffff.jpg', 'published');
     raise exception 'FAIL: inserted media as published';
   exception when insufficient_privilege then null; end;
 
   -- Owner cannot be chosen on insert.
   begin
     insert into public.media (id, owner_id, beach_id, captured_on, kind, content_type, storage_path)
-    values ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', '22222222-2222-4222-8222-222222222222', 'dominical',
+    values ('ffffffff-ffff-4fff-8fff-ffffffffffff', '22222222-2222-4222-8222-222222222222', 'dominical',
             date '2026-11-20', 'photo', 'image/jpeg',
-            '22222222-2222-4222-8222-222222222222/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg');
+            '22222222-2222-4222-8222-222222222222/ffffffff-ffff-4fff-8fff-ffffffffffff.jpg');
     raise exception 'FAIL: inserted media for another owner';
   exception when insufficient_privilege then null; end;
 
   -- Future capture dates are refused.
   begin
     insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path)
-    values ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'dominical', current_date + 30, 'photo', 'image/jpeg',
-            '11111111-1111-4111-8111-111111111111/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg');
+    values ('ffffffff-ffff-4fff-8fff-ffffffffffff', 'dominical', current_date + 30, 'photo', 'image/jpeg',
+            '11111111-1111-4111-8111-111111111111/ffffffff-ffff-4fff-8fff-ffffffffffff.jpg');
     raise exception 'FAIL: accepted a future capture date';
   exception when invalid_parameter_value then null; end;
 
   -- Photo with a video type is refused.
   begin
     insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path)
-    values ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'dominical', date '2026-11-20', 'photo', 'video/mp4',
-            '11111111-1111-4111-8111-111111111111/dddddddd-dddd-4ddd-8ddd-dddddddddddd.mp4');
+    values ('ffffffff-ffff-4fff-8fff-ffffffffffff', 'dominical', date '2026-11-20', 'photo', 'video/mp4',
+            '11111111-1111-4111-8111-111111111111/ffffffff-ffff-4fff-8fff-ffffffffffff.mp4');
     raise exception 'FAIL: accepted photo with video content type';
   exception when check_violation then null; end;
 
@@ -106,7 +118,7 @@ do $$ begin
   -- Storage: no upload without a matching own draft row.
   begin
     insert into storage.objects (bucket_id, name, metadata)
-    values ('media', '11111111-1111-4111-8111-111111111111/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.jpg',
+    values ('media', '11111111-1111-4111-8111-111111111111/99999999-9999-4999-8999-999999999999.jpg',
             '{"size": 10, "mimetype": "image/jpeg"}');
     raise exception 'FAIL: uploaded an object with no draft row';
   exception when insufficient_privilege then null; end;
@@ -131,9 +143,11 @@ reset role;
 insert into storage.objects (bucket_id, name, owner, metadata) values
   ('media', '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
    '11111111-1111-4111-8111-111111111111', '{"size": 1234, "mimetype": "image/jpeg"}'),
-  -- Wrong type on purpose: publish must refuse it.
   ('media', '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4',
-   '11111111-1111-4111-8111-111111111111', '{"size": 5678, "mimetype": "image/jpeg"}');
+   '11111111-1111-4111-8111-111111111111', '{"size": 5678, "mimetype": "video/mp4"}'),
+  -- Wrong type on purpose: publish must refuse it.
+  ('media', '11111111-1111-4111-8111-111111111111/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg',
+   '11111111-1111-4111-8111-111111111111', '{"size": 77, "mimetype": "image/png"}');
 
 -- Drafts stay private to anonymous visitors, even with bytes uploaded.
 set local role anon;
@@ -154,7 +168,7 @@ end $$;
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
 do $$
-declare r text;
+declare r text; n int;
 begin
   r := public.publish_media('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
   if r <> 'published' then raise exception 'FAIL: first publish returned %', r; end if;
@@ -163,46 +177,42 @@ begin
   if (select byte_size from public.media where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') <> 1234 then
     raise exception 'FAIL: byte_size not taken from the stored object';
   end if;
+  if public.publish_media('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') <> 'published' then
+    raise exception 'FAIL: clip did not publish';
+  end if;
 
   begin
-    perform public.publish_media('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
-    raise exception 'FAIL: published a clip whose upload has the wrong type';
+    perform public.publish_media('dddddddd-dddd-4ddd-8ddd-dddddddddddd');
+    raise exception 'FAIL: published an upload with the wrong type';
   exception when invalid_parameter_value then null; end;
 
-  -- Owner can read and delete their own bytes before publishing.
   if not exists (select 1 from storage.objects
-                 where name = '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4') then
+                 where name = '11111111-1111-4111-8111-111111111111/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg') then
     raise exception 'FAIL: owner cannot read own draft bytes';
   end if;
 
-  -- Overwriting bytes is not possible (no UPDATE policy).
+  -- Bytes of live media cannot be removed or replaced by the owner.
+  if public.media_object_deletable('11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg')
+     or public.media_object_deletable('11111111-1111-4111-8111-111111111111/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg') then
+    raise exception 'FAIL: bytes of live media are deletable without starting deletion';
+  end if;
   update storage.objects set metadata = '{"size": 1, "mimetype": "image/jpeg"}'
   where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg';
-  if (select metadata ->> 'size' from storage.objects
-      where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg') <> '1234' then
-    raise exception 'FAIL: owner overwrote published bytes';
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'FAIL: owner overwrote published bytes'; end if;
+  if public.media_object_uploadable('11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg') then
+    raise exception 'FAIL: published media accepts a new upload';
   end if;
-end $$;
 
-delete from storage.objects
-where name = '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4';
-
-reset role;
-insert into storage.objects (bucket_id, name, owner, metadata) values
-  ('media', '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4',
-   '11111111-1111-4111-8111-111111111111', '{"size": 5678, "mimetype": "video/mp4"}');
-
-set local role authenticated;
-select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
-do $$
-declare n int;
-begin
-  if public.publish_media('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') <> 'published' then
-    raise exception 'FAIL: clip did not publish after a correct upload';
-  end if;
   update public.media set caption = 'Edited by owner' where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   get diagnostics n = row_count;
   if n <> 1 then raise exception 'FAIL: owner could not edit caption'; end if;
+
+  -- Owners never delete rows directly; only through the deletion RPCs.
+  begin
+    delete from public.media where id = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    raise exception 'FAIL: owner deleted a media row directly';
+  exception when insufficient_privilege then null; end;
 end $$;
 
 -- Owner-only changes: another user changes nothing.
@@ -213,13 +223,18 @@ begin
   update public.media set caption = 'vandal' where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   get diagnostics n = row_count;
   if n <> 0 then raise exception 'FAIL: non-owner edited a caption'; end if;
-  delete from public.media where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-  get diagnostics n = row_count;
-  if n <> 0 then raise exception 'FAIL: non-owner deleted media'; end if;
-  delete from storage.objects
-  where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg';
-  get diagnostics n = row_count;
-  if n <> 0 then raise exception 'FAIL: non-owner deleted bytes'; end if;
+  begin
+    perform public.begin_media_deletion('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    raise exception 'FAIL: non-owner started deleting another''s media';
+  exception when no_data_found then null; end;
+  begin
+    perform public.finish_media_deletion('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    raise exception 'FAIL: non-owner finished deleting another''s media';
+  exception when no_data_found then null; end;
+  if public.media_object_deletable('11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg')
+     or public.media_object_deletable('11111111-1111-4111-8111-111111111111/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.jpg') then
+    raise exception 'FAIL: non-owner may delete bytes in another user''s folder';
+  end if;
   begin
     perform public.publish_media('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
     raise exception 'FAIL: non-owner could call publish on another''s media';
@@ -238,7 +253,7 @@ select set_config('request.jwt.claims', '{"role":"anon"}', true);
 do $$ begin
   if (select count(*) from public.media
       where beach_id = 'dominical' and captured_on = date '2026-11-20' and status = 'published') <> 2 then
-    raise exception 'FAIL: anon gallery does not show both published items';
+    raise exception 'FAIL: anon gallery does not show exactly the two published items';
   end if;
   if exists (select 1 from public.media where beach_id = 'uvita' and captured_on = date '2026-11-20') then
     raise exception 'FAIL: wrong beach returned media';
@@ -258,7 +273,7 @@ do $$ begin
     raise exception 'FAIL: anon cannot resolve published content';
   end if;
   if (select count(*) from storage.objects where bucket_id = 'media') <> 2 then
-    raise exception 'FAIL: anon cannot read published bytes';
+    raise exception 'FAIL: anon does not see exactly the published bytes';
   end if;
   begin
     insert into public.reports (media_id, reason) values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'spam');
@@ -267,6 +282,10 @@ do $$ begin
   begin
     perform public.publish_media('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
     raise exception 'FAIL: anon can call publish';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.begin_media_deletion('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    raise exception 'FAIL: anon can call begin_media_deletion';
   exception when insufficient_privilege then null; end;
   begin
     perform public.hide_media('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'nope');
@@ -291,6 +310,10 @@ do $$ begin
     insert into public.reports (media_id, reason) values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'spam');
     raise exception 'FAIL: duplicate report accepted';
   exception when unique_violation then null; end;
+  begin
+    insert into public.reports (media_id, reason) values ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'spam');
+    raise exception 'FAIL: reported a draft';
+  exception when insufficient_privilege then null; end;
   begin
     update public.reports set status = 'dismissed';
     raise exception 'FAIL: reporter changed report status';
@@ -341,8 +364,9 @@ begin
     raise exception 'FAIL: report not marked actioned by the hide';
   end if;
   if (select count(*) from public.moderation_actions
-      where media_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' and action = 'hide_media') <> 1 then
-    raise exception 'FAIL: hide audit missing or duplicated';
+      where media_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' and action = 'hide_media'
+        and media_owner_id = '11111111-1111-4111-8111-111111111111') <> 1 then
+    raise exception 'FAIL: hide audit missing, duplicated or without owner';
   end if;
   if not exists (select 1 from storage.objects
                  where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg') then
@@ -384,17 +408,13 @@ begin
   update public.media set caption = 'try again' where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   get diagnostics n = row_count;
   if n <> 0 then raise exception 'FAIL: owner edited hidden media'; end if;
-  delete from public.media where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-  get diagnostics n = row_count;
-  if n <> 0 then raise exception 'FAIL: owner deleted hidden media'; end if;
   if exists (select 1 from storage.objects
              where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg') then
     raise exception 'FAIL: owner can still read hidden bytes';
   end if;
-  delete from storage.objects
-  where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg';
-  get diagnostics n = row_count;
-  if n <> 0 then raise exception 'FAIL: owner deleted hidden bytes'; end if;
+  if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is not null then
+    raise exception 'FAIL: owner resolves content of hidden media';
+  end if;
   begin
     perform public.publish_media('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
     raise exception 'FAIL: owner republished hidden media';
@@ -411,33 +431,131 @@ insert into storage.objects (bucket_id, name, owner, metadata) values
    '11111111-1111-4111-8111-111111111111', '{"size": 99, "mimetype": "image/png"}');
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
-do $$
-declare n int;
-begin
+do $$ begin
   if public.publish_media('cccccccc-cccc-4ccc-8ccc-cccccccccccc') <> 'published' then
     raise exception 'FAIL: fresh upload after hide did not publish';
   end if;
-  -- Owner deletes their published clip: row first, then bytes.
-  delete from public.media where id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-  get diagnostics n = row_count;
-  if n <> 1 then raise exception 'FAIL: owner could not delete own media'; end if;
-  delete from storage.objects
-  where name = '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4';
-  get diagnostics n = row_count;
-  if n <> 1 then raise exception 'FAIL: owner could not delete own orphaned bytes'; end if;
-
-  -- Published bytes cannot be swapped: once published, no new upload is
-  -- accepted for that record even if the owner removed the old object.
-  delete from storage.objects
-  where name = '11111111-1111-4111-8111-111111111111/cccccccc-cccc-4ccc-8ccc-cccccccccccc.png';
+  -- Published bytes cannot be swapped: no new upload into a published record.
   begin
     insert into storage.objects (bucket_id, name, metadata)
     values ('media', '11111111-1111-4111-8111-111111111111/cccccccc-cccc-4ccc-8ccc-cccccccccccc.png',
             '{"size": 5, "mimetype": "image/png"}');
-    raise exception 'FAIL: owner replaced the bytes of published media';
+    raise exception 'FAIL: owner uploaded over published media';
   exception when insufficient_privilege then null; end;
 end $$;
 
+-- ---------------------------------------------------------------------------
+-- Owner deletion: two steps, retryable, allowed for hidden media too.
+-- ---------------------------------------------------------------------------
+do $$
+declare r text; n int;
+begin
+  -- Finishing before starting is refused.
+  begin
+    perform public.finish_media_deletion('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    raise exception 'FAIL: finished a deletion that was never started';
+  exception when object_not_in_prerequisite_state then null; end;
+
+  -- Hidden media: the owner may start deleting it; content stays unavailable.
+  r := public.begin_media_deletion('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  if r <> '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg' then
+    raise exception 'FAIL: begin_media_deletion returned %', r;
+  end if;
+  if not public.media_object_deletable(r) then
+    raise exception 'FAIL: owner may not remove bytes of hidden media being deleted';
+  end if;
+  if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is not null then
+    raise exception 'FAIL: media being deleted still resolves content';
+  end if;
+  -- Bytes still present (Storage removal failed or not attempted): refused,
+  -- the row stays, marked for deletion, and the retry is idempotent.
+  begin
+    perform public.finish_media_deletion('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    raise exception 'FAIL: finished deletion while the bytes still exist';
+  exception when object_not_in_prerequisite_state then null; end;
+  if (select deleting_at from public.media where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is null then
+    raise exception 'FAIL: refused deletion lost its pending state';
+  end if;
+  r := public.begin_media_deletion('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+
+  -- Published clip being deleted leaves every view at once.
+  perform public.begin_media_deletion('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+  update public.media set caption = 'late edit' where id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'FAIL: edited media that is being deleted'; end if;
+  begin
+    perform public.publish_media('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    raise exception 'FAIL: publish accepted media being deleted';
+  exception when object_not_in_prerequisite_state then null; end;
+
+  -- A draft with no upload finishes immediately; retries are harmless.
+  perform public.begin_media_deletion('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
+  if public.media_object_uploadable('11111111-1111-4111-8111-111111111111/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.jpg') then
+    raise exception 'FAIL: upload still accepted for media being deleted';
+  end if;
+  r := public.finish_media_deletion('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
+  if r <> 'deleted' then raise exception 'FAIL: finish returned %', r; end if;
+  r := public.finish_media_deletion('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
+  if r <> 'already_deleted' then raise exception 'FAIL: finish retry returned %', r; end if;
+end $$;
+
+-- Media being deleted is invisible to everyone else and unreportable.
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","role":"authenticated"}', true);
+do $$ begin
+  if exists (select 1 from public.media where id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') then
+    raise exception 'FAIL: media being deleted still visible';
+  end if;
+  if exists (select 1 from storage.objects
+             where name = '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4') then
+    raise exception 'FAIL: bytes of media being deleted still readable';
+  end if;
+  begin
+    insert into public.reports (media_id, reason) values ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'spam');
+    raise exception 'FAIL: reported media being deleted';
+  exception when insufficient_privilege then null; end;
+end $$;
+set local role anon;
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+do $$ begin
+  if exists (select 1 from public.media where id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') then
+    raise exception 'FAIL: anon sees media being deleted';
+  end if;
+  if public.media_content_path('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') is not null then
+    raise exception 'FAIL: anon resolves content of media being deleted';
+  end if;
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- Audit and account cleanup.
+-- ---------------------------------------------------------------------------
 reset role;
+do $$ begin
+  -- The owner's account cannot be removed while it owns media rows.
+  begin
+    delete from auth.users where id = '11111111-1111-4111-8111-111111111111';
+    raise exception 'FAIL: deleted an account that still owns media';
+  exception when foreign_key_violation then null; end;
+
+  -- What finish_media_deletion does once the bytes are gone; the audit stays.
+  delete from public.media where owner_id = '11111111-1111-4111-8111-111111111111';
+  if (select count(*) from public.moderation_actions
+      where media_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        and media_owner_id = '11111111-1111-4111-8111-111111111111') <> 1 then
+    raise exception 'FAIL: hide audit lost when the media row was deleted';
+  end if;
+  if (select count(*) from public.moderation_actions where action = 'dismiss_report') <> 1 then
+    raise exception 'FAIL: dismiss audit lost when the media row was deleted';
+  end if;
+
+  -- With no media left, the accounts go; the audit outlives them too.
+  delete from auth.users where id in ('11111111-1111-4111-8111-111111111111', '44444444-4444-4444-8444-444444444444');
+  if exists (select 1 from public.profiles where id = '11111111-1111-4111-8111-111111111111') then
+    raise exception 'FAIL: profile survived account deletion';
+  end if;
+  if (select count(*) from public.moderation_actions where moderator_id is null) <> 2 then
+    raise exception 'FAIL: audit rows lost or kept the deleted moderator id';
+  end if;
+end $$;
+
 select 'scaled_back_mvp.sql: all checks passed' as result;
 rollback;

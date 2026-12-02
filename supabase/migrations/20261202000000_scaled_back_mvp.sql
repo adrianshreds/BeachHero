@@ -6,8 +6,11 @@
 --   * anyone (signed out included) finds published media by beach and date,
 --     opens it and plays/seeks clips through the app;
 --   * signed-in viewers report media; moderators hide it (audited);
---   * only the owner can change or delete their own media, and never after a
---     moderator hid it.
+--   * only the owner can change their own media (never after a moderator hid
+--     it) and only the owner can delete it, hidden or not. Deletion is two-step
+--     and retryable: begin_media_deletion() takes the item out of every view,
+--     the Storage API removes the bytes, finish_media_deletion() drops the row
+--     only once the bytes are really gone. The moderation audit survives.
 --
 -- Out of scope here on purpose: GPS, surf sessions, hours, ranks, identity
 -- claims, matching and shakas.
@@ -73,7 +76,10 @@ on conflict (id) do nothing;
 -- ---------------------------------------------------------------------------
 create table public.media (
   id uuid primary key default gen_random_uuid(),
-  owner_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  -- restrict: an account cannot be deleted while it still owns media rows, so
+  -- bytes are never orphaned. scripts/delete-account.mts removes bytes, rows,
+  -- then the user.
+  owner_id uuid not null default auth.uid() references auth.users (id) on delete restrict,
   beach_id text not null references public.beaches (id),
   captured_on date not null check (captured_on >= date '2000-01-01'),
   kind text not null check (kind in ('photo', 'clip')),
@@ -86,6 +92,9 @@ create table public.media (
   hidden_at timestamptz,
   hidden_by uuid references auth.users (id) on delete set null,
   hidden_reason text,
+  -- Set when the owner starts deleting: the item leaves every view at once and
+  -- the row stays until the Storage API has removed the bytes.
+  deleting_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint media_kind_content_type check (
@@ -105,7 +114,7 @@ create table public.media (
 
 create index media_public_gallery_idx
   on public.media (beach_id, captured_on, published_at desc)
-  where status = 'published';
+  where status = 'published' and deleting_at is null;
 create index media_owner_idx on public.media (owner_id, created_at desc);
 
 create function public.media_before_write()
@@ -149,10 +158,13 @@ create table public.reports (
 
 create index reports_open_idx on public.reports (created_at) where status = 'open';
 
+-- The audit keeps plain ids (no foreign keys) so it survives the owner deleting
+-- the media or their account.
 create table public.moderation_actions (
   id bigint generated always as identity primary key,
-  media_id uuid references public.media (id) on delete set null,
-  report_id uuid references public.reports (id) on delete set null,
+  media_id uuid not null,
+  media_owner_id uuid not null,
+  report_id uuid,
   moderator_id uuid references auth.users (id) on delete set null,
   action text not null check (action in ('hide_media', 'dismiss_report')),
   reason text,
@@ -171,13 +183,13 @@ grant select on table public.profiles to authenticated;
 grant update (display_name) on table public.profiles to authenticated;
 
 -- Signed-out visitors only ever see the public columns of published media.
-grant select (id, beach_id, captured_on, kind, content_type, byte_size, caption, status, published_at)
+grant select (id, beach_id, captured_on, kind, content_type, byte_size, caption, status, published_at, deleting_at)
   on table public.media to anon;
 grant select on table public.media to authenticated;
 grant insert (id, beach_id, captured_on, kind, content_type, storage_path, caption)
   on table public.media to authenticated;
 grant update (caption) on table public.media to authenticated;
-grant delete on table public.media to authenticated;
+-- No direct DELETE: owners delete through begin/finish_media_deletion().
 
 grant select on table public.reports to authenticated;
 grant insert (media_id, reason, details) on table public.reports to authenticated;
@@ -202,7 +214,7 @@ create policy beaches_read on public.beaches
   for select to anon, authenticated using (true);
 
 create policy media_select_published on public.media
-  for select to anon, authenticated using (status = 'published');
+  for select to anon, authenticated using (status = 'published' and deleting_at is null);
 create policy media_select_own on public.media
   for select to authenticated using (owner_id = auth.uid());
 create policy media_select_moderator on public.media
@@ -212,16 +224,12 @@ create policy media_insert_own_draft on public.media
   for insert to authenticated
   with check (owner_id = auth.uid() and status = 'draft');
 
--- Owners may edit the caption of their own media until a moderator hides it.
+-- Owners may edit the caption of their own media until a moderator hides it
+-- or they start deleting it.
 create policy media_update_own on public.media
   for update to authenticated
-  using (owner_id = auth.uid() and status <> 'hidden')
-  with check (owner_id = auth.uid() and status <> 'hidden');
-
--- Owners may delete their own media, except hidden media (moderation evidence).
-create policy media_delete_own on public.media
-  for delete to authenticated
-  using (owner_id = auth.uid() and status <> 'hidden');
+  using (owner_id = auth.uid() and status <> 'hidden' and deleting_at is null)
+  with check (owner_id = auth.uid() and status <> 'hidden' and deleting_at is null);
 
 create policy reports_select_own on public.reports
   for select to authenticated using (reporter_id = auth.uid());
@@ -237,7 +245,8 @@ set search_path = ''
 as $$
   select exists (
     select 1 from public.media m
-    where m.id = p_media_id and m.status = 'published' and m.owner_id <> auth.uid()
+    where m.id = p_media_id and m.status = 'published' and m.deleting_at is null
+      and m.owner_id <> auth.uid()
   );
 $$;
 
@@ -276,7 +285,9 @@ begin
     raise exception 'media not found' using errcode = 'P0002';
   end if;
 
-  if v_media.status = 'published' then
+  if v_media.deleting_at is not null then
+    raise exception 'media is being deleted' using errcode = '55000';
+  elsif v_media.status = 'published' then
     return 'already_published';
   elsif v_media.status = 'hidden' then
     raise exception 'media was hidden by a moderator' using errcode = '42501';
@@ -310,6 +321,7 @@ declare
   v_uid uuid := auth.uid();
   v_reason text := btrim(coalesce(p_reason, ''));
   v_status text;
+  v_owner uuid;
 begin
   if v_uid is null or not public.is_moderator() then
     raise exception 'moderator only' using errcode = '42501';
@@ -318,7 +330,7 @@ begin
     raise exception 'a reason of 3 to 500 characters is required' using errcode = '22023';
   end if;
 
-  select status into v_status from public.media where id = p_media_id for update;
+  select status, owner_id into v_status, v_owner from public.media where id = p_media_id for update;
   if not found then
     raise exception 'media not found' using errcode = 'P0002';
   end if;
@@ -336,8 +348,8 @@ begin
      set status = 'actioned', resolved_at = now(), resolved_by = v_uid
    where media_id = p_media_id and status = 'open';
 
-  insert into public.moderation_actions (media_id, moderator_id, action, reason)
-  values (p_media_id, v_uid, 'hide_media', v_reason);
+  insert into public.moderation_actions (media_id, media_owner_id, moderator_id, action, reason)
+  values (p_media_id, v_owner, v_uid, 'hide_media', v_reason);
   return 'hidden';
 end;
 $$;
@@ -365,16 +377,96 @@ begin
   update public.reports
      set status = 'dismissed', resolved_at = now(), resolved_by = v_uid
    where id = p_report_id;
-  insert into public.moderation_actions (media_id, report_id, moderator_id, action)
-  values (v_report.media_id, p_report_id, v_uid, 'dismiss_report');
+  insert into public.moderation_actions (media_id, media_owner_id, report_id, moderator_id, action)
+  select v_report.media_id, m.owner_id, p_report_id, v_uid, 'dismiss_report'
+    from public.media m where m.id = v_report.media_id;
   return 'dismissed';
 end;
 $$;
 
--- Who may read bytes: anyone for published media, a moderator for any media,
--- and the owner for objects in their own folder unless a moderator hid them.
--- (The owner rule also covers Storage's DELETE ... RETURNING after the row is
--- gone, so cleanup of orphaned objects keeps working.)
+-- Step 1 of deletion (owner only, any status including hidden). Idempotent.
+-- Returns the storage path the caller must remove through the Storage API.
+create function public.begin_media_deletion(p_media_id uuid)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_media public.media%rowtype;
+begin
+  if v_uid is null then
+    raise exception 'sign in required' using errcode = '28000';
+  end if;
+  select * into v_media from public.media where id = p_media_id for update;
+  if not found or v_media.owner_id <> v_uid then
+    raise exception 'media not found' using errcode = 'P0002';
+  end if;
+  if v_media.deleting_at is null then
+    update public.media set deleting_at = now() where id = p_media_id;
+  end if;
+  return v_media.storage_path;
+end;
+$$;
+
+-- Step 2 (owner only): drop the row, but only once the bytes are gone. If the
+-- Storage removal failed, this refuses and the item stays out of every view,
+-- marked for deletion, so the owner can retry. Idempotent.
+create function public.finish_media_deletion(p_media_id uuid)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_media public.media%rowtype;
+begin
+  if v_uid is null then
+    raise exception 'sign in required' using errcode = '28000';
+  end if;
+  select * into v_media from public.media where id = p_media_id for update;
+  if not found then
+    return 'already_deleted';
+  end if;
+  if v_media.owner_id <> v_uid then
+    raise exception 'media not found' using errcode = 'P0002';
+  end if;
+  if v_media.deleting_at is null then
+    raise exception 'deletion was not started' using errcode = '55000';
+  end if;
+  if exists (
+    select 1 from storage.objects o
+    where o.bucket_id = 'media' and o.name = v_media.storage_path
+  ) then
+    raise exception 'the stored file still exists' using errcode = '55000';
+  end if;
+  delete from public.media where id = p_media_id;
+  return 'deleted';
+end;
+$$;
+
+-- An owner may remove objects in their own folder that no live row needs:
+-- objects of media they are deleting, or strays with no row at all.
+create function public.media_object_deletable(p_name text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select auth.uid() is not null
+    and split_part(p_name, '/', 1) = auth.uid()::text
+    and not exists (
+      select 1 from public.media m
+      where m.storage_path = p_name and m.deleting_at is null
+    );
+$$;
+
+-- Who may read bytes of live media: anyone if published, a moderator always,
+-- the owner unless a moderator hid it. Storage's DELETE ... RETURNING also
+-- needs read access, so deletable objects are readable by their owner.
 create function public.media_object_readable(p_name text)
 returns boolean
 language sql
@@ -386,15 +478,14 @@ as $$
     exists (
       select 1 from public.media m
       where m.storage_path = p_name
-        and (m.status = 'published' or public.is_moderator())
+        and m.deleting_at is null
+        and (
+          m.status = 'published'
+          or public.is_moderator()
+          or (m.owner_id = auth.uid() and m.status <> 'hidden')
+        )
     )
-    or (
-      auth.uid() is not null
-      and split_part(p_name, '/', 1) = auth.uid()::text
-      and not exists (
-        select 1 from public.media m where m.storage_path = p_name and m.status = 'hidden'
-      )
-    );
+    or public.media_object_deletable(p_name);
 $$;
 
 create function public.media_content_path(p_media_id uuid)
@@ -405,7 +496,8 @@ security definer
 set search_path = ''
 as $$
   select m.storage_path from public.media m
-  where m.id = p_media_id and public.media_object_readable(m.storage_path);
+  where m.id = p_media_id and m.deleting_at is null
+    and public.media_object_readable(m.storage_path);
 $$;
 
 create function public.media_object_uploadable(p_name text)
@@ -417,24 +509,9 @@ set search_path = ''
 as $$
   select exists (
     select 1 from public.media m
-    where m.storage_path = p_name and m.owner_id = auth.uid() and m.status = 'draft'
+    where m.storage_path = p_name and m.owner_id = auth.uid()
+      and m.status = 'draft' and m.deleting_at is null
   );
-$$;
-
--- An owner may remove their own bytes unless a moderator hid that media.
--- The row is deleted first, so orphaned objects stay removable.
-create function public.media_object_deletable(p_name text)
-returns boolean
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select auth.uid() is not null
-    and split_part(p_name, '/', 1) = auth.uid()::text
-    and not exists (
-      select 1 from public.media m where m.storage_path = p_name and m.status = 'hidden'
-    );
 $$;
 
 revoke all on function
@@ -444,6 +521,8 @@ revoke all on function
   public.publish_media(uuid),
   public.hide_media(uuid, text),
   public.dismiss_report(uuid),
+  public.begin_media_deletion(uuid),
+  public.finish_media_deletion(uuid),
   public.media_object_readable(text),
   public.media_content_path(uuid),
   public.media_object_uploadable(text),
@@ -456,6 +535,8 @@ grant execute on function public.media_is_reportable(uuid) to authenticated;
 grant execute on function public.publish_media(uuid) to authenticated;
 grant execute on function public.hide_media(uuid, text) to authenticated;
 grant execute on function public.dismiss_report(uuid) to authenticated;
+grant execute on function public.begin_media_deletion(uuid) to authenticated;
+grant execute on function public.finish_media_deletion(uuid) to authenticated;
 grant execute on function public.media_object_readable(text) to anon, authenticated;
 grant execute on function public.media_content_path(uuid) to anon, authenticated;
 grant execute on function public.media_object_uploadable(text) to authenticated;
@@ -485,4 +566,5 @@ create policy media_objects_read on storage.objects
 create policy media_objects_delete_own on storage.objects
   for delete to authenticated
   using (bucket_id = 'media' and public.media_object_deletable(name));
--- No UPDATE policy: uploaded bytes cannot be replaced, only deleted by the owner.
+-- No UPDATE policy: uploaded bytes cannot be replaced, only removed by the
+-- owner during deletion.

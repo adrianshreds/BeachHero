@@ -8,8 +8,9 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "node --experimental-strip-types --test scripts/rules.test.mts scripts/range-response.test.mts",
-    "test:integration": "node --experimental-strip-types --test --test-concurrency=1 scripts/mvp.integration.mts"
+    "test": "node --experimental-strip-types --test scripts/rules.test.mts scripts/range-response.test.mts scripts/delete-flow.test.mts",
+    "test:integration": "node --experimental-strip-types --test --test-concurrency=1 scripts/mvp.integration.mts",
+    "delete-account": "node --experimental-strip-types scripts/delete-account.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

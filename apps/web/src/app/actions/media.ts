@@ -10,6 +10,7 @@ import {
   parseCaptureDate,
   storagePathFor,
 } from "@/lib/media/rules";
+import { deleteMediaFlow, RETRY_MESSAGE } from "@/lib/media/delete";
 import { createClient } from "@/lib/supabase/server";
 
 export type DraftInput = {
@@ -55,10 +56,15 @@ export async function createDraftAction(input: DraftInput): Promise<DraftResult>
     if (error.code === "23505") {
       const { data: existing } = await supabase
         .from("media")
-        .select("storage_path, status")
+        .select("storage_path, status, deleting_at")
         .eq("id", input.id)
         .maybeSingle();
-      if (existing && existing.storage_path === path && existing.status !== "hidden") {
+      if (
+        existing &&
+        existing.storage_path === path &&
+        existing.status !== "hidden" &&
+        existing.deleting_at === null
+      ) {
         return { ok: true, path, status: existing.status as "draft" | "published" };
       }
     }
@@ -80,6 +86,7 @@ export async function publishAction(id: string): Promise<PublishResult> {
     if (error.code === "42501") return { ok: false, error: "This item was hidden by a moderator and can't be published." };
     if (error.code === "P0002") return { ok: false, error: "The upload isn't finished yet. Try again." };
     if (error.code === "22023") return { ok: false, error: "The uploaded file type doesn't match. Upload it again." };
+    if (error.code === "55000") return { ok: false, error: "This item is being deleted." };
     return { ok: false, error: "Could not publish. Try again." };
   }
   revalidatePath("/me");
@@ -110,20 +117,18 @@ export async function deleteMediaAction(formData: FormData): Promise<void> {
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
-  const { data: row } = await supabase
-    .from("media")
-    .select("storage_path")
-    .eq("id", id)
-    .eq("owner_id", user.id)
-    .maybeSingle();
-  if (!row) redirect("/me?error=" + encodeURIComponent("That item can't be deleted."));
-
-  // Row first (RLS refuses hidden media), then the bytes.
-  const { data: deleted } = await supabase.from("media").delete().eq("id", id).select("id");
-  if (!deleted || deleted.length === 0) {
-    redirect("/me?error=" + encodeURIComponent("That item can't be deleted."));
-  }
-  await supabase.storage.from("media").remove([row.storage_path]);
+  // Works for drafts, published and moderator-hidden items alike. The
+  // moderation audit keeps its own copy of the media and owner ids.
+  const outcome = await deleteMediaFlow(supabase, id);
   revalidatePath("/me");
+  revalidatePath(`/media/${id}`);
+  if (!outcome.ok) {
+    // Nothing was started: back to the list. Otherwise the item page shows
+    // the pending deletion with a Finish deleting button.
+    if (outcome.stage === "begin" && outcome.error !== RETRY_MESSAGE) {
+      redirect(`/me?error=${encodeURIComponent(outcome.error)}`);
+    }
+    redirect(`/media/${id}?error=${encodeURIComponent(outcome.error)}`);
+  }
   redirect("/me?deleted=1");
 }

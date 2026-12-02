@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { publishFormAction } from "@/app/actions/media";
+import { deleteMediaAction, publishFormAction } from "@/app/actions/media";
 import { getViewer } from "@/lib/auth";
 import { formatDate } from "@/lib/beaches";
 
@@ -13,6 +13,7 @@ type Row = {
   kind: "photo" | "clip";
   caption: string | null;
   status: "draft" | "published" | "hidden";
+  deleting_at: string | null;
 };
 
 export default async function MyUploadsPage({ searchParams }: Props) {
@@ -21,7 +22,7 @@ export default async function MyUploadsPage({ searchParams }: Props) {
   if (!user) redirect("/login?next=/me");
   const { data } = await supabase
     .from("media")
-    .select("id, beach_id, captured_on, kind, caption, status")
+    .select("id, beach_id, captured_on, kind, caption, status, deleting_at")
     .eq("owner_id", user.id)
     .order("created_at", { ascending: false })
     .limit(200);
@@ -63,8 +64,20 @@ export default async function MyUploadsPage({ searchParams }: Props) {
                   {r.beach_id}, {formatDate(r.captured_on)}
                 </td>
                 <td>
-                  <span className={`badge ${r.status}`}>{r.status}</span>
-                  {r.status === "draft" ? (
+                  {r.deleting_at ? (
+                    <>
+                      <span className="badge hidden">deletion not finished</span>
+                      <form action={deleteMediaAction} style={{ display: "inline", marginLeft: 8 }}>
+                        <input type="hidden" name="id" value={r.id} />
+                        <button type="submit" className="danger">
+                          Finish deleting
+                        </button>
+                      </form>
+                    </>
+                  ) : (
+                    <span className={`badge ${r.status}`}>{r.status}</span>
+                  )}
+                  {r.status === "draft" && !r.deleting_at ? (
                     <form action={publishFormAction} style={{ display: "inline", marginLeft: 8 }}>
                       <input type="hidden" name="id" value={r.id} />
                       <button type="submit" className="secondary">
