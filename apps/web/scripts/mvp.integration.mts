@@ -466,3 +466,107 @@ test("Account cleanup removes an owner with hidden media, keeps the audit", asyn
   assert.equal(again.mediaRows, 0);
   delete actors.leaver;
 });
+
+// A normal upload (draft row, bytes, publish) as one owner. Returns how far it got.
+async function uploadOnce(owner: Actor): Promise<"published" | "draft_refused" | "bytes_refused" | "publish_refused" | "error"> {
+  try {
+    const id = randomUUID();
+    const target = `${owner.id}/${id}.jpg`;
+    const ins = await owner.client.from("media").insert({
+      id,
+      beach_id: BEACH,
+      captured_on: DATE,
+      kind: "photo",
+      content_type: "image/jpeg",
+      storage_path: target,
+    });
+    if (ins.error) return "draft_refused";
+    const up = await owner.client.storage.from("media").upload(target, photo.bytes, { contentType: "image/jpeg", upsert: false });
+    if (up.error) return "bytes_refused";
+    const pub = await owner.client.rpc("publish_media", { p_media_id: id });
+    return pub.error ? "publish_refused" : "published";
+  } catch {
+    return "error";
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("TES-3: account cleanup racing the owner's own uploads settles to zero; another owner keeps their media", async (t) => {
+  const control = await makeUser("control");
+  actors.control = control;
+  assert.equal(await uploadOnce(control), "published");
+  const controlBefore = (await admin.from("media").select("id, storage_path, status").eq("owner_id", control.id)).data ?? [];
+  assert.equal(controlBefore.length, 1);
+
+  // Several rounds, each starting the cleanup at a different point of an
+  // ongoing stream of uploads, so every cleanup step overlaps some upload step.
+  const delays = [0, 20, 40, 80, 150, 300];
+  const problems: string[] = [];
+  for (const [round, delay] of delays.entries()) {
+    const racer = await makeUser(`racer${round}`);
+    actors[`racer${round}`] = racer;
+    assert.equal(await uploadOnce(racer), "published");
+
+    let cleanupStarted = false;
+    let cleanupRunning = true;
+    let overlapped = 0; // uploads that started before the cleanup ended and ended after it started
+    const outcomes: string[] = [];
+    const worker = async () => {
+      // Keep uploading while the cleanup runs, then try once more after it.
+      while (cleanupRunning) {
+        const out = await uploadOnce(racer);
+        if (cleanupStarted) overlapped += 1;
+        outcomes.push(out);
+      }
+      outcomes.push(`after:${await uploadOnce(racer)}`);
+    };
+    const workers = [worker(), worker(), worker(), worker()];
+    const controlDuring = uploadOnce(control);
+    await sleep(delay);
+    cleanupStarted = true;
+    let cleanupError: string | null = null;
+    try {
+      await deleteAccountAndMedia(admin, racer.id);
+    } catch (e) {
+      cleanupError = (e as Error).message;
+    } finally {
+      cleanupRunning = false;
+    }
+    await Promise.all(workers);
+    assert.equal(await controlDuring, "published", "the control owner's concurrent upload must succeed");
+
+    // Settled state for the deleted owner.
+    const rows = (await admin.from("media").select("id").eq("owner_id", racer.id)).data?.length ?? -1;
+    const files = (await admin.storage.from("media").list(racer.id, { limit: 1000 })).data?.length ?? -1;
+    const userGone = (await admin.auth.admin.getUserById(racer.id)).error !== null;
+    const summary = { round, delay, cleanupError, rows, files, userGone, overlapped, outcomes: tally(outcomes) };
+    t.diagnostic(JSON.stringify(summary));
+    if (overlapped === 0 || cleanupError || rows !== 0 || files !== 0 || !userGone || outcomes.some((o) => o === "after:published")) {
+      problems.push(JSON.stringify(summary));
+    } else {
+      delete actors[`racer${round}`];
+    }
+  }
+
+  // The control owner's media is intact: same rows, published, bytes readable.
+  const controlAfter = (await admin.from("media").select("id, storage_path, status").eq("owner_id", control.id)).data ?? [];
+  assert.equal(controlAfter.length, 1 + delays.length, "control owner keeps the item from before and one per round");
+  for (const row of controlAfter) {
+    assert.equal(row.status, "published");
+    const bytes = await anon.storage.from("media").download(row.storage_path);
+    assert.equal(bytes.error, null, bytes.error?.message);
+    assert.equal(Buffer.from(await bytes.data!.arrayBuffer()).length, photo.bytes.length);
+  }
+  const controlFiles = (await admin.storage.from("media").list(control.id, { limit: 1000 })).data ?? [];
+  assert.equal(controlFiles.length, controlAfter.length, "control owner's stored files all remain");
+  assert.ok(controlAfter.some((r) => r.id === controlBefore[0].id));
+
+  assert.deepEqual(problems, [], "every round must overlap uploads and settle to zero rows, zero files and no auth user, with one cleanup call");
+});
+
+function tally(xs: string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const x of xs) out[x] = (out[x] ?? 0) + 1;
+  return out;
+}
