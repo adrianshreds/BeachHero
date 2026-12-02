@@ -1,49 +1,43 @@
-import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
-import { Suspense } from "react";
-import { OfflineNotice } from "@/components/offline-notice";
-import { SiteFooter } from "@/components/site-footer";
-import { SiteHeader } from "@/components/site-header";
+import type { Metadata, Viewport } from "next";
+import Link from "next/link";
+import { getViewer } from "@/lib/auth";
 import "./globals.css";
 
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
-
 export const metadata: Metadata = {
-  title: {
-    default: "BeachHero",
-    template: "%s · BeachHero",
-  },
-  description:
-    "Connect surfers and photographers with manual surf logging, moderated galleries, and privacy-first media discovery.",
-  icons: {
-    icon: [{ url: "/brand/beachhero-b.png", type: "image/png" }],
-    apple: [{ url: "/brand/beachhero-b.png", type: "image/png" }],
-  },
+  title: "BeachHero",
+  description: "Surf photos and clips by beach and date.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
-  return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="flex min-h-full flex-col bg-zinc-50 text-zinc-900">
-        <Suspense fallback={<header className="border-b border-zinc-200 bg-zinc-50 h-14" />}>
-          <SiteHeader />
-        </Suspense>
-        <OfflineNotice />
-        <div className="flex flex-1 flex-col">{children}</div>
+export const viewport: Viewport = { width: "device-width", initialScale: 1 };
 
-        <SiteFooter />
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const { user, isModerator } = await getViewer();
+  return (
+    <html lang="en">
+      <body>
+        <header className="site">
+          <Link href="/" className="brand">
+            BeachHero
+          </Link>
+          <nav aria-label="Main">
+            <Link href="/">Find media</Link>
+            {user ? (
+              <>
+                <Link href="/upload">Upload</Link>
+                <Link href="/me">My uploads</Link>
+                {isModerator ? <Link href="/mod">Reports</Link> : null}
+                <form action="/auth/signout" method="post">
+                  <button type="submit" className="secondary">
+                    Sign out
+                  </button>
+                </form>
+              </>
+            ) : (
+              <Link href="/login">Photographer sign in</Link>
+            )}
+          </nav>
+        </header>
+        <main>{children}</main>
       </body>
     </html>
   );

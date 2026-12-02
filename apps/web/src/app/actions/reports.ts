@@ -1,0 +1,27 @@
+"use server";
+
+import { redirect } from "next/navigation";
+import { isReportReason, isUuid } from "@/lib/media/rules";
+import { createClient } from "@/lib/supabase/server";
+
+export async function reportMediaAction(formData: FormData): Promise<void> {
+  const mediaId = String(formData.get("media_id") ?? "");
+  const reason = formData.get("reason");
+  const detailsRaw = String(formData.get("details") ?? "").trim();
+  if (!isUuid(mediaId)) redirect("/");
+  const back = `/media/${mediaId}`;
+  if (!isReportReason(reason)) redirect(`${back}?report=invalid`);
+
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect(`/login?next=${encodeURIComponent(back)}`);
+
+  const { error } = await supabase
+    .from("reports")
+    .insert({ media_id: mediaId, reason, details: detailsRaw ? detailsRaw.slice(0, 500) : null });
+  // A duplicate means this viewer already reported it: same outcome for them.
+  if (error && error.code !== "23505") redirect(`${back}?report=failed`);
+  redirect(`${back}?report=sent`);
+}

@@ -1,0 +1,187 @@
+/* eslint-disable @next/next/no-img-element -- bytes come from our authorized media route */
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { deleteMediaAction, publishFormAction, updateCaptionAction } from "@/app/actions/media";
+import { reportMediaAction } from "@/app/actions/reports";
+import { HideForm } from "@/components/hide-form";
+import { getViewer } from "@/lib/auth";
+import { formatDate } from "@/lib/beaches";
+import { MAX_CAPTION, REPORT_REASONS, isUuid } from "@/lib/media/rules";
+
+type Props = {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ report?: string; mod?: string }>;
+};
+
+type Row = {
+  id: string;
+  owner_id?: string;
+  beach_id: string;
+  captured_on: string;
+  kind: "photo" | "clip";
+  caption: string | null;
+  status: "draft" | "published" | "hidden";
+  hidden_reason?: string | null;
+};
+
+const REPORT_MESSAGES: Record<string, { text: string; error?: boolean }> = {
+  sent: { text: "Thanks. A moderator will review it." },
+  failed: { text: "Could not send the report. Try again.", error: true },
+  invalid: { text: "Choose a reason for the report.", error: true },
+};
+
+const MOD_MESSAGES: Record<string, { text: string; error?: boolean }> = {
+  hidden: { text: "Hidden. It is no longer public." },
+  reason: { text: "Give a reason of at least 3 characters.", error: true },
+  forbidden: { text: "Only moderators can hide media.", error: true },
+  failed: { text: "Could not hide it. Try again.", error: true },
+};
+
+export default async function MediaPage({ params, searchParams }: Props) {
+  const { id } = await params;
+  const query = await searchParams;
+  if (!isUuid(id)) notFound();
+
+  const { supabase, user, isModerator } = await getViewer();
+  const columns = user
+    ? "id, owner_id, beach_id, captured_on, kind, caption, status, hidden_reason"
+    : "id, beach_id, captured_on, kind, caption, status";
+  const { data } = await supabase.from("media").select(columns).eq("id", id).maybeSingle();
+  if (!data) notFound();
+  const item = data as unknown as Row;
+
+  const { data: beach } = await supabase.from("beaches").select("name").eq("id", item.beach_id).maybeSingle();
+  const isOwner = Boolean(user && item.owner_id === user.id);
+  let alreadyReported = false;
+  if (user && !isOwner && item.status === "published") {
+    const { data: mine } = await supabase
+      .from("reports")
+      .select("id")
+      .eq("media_id", id)
+      .eq("reporter_id", user.id)
+      .maybeSingle();
+    alreadyReported = Boolean(mine);
+  }
+
+  const src = `/api/media/${id}`;
+  const title = item.caption ?? (item.kind === "clip" ? "Surf clip" : "Surf photo");
+  const reportMsg = query.report ? REPORT_MESSAGES[query.report] : undefined;
+  const modMsg = query.mod ? MOD_MESSAGES[query.mod] : undefined;
+
+  return (
+    <>
+      <p>
+        <Link href={`/gallery?beach=${encodeURIComponent(item.beach_id)}&date=${item.captured_on}`}>
+          ← {beach?.name ?? item.beach_id}, {formatDate(item.captured_on)}
+        </Link>
+      </p>
+      <h1>{title}</h1>
+
+      {item.status === "draft" ? (
+        <p className="panel">Not published yet. Only you can see this.</p>
+      ) : null}
+      {item.status === "hidden" ? (
+        <p className="panel error" role="status">
+          Hidden by a moderator{item.hidden_reason ? `: ${item.hidden_reason}` : "."}
+        </p>
+      ) : null}
+
+      {item.status !== "hidden" || isModerator ? (
+        <div className="viewer">
+          {item.kind === "photo" ? (
+            <img src={src} alt={title} />
+          ) : (
+            <video src={src} controls playsInline preload="metadata" aria-label={title} />
+          )}
+        </div>
+      ) : null}
+
+      <p className="muted">
+        {item.kind === "clip" ? "Clip" : "Photo"} · {beach?.name ?? item.beach_id} · {formatDate(item.captured_on)}
+      </p>
+
+      {isOwner && item.status === "draft" ? (
+        <form action={publishFormAction} className="panel">
+          <input type="hidden" name="id" value={id} />
+          <button type="submit">Publish</button>
+        </form>
+      ) : null}
+
+      {isOwner && item.status !== "hidden" ? (
+        <section className="panel" aria-labelledby="owner-heading">
+          <h2 id="owner-heading">Your upload</h2>
+          <form className="stack" action={updateCaptionAction}>
+            <input type="hidden" name="id" value={id} />
+            <label>
+              Caption
+              <textarea name="caption" defaultValue={item.caption ?? ""} maxLength={MAX_CAPTION} />
+            </label>
+            <button type="submit" className="secondary">
+              Save caption
+            </button>
+          </form>
+          <form action={deleteMediaAction} style={{ marginTop: 12 }}>
+            <input type="hidden" name="id" value={id} />
+            <button type="submit" className="danger">
+              Delete permanently
+            </button>
+          </form>
+        </section>
+      ) : null}
+
+      {item.status === "published" && !isOwner ? (
+        <section className="panel" aria-labelledby="report-heading">
+          <h2 id="report-heading">Report</h2>
+          {reportMsg ? (
+            <p className={reportMsg.error ? "error" : "ok"} role="status">
+              {reportMsg.text}
+            </p>
+          ) : null}
+          {!user ? (
+            <p>
+              <Link href={`/login?next=/media/${id}`}>Sign in</Link> to report this.
+            </p>
+          ) : alreadyReported ? (
+            <p className="muted">You reported this. A moderator will review it.</p>
+          ) : (
+            <form className="stack" action={reportMediaAction}>
+              <input type="hidden" name="media_id" value={id} />
+              <label>
+                Reason
+                <select name="reason" defaultValue="" required>
+                  <option value="" disabled>
+                    Choose a reason
+                  </option>
+                  {REPORT_REASONS.map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Details (optional)
+                <textarea name="details" maxLength={500} />
+              </label>
+              <button type="submit" className="secondary">
+                Send report
+              </button>
+            </form>
+          )}
+        </section>
+      ) : null}
+
+      {isModerator ? (
+        <section className="panel" aria-labelledby="mod-heading">
+          <h2 id="mod-heading">Moderation</h2>
+          {modMsg ? (
+            <p className={modMsg.error ? "error" : "ok"} role="status">
+              {modMsg.text}
+            </p>
+          ) : null}
+          {item.status === "published" ? <HideForm mediaId={id} back="media" /> : <p className="muted">Status: {item.status}</p>}
+        </section>
+      ) : null}
+    </>
+  );
+}

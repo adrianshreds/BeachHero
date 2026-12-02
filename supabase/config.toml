@@ -246,10 +246,6 @@ otp_expiry = 3600
 # admin_email = "admin@email.com"
 # sender_name = "Admin"
 
-# Email OTP / magic-link template shows the numeric code for BeachHero (HERO-6).
-[auth.email.template.magic_link]
-subject = "Your BeachHero sign-in code"
-content_path = "./supabase/templates/magic_link.html"
 
 # [auth.email.template.invite]
 # subject = "You have been invited"
