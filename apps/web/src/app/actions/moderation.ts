@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { hideMediaFlow, revokeHiddenMediaLinks } from "@/lib/media/hide";
 import { isUuid } from "@/lib/media/rules";
 import { createClient } from "@/lib/supabase/server";
 
@@ -12,10 +13,20 @@ export async function hideMediaAction(formData: FormData): Promise<void> {
   if (!isUuid(mediaId)) redirect("/mod");
   if (reason.length < 3) redirect(`${back}?mod=reason`);
   const supabase = await createClient();
-  const { error } = await supabase.rpc("hide_media", { p_media_id: mediaId, p_reason: reason });
-  if (error) redirect(`${back}?mod=${error.code === "42501" ? "forbidden" : "failed"}`);
+  const outcome = await hideMediaFlow(supabase, mediaId, reason);
   revalidatePath("/mod");
-  redirect(`${back}?mod=hidden`);
+  redirect(`${back}?mod=${outcome.ok ? "hidden" : outcome.code}`);
+}
+
+// Finishes a hide whose link revocation did not complete: moves and confirms
+// only, never hides anything (finish refuses media that is not hidden).
+export async function retryRevokeLinksAction(formData: FormData): Promise<void> {
+  const mediaId = String(formData.get("media_id") ?? "");
+  if (!isUuid(mediaId)) redirect("/mod");
+  const supabase = await createClient();
+  const outcome = await revokeHiddenMediaLinks(supabase, mediaId);
+  revalidatePath("/mod");
+  redirect(`/mod?mod=${outcome.ok ? "revoked" : outcome.code}`);
 }
 
 export async function dismissReportAction(formData: FormData): Promise<void> {

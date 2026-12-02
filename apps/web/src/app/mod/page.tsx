@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { dismissReportAction } from "@/app/actions/moderation";
+import { dismissReportAction, retryRevokeLinksAction } from "@/app/actions/moderation";
 import { HideForm } from "@/components/hide-form";
 import { getViewer } from "@/lib/auth";
 
@@ -15,10 +15,17 @@ type ReportRow = {
   media: { status: string; kind: string; caption: string | null } | null;
 };
 
+type HiddenRow = { id: string; kind: string; caption: string | null; storage_path: string; quarantine_path: string | null };
+
 type ActionRow = { id: number; media_id: string | null; action: string; reason: string | null; created_at: string };
 
 const MESSAGES: Record<string, { text: string; error?: boolean }> = {
-  hidden: { text: "Media hidden and its open reports closed." },
+  hidden: { text: "Media hidden, its open reports closed, and earlier links to it revoked." },
+  revoked: { text: "Earlier links revoked. The hide is complete." },
+  revoke_pending: {
+    text: "Hidden everywhere in the app, but earlier links to the file may still work. Use Revoke links below to retry.",
+    error: true,
+  },
   dismissed: { text: "Report dismissed. The media stays public." },
   reason: { text: "Give a reason of at least 3 characters.", error: true },
   forbidden: { text: "Only moderators can do that.", error: true },
@@ -40,7 +47,7 @@ export default async function ModerationPage({ searchParams }: Props) {
     );
   }
 
-  const [{ data: reports }, { data: actions }] = await Promise.all([
+  const [{ data: reports }, { data: actions }, { data: hiddenRows }] = await Promise.all([
     supabase
       .from("reports")
       .select("id, media_id, reason, details, created_at, media(status, kind, caption)")
@@ -52,7 +59,16 @@ export default async function ModerationPage({ searchParams }: Props) {
       .select("id, media_id, action, reason, created_at")
       .order("created_at", { ascending: false })
       .limit(20),
+    supabase
+      .from("media")
+      .select("id, kind, caption, storage_path, quarantine_path")
+      .eq("status", "hidden")
+      .is("deleting_at", null)
+      .order("hidden_at", { ascending: false })
+      .limit(200),
   ]);
+  // A hide is complete once the bytes sit at the quarantine path.
+  const unrevoked = ((hiddenRows ?? []) as HiddenRow[]).filter((m) => m.storage_path !== m.quarantine_path);
   const open = (reports ?? []) as unknown as ReportRow[];
   const log = (actions ?? []) as ActionRow[];
   const msg = query.mod ? MESSAGES[query.mod] : undefined;
@@ -93,6 +109,24 @@ export default async function ModerationPage({ searchParams }: Props) {
           ))}
         </ul>
       )}
+
+      {unrevoked.length > 0 ? (
+        <>
+          <h2>Hides not finished</h2>
+          <p className="muted">These are hidden in the app, but links to the file made before the hide may still work.</p>
+          <ul style={{ listStyle: "none", padding: 0 }}>
+            {unrevoked.map((m) => (
+              <li key={m.id} className="panel">
+                <Link href={`/media/${m.id}`}>{m.caption ?? (m.kind === "clip" ? "Clip" : "Photo")}</Link>
+                <form action={retryRevokeLinksAction} style={{ marginTop: 8 }}>
+                  <input type="hidden" name="media_id" value={m.id} />
+                  <button type="submit">Revoke links</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
 
       <h2>Recent moderation log</h2>
       {log.length === 0 ? (

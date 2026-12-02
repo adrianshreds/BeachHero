@@ -13,6 +13,7 @@
 --   C  photo  cccccccc-cccc-4ccc-8ccc-cccccccccccc (fresh upload after a hide)
 --   D  photo  dddddddd-dddd-4ddd-8ddd-dddddddddddd (upload with the wrong file type)
 --   E  photo  eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee (draft deleted before any upload)
+--   F  photo  99999999-9999-4999-8999-999999999999 (second hide, relocation left pending)
 --
 -- Storage rows: the Storage API writes storage.objects itself, and Supabase
 -- refuses direct DELETE on that table. This file therefore inserts the rows an
@@ -378,6 +379,130 @@ begin
   if r <> 'already_resolved' then raise exception 'FAIL: dismiss retry returned %', r; end if;
 end $$;
 
+-- The hide is not complete until the bytes leave the path earlier signed
+-- links point at. Storage's move is an UPDATE of the object row under the
+-- caller's policies (simulated here as that UPDATE); the real Storage API
+-- move is exercised by apps/web/scripts/mvp.integration.mts.
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","role":"authenticated"}', true);
+do $$ begin
+  begin
+    perform public.hidden_media_relocation('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    raise exception 'FAIL: non-moderator read the relocation target';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.finish_hidden_media_relocation('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    raise exception 'FAIL: non-moderator finished a relocation';
+  exception when insufficient_privilege then null; end;
+end $$;
+
+select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
+do $$
+declare n int;
+begin
+  -- The owner can neither move the hidden bytes nor treat the quarantine path as a stray.
+  with u as (
+    update storage.objects set name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg'
+     where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg' returning 1
+  ) select count(*) into n from u;
+  if n <> 0 then raise exception 'FAIL: owner moved hidden bytes'; end if;
+  if public.media_object_deletable('11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg') then
+    raise exception 'FAIL: owner may delete the quarantine path of live hidden media';
+  end if;
+end $$;
+
+-- A second hidden item F, also waiting for its move, so the policy has to
+-- tell two pending relocations apart.
+insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path)
+values ('99999999-9999-4999-8999-999999999999', 'dominical', date '2026-11-20', 'photo', 'image/jpeg', '11111111-1111-4111-8111-111111111111/99999999-9999-4999-8999-999999999999.jpg');
+reset role;
+insert into storage.objects (bucket_id, name, owner, metadata) values
+  ('media', '11111111-1111-4111-8111-111111111111/99999999-9999-4999-8999-999999999999.jpg', '11111111-1111-4111-8111-111111111111', '{"size": 7, "mimetype": "image/jpeg"}');
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
+select public.publish_media('99999999-9999-4999-8999-999999999999');
+select set_config('request.jwt.claims', '{"sub":"44444444-4444-4444-8444-444444444444","role":"authenticated"}', true);
+select public.hide_media('99999999-9999-4999-8999-999999999999', 'Synthetic: second pending hide');
+
+select set_config('request.jwt.claims', '{"sub":"44444444-4444-4444-8444-444444444444","role":"authenticated"}', true);
+do $$
+declare n int; f text; t text; obj uuid;
+begin
+  select from_path, to_path into f, t from public.hidden_media_relocation('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  if f is distinct from '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg' or t is distinct from '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg' then
+    raise exception 'FAIL: relocation target is % -> %', f, t;
+  end if;
+  select id into obj from storage.objects where name = f;
+  if (select quarantine_object_id from public.media where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is distinct from obj then
+    raise exception 'FAIL: hide did not bind the object to move';
+  end if;
+  if public.hidden_media_relocation('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') is not null then
+    raise exception 'FAIL: relocation target offered for published media';
+  end if;
+
+  -- Not complete while the bytes are still at the old path.
+  begin
+    perform public.finish_hidden_media_relocation('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    raise exception 'FAIL: hide completed while earlier links still resolve';
+  exception when object_not_in_prerequisite_state then null; end;
+  begin
+    perform public.finish_hidden_media_relocation('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    raise exception 'FAIL: finished relocation of published media';
+  exception when invalid_parameter_value then null; end;
+
+  -- Only the bound move is allowed: no other destination, no other object.
+  begin
+    update storage.objects set name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.elsewhere.jpg' where name = f;
+    raise exception 'FAIL: moderator moved hidden bytes somewhere else';
+  exception when insufficient_privilege then null; end;
+  with u as (
+    update storage.objects set name = t
+     where name = '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4' returning 1
+  ) select count(*) into n from u;
+  if n <> 0 then raise exception 'FAIL: moderator moved another object into the quarantine path'; end if;
+  -- F is also hidden and pending: its bytes still cannot take A's quarantine path.
+  begin
+    update storage.objects set name = t where name = '11111111-1111-4111-8111-111111111111/99999999-9999-4999-8999-999999999999.jpg';
+    raise exception 'FAIL: moderator moved another hidden item''s bytes into this quarantine path';
+  exception when insufficient_privilege then null; end;
+  -- A same-path update fails WITH CHECK, so nothing else about the object changes.
+  begin
+    update storage.objects set metadata = '{"size": 1, "mimetype": "image/jpeg"}' where name = f;
+    raise exception 'FAIL: moderator changed hidden bytes in place';
+  exception when insufficient_privilege then null; end;
+end $$;
+
+do $$
+declare n int; r text;
+begin
+  with u as (
+    update storage.objects set name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg'
+     where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg' returning 1
+  ) select count(*) into n from u;
+  if n <> 1 then raise exception 'FAIL: moderator could not move hidden bytes to quarantine'; end if;
+  r := public.finish_hidden_media_relocation('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  if r <> 'revoked' then raise exception 'FAIL: finish relocation returned %', r; end if;
+  r := public.finish_hidden_media_relocation('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  if r <> 'already_revoked' then raise exception 'FAIL: finish relocation retry returned %', r; end if;
+  if (select storage_path from public.media where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') <> '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg' then
+    raise exception 'FAIL: storage_path not moved to quarantine';
+  end if;
+  if exists (select 1 from public.hidden_media_relocation('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')) then
+    raise exception 'FAIL: completed hide still offers a relocation';
+  end if;
+  if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') <> '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg' then
+    raise exception 'FAIL: moderator cannot resolve quarantined content';
+  end if;
+  if not exists (select 1 from storage.objects where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg') then
+    raise exception 'FAIL: moderator cannot review quarantined bytes';
+  end if;
+  -- A completed hide cannot be moved again.
+  with u as (
+    update storage.objects set name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg'
+     where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg' returning 1
+  ) select count(*) into n from u;
+  if n <> 0 then raise exception 'FAIL: quarantined bytes moved back'; end if;
+end $$;
+
 -- After the hide: gone for everyone else, locked for the owner.
 set local role anon;
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
@@ -389,7 +514,7 @@ do $$ begin
     raise exception 'FAIL: hidden media still resolves content for anon';
   end if;
   if exists (select 1 from storage.objects
-             where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg') then
+             where name in ('11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg', '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg')) then
     raise exception 'FAIL: hidden bytes still readable by anon';
   end if;
   if not exists (select 1 from public.media where id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') then
@@ -409,7 +534,7 @@ begin
   get diagnostics n = row_count;
   if n <> 0 then raise exception 'FAIL: owner edited hidden media'; end if;
   if exists (select 1 from storage.objects
-             where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg') then
+             where name in ('11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg', '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg')) then
     raise exception 'FAIL: owner can still read hidden bytes';
   end if;
   if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is not null then
@@ -458,12 +583,26 @@ begin
 
   -- Hidden media: the owner may start deleting it; content stays unavailable.
   r := public.begin_media_deletion('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
-  if r <> '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg' then
+  if r <> '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg' then
     raise exception 'FAIL: begin_media_deletion returned %', r;
   end if;
   if not public.media_object_deletable(r) then
     raise exception 'FAIL: owner may not remove bytes of hidden media being deleted';
   end if;
+  -- Deleting grants the owner read access only for Storage's DELETE request,
+  -- never for a download or a new signed link.
+  if exists (select 1 from storage.objects where name = r) then
+    raise exception 'FAIL: owner deleting hidden media can read (and sign) its bytes';
+  end if;
+  perform set_config('request.method', 'DELETE', true);
+  if not exists (select 1 from storage.objects where name = r) then
+    raise exception 'FAIL: owner deleting hidden media cannot pass Storage''s DELETE read check';
+  end if;
+  perform set_config('request.method', 'POST', true);
+  if exists (select 1 from storage.objects where name = r) then
+    raise exception 'FAIL: owner deleting hidden media can sign a link to its bytes';
+  end if;
+  perform set_config('request.method', '', true);
   if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is not null then
     raise exception 'FAIL: media being deleted still resolves content';
   end if;
@@ -552,7 +691,7 @@ do $$ begin
   if exists (select 1 from public.profiles where id = '11111111-1111-4111-8111-111111111111') then
     raise exception 'FAIL: profile survived account deletion';
   end if;
-  if (select count(*) from public.moderation_actions where moderator_id is null) <> 2 then
+  if (select count(*) from public.moderation_actions where moderator_id is null) <> 3 then
     raise exception 'FAIL: audit rows lost or kept the deleted moderator id';
   end if;
 end $$;

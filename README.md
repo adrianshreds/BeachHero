@@ -91,7 +91,7 @@ update public.profiles set is_moderator = true where id = '<auth user id>';
 
 - The media route streams through the app and buffers the whole object (up to 50 MB) before slicing a range.
 - Clip length (60 s) is checked in the browser only. Size and type are also enforced by the bucket.
-- A signed Storage URL the owner made before a hide keeps working until it expires. The app itself never hands out signed URLs.
+- A moderator hide finishes by moving the file to a moderator-only path, which kills every signed Storage link made before the hide. If that move fails, the item is still hidden in the app, Reports lists it under "Hides not finished", and old links keep working until a moderator retries.
 - Signed-in users can read `owner_id` on published media. Anonymous visitors cannot.
 - While a deletion is pending, the owner can still read their own file through the Storage API (needed so the
   Storage API can delete it). Nobody else can, and the app shows nothing.

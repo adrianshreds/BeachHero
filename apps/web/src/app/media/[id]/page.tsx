@@ -32,7 +32,11 @@ const REPORT_MESSAGES: Record<string, { text: string; error?: boolean }> = {
 };
 
 const MOD_MESSAGES: Record<string, { text: string; error?: boolean }> = {
-  hidden: { text: "Hidden. It is no longer public." },
+  hidden: { text: "Hidden. It is no longer public, and earlier links to it no longer work." },
+  revoke_pending: {
+    text: "Hidden in the app, but earlier links to the file may still work. Retry from Reports.",
+    error: true,
+  },
   reason: { text: "Give a reason of at least 3 characters.", error: true },
   forbidden: { text: "Only moderators can hide media.", error: true },
   failed: { text: "Could not hide it. Try again.", error: true },

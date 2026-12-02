@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { deleteMediaFlow } from "../src/lib/media/delete.ts";
+import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
@@ -64,6 +65,8 @@ function ffprobe(target: string) {
   };
 }
 const path = (m: { id: string; ext: string }) => `${actors.photographer.id}/${m.id}.${m.ext}`;
+// Where a completed moderator hide moves the bytes.
+const hiddenPath = (m: { id: string; ext: string }) => `${actors.photographer.id}/${m.id}.hidden.${m.ext}`;
 
 before(async () => {
   for (const name of ["photographer", "other", "viewer", "moderator"]) actors[name] = await makeUser(name);
@@ -271,20 +274,36 @@ test("TES-3: reports need a signed-in viewer and are one per viewer", async () =
   assert.deepEqual(own.data, [], "owner must not see who reported them");
 });
 
-test("TES-3: only moderators hide, with a reason, idempotently", async () => {
+test("TES-3: only moderators hide, with a reason, idempotently, and the hide revokes earlier links", async () => {
   const notMod = await actors.viewer.client.rpc("hide_media", { p_media_id: photo.id, p_reason: "Synthetic" });
   assert.equal(notMod.error?.code, "42501");
+  assert.deepEqual(await hideMediaFlow(actors.viewer.client, photo.id, "Synthetic"), {
+    ok: false,
+    stage: "hide",
+    code: "forbidden",
+  });
   const m = actors.moderator.client;
   const noReason = await m.rpc("hide_media", { p_media_id: photo.id, p_reason: " " });
   assert.equal(noReason.error?.code, "22023");
 
-  // Documented gap: a signed URL the owner minted before the hide.
-  const signed = await actors.photographer.client.storage.from("media").createSignedUrl(path(photo), 60);
+  // Links issued while the photo was public: by its owner, and by a signed-out
+  // visitor (anyone who can read published bytes can sign a link to them).
+  const ownerLink = await actors.photographer.client.storage.from("media").createSignedUrl(path(photo), 3600);
+  const anonLink = await anon.storage.from("media").createSignedUrl(path(photo), 3600);
+  assert.equal(ownerLink.error, null, ownerLink.error?.message);
+  assert.equal(anonLink.error, null, anonLink.error?.message);
+  const links = [ownerLink.data!.signedUrl, anonLink.data!.signedUrl];
+  for (const link of links) {
+    const pre = await fetch(link);
+    assert.equal(pre.status, 200, "signed link works while the photo is public");
+    assert.deepEqual(Buffer.from(await pre.arrayBuffer()), photo.bytes);
+  }
 
-  const hide = await m.rpc("hide_media", { p_media_id: photo.id, p_reason: "Synthetic: not a surf photo" });
-  assert.equal(hide.data, "hidden");
-  const retry = await m.rpc("hide_media", { p_media_id: photo.id, p_reason: "Synthetic: not a surf photo" });
-  assert.equal(retry.data, "already_hidden");
+  assert.deepEqual(await hideMediaFlow(m, photo.id, "Synthetic: not a surf photo"), { ok: true, result: "hidden" });
+  assert.deepEqual(await hideMediaFlow(m, photo.id, "Synthetic: not a surf photo"), {
+    ok: true,
+    result: "already_hidden",
+  });
 
   const log = await m.from("moderation_actions").select("action, reason, media_owner_id").eq("media_id", photo.id);
   assert.deepEqual(log.data, [
@@ -292,10 +311,21 @@ test("TES-3: only moderators hide, with a reason, idempotently", async () => {
   ]);
   const rep = await m.from("reports").select("status").eq("media_id", photo.id);
   assert.deepEqual(rep.data, [{ status: "actioned" }]);
+  const row = await m.from("media").select("storage_path, quarantine_path").eq("id", photo.id).single();
+  assert.deepEqual(row.data, { storage_path: hiddenPath(photo), quarantine_path: hiddenPath(photo) });
 
-  if (signed.data?.signedUrl) {
-    const pre = await fetch(signed.data.signedUrl);
-    console.log(`[known gap] pre-hide owner signed URL after hide -> HTTP ${pre.status} (expires in <=60s)`);
+  // Every link issued before the hide is dead, well before it would expire.
+  for (const link of links) {
+    const post = await fetch(link);
+    assert.notEqual(post.status, 200, `pre-hide signed link still served bytes (HTTP ${post.status})`);
+    assert.notDeepEqual(Buffer.from(await post.arrayBuffer()), photo.bytes);
+  }
+  // Nobody but a moderator can sign a new link, at either path.
+  for (const client of [anon, actors.photographer.client, actors.viewer.client]) {
+    for (const target of [path(photo), hiddenPath(photo)]) {
+      const fresh = await client.storage.from("media").createSignedUrl(target, 60);
+      assert.notEqual(fresh.error, null, `signed a link to hidden bytes at ${target}`);
+    }
   }
 });
 
@@ -313,8 +343,16 @@ test("TES-3: hidden media is gone for everyone but moderators", async () => {
   const mine = await p.from("media").select("status").eq("id", photo.id).single();
   assert.equal(mine.data?.status, "hidden");
 
-  const modBytes = await actors.moderator.client.storage.from("media").download(path(photo));
+  for (const target of [path(photo), hiddenPath(photo)]) {
+    assert.notEqual((await anon.storage.from("media").download(target)).error, null);
+    assert.notEqual((await p.storage.from("media").download(target)).error, null, "owner keeps no access to hidden bytes");
+  }
+
+  const modBytes = await actors.moderator.client.storage.from("media").download(hiddenPath(photo));
   assert.equal(modBytes.error, null, "moderator can still review hidden bytes");
+  assert.deepEqual(Buffer.from(await modBytes.data!.arrayBuffer()), photo.bytes);
+  const oldPath = await actors.moderator.client.storage.from("media").download(path(photo));
+  assert.notEqual(oldPath.error, null, "nothing is left at the path earlier links pointed to");
 
   if (appUrl) {
     assert.equal((await fetch(`${appUrl}/api/media/${photo.id}`)).status, 404);
@@ -341,7 +379,7 @@ test("Owner deletes their hidden photo; a failed Storage step is recoverable and
 
   const begin = await p.rpc("begin_media_deletion", { p_media_id: photo.id });
   assert.equal(begin.error, null, begin.error?.message);
-  assert.equal(begin.data, path(photo));
+  assert.equal(begin.data, hiddenPath(photo));
 
   // Storage step skipped (simulates a failed removal): finishing is refused.
   const early = await p.rpc("finish_media_deletion", { p_media_id: photo.id });
@@ -349,18 +387,23 @@ test("Owner deletes their hidden photo; a failed Storage step is recoverable and
   const pending = await p.from("media").select("deleting_at").eq("id", photo.id).single();
   assert.ok(pending.data?.deleting_at, "row must stay, marked for deletion");
   assert.deepEqual((await anon.from("media").select("id").eq("id", photo.id)).data, []);
-  const modBytes = await m.storage.from("media").download(path(photo));
+  const modBytes = await m.storage.from("media").download(hiddenPath(photo));
   assert.notEqual(modBytes.error, null, "bytes being deleted are no longer served to moderators");
+  // Starting deletion gives the owner no way to read or re-share hidden bytes.
+  assert.notEqual((await p.storage.from("media").download(hiddenPath(photo))).error, null);
+  assert.notEqual((await p.storage.from("media").createSignedUrl(hiddenPath(photo), 60)).error, null);
 
   // Someone else trying the Storage step removes nothing and finishing still refuses.
-  const intruder = await actors.other.client.storage.from("media").remove([path(photo)]);
+  const intruder = await actors.other.client.storage.from("media").remove([hiddenPath(photo)]);
   assert.deepEqual(intruder.data ?? [], []);
   assert.equal((await p.rpc("finish_media_deletion", { p_media_id: photo.id })).error?.code, "55000");
 
   // The owner's retry runs the full flow and only then reports success.
   assert.deepEqual(await deleteMediaFlow(p, photo.id), { ok: true, result: "deleted" });
-  const bytes = await admin.storage.from("media").download(path(photo));
-  assert.notEqual(bytes.error, null, "stored file must be gone");
+  for (const target of [path(photo), hiddenPath(photo)]) {
+    const bytes = await admin.storage.from("media").download(target);
+    assert.notEqual(bytes.error, null, "stored file must be gone");
+  }
   assert.deepEqual((await admin.from("media").select("id").eq("id", photo.id)).data, []);
   assert.deepEqual(await deleteMediaFlow(p, photo.id), { ok: true, result: "already_deleted" });
 
