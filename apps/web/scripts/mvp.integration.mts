@@ -539,8 +539,11 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
     // Settled state for the deleted owner.
     const rows = (await admin.from("media").select("id").eq("owner_id", racer.id)).data?.length ?? -1;
     const files = (await admin.storage.from("media").list(racer.id, { limit: 1000 })).data?.length ?? -1;
-    const userGone = (await admin.auth.admin.getUserById(racer.id)).error !== null;
-    const summary = { round, delay, cleanupError, rows, files, userGone, overlapped, outcomes: tally(outcomes) };
+    // Gone means Auth answers exactly 404 user_not_found, not any error.
+    const lookup = await admin.auth.admin.getUserById(racer.id);
+    const auth = lookup.error ? `${lookup.error.status}/${lookup.error.code}` : lookup.data.user ? "present" : "no_user_no_error";
+    const userGone = auth === "404/user_not_found";
+    const summary = { round, delay, cleanupError, rows, files, auth, overlapped, outcomes: tally(outcomes) };
     t.diagnostic(JSON.stringify(summary));
     if (overlapped === 0 || cleanupError || rows !== 0 || files !== 0 || !userGone || outcomes.some((o) => o === "after:published")) {
       problems.push(JSON.stringify(summary));
@@ -556,10 +559,13 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
     assert.equal(row.status, "published");
     const bytes = await anon.storage.from("media").download(row.storage_path);
     assert.equal(bytes.error, null, bytes.error?.message);
-    assert.equal(Buffer.from(await bytes.data!.arrayBuffer()).length, photo.bytes.length);
+    const stored = Buffer.from(await bytes.data!.arrayBuffer());
+    assert.equal(stored.length, photo.bytes.length, `${row.storage_path} size changed`);
+    assert.ok(stored.equals(photo.bytes), `${row.storage_path} bytes differ from the uploaded original`);
   }
   const controlFiles = (await admin.storage.from("media").list(control.id, { limit: 1000 })).data ?? [];
   assert.equal(controlFiles.length, controlAfter.length, "control owner's stored files all remain");
+  assert.deepEqual(controlFiles.map((f) => `${control.id}/${f.name}`).sort(), controlAfter.map((r) => r.storage_path).sort(), "control files match control rows");
   assert.ok(controlAfter.some((r) => r.id === controlBefore[0].id));
 
   assert.deepEqual(problems, [], "every round must overlap uploads and settle to zero rows, zero files and no auth user, with one cleanup call");
