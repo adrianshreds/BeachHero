@@ -1,6 +1,9 @@
 // Operator-only removal of one account and everything it uploaded, using the
 // service-role client. Order matters so bytes are never orphaned:
-//   1. mark the owner's media as being deleted (leaves every view at once),
+//   1. begin_account_deletion: refuse any new draft row or upload for the
+//      owner (waiting for ones already in progress to commit) and mark the
+//      owner's media as being deleted, in one transaction (leaves every view
+//      at once; see migration 20261202020000),
 //   2. remove every stored file in the owner's folder through the Storage API,
 //      and confirm the folder is empty,
 //   3. delete the media rows (reports go with them; the moderation audit
@@ -28,12 +31,8 @@ export type CleanupReport = { mediaRows: number; filesRemoved: number; userDelet
 export async function deleteAccountAndMedia(admin: SupabaseClient, userId: string): Promise<CleanupReport> {
   if (!UUID.test(userId)) throw new Error("userId must be a UUID");
 
-  const marked = await admin
-    .from("media")
-    .update({ deleting_at: new Date().toISOString() })
-    .eq("owner_id", userId)
-    .is("deleting_at", null);
-  if (marked.error) throw new Error(`marking media failed: ${marked.error.message}`);
+  const marked = await admin.rpc("begin_account_deletion", { p_user_id: userId });
+  if (marked.error) throw new Error(`starting account deletion failed: ${marked.error.message}`);
 
   const rows = await admin.from("media").select("id, storage_path").eq("owner_id", userId);
   if (rows.error) throw new Error(`reading media failed: ${rows.error.message}`);

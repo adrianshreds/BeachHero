@@ -696,5 +696,74 @@ do $$ begin
   end if;
 end $$;
 
+-- ---------------------------------------------------------------------------
+-- Account cleanup racing the owner's own uploads: once begin_account_deletion
+-- has run, the owner gets no new draft row and no new upload; others are
+-- unaffected. (The real overlap is exercised by mvp.integration.mts.)
+-- ---------------------------------------------------------------------------
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","role":"authenticated"}', true);
+insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path) values
+  ('77777777-7777-4777-8777-777777777777', 'dominical', date '2026-11-20', 'photo', 'image/jpeg',
+   '33333333-3333-4333-8333-333333333333/77777777-7777-4777-8777-777777777777.jpg');
+do $$ begin
+  if not public.media_object_uploadable('33333333-3333-4333-8333-333333333333/77777777-7777-4777-8777-777777777777.jpg') then
+    raise exception 'FAIL: owner cannot upload to their own draft';
+  end if;
+  begin
+    perform public.begin_account_deletion('33333333-3333-4333-8333-333333333333');
+    raise exception 'FAIL: a signed-in user started an account deletion';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform 1 from public.account_deletions;
+    raise exception 'FAIL: account_deletions is readable by users';
+  exception when insufficient_privilege then null; end;
+end $$;
+
+reset role;
+set local role service_role;
+do $$ begin
+  if public.begin_account_deletion('33333333-3333-4333-8333-333333333333') <> 1 then
+    raise exception 'FAIL: begin_account_deletion did not mark the owner''s draft';
+  end if;
+  if public.begin_account_deletion('33333333-3333-4333-8333-333333333333') <> 0 then
+    raise exception 'FAIL: begin_account_deletion is not idempotent';
+  end if;
+end $$;
+
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","role":"authenticated"}', true);
+do $$ begin
+  if public.media_object_uploadable('33333333-3333-4333-8333-333333333333/77777777-7777-4777-8777-777777777777.jpg') then
+    raise exception 'FAIL: upload allowed for an account being deleted';
+  end if;
+  begin
+    insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path)
+    values ('88888888-8888-4888-8888-888888888888', 'dominical', date '2026-11-20', 'photo', 'image/jpeg',
+            '33333333-3333-4333-8333-333333333333/88888888-8888-4888-8888-888888888888.jpg');
+    raise exception 'FAIL: new draft accepted for an account being deleted';
+  exception when insufficient_privilege then null; end;
+end $$;
+
+select set_config('request.jwt.claims', '{"sub":"22222222-2222-4222-8222-222222222222","role":"authenticated"}', true);
+insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path) values
+  ('66666666-6666-4666-8666-666666666666', 'dominical', date '2026-11-20', 'photo', 'image/jpeg',
+   '22222222-2222-4222-8222-222222222222/66666666-6666-4666-8666-666666666666.jpg');
+do $$ begin
+  if not public.media_object_uploadable('22222222-2222-4222-8222-222222222222/66666666-6666-4666-8666-666666666666.jpg') then
+    raise exception 'FAIL: another owner was blocked by someone else''s account deletion';
+  end if;
+end $$;
+
+-- The deletion record goes with the account.
+reset role;
+do $$ begin
+  delete from public.media where owner_id = '33333333-3333-4333-8333-333333333333';
+  delete from auth.users where id = '33333333-3333-4333-8333-333333333333';
+  if exists (select 1 from public.account_deletions) then
+    raise exception 'FAIL: account_deletions kept a row for a deleted account';
+  end if;
+end $$;
+
 select 'scaled_back_mvp.sql: all checks passed' as result;
 rollback;
