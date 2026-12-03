@@ -74,8 +74,10 @@ The service-role key is used only by the test process for synthetic fixture setu
 
 ## Release email-link sign-in
 
-1. Apply `20261203090000_password_login_opt_in.sql` to the target database. It leaves existing
-   accounts and password hashes intact and starts with no password opt-ins.
+1. Confirm the target supports Supabase's **Password Verification Attempt** hook. Hosted Supabase
+   provides it on Team and Enterprise. Apply `20261203090000_password_login_opt_in.sql` and
+   `20261203090100_normalize_disabled_password_grants.sql`. They preserve accounts and password
+   hashes and start with no historical password opt-ins.
 2. Enable the Email provider and new user signup. Require email confirmation. Set **Site URL** to
    the public origin and allow that exact origin followed by `/auth/callback`. Keep
    `{{ .ConfirmationURL }}` in both the Confirm signup and Magic Link templates so Supabase returns
@@ -90,18 +92,22 @@ The service-role key is used only by the test process for synthetic fixture setu
 4. At the approved release, supply the same public connection variables and
    `APP_ORIGIN=https://staging.beachhero.app` to the staging app. `APP_ORIGIN` is server-only
    and runtime-read. For production, use the approved production origin. Switch to the new
-   web build and enable the **Custom Access Token** Postgres hook
-   `public.beachhero_access_token` in the same release window. The local CLI already enables it.
+   web build and enable both Postgres hooks in the same release window:
+   **Password Verification Attempt** `public.beachhero_password_verification` and
+   **Custom Access Token** `public.beachhero_access_token`. The local CLI enables both.
 5. Before sending real invitations, verify mail delivery and the callback with an approved test
    inbox on the target. Check that anonymous gallery visits still work, that a rejected link can
    be replaced, and that an authenticated photographer can enable and use a password in Settings.
 
-The app also checks opt-in before setting password session cookies. The Auth hook is required to
-enforce that policy on Supabase's direct password endpoint. It blocks refresh for legacy
-password-only sessions without an opt-in. Already-issued access tokens can last until their
-configured expiry. Existing users can always request an email link and set a new password in Settings.
-If rollback requires the old password-first web build, restore that build and disable this hook
-only with release approval. Keeping the opt-in migration preserves any choices already recorded.
+The app checks opt-in before setting password session cookies. The Password Verification Attempt
+hook returns the same invalid-credentials response for a disabled password, a wrong password and
+an unknown email. The Custom Access Token hook still refuses sessions without opt-in if the
+verification hook is missing, but it cannot set the same provider error code. Keep the release on hold
+if the target cannot enable both hooks. The token hook also blocks refresh for legacy password-only
+sessions without opt-in. Already-issued access tokens can last until expiry. Existing users can
+always use an email link and set a new password in Settings.
+If rollback requires the old password-first web build, restore it and disable both hooks only
+with release approval. Keeping the migrations preserves choices already recorded.
 
 ## Deleting media
 

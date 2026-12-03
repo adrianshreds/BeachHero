@@ -17,6 +17,7 @@ const PHOTO = fileURLToPath(new URL("./fixtures/synthetic-photo.jpg", import.met
 const AUTH_OPTIONS = { auth: { persistSession: false, autoRefreshToken: false } };
 const LINK_NOTICE = /^Check your email for a sign-in link\./;
 const PASSWORD_REJECTED = "Could not sign in with that password. Use an email link to sign in.";
+const INVALID_CREDENTIALS = { code: "invalid_credentials", message: "Invalid login credentials" };
 const PROXY_HEADERS = { "x-forwarded-host": "0.0.0.0:3000", "x-forwarded-proto": "http" };
 
 async function cleanUpPhotographer(admin: SupabaseClient, email: string) {
@@ -93,6 +94,18 @@ async function enterPassword(page: Page, email: string, password: string) {
   return form;
 }
 
+async function assertInvalidCredentials(supabaseUrl: string, key: string, email: string, password: string) {
+  const response = await fetch(new URL("/auth/v1/token?grant_type=password", supabaseUrl), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", apikey: key, "X-Supabase-Api-Version": "2024-01-01" },
+    body: JSON.stringify({ email, password }),
+  });
+  assert.equal(response.status, 400);
+  const body = await response.json() as Record<string, unknown>;
+  assert.deepEqual(Object.keys(body).sort(), ["code", "message"], "A rejected grant must only contain the standard error");
+  assert.deepEqual({ code: body.code, message: body.message }, INVALID_CREDENTIALS);
+}
+
 test("HERO-1: email links, existing-user transition, password opt-in and anonymous photo discovery", { timeout: 90_000 }, async (t) => {
   const appUrl = localUrl("APP_URL");
   const supabaseUrl = localUrl("NEXT_PUBLIC_SUPABASE_URL");
@@ -101,7 +114,6 @@ test("HERO-1: email links, existing-user transition, password opt-in and anonymo
   const publicKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   assert.ok(serviceKey && publicKey, "Local Supabase test keys are required");
   const admin = createClient(supabaseUrl, serviceKey, AUTH_OPTIONS);
-  const publicClient = createClient(supabaseUrl, publicKey, AUTH_OPTIONS);
   const run = randomUUID();
   const email = `hero-1-${run}@beachhero.invalid`;
   const legacyEmail = `hero-1-legacy-${run}@beachhero.invalid`;
@@ -189,8 +201,9 @@ test("HERO-1: email links, existing-user transition, password opt-in and anonymo
   });
   assert.ifError(old.error);
   assert.ok(old.data.user);
-  const provider = await publicClient.auth.signInWithPassword({ email: legacyEmail, password: legacyPassword });
-  assert.match(provider.error?.message ?? "", /Sign in with an email link/, "Supabase itself must reject a historical password");
+  await assertInvalidCredentials(supabaseUrl, publicKey, legacyEmail, legacyPassword);
+  await assertInvalidCredentials(supabaseUrl, publicKey, legacyEmail, `Wrong1-${run}`);
+  await assertInvalidCredentials(supabaseUrl, publicKey, `missing-${run}@beachhero.invalid`, legacyPassword);
   await page.goto(`${appUrl}/login?next=%2Fsettings`);
   const failure = await enterPassword(page, legacyEmail, legacyPassword);
   const legacyError = failure.getByRole("alert").filter({ hasText: PASSWORD_REJECTED });
@@ -200,6 +213,8 @@ test("HERO-1: email links, existing-user transition, password opt-in and anonymo
   assert.equal(await sendLink(page, legacyEmail), notice);
   const legacyMail = await readMailLink(mailUrl, supabaseUrl, appUrl, legacyEmail);
   await followLink(page, legacyMail.link, "/settings");
+  await assertInvalidCredentials(supabaseUrl, publicKey, legacyEmail, legacyPassword);
+  await page.reload();
   await enable.waitFor();
   await newPassword.fill(legacyReplacement);
   await confirm.fill(legacyReplacement);

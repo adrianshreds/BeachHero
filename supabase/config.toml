@@ -289,6 +289,10 @@ max_frequency = "5s"
 enabled = true
 uri = "pg-functions://postgres/public/beachhero_access_token"
 
+[auth.hook.password_verification_attempt]
+enabled = true
+uri = "pg-functions://postgres/public/beachhero_password_verification"
+
 # Configure one of the supported SMS providers: `twilio`, `twilio_verify`, `messagebird`, `textlocal`, `vonage`.
 [auth.sms.twilio]
 enabled = false

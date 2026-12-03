@@ -775,13 +775,25 @@ values ('ad2509e7-93aa-40d0-9f2f-9dd1d95b3627', 'authenticated', 'authenticated'
 
 do $$ begin
   if has_function_privilege('anon', 'public.begin_password_setup()', 'execute') or
-     has_function_privilege('authenticated', 'public.beachhero_access_token(jsonb)', 'execute') then
+     has_function_privilege('authenticated', 'public.beachhero_access_token(jsonb)', 'execute') or
+     has_function_privilege('anon', 'public.beachhero_password_verification(jsonb)', 'execute') or
+     has_function_privilege('authenticated', 'public.beachhero_password_verification(jsonb)', 'execute') then
     raise exception 'FAIL: password setup or the Auth hook is exposed to the wrong role';
   end if;
   if not public.beachhero_access_token(
     '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","authentication_method":"password","claims":{}}'
   ) ? 'error' then
     raise exception 'FAIL: a historical password received a session';
+  end if;
+  if public.beachhero_password_verification(
+    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","valid":true}'
+  ) <> '{"decision":"reject","message":"Invalid login credentials","should_logout_user":false}'::jsonb then
+    raise exception 'FAIL: a historical password did not use the native invalid-credentials rejection';
+  end if;
+  if public.beachhero_password_verification(
+    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","valid":false}'
+  ) <> '{"decision":"continue"}'::jsonb then
+    raise exception 'FAIL: an incorrect password did not use normal Auth verification';
   end if;
   if not public.beachhero_access_token(
     '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","authentication_method":"token_refresh","claims":{"amr":[{"method":"password"}]}}'
@@ -828,6 +840,13 @@ do $$ begin
 end $$;
 
 reset role;
+do $$ begin
+  if public.beachhero_password_verification(
+    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","valid":true}'
+  ) <> '{"decision":"continue"}'::jsonb then
+    raise exception 'FAIL: the password set in Settings was rejected';
+  end if;
+end $$;
 update auth.users set encrypted_password = 'synthetic-provider-update'
 where id = 'ad2509e7-93aa-40d0-9f2f-9dd1d95b3627';
 do $$ begin
