@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { deleteMediaAction, publishFormAction, updateCaptionAction } from "@/app/actions/media";
 import { reportMediaAction } from "@/app/actions/reports";
+import { CoastalShell } from "@/components/coastal-shell";
 import { HideForm } from "@/components/hide-form";
 import { getViewer } from "@/lib/auth";
 import { formatDate } from "@/lib/beaches";
@@ -73,12 +74,53 @@ export default async function MediaPage({ params, searchParams }: Props) {
   const title = item.caption ?? (item.kind === "clip" ? "Surf clip" : "Surf photo");
   const reportMsg = query.report ? REPORT_MESSAGES[query.report] : undefined;
   const modMsg = query.mod ? MOD_MESSAGES[query.mod] : undefined;
+  const gallery = `/gallery?beach=${encodeURIComponent(item.beach_id)}&date=${item.captured_on}`;
+  const beachName = beach?.name ?? item.beach_id;
+  const preview = !deleting && (item.status !== "hidden" || isModerator) ? (
+    <div className="viewer">
+      {item.kind === "photo" ? (
+        <img src={src} alt={title} />
+      ) : (
+        <video src={src} controls playsInline preload="metadata" aria-label={title} />
+      )}
+    </div>
+  ) : null;
+
+  if (!user) {
+    return (
+      <CoastalShell active="footage" guest>
+        <div className="coastal-heading">
+          <h1>Footage detail</h1>
+          <p>{item.kind === "clip" ? "Published clip" : "Published photo"}</p>
+        </div>
+        <div className="coastal-columns">
+          <section className="coastal-detail" aria-labelledby="footage-title">
+            {preview}
+            <div>
+              <h2 id="footage-title">{title}</h2>
+              <p>{beachName} · {formatDate(item.captured_on)}</p>
+            </div>
+          </section>
+          <div className="coastal-side-stack">
+            <Link className="coastal-button coastal-button-secondary" href={gallery}>Back to results</Link>
+            <section className="coastal-help coastal-report" aria-labelledby="guest-report-heading">
+              <h2 id="guest-report-heading">Report</h2>
+              {reportMsg ? (
+                <p className={reportMsg.error ? "error" : "ok"} role="status">{reportMsg.text}</p>
+              ) : null}
+              <p><Link href={`/login?next=/media/${id}`}>Sign in</Link> to report this.</p>
+            </section>
+          </div>
+        </div>
+      </CoastalShell>
+    );
+  }
 
   return (
     <>
       <p>
-        <Link href={`/gallery?beach=${encodeURIComponent(item.beach_id)}&date=${item.captured_on}`}>
-          ← {beach?.name ?? item.beach_id}, {formatDate(item.captured_on)}
+        <Link href={gallery}>
+          ← {beachName}, {formatDate(item.captured_on)}
         </Link>
       </p>
       <h1>{title}</h1>
@@ -113,18 +155,10 @@ export default async function MediaPage({ params, searchParams }: Props) {
         </p>
       ) : null}
 
-      {!deleting && (item.status !== "hidden" || isModerator) ? (
-        <div className="viewer">
-          {item.kind === "photo" ? (
-            <img src={src} alt={title} />
-          ) : (
-            <video src={src} controls playsInline preload="metadata" aria-label={title} />
-          )}
-        </div>
-      ) : null}
+      {preview}
 
       <p className="muted">
-        {item.kind === "clip" ? "Clip" : "Photo"} · {beach?.name ?? item.beach_id} · {formatDate(item.captured_on)}
+        {item.kind === "clip" ? "Clip" : "Photo"} · {beachName} · {formatDate(item.captured_on)}
       </p>
 
       {isOwner && item.status === "draft" && !deleting ? (
@@ -168,11 +202,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
               {reportMsg.text}
             </p>
           ) : null}
-          {!user ? (
-            <p>
-              <Link href={`/login?next=/media/${id}`}>Sign in</Link> to report this.
-            </p>
-          ) : alreadyReported ? (
+          {alreadyReported ? (
             <p className="muted">You reported this. A moderator will review it.</p>
           ) : (
             <form className="stack" action={reportMediaAction}>

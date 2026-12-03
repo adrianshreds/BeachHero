@@ -32,7 +32,7 @@ export function searchForm(page: Page) {
   return {
     beach: form.getByRole("combobox", { name: "Beach", exact: true }),
     date: form.getByLabel("Date", { exact: true }),
-    submit: form.getByRole("button", { name: "Find photos and clips", exact: true }),
+    submit: form.getByRole("button", { name: "Find footage", exact: true }),
   };
 }
 

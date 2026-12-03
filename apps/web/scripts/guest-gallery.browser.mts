@@ -143,23 +143,27 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   const main = page.getByRole("main");
   const gallery = main.getByRole("list", { name: "Published media" });
   const form = searchForm(page);
-  const photoCard = gallery.getByRole("link", { name: `Open photo: ${captions.photo}`, exact: true });
-  const clipCard = gallery.getByRole("link", { name: `Open clip: ${captions.clip}`, exact: true });
+  const photoCard = gallery.getByRole("link", { name: `View footage: ${captions.photo} (photo)`, exact: true });
+  const clipCard = gallery.getByRole("link", { name: `View footage: ${captions.clip} (clip)`, exact: true });
+  const changeSearch = main.getByRole("link", { name: "Change search", exact: true });
+  const backToResults = main.getByRole("link", { name: "Back to results", exact: true });
 
   await page.goto(`${appUrl}/`);
-  await main.getByRole("heading", { name: "Find your surf photos and clips" }).waitFor();
+  await main.getByRole("heading", { name: "Your surf", exact: true }).waitFor();
   await assertGuest(page);
   await assertNoOverflow(page);
+  await main.getByRole("link", { name: "Find footage", exact: true }).tap();
+  await main.getByRole("heading", { name: "Find your footage", exact: true }).waitFor();
 
   await form.date.fill(DATE);
   await form.submit.tap();
   assert.ok(await form.beach.evaluate((beach: HTMLSelectElement) => beach.validity.valueMissing));
-  assert.equal(new URL(page.url()).pathname, "/", "A missing beach must keep the visitor on the search form");
+  assert.equal(new URL(page.url()).search, "", "A missing beach must keep the visitor on the search form");
   await form.beach.selectOption({ label: BEACH.name });
   await form.date.fill("");
   await form.submit.tap();
   assert.ok(await form.date.evaluate((date: HTMLInputElement) => date.validity.valueMissing));
-  assert.equal(new URL(page.url()).pathname, "/", "A missing date must keep the visitor on the search form");
+  assert.equal(new URL(page.url()).search, "", "A missing date must keep the visitor on the search form");
 
   await submitSearch(page, BEACH, DATE);
   await photoCard.waitFor();
@@ -171,26 +175,30 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   await assertDecodedFixturePhoto(main.getByRole("img", { name: captions.photo, exact: true }));
   await assertNoOverflow(page);
 
-  await main.getByRole("link", { name: /^← Pavones,/ }).tap();
+  await backToResults.tap();
   await clipCard.waitFor();
+  await changeSearch.tap();
   assert.equal(await form.beach.inputValue(), BEACH.id);
   assert.equal(await form.date.inputValue(), DATE);
   await assertNoOverflow(page);
 
+  await submitSearch(page, BEACH, DATE);
   await clipCard.tap();
   await assertGuestMedia(page, captions.clip);
   await playAndScrub(page, main.locator("video[controls]").and(main.getByLabel(captions.clip, { exact: true })));
   await assertNoOverflow(page);
 
-  await main.getByRole("link", { name: /^← Pavones,/ }).tap();
+  await backToResults.tap();
   await photoCard.waitFor();
   for (const [beach, date] of [[BEACH, OTHER_DATE], [OTHER_BEACH, DATE]] as const) {
+    await changeSearch.tap();
     await submitSearch(page, beach, date);
     await main.getByText("Nothing published for this beach and day yet.", { exact: false }).waitFor();
     assert.equal(await gallery.count(), 0);
     await assertNoOverflow(page);
   }
 
+  await changeSearch.tap();
   await submitSearch(page, BEACH, INVALID_DATE);
   const alert = main.getByRole("alert");
   await alert.waitFor();

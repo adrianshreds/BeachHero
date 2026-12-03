@@ -11,18 +11,19 @@ export function MediaCard({ item }: { item: PublicMedia }) {
   const src = `/api/media/${item.id}`;
   const label = item.caption ?? (item.kind === "clip" ? "Surf clip" : "Surf photo");
   return (
-    <li className="card">
-      <Link href={`/media/${item.id}`} className="thumb" aria-label={`Open ${item.kind}: ${label}`}>
-        {item.kind === "photo" ? (
-          <img src={src} alt={label} loading="lazy" />
-        ) : (
-          <>
+    <li className="coastal-card">
+      <Link href={`/media/${item.id}`} aria-label={`View footage: ${label} (${item.kind})`}>
+        <div className="coastal-thumb">
+          {item.kind === "photo" ? (
+            <img src={src} alt="" loading="lazy" />
+          ) : (
             <video src={`${src}#t=0.1`} preload="metadata" muted playsInline aria-hidden="true" />
-            <span className="badge clip">Clip</span>
-          </>
-        )}
+          )}
+        </div>
+        <h2>{label}</h2>
+        <p>{item.kind === "clip" ? "Surf clip" : "Surf photo"}</p>
+        <span className="coastal-button">View footage</span>
       </Link>
-      <div className="meta">{label}</div>
     </li>
   );
 }

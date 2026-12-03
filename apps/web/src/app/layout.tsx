@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import { getViewer } from "@/lib/auth";
 import "./globals.css";
+import "./coastal.css";
 
 export const metadata: Metadata = {
   title: "BeachHero",

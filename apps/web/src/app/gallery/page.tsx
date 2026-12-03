@@ -1,28 +1,43 @@
 import Link from "next/link";
+import { CoastalShell } from "@/components/coastal-shell";
 import { MediaCard, type PublicMedia } from "@/components/media-card";
 import { SearchForm } from "@/components/search-form";
+import { getViewer } from "@/lib/auth";
 import { formatDate, listBeaches } from "@/lib/beaches";
 import { isBeachId, parseCaptureDate } from "@/lib/media/rules";
-import { createClient } from "@/lib/supabase/server";
 
-type Props = { searchParams: Promise<{ beach?: string; date?: string }> };
+type Props = { searchParams: Promise<{ beach?: string | string[]; date?: string | string[]; edit?: string }> };
 
 export default async function GalleryPage({ searchParams }: Props) {
   const params = await searchParams;
-  const supabase = await createClient();
+  const { supabase, user } = await getViewer();
   const beaches = await listBeaches(supabase);
   const beach = isBeachId(params.beach) ? beaches.find((b) => b.id === params.beach) : undefined;
   const date = parseCaptureDate(params.date);
+  const submitted = params.edit !== "1" && (params.beach !== undefined || params.date !== undefined);
 
-  if (!beach || !date) {
+  if (!submitted || !beach || !date) {
     return (
-      <>
-        <h1>Find media</h1>
-        <p className="error" role="alert">
-          {!beach ? "Choose a beach from the list." : "Choose a valid date that is not in the future."}
-        </p>
-        <SearchForm beaches={beaches} beach={beach?.id} date={params.date} />
-      </>
+      <CoastalShell active="footage" guest={!user}>
+        <div className="coastal-heading">
+          <h1>Find your footage</h1>
+          <p>Choose where and when you surfed.</p>
+        </div>
+        <div className="coastal-columns">
+          <div>
+            {submitted ? (
+              <p className="coastal-alert" role="alert">
+                {!beach ? "Choose a beach from the list." : "Choose a valid date that is not in the future."}
+              </p>
+            ) : null}
+            <SearchForm beaches={beaches} beach={beach?.id} date={typeof params.date === "string" ? params.date : undefined} />
+          </div>
+          <aside className="coastal-help">
+            <h2>Published footage</h2>
+            <p>Choose a beach and surf date to find published photos and clips. You can view them without signing in.</p>
+          </aside>
+        </div>
+      </CoastalShell>
     );
   }
 
@@ -35,35 +50,52 @@ export default async function GalleryPage({ searchParams }: Props) {
     .eq("captured_on", date)
     .order("published_at", { ascending: false })
     .limit(200);
-
   const items = (data ?? []) as PublicMedia[];
+  const resultUrl = `/gallery?beach=${encodeURIComponent(beach.id)}&date=${date}`;
+  const editUrl = `${resultUrl}&edit=1`;
 
   return (
-    <>
-      <h1>
-        {beach.name}, {formatDate(date)}
-      </h1>
-      <SearchForm beaches={beaches} beach={beach.id} date={date} />
-      {error ? (
-        <p className="error" role="alert">
-          Could not load media right now. Try again.
-        </p>
-      ) : items.length === 0 ? (
-        <p className="muted">
-          Nothing published for this beach and day yet. Try another day, or <Link href="/">go back</Link>.
-        </p>
-      ) : (
-        <>
-          <p className="muted">
-            {items.length} {items.length === 1 ? "item" : "items"}
-          </p>
-          <ul className="grid" aria-label="Published media">
-            {items.map((item) => (
-              <MediaCard key={item.id} item={item} />
-            ))}
-          </ul>
-        </>
-      )}
-    </>
+    <CoastalShell active="footage" guest={!user}>
+      <div className="coastal-heading">
+        <h1>{!error && items.length === 0 ? "No footage yet" : "Your footage"}</h1>
+        <p>Published photos and clips</p>
+      </div>
+      <div className="coastal-columns coastal-results">
+        <div className="coastal-results-context">
+          <dl className="coastal-summary">
+            <div><dt>Beach</dt><dd>{beach.name}</dd></div>
+            <div><dt>Date</dt><dd>{formatDate(date)}</dd></div>
+          </dl>
+          {items.length > 0 && !error ? (
+            <Link className="coastal-button coastal-button-secondary" href={editUrl}>Change search</Link>
+          ) : null}
+        </div>
+        <div className="coastal-results-list">
+          {error ? (
+            <>
+              <p className="coastal-alert" role="alert">Could not load media right now. Try again.</p>
+              <a className="coastal-button" href={resultUrl}>Try again</a>
+              <Link className="coastal-button coastal-button-secondary" href={editUrl}>Change search</Link>
+            </>
+          ) : items.length === 0 ? (
+            <>
+              <section className="coastal-note coastal-empty">
+                <h2>Nothing published for this beach and day yet.</h2>
+                <p>Try another date or beach, or check again later.</p>
+              </section>
+              <Link className="coastal-button" href={editUrl}>Change search</Link>
+              <Link className="coastal-button coastal-button-secondary" href="/gallery">Back to footage</Link>
+            </>
+          ) : (
+            <>
+              <p className="coastal-count">{items.length} {items.length === 1 ? "result" : "results"}</p>
+              <ul className="coastal-gallery" aria-label="Published media">
+                {items.map((item) => <MediaCard key={item.id} item={item} />)}
+              </ul>
+            </>
+          )}
+        </div>
+      </div>
+    </CoastalShell>
   );
 }

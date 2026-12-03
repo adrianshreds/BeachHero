@@ -229,12 +229,13 @@ test("HERO-1: email links, existing-user transition, password opt-in and anonymo
   const guest = await newMobilePage(browser, VIEWPORT);
   await guest.goto(appUrl);
   await assertGuest(guest);
+  await guest.getByRole("main").getByRole("link", { name: "Find footage", exact: true }).tap();
   const search = searchForm(guest);
   await search.beach.selectOption({ label: BEACH });
   await search.date.fill(DATE);
   await search.submit.tap();
   const gallery = guest.getByRole("list", { name: "Published media" });
-  const card = gallery.getByRole("link", { name: `Open photo: ${caption}`, exact: true });
+  const card = gallery.getByRole("link", { name: `View footage: ${caption} (photo)`, exact: true });
   await card.waitFor();
   assert.equal(await card.count(), 1);
   assert.equal(await card.getAttribute("href"), detail);

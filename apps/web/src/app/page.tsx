@@ -1,11 +1,11 @@
+/* eslint-disable @next/next/no-img-element -- local icons are exact Figma exports */
 import Link from "next/link";
-import { SearchForm } from "@/components/search-form";
+import { CoastalShell } from "@/components/coastal-shell";
+import { getViewer } from "@/lib/auth";
 import { formatDate, listBeaches } from "@/lib/beaches";
-import { createClient } from "@/lib/supabase/server";
 
 export default async function Home() {
-  const supabase = await createClient();
-  const beaches = await listBeaches(supabase);
+  const { supabase, user } = await getViewer();
   const { data: recent } = await supabase
     .from("media")
     .select("beach_id, captured_on")
@@ -23,27 +23,42 @@ export default async function Home() {
     days.push(row);
     if (days.length >= 8) break;
   }
-  const beachName = new Map(beaches.map((b) => [b.id, b.name]));
+  const beachName = new Map((days.length ? await listBeaches(supabase) : []).map((b) => [b.id, b.name]));
 
   return (
-    <>
-      <h1>Find your surf photos and clips</h1>
-      <p className="muted">Pick the beach and the day you surfed. No account needed to look.</p>
-      <SearchForm beaches={beaches} />
-      {days.length > 0 ? (
-        <section aria-labelledby="recent-heading">
-          <h2 id="recent-heading">Recently published</h2>
-          <ul>
-            {days.map((d) => (
-              <li key={`${d.beach_id}|${d.captured_on}`}>
-                <Link href={`/gallery?beach=${encodeURIComponent(d.beach_id)}&date=${d.captured_on}`}>
-                  {beachName.get(d.beach_id) ?? d.beach_id}, {formatDate(d.captured_on)}
-                </Link>
-              </li>
-            ))}
-          </ul>
+    <CoastalShell active="home" guest={!user}>
+      <div className="coastal-heading">
+        <h1>Your surf</h1>
+        <p>Find photos and clips from the day you surfed.</p>
+      </div>
+      <div className="coastal-columns">
+        <section className="coastal-home-card" aria-labelledby="find-heading">
+          <div className="coastal-icon-tile"><img src="/coastal/camera.svg" alt="" /></div>
+          <h2 id="find-heading">Find your footage</h2>
+          <p>Search by beach and date to see what photographers have published.</p>
+          <Link className="coastal-button" href="/gallery">Find footage</Link>
         </section>
-      ) : null}
-    </>
+        <div className="coastal-side-stack">
+          <section className="coastal-note" aria-labelledby="public-gallery-heading">
+            <h2 id="public-gallery-heading"><img src="/coastal/shield.svg" alt="" /> No account needed</h2>
+            <p>Browse published photos and clips without signing in.</p>
+          </section>
+          {days.length > 0 ? (
+            <section className="coastal-recent" aria-labelledby="recent-heading">
+              <h2 id="recent-heading">Recently published</h2>
+              <ul>
+                {days.map((d) => (
+                  <li key={`${d.beach_id}|${d.captured_on}`}>
+                    <Link href={`/gallery?beach=${encodeURIComponent(d.beach_id)}&date=${d.captured_on}`}>
+                      {beachName.get(d.beach_id) ?? d.beach_id}, {formatDate(d.captured_on)}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+        </div>
+      </div>
+    </CoastalShell>
   );
 }
