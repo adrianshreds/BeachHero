@@ -18,6 +18,10 @@ type Role = keyof typeof launchKeys;
 type Env = Record<string, string | undefined>;
 
 export function assertCleanParent(names: string[]) {
+  // Node's child-process debug output can include the explicitly passed env.
+  if (names.includes("NODE_DEBUG")) {
+    throw new PreviewLaunchError("Unset NODE_DEBUG before starting the local preview");
+  }
   const operator = /^(?:(?:SUPABASE_|BEACHHERO_)?(?:SERVICE(?:_ROLE)?_KEY|SERVICE_ROLE|SECRET_KEY|(?:LOCAL_)?JWT_SECRET|DB_URL|DB_PASSWORD)|SUPABASE_ACCESS_TOKEN|(?:GOTRUE|PGRST)_JWT_SECRET|(?:DATABASE|POSTGRES)(?:_[A-Z0-9]+)*_(?:URL|PASSWORD)|PG(?:PASSWORD|PASSFILE|SERVICE|SERVICEFILE))$/i;
   if (names.some((name) => operator.test(name))) {
     throw new PreviewLaunchError("Start this preview from a shell without operator credentials");

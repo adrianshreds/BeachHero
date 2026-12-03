@@ -1,6 +1,6 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ExecFileOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,10 @@ import {
   assertCleanParent, assertLoopbackBindings, assertLoopbackNetwork, assertNoNextEnvFiles, childEnvironment,
   localOrigin, PreviewLaunchError, previewPorts, previewSupabaseConfig,
 } from "./lib/preview-launch-policy.mts";
+import {
+  cleanupPreview, previewErrorMessage, PreviewLaunchInterrupted, previewNetworkLabel, runWithPreviewCleanup,
+  type PreviewResources, type PreviewRuntime,
+} from "./lib/preview-launch-cleanup.mts";
 
 const execute = promisify(execFile);
 const web = fileURLToPath(new URL("../", import.meta.url));
@@ -17,22 +21,35 @@ const supabase = fileURLToPath(new URL("../../../supabase/", import.meta.url));
 const tooling = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", DOCKER_HOST: "unix:///var/run/docker.sock" };
 const next = join(web, "node_modules/next/dist/bin/next");
 
-async function run(command: string, args: string[], label: string, cwd: string, env: NodeJS.ProcessEnv) {
+async function run(
+  command: string, args: string[], label: string, cwd: string, env: NodeJS.ProcessEnv,
+  limits: Pick<ExecFileOptions, "signal" | "timeout">,
+) {
   try {
-    return (await execute(command, args, { cwd, env })).stdout;
-  } catch {
+    return (await execute(command, args, { cwd, env, ...limits, killSignal: "SIGKILL" })).stdout;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError" && limits.signal?.aborted) {
+      throw limits.signal.reason;
+    }
     // CLI errors can include command output, URLs and credentials.
     throw new PreviewLaunchError(`${label} failed`);
   }
 }
 
-function startRuntime(args: string[], env: NodeJS.ProcessEnv) {
-  const processHandle = spawn(process.execPath, args, { cwd: web, env, stdio: "ignore" });
+function startRuntime(name: PreviewRuntime["name"], args: string[], env: NodeJS.ProcessEnv): PreviewRuntime {
+  const child = spawn(process.execPath, args, { cwd: web, env, stdio: "ignore" });
+  let finished = false;
   const exited = new Promise<void>((resolve) => {
-    processHandle.once("error", () => resolve());
-    processHandle.once("exit", () => resolve());
+    const settled = () => {
+      finished = true;
+      resolve();
+    };
+    child.on("error", () => {
+      if (child.pid === undefined) settled();
+    });
+    child.once("exit", settled);
   });
-  return { processHandle, exited };
+  return { name, child, exited, hasExited: () => finished };
 }
 
 async function isReady(url: string, status: number) {
@@ -49,21 +66,23 @@ async function launch() {
   const project = `bhpreview${randomBytes(6).toString("hex")}`;
   const network = `${project}-loopback`;
   const privateDir = await mkdtemp("/tmp/beachhero-auth-preview-");
-  const docker = (args: string[], label: string) => run("docker", args, label, privateDir, tooling);
-  const cli = (args: string[], label: string) =>
-    run("supabase", ["--workdir", privateDir, "--network-id", network, ...args], label, privateDir, tooling);
-  const node = (args: string[], label: string, env: NodeJS.ProcessEnv) => run(process.execPath, args, label, web, env);
-
+  const scope = { project, network, privateDir };
+  const resources: PreviewResources = { runtimes: [], network: "idle", stack: "idle" };
   const controller = new AbortController();
-  const stop = () => controller.abort();
+  const stop = () => controller.abort(new PreviewLaunchInterrupted());
+  const limits = (timeout?: number) => timeout === undefined ? { signal: controller.signal } : { timeout };
+  const docker = (args: string[], label: string, timeout?: number) =>
+    run("docker", args, label, privateDir, tooling, limits(timeout));
+  const cli = (args: string[], label: string, timeout?: number) =>
+    run("supabase", ["--workdir", privateDir, "--network-id", network, ...args], label, privateDir, tooling, limits(timeout));
+  const node = (args: string[], label: string, env: NodeJS.ProcessEnv) =>
+    run(process.execPath, args, label, web, env, limits());
+
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   const stopped = new Promise<void>((resolve) => controller.signal.addEventListener("abort", () => resolve(), { once: true }));
-  const runtimes: ReturnType<typeof startRuntime>[] = [];
-  let networkCreated = false;
-  let stackStarted = false;
 
-  try {
+  const start = async () => {
     await mkdir(join(privateDir, "supabase"));
     await cp(join(supabase, "migrations"), join(privateDir, "supabase/migrations"), { recursive: true });
     const config = previewSupabaseConfig(await readFile(join(supabase, "config.toml"), "utf8"), project, ports);
@@ -77,10 +96,13 @@ async function launch() {
     if ((await cli(["--version"], "Supabase CLI version check")).trim() !== "2.122.0") {
       throw new PreviewLaunchError("Use Supabase CLI 2.122.0 for the verified loopback startup path");
     }
+    console.log(`Disposable project ${project} on network ${network}
+Private work directory ${privateDir}`);
+    resources.network = "pending";
     await docker(["network", "create", "--driver", "bridge", "--ipv6=false",
-      "--opt", "com.docker.network.bridge.host_binding_ipv4=127.0.0.1",
+      "--label", previewNetworkLabel(project), "--opt", "com.docker.network.bridge.host_binding_ipv4=127.0.0.1",
       "--opt", "com.docker.network.bridge.gateway_mode_ipv4=nat", network], "Loopback network creation");
-    networkCreated = true;
+    resources.network = "complete";
     const verifyNetwork = async () => assertLoopbackNetwork(await docker(["network", "inspect", network, "--format",
       '{{.Driver}}|{{.EnableIPv6}}|{{index .Options "com.docker.network.bridge.host_binding_ipv4"}}|'
         + '{{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}|'
@@ -91,8 +113,9 @@ async function launch() {
     console.log("Starting a fresh Supabase project on the dedicated loopback network");
     // Start always uses the verified network. The database reset command
     // recreates a container through a different path and is never used here.
-    stackStarted = true;
+    resources.stack = "pending";
     await cli(["start", "-x", "studio,edge-runtime,logflare,vector"], "Supabase startup");
+    resources.stack = "complete";
     await verifyNetwork();
     const [networkContainers, projectContainers] = await Promise.all([
       docker(["ps", "--all", "--filter", `network=${network}`, "--format", "{{.ID}}"], "Preview network container check"),
@@ -147,10 +170,11 @@ async function launch() {
     await node([next, "build"], "Preview production build", childEnvironment("build", publicConfig, tooling.PATH));
     if (controller.signal.aborted) return;
     await assertNoNextEnvFiles(web);
-    const bridge = startRuntime(["--import", "tsx", join(web, "scripts/local-token-bridge.mts")], bridgeEnv);
-    const app = startRuntime([next, "start", "--hostname", "127.0.0.1", "--port", String(ports.app)], appEnv);
-    runtimes.push(bridge, app);
-    const ended = Promise.race(runtimes.map((runtime) => runtime.exited)).then(() => {
+    const bridge = startRuntime("bridge", ["--import", "tsx", join(web, "scripts/local-token-bridge.mts")], bridgeEnv);
+    resources.runtimes.push(bridge);
+    const app = startRuntime("app", [next, "start", "--hostname", "127.0.0.1", "--port", String(ports.app)], appEnv);
+    resources.runtimes.push(app);
+    const ended = Promise.race(resources.runtimes.map((runtime) => runtime.exited)).then(() => {
       if (!controller.signal.aborted) throw new PreviewLaunchError("A local preview process exited");
     });
 
@@ -163,28 +187,30 @@ async function launch() {
     };
     await Promise.race([ready(), ended, stopped]);
     if (controller.signal.aborted) return;
-    console.log(`Preview ${appOrigin}\nTest inbox ${localOrigin(ports.inbox)}\nDisposable project ${project}`);
+    console.log(`Preview ${appOrigin}\nTest inbox ${localOrigin(ports.inbox)}`);
     await Promise.race([ended, stopped]);
+  };
+
+  try {
+    return await runWithPreviewCleanup(scope, start, () => {
+      stop();
+      return cleanupPreview(scope, resources, {
+        cli, docker,
+        remove: async (path, recursive) => {
+          await run("/bin/rm", [recursive ? "-rf" : "-f", "--", path],
+            "Private file cleanup", web, { PATH: tooling.PATH }, limits(5_000));
+        },
+      });
+    }, console.error);
   } finally {
-    stop();
-    try {
-      for (const runtime of runtimes) runtime.processHandle.kill("SIGTERM");
-      await Promise.all(runtimes.map((runtime) => runtime.exited));
-      // The ID is generated for this invocation. This removes only its fresh
-      // local containers and volumes, leaving other preview projects alone.
-      if (stackStarted) await cli(["stop", "--project-id", project, "--no-backup"], "Disposable project cleanup");
-      if (networkCreated) await docker(["network", "rm", network], "Dedicated network cleanup");
-    } finally {
-      process.off("SIGINT", stop);
-      process.off("SIGTERM", stop);
-      await rm(privateDir, { recursive: true, force: true });
-    }
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
   }
 }
 
 try {
-  await launch();
+  process.exitCode = await launch();
 } catch (error) {
-  console.error(error instanceof PreviewLaunchError ? error.message : "Local preview startup failed");
+  console.error(previewErrorMessage(error));
   process.exitCode = 1;
 }

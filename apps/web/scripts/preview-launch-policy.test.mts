@@ -30,6 +30,16 @@ test("preview launch rejects operator credentials before running local tooling",
   assert.ok(!result.stderr.includes(sentinel));
 });
 
+test("preview launch rejects the inherited NODE_DEBUG name before starting tooling", () => {
+  assert.throws(() => assertCleanParent(["PATH", "NODE_DEBUG"]), /Unset NODE_DEBUG/);
+  const result = spawnSync(process.execPath, [
+    "--experimental-strip-types", new URL("./launch-better-auth-preview.mts", import.meta.url).pathname,
+  ], { encoding: "utf8", env: { PATH: "/nonexistent", NODE_DEBUG: sentinel } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Unset NODE_DEBUG before starting the local preview/);
+  assert.equal(result.stdout, "");
+});
+
 test("the build, fixture setup, app and bridge receive only their own variables", () => {
   const path = "/usr/bin:/bin";
   const build = childEnvironment("build", publicConfig, path);

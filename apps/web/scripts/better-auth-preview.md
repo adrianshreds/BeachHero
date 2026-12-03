@@ -1,18 +1,20 @@
 # HERO-1 Better Auth lifecycle preview
 
-This launcher is for an isolated local worktree with Node 22, Supabase CLI 2.122.0 and local Linux Docker Engine 28 or newer. Docker documents that older engines can expose loopback-published ports to peers on the same network. [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/) Start from a shell without operator database, service-role or signing credentials. Next's production dotenv files must be absent from this worktree.
+This launcher is for an isolated local worktree with Node 22, Supabase CLI 2.122.0 and local Linux Docker Engine 28 or newer. Docker documents that older engines can expose loopback-published ports to peers on the same network. [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/) Start from a shell without `NODE_DEBUG` or operator database, service-role or signing credentials. Next's production dotenv files must be absent from this worktree.
 
 ```sh
 cd apps/web
 npm ci
-npm run preview:better-auth
+node --experimental-strip-types scripts/launch-better-auth-preview.mts
 ```
 
-The default app is [127.0.0.1:38467](http://127.0.0.1:38467/) and the [test inbox](http://127.0.0.1:64924/) is on port 64924. To choose other ports, run `npm run preview:better-auth -- APP_PORT SUPABASE_PORT_BASE`. The bridge uses app port + 1. Supabase uses base + 1 for API, +2 for the database, +4 for the inbox and +5 for SMTP.
+Run the launcher directly so its environment check runs before any process wrappers spawn commands.
+
+The default app is [127.0.0.1:38467](http://127.0.0.1:38467/) and the [test inbox](http://127.0.0.1:64924/) is on port 64924. To choose other ports, run `node --experimental-strip-types scripts/launch-better-auth-preview.mts APP_PORT SUPABASE_PORT_BASE`. The bridge uses app port + 1. Supabase uses base + 1 for API, +2 for the database, +4 for the inbox and +5 for SMTP.
 
 The launcher creates a new disposable Supabase project on its own Docker network with IPv4 loopback bindings and IPv6 disabled. It checks the network before starting Supabase, then verifies the published ports before reading any credentials or creating synthetic accounts. The build receives public Supabase settings. The fixture setup receives the operator database connection. The app receives a restricted database role, and the separate bridge receives the native signing key. The launcher directly supplies each process's allowed environment and never prints credentials.
 
-Press Ctrl-C to stop the preview and remove its disposable project. Run the same command again to create a clean database on a new loopback network. The Supabase database reset command uses a different container creation path, which can expose the database on all interfaces.
+Press Ctrl-C to stop the preview and remove its disposable project. If a stop or verification step fails, the launcher reports the project, network, and which resources remain or could not be checked. It keeps the private work directory with its Supabase config for recovery. Once Docker is available, check those exact resource names before retrying cleanup. Use the reported directory, network and project with `supabase --workdir WORKDIR --network-id NETWORK stop --project-id PROJECT --no-backup`, then remove the reported dedicated network if it remains after confirming its `com.beachhero.preview.project` label matches the project. Keep the directory until cleanup is verified. Run the launcher again to create a clean database on a new loopback network. The Supabase database reset command uses a different container creation path, which can expose the database on all interfaces.
 
 Use a unique `@example.test` mailbox and open emailed links in the browser that requested them. Existing synthetic native photographers can use the default sign-in form. After verifying the Better Auth link, a confirmed native mailbox prompts the photographer to request and redeem a separate native PKCE link. BeachHero uses the native session's verified ID, closes that temporary session and checks that the mailbox still identifies exactly one native account before saving the mapping. Signup allocates a UUID only when the verified mailbox has no confirmed native candidate. Returning photographers with an established mapping can continue after one link. The mapping uses a fixed identity realm independent of the site's web origin. OIDC discovery uses its separately configured issuer URL. Settings requires its own one-use email proof to enable or replace a password.
 
