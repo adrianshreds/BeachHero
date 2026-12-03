@@ -6,7 +6,9 @@ import { nextCookies } from "better-auth/next-js";
 import { jwt, magicLink } from "better-auth/plugins";
 import { createTransport } from "nodemailer";
 import { Pool } from "pg";
+import { betterAuthDatabaseUrl, loopbackOrigin } from "../loopback-policy.ts";
 
+export const IDENTITY_REALM = "urn:beachhero:identity:better-auth:primary";
 export const DATA_SCOPE = "beachhero:data";
 export const READER_SCOPE = "beachhero:published";
 export const READER_ROLE = "beachhero_media_reader";
@@ -20,15 +22,23 @@ export function requiredEnv(name: string) {
 }
 
 export function identityOrigin() {
-  const url = new URL(requiredEnv("APP_ORIGIN"));
-  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.href !== `${url.origin}/`) {
-    throw new Error("This Better Auth prototype requires an explicit IPv4 loopback origin");
-  }
-  return url.origin;
+  const origin = loopbackOrigin(requiredEnv("APP_ORIGIN"), "APP_ORIGIN");
+  if (new URL(origin).hostname !== "127.0.0.1") throw new Error("Use the private IPv4 preview");
+  return origin;
+}
+
+export function oidcIssuer() {
+  const origin = loopbackOrigin(requiredEnv("BEACHHERO_OIDC_ISSUER"), "BEACHHERO_OIDC_ISSUER");
+  if (new URL(origin).hostname !== "127.0.0.1") throw new Error("Use the private IPv4 issuer");
+  return origin;
 }
 
 export function dataAudience() {
   return "https://beachhero-preview.invalid/supabase";
+}
+
+export function isPreviewMailbox(email: string) {
+  return /^[a-z0-9._+-]+@example\.test$/i.test(email);
 }
 
 export function proofSignature(purpose: string, ...parts: string[]) {
@@ -46,11 +56,7 @@ const resetDelivery = new AsyncLocalStorage<{ email: string; token?: string }>()
 
 export function buildConfig(provisionReader = false) {
   const origin = identityOrigin();
-  const dbUrl = new URL(requiredEnv("BEACHHERO_AUTH_DB_URL"));
-  if (dbUrl.protocol !== "postgresql:" || dbUrl.hostname !== "127.0.0.1" ||
-      dbUrl.username !== "bh_better_auth_app" || !dbUrl.port || dbUrl.search || dbUrl.hash) {
-    throw new Error("Use the isolated Better Auth database role on the loopback preview");
-  }
+  const dbUrl = betterAuthDatabaseUrl(requiredEnv("BEACHHERO_AUTH_DB_URL"));
   const pool = new Pool({ connectionString: dbUrl.href, options: "-c search_path=better_auth", max: 6 });
   const smtpPort = Number(requiredEnv("BEACHHERO_TEST_SMTP_PORT"));
   if (!Number.isInteger(smtpPort) || smtpPort < 1024 || smtpPort > 65535) throw new Error("Invalid SMTP port");
@@ -63,6 +69,7 @@ export function buildConfig(provisionReader = false) {
     database: pool,
     disabledPaths: ["/token", "/sign-up/email", "/change-password", "/request-password-reset",
       "/reset-password", "/reset-password/:token"],
+    advanced: { cookiePrefix: "bh-lifecycle" },
     telemetry: { enabled: false },
     logger: { disabled: true },
     session: { freshAge: settingsGrantSeconds, cookieCache: { enabled: false } },
@@ -83,12 +90,17 @@ export function buildConfig(provisionReader = false) {
         expiresIn: LINK_SECONDS,
         storeToken: "hashed",
         async sendMagicLink({ email, token, metadata }) {
-          if (!/^[a-z0-9._+-]+@example\.test$/i.test(email)) throw new Error("Synthetic addresses only");
+          if (!isPreviewMailbox(email)) throw new Error("Synthetic addresses only");
 
           const link = new URL("/auth/callback", origin);
           if (typeof metadata?.browser !== "string") throw new Error("Missing browser intent");
           link.searchParams.set("token", token);
-          link.searchParams.set("browser", proofSignature("browser-link", metadata.browser, token));
+          const purpose = metadata.linkExisting === true ? "link-existing" :
+            typeof metadata.settingsSubject === "string" ? metadata.settingsSubject : "sign-in";
+          link.searchParams.set("browser", proofSignature("browser-link", metadata.browser, token, purpose));
+          if (metadata?.linkExisting === true) {
+            link.searchParams.set("intent", "link-existing");
+          }
           if (typeof metadata?.settingsSubject === "string") {
             const subject = metadata.settingsSubject;
             link.searchParams.set("settings", subject);
@@ -103,7 +115,7 @@ export function buildConfig(provisionReader = false) {
       }),
       jwt({
         jwks: { keyPairConfig: { alg: "RS256" } },
-        jwt: { issuer: origin, audience: dataAudience(), expirationTime: "2m" },
+        jwt: { issuer: oidcIssuer(), audience: dataAudience(), expirationTime: "2m" },
         disableSettingJwtHeader: true,
       }),
       oauthProvider({

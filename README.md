@@ -145,18 +145,15 @@ id and owner id without foreign keys, so it outlives the media and the account.
 
 ## Deleting an account (operator only)
 
-`media.owner_id` is `ON DELETE RESTRICT`: an Auth user who still owns media can't be deleted, so files
-stay tied to that account during cleanup. Apply the operator account cleanup migration
-`20261202040000` before running this script:
+Use the isolated Better Auth lifecycle preview and a synthetic canonical account UUID.
 
 ```bash
-NEXT_PUBLIC_SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... npm run delete-account -- <user uuid>
+NEXT_PUBLIC_SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... npm run delete-account -- <canonical uuid>
 ```
 
-It marks the media and removes the user's files through the Storage API. A service-role-only function
-confirms that the folder is empty before it deletes the marked rows. The script then deletes the Auth user.
-It is safe to re-run. The script needs explicit read access to the media owner ID and storage path and
-permission to run the cleanup functions. These grants also work with automatic table grants disabled.
+The operator marks the account, revokes sessions and removes its media through the Storage API before
+finishing the identities. Moderation audit references survive. Restart the same command after a failed
+step. See [the preview setup and deletion details](apps/web/scripts/better-auth-preview.md).
 
 ## Making a moderator
 

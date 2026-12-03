@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
-import { createOriginFetch, loopbackOrigin } from "./lib/integration-url-policy.mts";
+import { pinnedFetch, loopbackOrigin } from "./lib/integration-url-policy.mts";
 
 const url = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
 const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -13,7 +13,7 @@ const output = process.argv[2];
 assert.ok(anonKey && serviceKey && output, "Local Supabase keys and an output path are required");
 const opts = {
   auth: { persistSession: false, autoRefreshToken: false },
-  global: { fetch: createOriginFetch(url) },
+  global: { fetch: pinnedFetch(url) },
 };
 const admin = createClient(url, serviceKey, opts);
 const user = createClient(url, anonKey, opts);

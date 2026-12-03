@@ -2,7 +2,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
-  logging: { incomingRequests: { ignore: [/^\/auth\/callback(?:\?|$)/] } },
+  outputFileTracingExcludes: { "/*": ["./scripts/local-token-bridge.mts"] },
+  logging: { incomingRequests: { ignore: [/^\/auth\/(?:callback|link-existing\/callback)(?:\?|$)/] } },
 };
 
 export default nextConfig;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createOriginFetch, fixtureDatabaseUrl, loopbackOrigin, resolveOnOrigin } from "./lib/integration-url-policy.mts";
+import { createOriginFetch, fixtureDatabaseUrl, loopbackOrigin, pinnedFetch, resolveOnOrigin } from "./lib/integration-url-policy.mts";
 
 const app = "http://127.0.0.1:38386";
 
@@ -74,4 +74,17 @@ test("requests force manual redirects and refuse off-origin destinations before 
   assert.throws(() => request(location), /must stay on its configured HTTP origin/);
   assert.throws(() => request(new Request("http://127.0.0.1:59321/mod")), /must stay on its configured HTTP origin/);
   assert.deepEqual(calls, [{ url: `${app}/mod`, method: "POST", redirect: "manual" }]);
+});
+
+test("credentialed requests pass only same-origin destinations with redirects disabled", async () => {
+  const calls: RequestRedirect[] = [];
+  const request = pinnedFetch(app, async (_input, options) => {
+    assert.equal(options?.cache, "no-store");
+    if (options?.redirect) calls.push(options.redirect);
+    return new Response(null, { status: 200 });
+  });
+
+  await request(new Request(`${app}/api`), { redirect: "follow" });
+  assert.throws(() => request("http://127.0.0.1:59321/api"), /must stay on its configured HTTP origin/);
+  assert.deepEqual(calls, ["error"]);
 });

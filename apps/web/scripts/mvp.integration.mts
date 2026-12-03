@@ -21,7 +21,7 @@ import { deleteMediaFlow } from "../src/lib/media/delete.ts";
 import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
-import { createOriginFetch, loopbackOrigin, resolveOnOrigin } from "./lib/integration-url-policy.mts";
+import { createOriginFetch, loopbackOrigin, pinnedFetch, resolveOnOrigin } from "./lib/integration-url-policy.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
 import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
 
@@ -36,7 +36,7 @@ const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.NEXT_PU
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
 if (!anonKey || !serviceKey) throw new Error("Supabase keys are required for the integration test");
 
-const backendFetch = createOriginFetch(url);
+const backendFetch = pinnedFetch(url);
 const opts = {
   auth: { persistSession: false, autoRefreshToken: false },
   global: { fetch: backendFetch },

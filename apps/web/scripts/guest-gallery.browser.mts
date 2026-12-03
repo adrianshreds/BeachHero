@@ -6,6 +6,7 @@ import { createClient } from "@supabase/supabase-js";
 import type { ElementHandle, Locator, Page } from "playwright";
 import { storagePathFor } from "../src/lib/media/rules.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
+import { pinnedFetch } from "../src/lib/loopback-policy.ts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
 import {
   assertDecodedFixturePhoto,
@@ -23,14 +24,14 @@ const DATE = "2000-02-29";
 const OTHER_DATE = "2000-03-01";
 const INVALID_DATE = "1999-12-31";
 const VIEWPORT = { width: 390, height: 844 };
-const SUPABASE_OPTIONS = { auth: { persistSession: false, autoRefreshToken: false } };
 
 async function publishFixtures(t: TestContext, supabaseUrl: string) {
   const publicKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   assert.ok(publicKey && serviceKey, "A local Supabase anon/publishable key and service-role key are required");
-  const admin = createClient(supabaseUrl, serviceKey, SUPABASE_OPTIONS);
-  const publisher = createClient(supabaseUrl, publicKey, SUPABASE_OPTIONS);
+  const options = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(supabaseUrl) } };
+  const admin = createClient(supabaseUrl, serviceKey, options);
+  const publisher = createClient(supabaseUrl, publicKey, options);
   const run = randomUUID();
   const email = `hero-2-${run}@example.test`;
   const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });

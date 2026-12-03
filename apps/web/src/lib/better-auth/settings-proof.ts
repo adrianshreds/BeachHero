@@ -8,7 +8,8 @@ export async function issueSettingsProof(subject: string, sessionToken: string) 
   const id = proofSignature("settings-proof", subject, sessionToken);
   const { pool } = betterAuthRuntime();
   await pool.query(
-    "insert into settings_proof (id, expires_at) values ($1, now() + $2 * interval '1 second')",
+    `with expired as (delete from settings_proof where expires_at <= now())
+     insert into settings_proof (id, expires_at) values ($1, now() + $2 * interval '1 second')`,
     [id, settingsGrantSeconds],
   );
   return id;

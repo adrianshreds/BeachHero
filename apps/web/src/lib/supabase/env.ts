@@ -1,9 +1,15 @@
+import { loopbackOrigin } from "../loopback-policy";
+
 export function getPublicSupabaseUrl(): string {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   if (!url) {
     throw new Error("NEXT_PUBLIC_SUPABASE_URL is not configured");
   }
-  return url;
+  const origin = loopbackOrigin(url, "NEXT_PUBLIC_SUPABASE_URL");
+  if (new URL(origin).hostname !== "127.0.0.1" || !new URL(origin).port) {
+    throw new Error("Use the disposable Supabase gateway on IPv4 loopback");
+  }
+  return origin;
 }
 
 export function getPublicSupabaseKey(): string {

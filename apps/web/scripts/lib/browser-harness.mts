@@ -1,16 +1,12 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import { loopbackOrigin } from "./integration-url-policy.mts";
 import { chromium, type Browser, type Locator, type Page } from "playwright";
 
 export function localUrl(envName: string) {
   const value = process.env[envName];
   assert.ok(value, `${envName} is required`);
-  const url = new URL(value);
-  assert.ok(
-    url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname),
-    `${envName} must point to a local HTTP test service`,
-  );
-  return url.origin;
+  return loopbackOrigin(value, envName);
 }
 
 export async function launchTestBrowser(t: TestContext) {
@@ -21,6 +17,7 @@ export async function launchTestBrowser(t: TestContext) {
   delete browserEnv.SUPABASE_DB_URL;
   delete browserEnv.BEACHHERO_AUTH_DB_URL;
   delete browserEnv.BEACHHERO_LOCAL_JWT_SECRET;
+  delete browserEnv.BEACHHERO_TOKEN_BRIDGE_KEY;
   delete browserEnv.BEACHHERO_READER_CLIENT_SECRET;
   delete browserEnv.BETTER_AUTH_SECRET;
   const browser = await chromium.launch({ channel: "chromium", args: ["--lang=en-US"], env: browserEnv });

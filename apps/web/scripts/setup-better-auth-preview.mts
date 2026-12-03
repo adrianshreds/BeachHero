@@ -4,18 +4,19 @@ import { betterAuth } from "better-auth";
 import { getMigrations } from "better-auth/db/migration";
 import { testUtils } from "better-auth/plugins";
 import { Pool } from "pg";
-import { buildConfig, dataAudience, identityOrigin, READER_SCOPE, requiredEnv } from "../src/lib/better-auth/config.ts";
+import { fixtureDatabaseUrl, loopbackOrigin } from "./lib/integration-url-policy.mts";
+import { buildConfig, dataAudience, identityOrigin, oidcIssuer, READER_SCOPE, requiredEnv } from "../src/lib/better-auth/config.ts";
 
 const output = process.argv[2];
 if (!output) throw new Error("Pass a private output file for the preview environment");
 const outputExists = await access(output).then(() => true, () => false);
 if (outputExists) throw new Error("Reuse the preview environment file or choose a fresh path");
-identityOrigin();
-const apiUrl = new URL(requiredEnv("NEXT_PUBLIC_SUPABASE_URL"));
-const databaseUrl = new URL(requiredEnv("SUPABASE_DB_URL"));
-if (apiUrl.hostname !== "127.0.0.1" || apiUrl.protocol !== "http:" || !apiUrl.port ||
-    databaseUrl.hostname !== "127.0.0.1" || databaseUrl.protocol !== "postgresql:" || !databaseUrl.port ||
-    apiUrl.port === "54321" || databaseUrl.port === "54322") {
+if (identityOrigin() !== oidcIssuer()) throw new Error("This loopback preview serves both domains on one origin");
+const apiOrigin = loopbackOrigin(requiredEnv("NEXT_PUBLIC_SUPABASE_URL"), "NEXT_PUBLIC_SUPABASE_URL");
+const databaseUrl = fixtureDatabaseUrl(requiredEnv("SUPABASE_DB_URL"));
+const bridgeOrigin = loopbackOrigin(requiredEnv("BEACHHERO_TOKEN_BRIDGE_ORIGIN"), "BEACHHERO_TOKEN_BRIDGE_ORIGIN");
+if ([new URL(apiOrigin), new URL(bridgeOrigin), databaseUrl].some((url) => url.hostname !== "127.0.0.1" || !url.port)
+    || new URL(apiOrigin).port === "54321" || databaseUrl.port === "54322") {
   throw new Error("Use a separate disposable loopback Supabase stack");
 }
 
@@ -58,6 +59,18 @@ try {
     id text primary key, expires_at timestamptz not null
   )`);
 
+  await pool.query(`create table auth_budget (
+    bucket text primary key, count integer not null, expires_at timestamptz not null
+  )`);
+  await pool.query(`create table legacy_link_challenge (
+    id text primary key, user_id text not null references "user"(id) on delete cascade,
+    verifier text not null, expires_at timestamptz not null
+  )`);
+  // The canonical deletion functions run as the migration owner. Give them
+  // only the records they need to locate, revoke and remove an identity.
+  await pool.query(`grant select (id, email), delete on table "user" to postgres;
+    grant select ("userId"), delete on table session to postgres;
+    grant select (identifier, value), delete on table verification to postgres;`);
   const fixtureAuth = betterAuth({ ...auth.options, plugins: [...auth.options.plugins, testUtils()] });
   const { test } = await fixtureAuth.$context;
   const user = await test.saveUser(test.createUser({ email: "reader-operator@example.test", emailVerified: true }));
@@ -78,12 +91,14 @@ try {
 
   const env = {
     APP_ORIGIN: identityOrigin(),
-    NEXT_PUBLIC_SUPABASE_URL: apiUrl.origin,
+    BEACHHERO_OIDC_ISSUER: oidcIssuer(),
+    NEXT_PUBLIC_SUPABASE_URL: apiOrigin,
     NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: requiredEnv("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"),
     BEACHHERO_AUTH_DB_URL: databaseUrl.href,
     BETTER_AUTH_SECRET: requiredEnv("BETTER_AUTH_SECRET"),
     BEACHHERO_TEST_SMTP_PORT: requiredEnv("BEACHHERO_TEST_SMTP_PORT"),
-    BEACHHERO_LOCAL_JWT_SECRET: requiredEnv("BEACHHERO_LOCAL_JWT_SECRET"),
+    BEACHHERO_TOKEN_BRIDGE_ORIGIN: bridgeOrigin,
+    BEACHHERO_TOKEN_BRIDGE_KEY: randomBytes(32).toString("base64url"),
     BEACHHERO_READER_CLIENT_ID: reader.client_id,
     BEACHHERO_READER_CLIENT_SECRET: reader.client_secret,
   };

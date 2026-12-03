@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { appOrigin, loginPath } from "@/lib/auth-links";
+import { betterAccount } from "@/lib/better-auth/account";
 import { betterAuthRuntime } from "@/lib/better-auth/config";
 
 export async function proxy(request: NextRequest) {
@@ -7,7 +8,7 @@ export async function proxy(request: NextRequest) {
   try {
     const { auth } = betterAuthRuntime();
     const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } });
-    if (session?.user.emailVerified) return NextResponse.next();
+    if (session?.user.emailVerified && await betterAccount(session.user.id)) return NextResponse.next();
   } catch {
     // Signed-in pages fail closed if sessions cannot be verified.
   }

@@ -9,7 +9,7 @@ export async function createBetterAuthSessionFixture(
   appUrl: string,
   fixtureSql: ReturnType<typeof createFixtureSql>,
 ) {
-  const { buildConfig, identityOrigin } = await import("../../src/lib/better-auth/config.ts");
+  const { buildConfig, identityOrigin, IDENTITY_REALM } = await import("../../src/lib/better-auth/config.ts");
   assert.equal(appUrl, identityOrigin());
   const { auth, pool } = buildConfig();
   const fixture = betterAuth({ ...auth.options, plugins: [...auth.options.plugins, testUtils()] });
@@ -23,7 +23,7 @@ export async function createBetterAuthSessionFixture(
       if (prior) return prior.cookie;
       const user = await test.saveUser(test.createUser({ email, emailVerified: true }));
       fixtureSql(`insert into beachhero_private.better_auth_identities (issuer, subject, account_id)
-        values (:'issuer', :'subject', :'id');`, { issuer: appUrl, subject: user.id, id: accountId });
+        values (:'issuer', :'subject', :'id');`, { issuer: IDENTITY_REALM, subject: user.id, id: accountId });
       const { headers } = await test.login({ userId: user.id });
       const cookie = headers.get("cookie");
       assert.ok(cookie, "Better Auth did not generate the fixture session cookie");
@@ -34,7 +34,7 @@ export async function createBetterAuthSessionFixture(
       try {
         for (const { subject } of sessions.values()) {
           fixtureSql("delete from beachhero_private.better_auth_identities where issuer = :'issuer' and subject = :'subject';",
-            { issuer: appUrl, subject });
+            { issuer: IDENTITY_REALM, subject });
           await test.deleteUser(subject);
         }
       } finally {

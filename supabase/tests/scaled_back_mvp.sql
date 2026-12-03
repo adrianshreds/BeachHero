@@ -727,7 +727,7 @@ do $$ begin
   begin
     delete from auth.users where id = '11111111-1111-4111-8111-111111111111';
     raise exception 'FAIL: deleted an account that still owns media';
-  exception when foreign_key_violation then null; end;
+  exception when foreign_key_violation or object_not_in_prerequisite_state then null; end;
 
   -- What finish_media_deletion does once the bytes are gone; the audit stays.
   delete from public.media where owner_id = '11111111-1111-4111-8111-111111111111';
@@ -743,6 +743,12 @@ do $$ begin
         and moderator_id = '44444444-4444-4444-8444-444444444444') <> 1 then
     raise exception 'FAIL: dismiss audit lost when the media row was deleted';
   end if;
+
+  -- These test-only Storage rows have no backing bytes and roll back.
+  perform set_config('storage.allow_delete_query', 'true', true);
+  delete from storage.objects where bucket_id = 'media'
+    and name like '11111111-1111-4111-8111-111111111111/%';
+  perform set_config('storage.allow_delete_query', 'false', true);
 
   -- With no media left, the accounts go; the audit outlives them too.
   delete from auth.users where id in ('11111111-1111-4111-8111-111111111111', '44444444-4444-4444-8444-444444444444');
@@ -849,6 +855,10 @@ end $$;
 reset role;
 do $$ begin
   delete from auth.users where id = '33333333-3333-4333-8333-333333333333';
+  if not public.finish_canonical_account_deletion('33333333-3333-4333-8333-333333333333')
+     or public.finish_canonical_account_deletion('33333333-3333-4333-8333-333333333333') then
+    raise exception 'FAIL: canonical finalization was missing or not repeatable';
+  end if;
   if exists (select 1 from public.account_deletions) then
     raise exception 'FAIL: account_deletions kept a row for a deleted account';
   end if;
@@ -947,22 +957,36 @@ do $$ begin
 end $$;
 select 'password opt-in: all checks passed' as result;
 
--- The server's identity bridge gets one resolver, with no public table access.
+-- The identity bridge resolves a stable realm and never silently replaces a mapping.
 do $$
 declare
   first_account uuid;
   second_account uuid;
+  native_account constant uuid := 'ad2509e7-93aa-40d0-9f2f-9dd1d95b3627';
+  realm constant text := 'urn:beachhero:identity:better-auth:primary';
 begin
   if has_function_privilege('anon', 'beachhero_private.resolve_better_auth_account(text,text)', 'execute') or
       has_function_privilege('authenticated', 'beachhero_private.resolve_better_auth_account(text,text)', 'execute') or
+      has_function_privilege('authenticated', 'beachhero_private.link_verified_native_account(text,text,uuid)', 'execute') or
+      has_function_privilege('authenticated', 'public.finish_canonical_account_deletion(uuid)', 'execute') or
       has_table_privilege('beachhero_identity_bridge', 'beachhero_private.better_auth_identities', 'INSERT, UPDATE, DELETE') then
     raise exception 'FAIL: the identity mapping is writable outside the trusted resolver';
   end if;
-  first_account := beachhero_private.resolve_better_auth_account('http://127.0.0.1:38461', 'synthetic-subject');
-  second_account := beachhero_private.resolve_better_auth_account('http://127.0.0.1:38462', 'synthetic-subject');
+  first_account := beachhero_private.resolve_better_auth_account(realm, 'synthetic-subject');
+  second_account := beachhero_private.resolve_better_auth_account(realm, 'other-subject');
   if first_account = second_account or
-      first_account <> beachhero_private.resolve_better_auth_account('http://127.0.0.1:38461', 'synthetic-subject') then
-    raise exception 'FAIL: the canonical UUID is unstable or shared across issuers';
+      first_account <> beachhero_private.account_for_better_auth(realm, 'synthetic-subject') then
+    raise exception 'FAIL: the canonical UUID is unstable or shared across subjects';
+  end if;
+  begin
+    perform beachhero_private.resolve_better_auth_account('http://127.0.0.1:38461', 'synthetic-subject');
+    raise exception 'FAIL: mutable web origin was accepted as an identity realm';
+  exception when invalid_parameter_value then null; end;
+  update auth.users set email_confirmed_at = now() where id = native_account;
+  if beachhero_private.link_verified_native_account(realm, 'synthetic-subject', native_account)
+      or not beachhero_private.link_verified_native_account(realm, 'unused-subject', native_account)
+      or beachhero_private.link_verified_native_account(realm, 'conflicting-subject', native_account) then
+    raise exception 'FAIL: the link operation replaced a conflicting account or rejected a valid link';
   end if;
   if not exists (select 1 from public.profiles where id = first_account and not is_moderator) then
     raise exception 'FAIL: a new identity has no default photographer profile';

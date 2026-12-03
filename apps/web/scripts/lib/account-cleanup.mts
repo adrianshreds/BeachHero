@@ -11,6 +11,7 @@
 //      marked owner's folder contains no Storage objects,
 //   4. delete the Auth user (media.owner_id is ON DELETE RESTRICT, so this
 //      step fails loudly if any media row was missed).
+//   5. finalize the canonical account, including the linked Better Auth user.
 // Safe to re-run after a failure at any step.
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -57,5 +58,7 @@ export async function deleteAccountAndMedia(admin: SupabaseClient, userId: strin
   const user = await admin.auth.admin.deleteUser(userId);
   if (user.error && user.error.status !== 404) throw new Error(`deleting the user failed: ${user.error.message}`);
 
-  return { mediaRows: del.data, filesRemoved, userDeleted: !user.error };
+  const account = await admin.rpc("finish_canonical_account_deletion", { p_user_id: userId });
+  if (account.error) throw new Error(`deleting the canonical account failed: ${account.error.message}`);
+  return { mediaRows: del.data, filesRemoved, userDeleted: account.data === true };
 }

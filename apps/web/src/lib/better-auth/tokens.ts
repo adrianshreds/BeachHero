@@ -1,28 +1,45 @@
 import "server-only";
-import { createLocalJWKSet, jwtVerify, SignJWT, type JSONWebKeySet, type JWTPayload } from "jose";
-import { betterAuthRuntime, DATA_SCOPE, dataAudience, identityOrigin, READER_SCOPE, READER_ROLE, requiredEnv } from "./config";
+import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
+import { betterAuthRuntime, DATA_SCOPE, dataAudience, oidcIssuer, READER_SCOPE, READER_ROLE, requiredEnv } from "./config";
 import { getPublicSupabaseUrl } from "../supabase/env";
+import { loopbackOrigin, pinnedFetch } from "../loopback-policy";
 
 async function verifyIssuerToken(token: string) {
   const { auth } = betterAuthRuntime();
   const keys = await auth.api.getJwks();
   const result = await jwtVerify(token, createLocalJWKSet(keys as JSONWebKeySet), {
-    issuer: identityOrigin(), audience: dataAudience(), algorithms: ["RS256"],
+    issuer: oidcIssuer(), audience: dataAudience(), algorithms: ["RS256"],
     requiredClaims: ["exp", "iat"],
   });
   return result.payload;
 }
 
-// The CLI cannot register Custom OIDC. Only the disposable local gateway
-// gets a legacy-compatible signature, after the real OIDC signature checks.
-async function loopbackGatewayToken(claims: JWTPayload) {
-  const url = new URL(getPublicSupabaseUrl());
-  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port ||
-      url.pathname !== "/" || url.username || url.password || url.search || url.hash) {
-    throw new Error("The prototype JWT adapter requires an isolated loopback Supabase API");
+async function gatewayCredential(token: string) {
+  const service = new URL(requiredEnv("NEXT_PUBLIC_SUPABASE_URL"));
+  if (service.protocol === "https:") {
+    // This is the only hosted credential format. Registration of the issuer,
+    // native-issuer cutover and end-to-end hosted validation gate its use.
+    if (!hostedOidcValidated()) throw new Error("Hosted identity gateway has not been validated");
+    return token;
   }
-  const secret = new TextEncoder().encode(requiredEnv("BEACHHERO_LOCAL_JWT_SECRET"));
-  return new SignJWT(claims).setProtectedHeader({ alg: "HS256", typ: "JWT" }).sign(secret);
+  getPublicSupabaseUrl();
+  const bridge = loopbackOrigin(requiredEnv("BEACHHERO_TOKEN_BRIDGE_ORIGIN"), "BEACHHERO_TOKEN_BRIDGE_ORIGIN");
+  if (new URL(bridge).hostname !== "127.0.0.1" || !new URL(bridge).port) {
+    throw new Error("Use the private loopback token bridge");
+  }
+  const response = await pinnedFetch(bridge)(`${bridge}/exchange`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${requiredEnv("BEACHHERO_TOKEN_BRIDGE_KEY")}` },
+    body: token, signal: AbortSignal.timeout(5_000),
+  });
+  if (!response.ok) throw new Error("The private token exchange failed");
+  return response.text();
+}
+
+// Deliberately no runtime override for a prototype that has never passed the
+// hosted provider's asymmetric trust and legacy issuer acceptance checks.
+function hostedOidcValidated(): boolean {
+  return false;
 }
 
 export async function photographerGatewayToken(accountId: string) {
@@ -34,7 +51,7 @@ export async function photographerGatewayToken(accountId: string) {
   if (claims.sub !== accountId || claims.role !== "authenticated" || claims.scope !== DATA_SCOPE) {
     throw new Error("Invalid photographer token");
   }
-  return loopbackGatewayToken(claims);
+  return gatewayCredential(token);
 }
 
 export async function readerGatewaySession() {
@@ -49,5 +66,5 @@ export async function readerGatewaySession() {
   if (claims.role !== READER_ROLE || claims.client_id !== clientId || claims.scope !== READER_SCOPE) {
     return null;
   }
-  return { token: await loopbackGatewayToken(claims), claims };
+  return { token: await gatewayCredential(result.access_token), claims };
 }

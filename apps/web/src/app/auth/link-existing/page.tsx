@@ -1,0 +1,25 @@
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { proofSignature } from "@/lib/better-auth/config";
+import { LEGACY_INTENT_COOKIE } from "@/lib/better-auth/legacy-link";
+import { authSession } from "@/lib/better-auth/viewer";
+import { VerifyLegacyForm } from "./verify-form";
+
+export default async function LinkExistingPage({ searchParams }: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const session = await authSession();
+  const store = await cookies();
+  if (!session?.user.emailVerified || store.get(LEGACY_INTENT_COOKIE)?.value !==
+      proofSignature("legacy-intent", session.user.id, session.session.token)) redirect("/");
+
+  const { error } = await searchParams;
+  return (
+    <section className="stack">
+      <h1>Link your existing BeachHero account</h1>
+      <p>Confirm your existing account by email to keep your uploads and permissions.</p>
+      {error ? <p role="alert">We couldn’t link those accounts. Request a new link or contact BeachHero if you already have two accounts.</p> : null}
+      <VerifyLegacyForm />
+    </section>
+  );
+}
