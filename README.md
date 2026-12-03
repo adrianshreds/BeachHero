@@ -174,25 +174,78 @@ media. Owners and moderators retain their permitted previews, uploads, moves and
 [Supabase Storage custom roles](https://supabase.com/docs/guides/storage/schema/custom-roles),
 [Storage operation filters](https://supabase.com/docs/guides/storage/schema/helper-functions)
 
-For an approved release, apply the two migrations in separate steps so published media stays
-available during the cutover.
+### Staged rollout
 
-1. Apply `20261203100000_app_gated_media.sql` on its own. Create a dedicated account by email
-   and use Settings to enable its generated password. Sign out the setup session, then have
-   an Auth operator assign `beachhero_media_reader` using `auth.admin.updateUserById`.
+The migration cutover and reader replacement were rehearsed locally with synthetic media.
+Repeat the checks below on the approved target before accepting a hosted release.
+
+From the reviewed checkout root, prepare two temporary work directories that each retain all
+prior migration files. Phase 1 ends at `20261203100000`. Phase 2 adds `20261203100100`.
+
+```bash
+rollout_dir=$(mktemp -d)
+for phase in 1 2; do
+  phase_dir="$rollout_dir/phase-$phase"
+  last_version=20261203100000
+  if [[ "$phase" == 2 ]]; then last_version=20261203100100; fi
+  mkdir -p "$phase_dir/supabase/migrations"
+  cp supabase/config.toml "$phase_dir/supabase/"
+  for migration in supabase/migrations/*.sql; do
+    filename=${migration##*/}
+    if [[ "${filename%%_*}" > "$last_version" ]]; then continue; fi
+    cp "$migration" "$phase_dir/supabase/migrations/"
+  done
+done
+```
+
+Set `TARGET_PROJECT_REF` to the approved project. Start with phase 1 as shown below. Use
+`phase-2` only after the playback and fallback checks. Link each directory, compare the local
+and target migration history, then preview the push.
+
+```bash
+phase_dir="$rollout_dir/phase-1"
+supabase --workdir "$phase_dir" link --project-ref "${TARGET_PROJECT_REF:?set the approved project ref}"
+supabase --workdir "$phase_dir" migration list --linked
+supabase --workdir "$phase_dir" db push --linked --dry-run --skip-vault
+```
+
+Require exactly one pending migration in both the history comparison and the dry run.
+For phase 1 it must be `20261203100000`. For phase 2 it must be `20261203100100`, with phase 1
+visible in target history. If prior versions differ or the pending list differs, stop and reconcile
+the reviewed files with the target's recorded history before continuing. After the check and
+approval, apply with `supabase --workdir "$phase_dir" db push --linked --skip-vault` and recheck
+the target history.
+
+1. After phase 1, provision a dedicated reader as described below. Start the reader-capable web
+   build with the project's publishable key and the server-only `SUPABASE_MEDIA_READER_EMAIL`
+   and `SUPABASE_MEDIA_READER_PASSWORD`. From a signed-out session, open a synthetic photo and
+   seek within a synthetic clip using the app URL. Check the Range response for `206`,
+   `Content-Range` and `Cache-Control: private, no-store`. The local rehearsal also used
+   `ffmpeg` to decode a frame after seeking.
+2. Before phase 2, retain an independently smoke-tested reader-capable fallback build and its
+   working server configuration. The old Coastal ZIP (`656f098`) can serve as a fallback before
+   phase 2. After phase 2 it cannot restore published playback because direct Storage access
+   has closed.
+3. Apply phase 2 only after those checks. Repeat the signed-out photo and seek checks and verify
+   that ordinary clients cannot download published objects directly or mint signed links. Check
+   owner and moderator operations and operator cleanup before accepting the release.
+
+### Reader replacement and playback recovery
+
+1. For a new reader, sign in by email link and use Settings in that email session to enable its
+   generated password. Sign out of the setup session. An Auth operator then assigns
+   `beachhero_media_reader` using `auth.admin.updateUserById`. Verify password sign-in and the
+   role on the verified token without recording credentials or tokens.
    [Supabase Admin user update](https://supabase.com/docs/reference/javascript/auth-admin-updateuserbyid)
-2. Configure the server-only `SUPABASE_MEDIA_READER_EMAIL` and `SUPABASE_MEDIA_READER_PASSWORD`.
-   Start the new web build and verify the scoped sign-in, guest photo display and clip seeking
-   with a synthetic fixture. Missing reader credentials make published media temporarily
-   unavailable. The app continues to use the project's publishable key.
-3. Apply `20261203100100_disable_direct_published_media.sql` to close direct guest and user
-   access to published objects and signing. Check the app's media delivery, permitted owner and
-   moderator operations, and operator cleanup on the target before accepting the release.
-
-Before step 3, an app-only rollback to the previous build still has the old Storage access it
-needs. After step 3, that rollback breaks published photo display and clip playback. Keep or
-restore a build that uses the scoped reader. Restoring the prior Storage policy requires separate
-release approval because it reopens direct downloads and signed links.
+2. To replace a reader, provision a second dedicated account through the same steps. Start a
+   second app instance with the new reader and repeat the signed-out photo and clip seek checks.
+   Switch the active app to the new reader and repeat them before retiring the old account
+   through normal Auth operator controls. Keep the fallback's reader configuration usable.
+   Issued tokens can remain valid until they expire, even after the old sessions are revoked.
+3. If a published item returns `503 Media temporarily unavailable` because the reader is
+   missing or its sign-in or token verification fails, restore working reader credentials on
+   a compatible build or switch to the smoke-tested reader-capable fallback. Verify signed-out
+   photo delivery and clip seeking again. Keep direct Storage access closed during recovery.
 
 A hide immediately removes the item from new guest app requests. Moving the file clears its
 original path at Storage. Earlier signed URLs can still return cached bytes, and signed-link
