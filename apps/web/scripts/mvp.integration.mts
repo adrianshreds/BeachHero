@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createServerClient } from "@supabase/ssr";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { deleteMediaFlow } from "../src/lib/media/delete.ts";
 import { hideMediaFlow } from "../src/lib/media/hide.ts";
@@ -569,6 +570,129 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
   assert.ok(controlAfter.some((r) => r.id === controlBefore[0].id));
 
   assert.deepEqual(problems, [], "every round must overlap uploads and settle to zero rows, zero files and no auth user, with one cleanup call");
+});
+
+test("HERO-3: the moderator can find and finish hides across the live queue", { skip: !appUrl }, async () => {
+  const owner = actors.photographer;
+  const moderator = actors.moderator.client;
+  const batchTime = "2026-11-21T10:00:00.123456Z";
+  const olderTime = "2026-11-21T10:00:00.123455Z";
+  const completedTime = "2026-11-22T10:00:00Z";
+  const tied = Array.from({ length: 104 }, () => randomUUID()).sort().reverse();
+  const oldest = randomUUID();
+  const makeRow = (id: string, time: string, state: "pending" | "complete" | "deleting" | "no destination") => ({
+    id,
+    owner_id: owner.id,
+    beach_id: BEACH,
+    captured_on: DATE,
+    kind: "photo",
+    content_type: "image/jpeg",
+    caption: `Synthetic queue ${id}`,
+    status: "hidden",
+    published_at: "2026-11-21T00:00:00Z",
+    hidden_at: time,
+    hidden_reason: "Synthetic retry test",
+    storage_path: `${owner.id}/${id}${state === "complete" ? ".hidden" : ""}.jpg`,
+    quarantine_path: state === "no destination" ? null : `${owner.id}/${id}.hidden.jpg`,
+    deleting_at: state === "deleting" ? completedTime : null,
+  });
+
+  // Give one item on each page real bytes and an earlier link. Stop after the
+  // hide RPC so the actual form has to move the bytes and finish the hide.
+  const links = new Map<string, string>();
+  for (const id of [tied[49], tied[99], oldest]) {
+    const item = { id, ext: "jpg" };
+    const { error: inserted } = await owner.client.from("media").insert({
+      id, beach_id: BEACH, captured_on: DATE, kind: "photo", content_type: "image/jpeg", storage_path: path(item),
+    });
+    assert.equal(inserted, null, inserted?.message);
+    const upload = await owner.client.storage.from("media").upload(path(item), photo.bytes, { contentType: "image/jpeg" });
+    assert.equal(upload.error, null, upload.error?.message);
+    const publish = await owner.client.rpc("publish_media", { p_media_id: id });
+    assert.equal(publish.error, null, publish.error?.message);
+    const signed = await anon.storage.from("media").createSignedUrl(path(item), 3600);
+    assert.equal(signed.error, null, signed.error?.message);
+    links.set(id, signed.data!.signedUrl);
+    const hide = await moderator.rpc("hide_media", { p_media_id: id, p_reason: "Synthetic retry test" });
+    assert.equal(hide.data, "hidden", hide.error?.message);
+    const time = await admin.from("media").update({ hidden_at: id === oldest ? olderTime : batchTime }).eq("id", id);
+    assert.equal(time.error, null, time.error?.message);
+  }
+
+  const seeded = await admin.from("media").insert([
+    ...Array.from({ length: 205 }, () => makeRow(randomUUID(), completedTime, "complete")),
+    ...tied.filter((id) => !links.has(id)).map((id) => makeRow(id, batchTime, "pending")),
+    makeRow(randomUUID(), completedTime, "deleting"),
+    makeRow(randomUUID(), completedTime, "no destination"),
+  ]);
+  assert.equal(seeded.error, null, seeded.error?.message);
+
+  // Build the same session cookie as the app so this can submit the rendered
+  // form over HTTP with a moderator session and without browser dependencies.
+  const session = (await moderator.auth.getSession()).data.session;
+  assert.ok(session);
+  const cookies = new Map<string, string>();
+  const ssr = createServerClient(url, anonKey, {
+    cookies: {
+      getAll: () => [...cookies].map(([name, value]) => ({ name, value })),
+      setAll: (updates) => { for (const { name, value } of updates) cookies.set(name, value); },
+    },
+  });
+  const installed = await ssr.auth.setSession(session);
+  assert.equal(installed.error, null, installed.error?.message);
+  const headers = { cookie: [...cookies].map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join("; ") };
+
+  let page = new URL("/mod", appUrl);
+  for (const [index, expected] of [tied.slice(0, 50), tied.slice(50, 100), [...tied.slice(100), oldest]].entries()) {
+    const response = await fetch(page, { headers });
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    const retryForms = [...html.matchAll(/<form\b[^>]*>([\s\S]*?)<\/form>/g)]
+      .filter(([, form]) => form.includes(">Revoke links</button>"));
+    const ids = retryForms.map(([, form]) => form.match(/name="media_id" value="([^"]+)"/)?.[1]);
+    assert.equal(ids.length, expected.length, `wrong number of retry forms on queue page ${index + 1}`);
+    assert.deepEqual(ids, expected, `wrong rows or ordering on queue page ${index + 1}`);
+    const older = html.match(/href="([^"]+)"[^>]*>Older unfinished hides<\/a>/)?.[1];
+    assert.equal(Boolean(older), index < 2);
+
+    const id = expected.at(-1)!;
+    const signedUrl = links.get(id)!;
+    const before = await fetch(signedUrl);
+    assert.equal(before.status, 200, "earlier link should still work while the hide is pending");
+    assert.deepEqual(Buffer.from(await before.arrayBuffer()), photo.bytes);
+    const form = retryForms[ids.indexOf(id)][1];
+    const action = form.match(/name="(\$ACTION_ID_[^"]+)"/)?.[1];
+    assert.ok(action, "the rendered form should provide a server action");
+    const body = new FormData();
+    body.set(action, "");
+    body.set("media_id", id);
+    const cursor = form.match(/name="before" value="([^"]+)"/)?.[1];
+    if (cursor) body.set("before", cursor);
+    const retry = await fetch(page, { method: "POST", headers, body, redirect: "manual" });
+    assert.equal(retry.status, 303);
+    const target = new URL(retry.headers.get("location")!, page);
+    assert.equal(target.searchParams.get("mod"), "revoked");
+    assert.equal(target.searchParams.get("before"), page.searchParams.get("before"));
+    const after = await (await fetch(target, { headers })).text();
+    assert.match(after, /Earlier links revoked. The hide is complete\./);
+    assert.ok(!after.includes(`name="media_id" value="${id}"`), "finished hide still has a retry form");
+    const row = await moderator.from("media").select("storage_path, quarantine_path").eq("id", id).single();
+    const destination = hiddenPath({ id, ext: "jpg" });
+    assert.deepEqual(row.data, { storage_path: destination, quarantine_path: destination });
+    const bytes = await moderator.storage.from("media").download(destination);
+    assert.equal(bytes.error, null, bytes.error?.message);
+    assert.deepEqual(Buffer.from(await bytes.data!.arrayBuffer()), photo.bytes);
+    const old = await fetch(signedUrl);
+    assert.notEqual(old.status, 200, "earlier link was not revoked");
+    assert.notDeepEqual(Buffer.from(await old.arrayBuffer()), photo.bytes);
+    if (older) page = new URL(older, page);
+  }
+
+  const beyondEnd = new URL("/mod", appUrl);
+  beyondEnd.searchParams.set("before", `${olderTime}|${oldest}`);
+  const empty = await (await fetch(beyondEnd, { headers })).text();
+  assert.match(empty, />No older unfinished hides\.<\/p>/);
+  assert.match(empty, />Newest unfinished hides<\/a>/);
 });
 
 function tally(xs: string[]): Record<string, number> {

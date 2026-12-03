@@ -4,7 +4,7 @@ import { dismissReportAction, retryRevokeLinksAction } from "@/app/actions/moder
 import { HideForm } from "@/components/hide-form";
 import { getViewer } from "@/lib/auth";
 
-type Props = { searchParams: Promise<{ mod?: string }> };
+type Props = { searchParams: Promise<{ mod?: string | string[]; before?: string | string[] }> };
 
 type ReportRow = {
   id: string;
@@ -15,9 +15,12 @@ type ReportRow = {
   media: { status: string; kind: string; caption: string | null } | null;
 };
 
-type HiddenRow = { id: string; kind: string; caption: string | null; storage_path: string; quarantine_path: string | null };
+type HiddenRow = { id: string; kind: string; caption: string | null; hidden_at: string };
 
 type ActionRow = { id: number; media_id: string | null; action: string; reason: string | null; created_at: string };
+
+const PAGE_SIZE = 50;
+const HIDE_CURSOR = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))\|([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 const MESSAGES: Record<string, { text: string; error?: boolean }> = {
   hidden: { text: "Media hidden, its open reports closed, and earlier links to it revoked." },
@@ -47,7 +50,11 @@ export default async function ModerationPage({ searchParams }: Props) {
     );
   }
 
-  const [{ data: reports }, { data: actions }, { data: hiddenRows }] = await Promise.all([
+  const before = typeof query.before === "string" ? query.before : "";
+  // Keep Postgres's fractional seconds intact for the next comparison.
+  const cursor = before.match(HIDE_CURSOR);
+  const validCursor = cursor && Number.isFinite(Date.parse(cursor[1])) ? cursor : null;
+  const [{ data: reports }, { data: actions }, { data: pendingHides, error: pendingError }] = await Promise.all([
     supabase
       .from("reports")
       .select("id, media_id, reason, details, created_at, media(status, kind, caption)")
@@ -60,18 +67,23 @@ export default async function ModerationPage({ searchParams }: Props) {
       .order("created_at", { ascending: false })
       .limit(20),
     supabase
-      .from("media")
-      .select("id, kind, caption, storage_path, quarantine_path")
-      .eq("status", "hidden")
-      .is("deleting_at", null)
+      .rpc("pending_hidden_media", {
+        p_before_hidden_at: validCursor?.[1] ?? null,
+        p_before_id: validCursor?.[2] ?? null,
+        p_limit: PAGE_SIZE + 1,
+      })
       .order("hidden_at", { ascending: false })
-      .limit(200),
+      .order("id", { ascending: false }),
   ]);
-  // A hide is complete once the bytes sit at the quarantine path.
-  const unrevoked = ((hiddenRows ?? []) as HiddenRow[]).filter((m) => m.storage_path !== m.quarantine_path);
+  const pending = (pendingHides ?? []) as HiddenRow[];
+  const unrevoked = pending.slice(0, PAGE_SIZE);
+  const last = unrevoked.at(-1);
+  const older = pending.length > PAGE_SIZE && last
+    ? `/mod?before=${encodeURIComponent(`${last.hidden_at}|${last.id}`)}#unfinished-hides`
+    : null;
   const open = (reports ?? []) as unknown as ReportRow[];
   const log = (actions ?? []) as ActionRow[];
-  const msg = query.mod ? MESSAGES[query.mod] : undefined;
+  const msg = typeof query.mod === "string" ? MESSAGES[query.mod] : undefined;
 
   return (
     <>
@@ -110,9 +122,13 @@ export default async function ModerationPage({ searchParams }: Props) {
         </ul>
       )}
 
-      {unrevoked.length > 0 ? (
+      <h2 id="unfinished-hides">Hides not finished</h2>
+      {pendingError ? (
+        <p className="error" role="alert">Couldn’t load unfinished hides. Reload this page to try again.</p>
+      ) : unrevoked.length === 0 ? (
+        <p className="muted">{validCursor ? "No older unfinished hides." : "No unfinished hides."}</p>
+      ) : (
         <>
-          <h2>Hides not finished</h2>
           <p className="muted">These are hidden in the app, but links to the file made before the hide may still work.</p>
           <ul style={{ listStyle: "none", padding: 0 }}>
             {unrevoked.map((m) => (
@@ -120,12 +136,19 @@ export default async function ModerationPage({ searchParams }: Props) {
                 <Link href={`/media/${m.id}`}>{m.caption ?? (m.kind === "clip" ? "Clip" : "Photo")}</Link>
                 <form action={retryRevokeLinksAction} style={{ marginTop: 8 }}>
                   <input type="hidden" name="media_id" value={m.id} />
+                  {validCursor ? <input type="hidden" name="before" value={before} /> : null}
                   <button type="submit">Revoke links</button>
                 </form>
               </li>
             ))}
           </ul>
         </>
+      )}
+      {validCursor || older ? (
+        <nav aria-label="Unfinished hides pages" style={{ display: "flex", flexWrap: "wrap", gap: 16 }}>
+          {validCursor ? <Link href="/mod#unfinished-hides">Newest unfinished hides</Link> : null}
+          {older ? <Link href={older}>Older unfinished hides</Link> : null}
+        </nav>
       ) : null}
 
       <h2>Recent moderation log</h2>

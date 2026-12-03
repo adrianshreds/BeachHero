@@ -383,6 +383,15 @@ end $$;
 -- links point at. Storage's move is an UPDATE of the object row under the
 -- caller's policies (simulated here as that UPDATE); the real Storage API
 -- move is exercised by apps/web/scripts/mvp.integration.mts.
+set local role anon;
+do $$ begin
+  begin
+    perform public.pending_hidden_media();
+    raise exception 'FAIL: signed-out user fetched the unfinished hide queue';
+  exception when insufficient_privilege then null; end;
+end $$;
+
+set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","role":"authenticated"}', true);
 do $$ begin
   begin
@@ -399,6 +408,11 @@ select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-1111111
 do $$
 declare n int;
 begin
+  begin
+    perform public.pending_hidden_media();
+    raise exception 'FAIL: non-moderator owner fetched the unfinished hide queue';
+  exception when insufficient_privilege then null; end;
+
   -- The owner can neither move the hidden bytes nor treat the quarantine path as a stray.
   with u as (
     update storage.objects set name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg'
@@ -422,6 +436,20 @@ select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-1111111
 select public.publish_media('99999999-9999-4999-8999-999999999999');
 select set_config('request.jwt.claims', '{"sub":"44444444-4444-4444-8444-444444444444","role":"authenticated"}', true);
 select public.hide_media('99999999-9999-4999-8999-999999999999', 'Synthetic: second pending hide');
+
+-- now() is fixed in this transaction, so both hides have the same timestamp.
+do $$
+declare first_hide record;
+begin
+  select * into strict first_hide from public.pending_hidden_media(p_limit => 1);
+  if first_hide.id <> 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' then
+    raise exception 'FAIL: wrong first hide for a tied timestamp';
+  end if;
+  if (select array_agg(id) from public.pending_hidden_media(first_hide.hidden_at, first_hide.id, 1))
+      is distinct from array['99999999-9999-4999-8999-999999999999'::uuid] then
+    raise exception 'FAIL: cursor skipped the second hide with a tied timestamp';
+  end if;
+end $$;
 
 select set_config('request.jwt.claims', '{"sub":"44444444-4444-4444-8444-444444444444","role":"authenticated"}', true);
 do $$

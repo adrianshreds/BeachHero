@@ -87,6 +87,11 @@ There is no self-service moderator role. Grant it in SQL as the database owner:
 update public.profiles set is_moderator = true where id = '<auth user id>';
 ```
 
+In **Reports**, use **Revoke links** under **Hides not finished** to finish moving a hidden file.
+Use **Older unfinished hides** to work through the queue. Retrying keeps the current queue page open.
+Completed hides, items being deleted, and legacy hides without a destination are excluded.
+The live lifecycle test with `APP_URL` checks pagination and submits the rendered moderator form.
+
 ## Known limits
 
 - The media route streams through the app and buffers the whole object (up to 50 MB) before slicing a range.
