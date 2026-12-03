@@ -52,6 +52,21 @@ It uses a synthetic 3 s test-pattern H.264 clip and a test-pattern JPEG from `ap
 seeking with `ffprobe`/`ffmpeg` when they are installed (`REQUIRE_FFPROBE=1` makes them mandatory, as in CI),
 and removes every synthetic account and file afterwards with the account cleanup below.
 
+### Signed-out mobile browser check
+
+With the same local app, Supabase and environment variables above, run this from `apps/web`:
+
+```bash
+npx playwright install --no-shell chromium
+npm run test:browser
+```
+
+The check opens a fresh 390 × 844 touch browser, uses the gallery form, decodes the photo, and taps
+the clip's native Play button and timeline. It verifies that the seek completes and playback advances
+afterward. It publishes the existing synthetic JPEG and H.264 fixtures under one temporary account
+and removes that account and its media afterward. Use a local test database with no media on Pavones
+2000-03-01 or Tamarindo 2000-02-29 so those searches can verify the empty state.
+
 ## Deleting media
 
 Owners delete in three steps, all retryable (`apps/web/src/lib/media/delete.ts`):

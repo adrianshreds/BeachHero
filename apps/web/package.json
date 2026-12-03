@@ -10,6 +10,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "node --experimental-strip-types --test scripts/rules.test.mts scripts/range-response.test.mts scripts/delete-flow.test.mts scripts/hide-flow.test.mts",
     "test:integration": "node --experimental-strip-types --test --test-concurrency=1 scripts/mvp.integration.mts",
+    "test:browser": "node --experimental-strip-types --test scripts/guest-gallery.browser.mts",
     "delete-account": "node --experimental-strip-types scripts/delete-account.mts"
   },
   "dependencies": {
@@ -25,6 +26,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "playwright": "1.65.2",
     "typescript": "^5"
   }
 }
