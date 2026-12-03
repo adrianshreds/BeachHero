@@ -1,9 +1,9 @@
 // Moderator hide of one media item, in three retryable steps:
 //   1. hide_media: the item leaves every policy-checked view at once.
-//   2. Storage API move to the quarantine path. Signed links point at a path,
-//      so this is what stops links issued before the hide.
+//   2. Storage API move to the quarantine path. The move clears the original
+//      path at Storage. Earlier signed URLs may still be served from cache.
 //   3. finish_hidden_media_relocation: the database confirms nothing is left at
-//      the old path. Only then is the hide reported as complete.
+//      the old path. This confirms the move, without checking provider caches.
 // Running the flow again on a hidden item skips step 1 and finishes the rest.
 
 type RpcResult = { data: unknown; error: { code?: string; message?: string } | null };

@@ -281,7 +281,7 @@ test("TES-3: reports need a signed-in viewer and are one per viewer", async () =
   assert.deepEqual(own.data, [], "owner must not see who reported them");
 });
 
-test("TES-3: only moderators hide, with a reason, idempotently, and the hide revokes earlier links", async () => {
+test("TES-3: only moderators hide, with a reason, idempotently, and the original Storage path is cleared", async () => {
   const notMod = await actors.viewer.client.rpc("hide_media", { p_media_id: photo.id, p_reason: "Synthetic" });
   assert.equal(notMod.error?.code, "42501");
   assert.deepEqual(await hideMediaFlow(actors.viewer.client, photo.id, "Synthetic"), {
@@ -299,12 +299,6 @@ test("TES-3: only moderators hide, with a reason, idempotently, and the hide rev
   const anonLink = await anon.storage.from("media").createSignedUrl(path(photo), 3600);
   assert.equal(ownerLink.error, null, ownerLink.error?.message);
   assert.equal(anonLink.error, null, anonLink.error?.message);
-  const links = [ownerLink.data!.signedUrl, anonLink.data!.signedUrl];
-  for (const link of links) {
-    const pre = await backendFetch(link);
-    assert.equal(pre.status, 200, "signed link works while the photo is public");
-    assert.deepEqual(Buffer.from(await pre.arrayBuffer()), photo.bytes);
-  }
 
   assert.deepEqual(await hideMediaFlow(m, photo.id, "Synthetic: not a surf photo"), { ok: true, result: "hidden" });
   assert.deepEqual(await hideMediaFlow(m, photo.id, "Synthetic: not a surf photo"), {
@@ -321,12 +315,9 @@ test("TES-3: only moderators hide, with a reason, idempotently, and the hide rev
   const row = await m.from("media").select("storage_path, quarantine_path").eq("id", photo.id).single();
   assert.deepEqual(row.data, { storage_path: hiddenPath(photo), quarantine_path: hiddenPath(photo) });
 
-  // Every link issued before the hide is dead, well before it would expire.
-  for (const link of links) {
-    const post = await backendFetch(link);
-    assert.ok(post.status >= 400 && post.status < 500, `pre-hide signed link was not refused (HTTP ${post.status})`);
-    assert.notDeepEqual(Buffer.from(await post.arrayBuffer()), photo.bytes);
-  }
+  const original = await admin.storage.from("media").list(actors.photographer.id, { search: `${photo.id}.${photo.ext}` });
+  assert.equal(original.error, null, original.error?.message);
+  assert.deepEqual(original.data, [], "the original object is gone from Storage");
   // Nobody but a moderator can sign a new link, at either path.
   for (const client of [anon, actors.photographer.client, actors.viewer.client]) {
     for (const target of [path(photo), hiddenPath(photo)]) {
@@ -456,12 +447,22 @@ test("Account cleanup removes an owner with hidden media, keeps the audit", asyn
   // Deleting the account directly is refused while it owns media, so bytes can't be orphaned.
   const direct = await admin.auth.admin.deleteUser(leaver.id);
   assert.notEqual(direct.error, null, "account with media must not be deletable directly");
-  assert.equal((await admin.from("media").select("id").eq("owner_id", leaver.id)).data?.length, 1);
+  const fields = await admin.from("media").select("storage_path").eq("owner_id", leaver.id);
+  assert.equal(fields.error, null, fields.error?.message);
+  assert.deepEqual(fields.data, [{ storage_path: itemPath }]);
+
+  const unmarked = await admin.rpc("finish_account_media_deletion", { p_user_id: leaver.id });
+  assert.equal(unmarked.error?.code, "55000");
+  const marked = await admin.rpc("begin_account_deletion", { p_user_id: leaver.id });
+  assert.equal(marked.data, 1, marked.error?.message);
+  const hasFile = await admin.rpc("finish_account_media_deletion", { p_user_id: leaver.id });
+  assert.equal(hasFile.error?.code, "55000");
+  assert.match(hasFile.error?.message ?? "", /files remain/);
 
   const report = await deleteAccountAndMedia(admin, leaver.id);
   assert.equal(report.mediaRows, 1);
   assert.equal(report.userDeleted, true);
-  assert.deepEqual((await admin.from("media").select("id").eq("owner_id", leaver.id)).data, []);
+  assert.deepEqual((await admin.from("media").select("storage_path").eq("owner_id", leaver.id)).data, []);
   assert.deepEqual((await admin.storage.from("media").list(leaver.id)).data ?? [], []);
   const gone = await admin.auth.admin.getUserById(leaver.id);
   assert.notEqual(gone.error, null, "auth user must be gone");
@@ -603,10 +604,10 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     deleting_at: state === "deleting" ? completedTime : null,
   });
 
-  // Give one item on each page real bytes and an earlier link. Stop after the
+  // Give one item on each page real bytes. Stop after the
   // hide RPC so the actual form has to move the bytes and finish the hide.
-  const links = new Map<string, string>();
-  for (const id of [tied[49], tied[99], oldest]) {
+  const withBytes = new Set([tied[49], tied[99], oldest]);
+  for (const id of withBytes) {
     const item = { id, ext: "jpg" };
     const { error: inserted } = await owner.client.from("media").insert({
       id, beach_id: BEACH, captured_on: DATE, kind: "photo", content_type: "image/jpeg", storage_path: path(item),
@@ -616,9 +617,6 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     assert.equal(upload.error, null, upload.error?.message);
     const publish = await owner.client.rpc("publish_media", { p_media_id: id });
     assert.equal(publish.error, null, publish.error?.message);
-    const signed = await anon.storage.from("media").createSignedUrl(path(item), 3600);
-    assert.equal(signed.error, null, signed.error?.message);
-    links.set(id, signed.data!.signedUrl);
     const hide = await moderator.rpc("hide_media", { p_media_id: id, p_reason: "Synthetic retry test" });
     assert.equal(hide.data, "hidden", hide.error?.message);
     const time = await admin.from("media").update({ hidden_at: id === oldest ? olderTime : batchTime }).eq("id", id);
@@ -627,7 +625,7 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
 
   const seeded = await admin.from("media").insert([
     ...Array.from({ length: 205 }, () => makeRow(randomUUID(), completedTime, "complete")),
-    ...tied.filter((id) => !links.has(id)).map((id) => makeRow(id, batchTime, "pending")),
+    ...tied.filter((id) => !withBytes.has(id)).map((id) => makeRow(id, batchTime, "pending")),
     makeRow(randomUUID(), completedTime, "deleting"),
     makeRow(randomUUID(), completedTime, "no destination"),
   ]);
@@ -657,7 +655,7 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     assert.equal(response.status, 200);
     const html = await response.text();
     const retryForms = [...html.matchAll(/<form\b[^>]*>([\s\S]*?)<\/form>/g)]
-      .filter(([, form]) => form.includes(">Revoke links</button>"));
+      .filter(([, form]) => form.includes(">Finish file move</button>"));
     const ids = retryForms.map(([, form]) => form.match(/name="media_id" value="([^"]+)"/)?.[1]);
     assert.equal(ids.length, expected.length, `wrong number of retry forms on queue page ${index + 1}`);
     assert.deepEqual(ids, expected, `wrong rows or ordering on queue page ${index + 1}`);
@@ -665,10 +663,9 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     assert.equal(Boolean(older), index < 2);
 
     const id = expected.at(-1)!;
-    const signedUrl = links.get(id)!;
-    const before = await backendFetch(signedUrl);
-    assert.equal(before.status, 200, "earlier link should still work while the hide is pending");
-    assert.deepEqual(Buffer.from(await before.arrayBuffer()), photo.bytes);
+    const guest = await appFetch(`/api/media/${id}`);
+    assert.equal(guest.status, 404, "BeachHero must hide the item before the file moves");
+    assert.match(guest.headers.get("cache-control") ?? "", /no-store/);
     const form = retryForms[ids.indexOf(id)][1];
     const action = form.match(/name="(\$ACTION_ID_[^"]+)"/)?.[1];
     assert.ok(action, "the rendered form should provide a server action");
@@ -685,7 +682,7 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     assert.equal(target.searchParams.get("mod"), "revoked");
     assert.equal(target.searchParams.get("before"), page.searchParams.get("before"));
     const after = await (await moderatorFetch(target)).text();
-    assert.match(after, /Earlier links revoked. The hide is complete\./);
+    assert.match(after, /Original storage path cleared\. Earlier Storage links may still work from cache\./);
     assert.ok(!after.includes(`name="media_id" value="${id}"`), "finished hide still has a retry form");
     const row = await moderator.from("media").select("storage_path, quarantine_path").eq("id", id).single();
     const destination = hiddenPath({ id, ext: "jpg" });
@@ -693,9 +690,9 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     const bytes = await moderator.storage.from("media").download(destination);
     assert.equal(bytes.error, null, bytes.error?.message);
     assert.deepEqual(Buffer.from(await bytes.data!.arrayBuffer()), photo.bytes);
-    const old = await backendFetch(signedUrl);
-    assert.ok(old.status >= 400 && old.status < 500, `earlier link was not refused (HTTP ${old.status})`);
-    assert.notDeepEqual(Buffer.from(await old.arrayBuffer()), photo.bytes);
+    const original = await admin.storage.from("media").list(owner.id, { search: `${id}.jpg` });
+    assert.equal(original.error, null, original.error?.message);
+    assert.deepEqual(original.data, [], "the original object is gone from Storage");
     if (older) page = resolveOnOrigin(appUrl, older, page);
   }
 

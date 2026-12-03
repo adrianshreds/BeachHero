@@ -7,7 +7,8 @@
 //   2. remove every stored file in the owner's folder through the Storage API,
 //      and confirm the folder is empty,
 //   3. delete the media rows (reports go with them; the moderation audit
-//      keeps media_id and media_owner_id),
+//      keeps media_id and media_owner_id), once Postgres confirms that the
+//      marked owner's folder contains no Storage objects,
 //   4. delete the Auth user (media.owner_id is ON DELETE RESTRICT, so this
 //      step fails loudly if any media row was missed).
 // Safe to re-run after a failure at any step.
@@ -34,7 +35,7 @@ export async function deleteAccountAndMedia(admin: SupabaseClient, userId: strin
   const marked = await admin.rpc("begin_account_deletion", { p_user_id: userId });
   if (marked.error) throw new Error(`starting account deletion failed: ${marked.error.message}`);
 
-  const rows = await admin.from("media").select("id, storage_path").eq("owner_id", userId);
+  const rows = await admin.from("media").select("storage_path").eq("owner_id", userId);
   if (rows.error) throw new Error(`reading media failed: ${rows.error.message}`);
   const rowPaths = (rows.data ?? []).map((r) => r.storage_path as string);
 
@@ -49,11 +50,12 @@ export async function deleteAccountAndMedia(admin: SupabaseClient, userId: strin
   const left = await listFolder(admin, userId);
   if (left.length > 0) throw new Error(`${left.length} stored file(s) remain in ${userId}/; nothing else was deleted`);
 
-  const del = await admin.from("media").delete().eq("owner_id", userId).select("id");
+  const del = await admin.rpc("finish_account_media_deletion", { p_user_id: userId });
   if (del.error) throw new Error(`deleting media rows failed: ${del.error.message}`);
+  if (typeof del.data !== "number") throw new Error("deleting media rows did not return a count");
 
   const user = await admin.auth.admin.deleteUser(userId);
   if (user.error && user.error.status !== 404) throw new Error(`deleting the user failed: ${user.error.message}`);
 
-  return { mediaRows: del.data?.length ?? 0, filesRemoved, userDeleted: !user.error };
+  return { mediaRows: del.data, filesRemoved, userDeleted: !user.error };
 }

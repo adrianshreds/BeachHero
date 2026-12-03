@@ -13,9 +13,8 @@ function notFound() {
   return new Response("Not found", { status: 404, headers: NO_STORE });
 }
 
-// Streams photo/clip bytes with Range support. Authorization is re-checked on
-// every request by Postgres (row + path) and again by Storage RLS on download,
-// so a moderator hide takes effect on the very next request.
+// Serves photo/clip bytes with Range support. Each app request resolves a
+// currently readable path in Postgres before downloading it from Storage.
 export async function GET(request: Request, context: RouteContext) {
   const { id } = await context.params;
   if (!isUuid(id)) return new Response("Invalid media id", { status: 400, headers: NO_STORE });

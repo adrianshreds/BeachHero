@@ -126,15 +126,17 @@ id and owner id without foreign keys, so it outlives the media and the account.
 ## Deleting an account (operator only)
 
 `media.owner_id` is `ON DELETE RESTRICT`: an Auth user who still owns media can't be deleted, so files
-are never orphaned. To remove an account and everything it uploaded:
+stay tied to that account during cleanup. Apply the operator account cleanup migration
+`20261202040000` before running this script:
 
 ```bash
 NEXT_PUBLIC_SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... npm run delete-account -- <user uuid>
 ```
 
-It marks the media, removes every file in the user's folder through the Storage API, confirms the folder
-is empty, deletes the rows, then deletes the Auth user. It is safe to re-run. There is no self-service
-account deletion in the app yet.
+It marks the media and removes the user's files through the Storage API. A service-role-only function
+confirms that the folder is empty before it deletes the marked rows. The script then deletes the Auth user.
+It is safe to re-run. The script needs explicit read access to the media owner ID and storage path and
+permission to run the cleanup functions. These grants also work with automatic table grants disabled.
 
 ## Making a moderator
 
@@ -144,18 +146,43 @@ There is no self-service moderator role. Grant it in SQL as the database owner:
 update public.profiles set is_moderator = true where id = '<auth user id>';
 ```
 
-In **Reports**, use **Revoke links** under **Hides not finished** to finish moving a hidden file.
+In **Reports**, use **Finish file move** under **Hides not finished** to finish moving a hidden file.
 Use **Older unfinished hides** to work through the queue. Retrying keeps the current queue page open.
 Completed hides, items being deleted, and legacy hides without a destination are excluded.
 The live lifecycle test with `APP_URL` checks pagination and submits the rendered moderator form.
+
+## Storage links after a hide
+
+BeachHero stops serving an item to visitors on new app requests as soon as a moderator hides it.
+Moving the file to its moderator-only path clears the original path at Storage. An earlier signed
+Storage link can still work from a provider or browser cache. Signed-link expiry and cache lifetime
+are separate. Supabase documents up to 60 seconds for Smart CDN invalidation after an object update
+or deletion. That figure does not establish the duration of cached responses after a BeachHero move.
+The hosted cache window remains unmeasured. [Supabase Smart CDN](https://supabase.com/docs/guides/storage/cdn/smart-cdn)
+
+For future public delivery that BeachHero can revoke, route all visitor downloads through
+`/api/media/[id]`, authorize each request against the current row, and keep the response
+`private, no-store`. The current Storage read policies let visitors download published files directly
+and mint signed links. Remove those grants together when switching delivery. Keep the bucket private
+and use operation-aware Storage policies for owner upload and deletion and moderator relocation.
+Use the app for owner and moderator viewing where direct reads would let them issue new signed links.
+[Storage access control](https://supabase.com/docs/guides/storage/security/access-control)
+
+One option to validate is a server-only Storage reader with an RLS-scoped identity, using the uncached
+S3 endpoint and forwarding byte ranges. Supabase's S3 session-token mode currently requires a legacy
+anon key and a user JWT. Project-wide S3 credentials bypass RLS and would expand access substantially.
+The app proxy would add traffic and latency, and its credential and configuration would need review.
+Earlier Storage links, responses already in flight, and copies already delivered still need to be
+accounted for. This change leaves that delivery decision open.
+[Supabase Storage cache guidance](https://supabase.com/kb/troubleshooting/storage-private-bucket-files-still-accessible-after-remove-access-or-logout),
+[S3 authentication](https://supabase.com/docs/guides/storage/s3/authentication),
+[S3 byte-range support](https://supabase.com/docs/guides/storage/s3/compatibility#object-operations)
 
 ## Known limits
 
 - The media route streams through the app and buffers the whole object (up to 50 MB) before slicing a range.
 - Clip length (60 s) is checked in the browser only. Size and type are also enforced by the bucket.
-- A moderator hide finishes by moving the file to a moderator-only path, which kills every signed Storage link made before the hide. If that move fails, the item is still hidden in the app, Reports lists it under "Hides not finished", and old links keep working until a moderator retries.
 - Signed-in users can read `owner_id` on published media. Anonymous visitors cannot.
 - While a deletion is pending, the owner can still read their own file through the Storage API (needed so the
   Storage API can delete it). Nobody else can, and the app shows nothing.
 - Account deletion is an operator script, not a button in the app.
-- Not deployed. The migration has not been applied to a hosted Supabase project.

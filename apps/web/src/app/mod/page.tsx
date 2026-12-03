@@ -23,10 +23,10 @@ const PAGE_SIZE = 50;
 const HIDE_CURSOR = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))\|([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 const MESSAGES: Record<string, { text: string; error?: boolean }> = {
-  hidden: { text: "Media hidden, its open reports closed, and earlier links to it revoked." },
-  revoked: { text: "Earlier links revoked. The hide is complete." },
+  hidden: { text: "Media hidden from visitors, open reports closed, and the original storage path cleared. Earlier Storage links may still work from cache." },
+  revoked: { text: "Original storage path cleared. Earlier Storage links may still work from cache." },
   revoke_pending: {
-    text: "Hidden everywhere in the app, but earlier links to the file may still work. Use Revoke links below to retry.",
+    text: "Media hidden from visitors. The original storage path still needs to be cleared. Use Finish file move below to retry.",
     error: true,
   },
   dismissed: { text: "Report dismissed. The media stays public." },
@@ -129,7 +129,7 @@ export default async function ModerationPage({ searchParams }: Props) {
         <p className="muted">{validCursor ? "No older unfinished hides." : "No unfinished hides."}</p>
       ) : (
         <>
-          <p className="muted">These are hidden in the app, but links to the file made before the hide may still work.</p>
+          <p className="muted">Visitors can no longer view these items in BeachHero. Earlier Storage links may still work, including from cache after the file moves.</p>
           <ul style={{ listStyle: "none", padding: 0 }}>
             {unrevoked.map((m) => (
               <li key={m.id} className="panel">
@@ -137,7 +137,7 @@ export default async function ModerationPage({ searchParams }: Props) {
                 <form action={retryRevokeLinksAction} style={{ marginTop: 8 }}>
                   <input type="hidden" name="media_id" value={m.id} />
                   {validCursor ? <input type="hidden" name="before" value={before} /> : null}
-                  <button type="submit">Revoke links</button>
+                  <button type="submit">Finish file move</button>
                 </form>
               </li>
             ))}

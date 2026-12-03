@@ -743,6 +743,10 @@ do $$ begin
     raise exception 'FAIL: a signed-in user started an account deletion';
   exception when insufficient_privilege then null; end;
   begin
+    perform public.finish_account_media_deletion('33333333-3333-4333-8333-333333333333');
+    raise exception 'FAIL: a signed-in user finalized an account deletion';
+  exception when insufficient_privilege then null; end;
+  begin
     perform 1 from public.account_deletions;
     raise exception 'FAIL: account_deletions is readable by users';
   exception when insufficient_privilege then null; end;
@@ -751,11 +755,19 @@ end $$;
 reset role;
 set local role service_role;
 do $$ begin
+  begin
+    perform public.finish_account_media_deletion('33333333-3333-4333-8333-333333333333');
+    raise exception 'FAIL: finalized an account deletion before marking it';
+  exception when object_not_in_prerequisite_state then null; end;
   if public.begin_account_deletion('33333333-3333-4333-8333-333333333333') <> 1 then
     raise exception 'FAIL: begin_account_deletion did not mark the owner''s draft';
   end if;
   if public.begin_account_deletion('33333333-3333-4333-8333-333333333333') <> 0 then
     raise exception 'FAIL: begin_account_deletion is not idempotent';
+  end if;
+  if (select storage_path from public.media where owner_id = '33333333-3333-4333-8333-333333333333')
+      is distinct from '33333333-3333-4333-8333-333333333333/77777777-7777-4777-8777-777777777777.jpg' then
+    raise exception 'FAIL: service role cannot read the marked owner''s storage path';
   end if;
 end $$;
 
@@ -784,9 +796,21 @@ do $$ begin
 end $$;
 
 -- The deletion record goes with the account.
+set local role service_role;
+do $$ begin
+  if public.finish_account_media_deletion('33333333-3333-4333-8333-333333333333') <> 1 then
+    raise exception 'FAIL: service role did not finalize the marked owner''s media';
+  end if;
+  if public.finish_account_media_deletion('33333333-3333-4333-8333-333333333333') <> 0 then
+    raise exception 'FAIL: finish_account_media_deletion is not idempotent';
+  end if;
+  if not exists (select 1 from public.media where owner_id = '22222222-2222-4222-8222-222222222222') then
+    raise exception 'FAIL: finalizing one account removed another owner''s media';
+  end if;
+end $$;
+
 reset role;
 do $$ begin
-  delete from public.media where owner_id = '33333333-3333-4333-8333-333333333333';
   delete from auth.users where id = '33333333-3333-4333-8333-333333333333';
   if exists (select 1 from public.account_deletions) then
     raise exception 'FAIL: account_deletions kept a row for a deleted account';
