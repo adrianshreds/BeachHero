@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { test } from "node:test";
+import {
+  assertCleanParent, assertLoopbackBindings, assertLoopbackNetwork, assertNoNextEnvFiles, childEnvironment,
+  previewPorts, previewSupabaseConfig,
+} from "./lib/preview-launch-policy.mts";
+
+const sentinel = "harmless-local-test-sentinel";
+const publicConfig = { NEXT_PUBLIC_SUPABASE_URL: sentinel, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sentinel };
+const sharedConfig = { BEACHHERO_OIDC_ISSUER: sentinel, BEACHHERO_TOKEN_BRIDGE_ORIGIN: sentinel };
+const readerConfig = { BEACHHERO_TOKEN_BRIDGE_KEY: sentinel, BEACHHERO_READER_CLIENT_ID: sentinel };
+const appConfig = {
+  ...publicConfig, ...sharedConfig, ...readerConfig, APP_ORIGIN: sentinel, BEACHHERO_AUTH_DB_URL: sentinel,
+  BETTER_AUTH_SECRET: sentinel, BEACHHERO_TEST_SMTP_PORT: sentinel, BEACHHERO_READER_CLIENT_SECRET: sentinel,
+};
+
+test("preview launch rejects operator credentials before running local tooling", () => {
+  const path = process.env.PATH ?? "/usr/bin:/bin";
+  for (const key of ["SUPABASE_DB_URL", "SUPABASE_SERVICE_ROLE_KEY", "BEACHHERO_LOCAL_JWT_SECRET", "JWT_SECRET", "PGPASSWORD"]) {
+    assert.throws(() => assertCleanParent(["PATH", key]), /without operator credentials/);
+  }
+  const result = spawnSync(process.execPath, [
+    "--experimental-strip-types", new URL("./launch-better-auth-preview.mts", import.meta.url).pathname,
+  ], { encoding: "utf8", env: { PATH: path, SUPABASE_DB_URL: sentinel } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /without operator credentials/);
+  assert.equal(result.stdout, "");
+  assert.ok(!result.stderr.includes(sentinel));
+});
+
+test("the build, fixture setup, app and bridge receive only their own variables", () => {
+  const path = "/usr/bin:/bin";
+  const build = childEnvironment("build", publicConfig, path);
+  assert.deepEqual(build, { ...publicConfig, PATH: path, NEXT_TELEMETRY_DISABLED: "1" });
+  const setupConfig = { ...publicConfig, ...sharedConfig, APP_ORIGIN: sentinel, BEACHHERO_TEST_SMTP_PORT: sentinel, SUPABASE_DB_URL: sentinel };
+  const setup = childEnvironment("setup", setupConfig, path);
+  assert.deepEqual(setup, { ...setupConfig, PATH: path });
+
+  const app = childEnvironment("app", appConfig, path);
+  const bridgeConfig = { ...sharedConfig, ...readerConfig, BEACHHERO_LOCAL_JWT_SECRET: sentinel };
+  const bridge = childEnvironment("bridge", bridgeConfig, path);
+  assert.deepEqual(app, { ...appConfig, PATH: path, NEXT_TELEMETRY_DISABLED: "1" });
+  assert.deepEqual(bridge, { ...bridgeConfig, PATH: path });
+  for (const key of ["SUPABASE_DB_URL", "SUPABASE_SERVICE_ROLE_KEY", "BEACHHERO_LOCAL_JWT_SECRET", "NODE_OPTIONS"]) {
+    assert.throws(() => childEnvironment("app", { ...appConfig, [key]: sentinel }, path), /Unexpected or missing app/);
+  }
+  assert.throws(() => childEnvironment("bridge", { ...bridgeConfig, BEACHHERO_AUTH_DB_URL: sentinel }, path), /Unexpected or missing bridge/);
+  assert.throws(() => childEnvironment("build", { ...publicConfig, BETTER_AUTH_SECRET: sentinel }, path), /Unexpected or missing build/);
+  assert.throws(() => childEnvironment("setup", { ...setupConfig, SUPABASE_DB_URL: undefined }, path), /Unexpected or missing setup/);
+});
+
+test("production dotenv files stop local preview setup", async (t) => {
+  const dir = await mkdtemp("/tmp/beachhero-preview-test-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(`${dir}/.env.example`, `SUPABASE_DB_URL=${sentinel}\n`);
+  await assertNoNextEnvFiles(dir);
+  await writeFile(`${dir}/.env.production.local`, `SUPABASE_DB_URL=${sentinel}\n`);
+  await assert.rejects(assertNoNextEnvFiles(dir), /without \.env\.production\.local/);
+});
+
+test("preview config uses distinct ports, disables seeding and retains the checked-in auth limits", async () => {
+  const ports = previewPorts("38467", "64920");
+  assert.throws(() => previewPorts("64921", "64920"), /distinct non-default/);
+  assert.throws(() => previewPorts("38467", "54320"), /distinct non-default/);
+  const original = await readFile(new URL("../../../supabase/config.toml", import.meta.url), "utf8");
+  const config = previewSupabaseConfig(original, "testproject", ports);
+  assert.match(config, /^project_id = "testproject"$/m);
+  assert.match(config, /^port = 64922$/m);
+  assert.match(config, /^smtp_port = 64925$/m);
+  assert.match(config, /^additional_redirect_urls = \["http:\/\/127\.0\.0\.1:38467\/auth\/link-existing\/callback"\]$/m);
+  assert.match(config, /\[db\.seed\][^[]+enabled = false/);
+  const limits = /\[auth\.rate_limit\][^[]+/;
+  assert.equal(config.match(limits)?.[0], original.match(limits)?.[0]);
+});
+
+test("loopback binding checks fail closed with synthetic network and port metadata", () => {
+  assertLoopbackNetwork("bridge|false|127.0.0.1|nat|");
+  assert.throws(() => assertLoopbackNetwork("bridge|true|127.0.0.1"), /IPv6 disabled/);
+  assert.throws(() => assertLoopbackNetwork("bridge|false|0.0.0.0"), /IPv6 disabled/);
+
+  const ports = previewPorts();
+  const network = "testproject-loopback";
+  const project = "testproject";
+  const container = (name: string, bindings: object) =>
+    [JSON.stringify(`/supabase_${name}_${project}`), JSON.stringify(network), "1", JSON.stringify(bindings)].join("|");
+  const onPort = (port: number) => [{ HostIp: "127.0.0.1", HostPort: String(port) }];
+  const metadata = [
+    container("db", { "5432/tcp": onPort(ports.db) }),
+    container("kong", { "8000/tcp": onPort(ports.api) }),
+    container("inbucket", { "8025/tcp": onPort(ports.inbox), "1025/tcp": onPort(ports.smtp) }),
+  ].join("\n");
+  assertLoopbackBindings(metadata, network, project, ports);
+  assert.throws(() => assertLoopbackBindings(metadata.replace("127.0.0.1", "0.0.0.0"), network, project, ports), /non-loopback/);
+  assert.throws(() => assertLoopbackBindings(metadata.replace("127.0.0.1", "::"), network, project, ports), /non-loopback/);
+  assert.throws(() => assertLoopbackBindings(metadata.replace(network, "bridge"), network, project, ports), /outside its dedicated/);
+  assert.throws(() => assertLoopbackBindings(metadata.replace("|1|", "|2|"), network, project, ports), /outside its dedicated/);
+  assert.throws(() => assertLoopbackBindings(metadata.split("\n")[0], network, project, ports), /not published/);
+  assert.throws(() => assertLoopbackBindings(metadata + "\n" + container("other", { "9000/tcp": onPort(65000) }), network, project, ports), /unexpected/);
+});

@@ -1,0 +1,190 @@
+import { execFile, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { parseEnv, promisify } from "node:util";
+import { betterAuthDatabaseUrl, fixtureDatabaseUrl } from "../src/lib/loopback-policy.ts";
+import {
+  assertCleanParent, assertLoopbackBindings, assertLoopbackNetwork, assertNoNextEnvFiles, childEnvironment,
+  localOrigin, PreviewLaunchError, previewPorts, previewSupabaseConfig,
+} from "./lib/preview-launch-policy.mts";
+
+const execute = promisify(execFile);
+const web = fileURLToPath(new URL("../", import.meta.url));
+const supabase = fileURLToPath(new URL("../../../supabase/", import.meta.url));
+const tooling = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", DOCKER_HOST: "unix:///var/run/docker.sock" };
+const next = join(web, "node_modules/next/dist/bin/next");
+
+async function run(command: string, args: string[], label: string, cwd: string, env: NodeJS.ProcessEnv) {
+  try {
+    return (await execute(command, args, { cwd, env })).stdout;
+  } catch {
+    // CLI errors can include command output, URLs and credentials.
+    throw new PreviewLaunchError(`${label} failed`);
+  }
+}
+
+function startRuntime(args: string[], env: NodeJS.ProcessEnv) {
+  const processHandle = spawn(process.execPath, args, { cwd: web, env, stdio: "ignore" });
+  const exited = new Promise<void>((resolve) => {
+    processHandle.once("error", () => resolve());
+    processHandle.once("exit", () => resolve());
+  });
+  return { processHandle, exited };
+}
+
+async function isReady(url: string, status: number) {
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(1_000) }).catch(() => null);
+  await response?.body?.cancel();
+  return response?.status === status;
+}
+
+async function launch() {
+  assertCleanParent(Object.keys(process.env));
+  if (process.argv.length > 4) throw new PreviewLaunchError("Usage: launch-better-auth-preview.mts [APP_PORT SUPABASE_PORT_BASE]");
+  const ports = previewPorts(process.argv[2], process.argv[3]);
+  await assertNoNextEnvFiles(web);
+  const project = `bhpreview${randomBytes(6).toString("hex")}`;
+  const network = `${project}-loopback`;
+  const privateDir = await mkdtemp("/tmp/beachhero-auth-preview-");
+  const docker = (args: string[], label: string) => run("docker", args, label, privateDir, tooling);
+  const cli = (args: string[], label: string) =>
+    run("supabase", ["--workdir", privateDir, "--network-id", network, ...args], label, privateDir, tooling);
+  const node = (args: string[], label: string, env: NodeJS.ProcessEnv) => run(process.execPath, args, label, web, env);
+
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  const stopped = new Promise<void>((resolve) => controller.signal.addEventListener("abort", () => resolve(), { once: true }));
+  const runtimes: ReturnType<typeof startRuntime>[] = [];
+  let networkCreated = false;
+  let stackStarted = false;
+
+  try {
+    await mkdir(join(privateDir, "supabase"));
+    await cp(join(supabase, "migrations"), join(privateDir, "supabase/migrations"), { recursive: true });
+    const config = previewSupabaseConfig(await readFile(join(supabase, "config.toml"), "utf8"), project, ports);
+    await writeFile(join(privateDir, "supabase/config.toml"), config, { mode: 0o600 });
+    const dockerInfo = await docker(["info", "--format", "{{.OSType}}|{{.ServerVersion}}"], "Local Docker check");
+    const [platform, version] = dockerInfo.trim().split("|");
+    const major = Number(version?.split(".")[0]);
+    if (platform !== "linux" || !Number.isInteger(major) || major < 28) {
+      throw new PreviewLaunchError("This preview requires local Linux Docker Engine 28 or newer");
+    }
+    if ((await cli(["--version"], "Supabase CLI version check")).trim() !== "2.122.0") {
+      throw new PreviewLaunchError("Use Supabase CLI 2.122.0 for the verified loopback startup path");
+    }
+    await docker(["network", "create", "--driver", "bridge", "--ipv6=false",
+      "--opt", "com.docker.network.bridge.host_binding_ipv4=127.0.0.1",
+      "--opt", "com.docker.network.bridge.gateway_mode_ipv4=nat", network], "Loopback network creation");
+    networkCreated = true;
+    const verifyNetwork = async () => assertLoopbackNetwork(await docker(["network", "inspect", network, "--format",
+      '{{.Driver}}|{{.EnableIPv6}}|{{index .Options "com.docker.network.bridge.host_binding_ipv4"}}|'
+        + '{{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}|'
+        + '{{index .Options "com.docker.network.bridge.trusted_host_interfaces"}}'], "Loopback network check"));
+    await verifyNetwork();
+    if (controller.signal.aborted) return;
+
+    console.log("Starting a fresh Supabase project on the dedicated loopback network");
+    // Start always uses the verified network. The database reset command
+    // recreates a container through a different path and is never used here.
+    stackStarted = true;
+    await cli(["start", "-x", "studio,edge-runtime,logflare,vector"], "Supabase startup");
+    await verifyNetwork();
+    const [networkContainers, projectContainers] = await Promise.all([
+      docker(["ps", "--all", "--filter", `network=${network}`, "--format", "{{.ID}}"], "Preview network container check"),
+      docker(["ps", "--all", "--filter", `label=com.supabase.cli.project=${project}`, "--format", "{{.ID}}"], "Supabase project container check"),
+    ]);
+    const containers = [...new Set((networkContainers + projectContainers).trim().split("\n").filter(Boolean))];
+    if (!containers.length) throw new PreviewLaunchError("The disposable project has no containers");
+    const bindings = await docker(["inspect", "--format",
+      "{{json .Name}}|{{json .HostConfig.NetworkMode}}|{{len .NetworkSettings.Networks}}|{{json .NetworkSettings.Ports}}",
+      ...containers], "Published binding check");
+    assertLoopbackBindings(bindings, network, project, ports);
+    console.log("Verified API, database, inbox and SMTP bindings on IPv4 loopback");
+    if (controller.signal.aborted) return;
+
+    // Status is read only after checking bindings. Its captured output is
+    // parsed as data, never sourced or written out as a credential dump.
+    const { API_URL, PUBLISHABLE_KEY, DB_URL, JWT_SECRET } = parseEnv(await cli(["status", "-o", "env"], "Local Supabase status"));
+    const database = fixtureDatabaseUrl(DB_URL ?? "");
+    if (API_URL !== localOrigin(ports.api) || !PUBLISHABLE_KEY?.startsWith("sb_publishable_") ||
+        database.hostname !== "127.0.0.1" || database.port !== String(ports.db) ||
+        database.username !== "postgres" || !JWT_SECRET) {
+      throw new PreviewLaunchError("Unexpected credentials or origins for the disposable Supabase project");
+    }
+    const publicConfig = { NEXT_PUBLIC_SUPABASE_URL: API_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE_KEY };
+    const appOrigin = localOrigin(ports.app);
+    const bridgeOrigin = localOrigin(ports.bridge);
+    const sharedConfig = {
+      ...publicConfig, APP_ORIGIN: appOrigin, BEACHHERO_OIDC_ISSUER: appOrigin,
+      BEACHHERO_TOKEN_BRIDGE_ORIGIN: bridgeOrigin, BEACHHERO_TEST_SMTP_PORT: String(ports.smtp),
+    };
+    const previewFile = join(privateDir, "app.env");
+    const setupEnv = childEnvironment("setup", { ...sharedConfig, SUPABASE_DB_URL: DB_URL }, tooling.PATH);
+    await node(["--import", "tsx", join(web, "scripts/setup-better-auth-preview.mts"), previewFile], "Synthetic fixture setup", setupEnv);
+    const appConfig = parseEnv(await readFile(previewFile, "utf8"));
+    await unlink(previewFile);
+    if (betterAuthDatabaseUrl(appConfig.BEACHHERO_AUTH_DB_URL ?? "").port !== String(ports.db) ||
+        Object.entries(sharedConfig).some(([key, value]) => appConfig[key] !== value)) {
+      throw new PreviewLaunchError("The app environment belongs to a different preview stack");
+    }
+    const appEnv = childEnvironment("app", appConfig, tooling.PATH);
+    const bridgeEnv = childEnvironment("bridge", {
+      BEACHHERO_OIDC_ISSUER: appOrigin,
+      BEACHHERO_TOKEN_BRIDGE_ORIGIN: bridgeOrigin,
+      BEACHHERO_TOKEN_BRIDGE_KEY: appConfig.BEACHHERO_TOKEN_BRIDGE_KEY,
+      BEACHHERO_READER_CLIENT_ID: appConfig.BEACHHERO_READER_CLIENT_ID,
+      BEACHHERO_LOCAL_JWT_SECRET: JWT_SECRET,
+    }, tooling.PATH);
+
+    if (controller.signal.aborted) return;
+    console.log("Building the preview with public Supabase settings");
+    await assertNoNextEnvFiles(web);
+    await node([next, "build"], "Preview production build", childEnvironment("build", publicConfig, tooling.PATH));
+    if (controller.signal.aborted) return;
+    await assertNoNextEnvFiles(web);
+    const bridge = startRuntime(["--import", "tsx", join(web, "scripts/local-token-bridge.mts")], bridgeEnv);
+    const app = startRuntime([next, "start", "--hostname", "127.0.0.1", "--port", String(ports.app)], appEnv);
+    runtimes.push(bridge, app);
+    const ended = Promise.race(runtimes.map((runtime) => runtime.exited)).then(() => {
+      if (!controller.signal.aborted) throw new PreviewLaunchError("A local preview process exited");
+    });
+
+    const ready = async () => {
+      for (let attempt = 0; attempt < 40 && !controller.signal.aborted; attempt++) {
+        if (await isReady(bridgeOrigin, 404) && await isReady(appOrigin, 200)) return;
+        await delay(250);
+      }
+      if (!controller.signal.aborted) throw new PreviewLaunchError("The loopback preview did not become ready");
+    };
+    await Promise.race([ready(), ended, stopped]);
+    if (controller.signal.aborted) return;
+    console.log(`Preview ${appOrigin}\nTest inbox ${localOrigin(ports.inbox)}\nDisposable project ${project}`);
+    await Promise.race([ended, stopped]);
+  } finally {
+    stop();
+    try {
+      for (const runtime of runtimes) runtime.processHandle.kill("SIGTERM");
+      await Promise.all(runtimes.map((runtime) => runtime.exited));
+      // The ID is generated for this invocation. This removes only its fresh
+      // local containers and volumes, leaving other preview projects alone.
+      if (stackStarted) await cli(["stop", "--project-id", project, "--no-backup"], "Disposable project cleanup");
+      if (networkCreated) await docker(["network", "rm", network], "Dedicated network cleanup");
+    } finally {
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+      await rm(privateDir, { recursive: true, force: true });
+    }
+  }
+}
+
+try {
+  await launch();
+} catch (error) {
+  console.error(error instanceof PreviewLaunchError ? error.message : "Local preview startup failed");
+  process.exitCode = 1;
+}
