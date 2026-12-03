@@ -5,7 +5,6 @@ import { useRef, useState } from "react";
 import { createDraftAction, publishAction } from "@/app/actions/media";
 import type { Beach } from "@/lib/beaches";
 import { ACCEPTED_TYPES, MAX_CAPTION, MAX_CLIP_SECONDS, checkUpload, todayLocalIso } from "@/lib/media/rules";
-import { createClient } from "@/lib/supabase/client";
 
 type Phase =
   | { step: "idle" }
@@ -75,13 +74,12 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
 
     if (draft.status === "draft") {
       setPhase({ step: "working", label: "Uploading…" });
-      const supabase = createClient();
-      const { error } = await supabase.storage
-        .from("media")
-        .upload(draft.path, file, { contentType: file.type, upsert: false, cacheControl: "0" });
-      // A retry after a successful upload finds the object already there.
-      const alreadyThere = error && /exist|duplicate/i.test(error.message);
-      if (error && !alreadyThere) {
+      try {
+        const response = await fetch(`/api/upload/${id}`, {
+          method: "PUT", headers: { "Content-Type": file.type }, body: file,
+        });
+        if (!response.ok && response.status !== 409) throw new Error("Upload failed");
+      } catch {
         setPhase({ step: "error", message: "Upload failed. Check your connection and try again." });
         return;
       }

@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { isReportReason, isUuid } from "@/lib/media/rules";
 import { createClient } from "@/lib/supabase/server";
+import { currentAccount } from "@/lib/better-auth/viewer";
 
 export async function reportMediaAction(formData: FormData): Promise<void> {
   const mediaId = String(formData.get("media_id") ?? "");
@@ -13,9 +14,7 @@ export async function reportMediaAction(formData: FormData): Promise<void> {
   if (!isReportReason(reason)) redirect(`${back}?report=invalid`);
 
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await currentAccount();
   if (!user) redirect(`/login?next=${encodeURIComponent(back)}`);
 
   const { error } = await supabase

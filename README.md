@@ -23,6 +23,10 @@ identity claims and matching.
 - `supabase/tests/scaled_back_mvp.sql`: transactional policy tests (run with `psql -v ON_ERROR_STOP=1`).
 - `apps/web`: Next.js 16 App Router app using `@supabase/ssr`. Its API key is publishable. RLS and Storage policies apply to viewer sessions and the app's scoped media reader.
 
+## Better Auth prototype
+
+This branch has a separate loopback-only setup. Use [the Better Auth preview instructions](apps/web/scripts/better-auth-preview.md) for its app, inbox, and tests. The original Supabase Auth setup below remains useful for the native fixtures.
+
 ## Run locally
 
 ```bash

@@ -12,6 +12,7 @@ import {
 } from "@/lib/media/rules";
 import { deleteMediaFlow, RETRY_MESSAGE } from "@/lib/media/delete";
 import { createClient } from "@/lib/supabase/server";
+import { currentAccount } from "@/lib/better-auth/viewer";
 
 export type DraftInput = {
   id: string;
@@ -28,9 +29,7 @@ export type DraftResult =
 
 export async function createDraftAction(input: DraftInput): Promise<DraftResult> {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await currentAccount();
   if (!user) return { ok: false, error: "Sign in again to upload." };
 
   if (!isUuid(input.id)) return { ok: false, error: "Something went wrong. Reload and try again." };
@@ -112,9 +111,7 @@ export async function deleteMediaAction(formData: FormData): Promise<void> {
   const id = String(formData.get("id") ?? "");
   if (!isUuid(id)) redirect("/me");
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await currentAccount();
   if (!user) redirect("/login");
 
   // Works for drafts, published and moderator-hidden items alike. The

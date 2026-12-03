@@ -14,19 +14,27 @@
     "delete-account": "node --experimental-strip-types scripts/delete-account.mts"
   },
   "dependencies": {
+    "@better-auth/oauth-provider": "1.7.29",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.118.0",
+    "better-auth": "1.7.29",
+    "jose": "6.2.19",
     "next": "16.4.6",
+    "nodemailer": "10.6.3",
+    "pg": "8.23.1",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },
   "devDependencies": {
     "@types/node": "^20",
+    "@types/nodemailer": "8.0.2",
+    "@types/pg": "8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
     "playwright": "1.65.2",
+    "tsx": "4.23.15",
     "typescript": "^5"
   }
 }

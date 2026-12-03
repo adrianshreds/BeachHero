@@ -1,10 +1,10 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { AUTH_RETURN_COOKIE, authReturnPath, loginPath } from "@/lib/auth-links";
-import { createClient } from "@/lib/supabase/server";
+import { appOrigin, AUTH_RETURN_COOKIE, authReturnPath, loginPath } from "@/lib/auth-links";
+import { betterAuthRuntime, proofSignature, settingsGrantSeconds, validSignature } from "@/lib/better-auth/config";
+import { issueSettingsProof, SETTINGS_PROOF_COOKIE } from "@/lib/better-auth/settings-proof";
 
 function finish(location: string) {
-  // Browser-relative: a reverse proxy's internal host never enters Location.
   return new NextResponse(null, {
     status: 303,
     headers: { Location: location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
@@ -13,16 +13,43 @@ function finish(location: string) {
 
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
-  const cookieStore = await cookies();
-  const next = authReturnPath(cookieStore.get(AUTH_RETURN_COOKIE)?.value);
-  const code = params.get("code");
-  if (code && !params.has("error")) {
-    const supabase = await createClient();
-    const { error } = await supabase.auth.exchangeCodeForSession(code);
-    if (!error) {
-      cookieStore.set(AUTH_RETURN_COOKIE, "", { path: "/auth/callback", maxAge: 0 });
-      return finish(next);
-    }
+  const store = await cookies();
+  const next = authReturnPath(store.get(AUTH_RETURN_COOKIE)?.value);
+  const token = params.get("token");
+  const browser = store.get("bh-link-intent")?.value;
+  const browserProof = params.get("browser");
+  const subject = params.get("settings");
+  const settingsProof = params.get("proof");
+  const failure = loginPath(next, "link");
+
+  if (!token || token.length > 128 || !browser || !browserProof ||
+      !validSignature(browserProof, proofSignature("browser-link", browser, token))) {
+    return finish(failure);
   }
-  return finish(loginPath(next, "link"));
+  if (subject && (!settingsProof || !validSignature(settingsProof, proofSignature("settings-link", subject, token)))) {
+    return finish(failure);
+  }
+
+  try {
+    const { auth } = betterAuthRuntime();
+    const verified = await auth.api.magicLinkVerify({
+      query: { token }, headers: request.headers, asResponse: true,
+    });
+    if (!verified.ok) return finish(failure);
+
+    const result = await verified.json();
+    if (!result.user?.emailVerified || typeof result.token !== "string" || (subject && result.user.id !== subject)) {
+      return finish(failure);
+    }
+    const grant = subject ? await issueSettingsProof(subject, result.token) : null;
+    const response = finish(grant ? "/settings" : next);
+    response.cookies.set("bh-link-intent", "", { path: "/auth/callback", maxAge: 0 });
+    response.cookies.set(AUTH_RETURN_COOKIE, "", { path: "/auth/callback", maxAge: 0 });
+    response.cookies.set(SETTINGS_PROOF_COOKIE, grant ?? "", { httpOnly: true,
+      secure: appOrigin().startsWith("https:"), sameSite: "lax", path: "/", maxAge: grant ? settingsGrantSeconds : 0 });
+    for (const cookie of verified.headers.getSetCookie()) response.headers.append("Set-Cookie", cookie);
+    return response;
+  } catch {
+    return finish(failure);
+  }
 }

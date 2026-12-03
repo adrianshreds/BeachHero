@@ -1,85 +1,92 @@
 "use server";
 
-import { createClient as createSupabaseClient } from "@supabase/supabase-js";
-import { cookies } from "next/headers";
+import { randomBytes } from "node:crypto";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { appOrigin, AUTH_RETURN_COOKIE, authReturnPath } from "@/lib/auth-links";
 import { signUpPasswordError } from "@/lib/auth-password";
-import { getPublicSupabaseKey, getPublicSupabaseUrl } from "@/lib/supabase/env";
-import { createClient } from "@/lib/supabase/server";
+import { betterAuthRuntime, replacePassword } from "@/lib/better-auth/config";
+import { authSession } from "@/lib/better-auth/viewer";
+import { SETTINGS_PROOF_COOKIE, checkSettingsProof } from "@/lib/better-auth/settings-proof";
 
 export type AuthState = { error?: string; info?: string };
-
 const LINK_NOTICE = "Check your email for a sign-in link. Open it in this browser. If it doesn’t arrive, check spam or try again in a few minutes.";
 const PASSWORD_ERROR = "Could not sign in with that password. Use an email link to sign in.";
 
 function emailAddress(formData: FormData) {
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  return email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email) ? email : null;
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+}
+
+async function sendLink(email: string, next: string, settingsSubject?: string) {
+  const { auth } = betterAuthRuntime();
+  const browser = randomBytes(32).toString("base64url");
+  try {
+    await auth.api.signInMagicLink({
+      headers: await headers(),
+      body: { email, metadata: { browser, ...(settingsSubject ? { settingsSubject } : {}) } },
+    });
+    const store = await cookies();
+    const cookieOptions = { httpOnly: true, secure: appOrigin().startsWith("https:"),
+      sameSite: "lax" as const, path: "/auth/callback", maxAge: 600 };
+    store.set("bh-link-intent", browser, cookieOptions);
+    store.set(AUTH_RETURN_COOKIE, next, cookieOptions);
+  } catch {
+    // Account, delivery, and rate-limit state are private.
+  }
+  return { info: LINK_NOTICE };
 }
 
 export async function emailLinkAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
   const email = emailAddress(formData);
   if (!email) return { error: "Enter a valid email address." };
-  const origin = appOrigin();
-  const supabase = await createClient();
-  const { error } = await supabase.auth.signInWithOtp({
-    email,
-    options: { shouldCreateUser: true, emailRedirectTo: `${origin}/auth/callback` },
-  });
-  if (!error) {
-    (await cookies()).set(AUTH_RETURN_COOKIE, authReturnPath(formData.get("next")), {
-      httpOnly: true, secure: origin.startsWith("https:"), sameSite: "lax", path: "/auth/callback", maxAge: 3600,
-    });
-  }
-  // Give the same response for new, returning, rate-limited and rejected addresses.
-  return { info: LINK_NOTICE };
+  return sendLink(email, authReturnPath(formData.get("next")));
 }
 
 export async function passwordSignInAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
   const email = emailAddress(formData);
   const password = String(formData.get("password") ?? "");
-  if (!email || !password) return { error: PASSWORD_ERROR };
-  // Check the protected opt-in before a password session can reach browser cookies,
-  // even if the project's access-token hook was not enabled.
-  const attempt = createSupabaseClient(getPublicSupabaseUrl(), getPublicSupabaseKey(), {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  });
-  const { data, error } = await attempt.auth.signInWithPassword({ email, password });
-  if (error || !data.session) return { error: PASSWORD_ERROR };
-  const { data: enabled } = await attempt.rpc("password_login_enabled");
-  if (enabled !== true) {
-    await attempt.auth.signOut({ scope: "local" });
+  if (!email || !password || password.length > 128) return { error: PASSWORD_ERROR };
+  const { auth } = betterAuthRuntime();
+
+  try {
+    await auth.api.signInEmail({ headers: await headers(), body: { email, password } });
+  } catch {
     return { error: PASSWORD_ERROR };
   }
-  const supabase = await createClient();
-  const { error: sessionError } = await supabase.auth.setSession(data.session);
-  if (sessionError) return { error: PASSWORD_ERROR };
   redirect(authReturnPath(formData.get("next")));
 }
 
+export async function sendSettingsLinkAction(): Promise<AuthState> {
+  const session = await authSession();
+  if (!session?.user.emailVerified) redirect("/login?next=%2Fsettings");
+  return sendLink(session.user.email, "/settings", session.user.id);
+}
+
 export async function setPasswordAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) redirect("/login?next=%2Fsettings");
+  const session = await authSession();
+  if (!session?.user.emailVerified) redirect("/login?next=%2Fsettings");
 
   const password = String(formData.get("password") ?? "");
   const passwordError = signUpPasswordError(password);
   if (passwordError) return { error: passwordError };
   if (password !== formData.get("confirm")) return { error: "Enter the same password in both fields." };
-
-  const { data: started } = await supabase.rpc("begin_password_setup");
-  if (started !== true) return { error: "Could not start password setup. Try again." };
-  const { error } = await supabase.auth.updateUser({ password });
-  if (error?.code === "reauthentication_needed") {
-    return { error: "Sign out and use a fresh email link, then try setting your password again." };
+  if (!await checkSettingsProof(session.user.id, session.session.token, true)) {
+    return { error: "Verify your email from Settings before saving a password." };
   }
-  if (error?.code === "same_password" || error?.code === "weak_password") {
-    return { error: "Choose a different password that meets the requirements." };
-  }
-  if (error) return { error: "Could not set your password. Try again, or use an email link." };
 
-  const { data: finished } = await supabase.rpc("finish_password_setup");
-  if (finished !== true) return { error: "Password sign-in could not be enabled. Choose a new password and try again." };
+  (await cookies()).delete(SETTINGS_PROOF_COOKIE);
+  const { auth } = betterAuthRuntime();
+  let replaced = false;
+  try {
+    const accounts = await auth.api.listUserAccounts({ headers: await headers() });
+    replaced = accounts.some((account) => account.providerId === "credential");
+    if (replaced) await replacePassword(session.user.email, password);
+    else await auth.api.setPassword({ body: { newPassword: password }, headers: await headers() });
+  } catch {
+    return { error: "Could not set your password. Verify your email again to retry." };
+  }
+
+  if (replaced) redirect("/login?next=%2Fsettings");
   redirect("/settings?password=enabled");
 }

@@ -1,24 +1,15 @@
-import { createServerClient } from "@supabase/ssr";
-import { cookies } from "next/headers";
+import "server-only";
+import { createClient as createSupabaseClient } from "@supabase/supabase-js";
+import { cache } from "react";
+import { currentAccount } from "@/lib/better-auth/viewer";
+import { photographerGatewayToken } from "@/lib/better-auth/tokens";
 import { getPublicSupabaseKey, getPublicSupabaseUrl } from "./env";
 
-export async function createClient() {
-  const cookieStore = await cookies();
-
-  return createServerClient(getPublicSupabaseUrl(), getPublicSupabaseKey(), {
-    cookies: {
-      getAll() {
-        return cookieStore.getAll();
-      },
-      setAll(cookiesToSet) {
-        try {
-          for (const { name, value, options } of cookiesToSet) {
-            cookieStore.set(name, value, options);
-          }
-        } catch {
-          // Called from a Server Component; middleware will refresh sessions.
-        }
-      },
-    },
+export const createClient = cache(async () => {
+  const account = await currentAccount();
+  const token = account ? await photographerGatewayToken(account.id) : null;
+  return createSupabaseClient(getPublicSupabaseUrl(), getPublicSupabaseKey(), {
+    accessToken: async () => token,
+    global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store", redirect: "error" }) },
   });
-}
+});

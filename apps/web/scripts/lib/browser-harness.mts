@@ -18,6 +18,11 @@ export async function launchTestBrowser(t: TestContext) {
   delete browserEnv.SUPABASE_SERVICE_ROLE_KEY;
   delete browserEnv.SUPABASE_MEDIA_READER_EMAIL;
   delete browserEnv.SUPABASE_MEDIA_READER_PASSWORD;
+  delete browserEnv.SUPABASE_DB_URL;
+  delete browserEnv.BEACHHERO_AUTH_DB_URL;
+  delete browserEnv.BEACHHERO_LOCAL_JWT_SECRET;
+  delete browserEnv.BEACHHERO_READER_CLIENT_SECRET;
+  delete browserEnv.BETTER_AUTH_SECRET;
   const browser = await chromium.launch({ channel: "chromium", args: ["--lang=en-US"], env: browserEnv });
   t.after(() => browser.close());
   return browser;

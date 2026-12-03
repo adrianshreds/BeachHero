@@ -1,35 +1,19 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { appOrigin, loginPath } from "@/lib/auth-links";
-import { updateSession } from "@/lib/supabase/middleware";
-
-const SIGNED_IN_ONLY = ["/upload", "/me", "/mod", "/settings"];
-
-function needsSignIn(pathname: string): boolean {
-  return SIGNED_IN_ONLY.some((p) => pathname === p || pathname.startsWith(`${p}/`));
-}
-
-function requireSignIn(next: string) {
-  return NextResponse.redirect(new URL(loginPath(next), appOrigin()));
-}
+import { betterAuthRuntime } from "@/lib/better-auth/config";
 
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   try {
-    const { user, supabaseResponse } = await updateSession(request);
-    if (!user && needsSignIn(pathname)) {
-      const response = requireSignIn(pathname + search);
-      for (const cookie of supabaseResponse.cookies.getAll()) response.cookies.set(cookie);
-      return response;
-    }
-    return supabaseResponse;
+    const { auth } = betterAuthRuntime();
+    const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } });
+    if (session?.user.emailVerified) return NextResponse.next();
   } catch {
-    if (needsSignIn(pathname)) {
-      return requireSignIn(pathname + search);
-    }
-    return NextResponse.next();
+    // Signed-in pages fail closed if sessions cannot be verified.
   }
+  return NextResponse.redirect(new URL(loginPath(pathname + search), appOrigin()));
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/media).*)"],
+  matcher: ["/upload/:path*", "/me/:path*", "/mod/:path*", "/settings/:path*"],
 };

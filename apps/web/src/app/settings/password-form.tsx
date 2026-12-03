@@ -1,13 +1,23 @@
 "use client";
 
 import { useActionState } from "react";
-import { setPasswordAction, type AuthState } from "@/app/actions/auth";
+import { sendSettingsLinkAction, setPasswordAction, type AuthState } from "@/app/actions/auth";
 import { SIGN_UP_PASSWORD_HINT, SIGN_UP_PASSWORD_MIN_LENGTH } from "@/lib/auth-password";
 import styles from "../auth-forms.module.css";
 
-export function PasswordForm({ enabled }: { enabled: boolean }) {
+export function PasswordForm({ enabled, verified }: { enabled: boolean; verified: boolean }) {
+  const [link, sendLink, sending] = useActionState<AuthState, FormData>(sendSettingsLinkAction, {});
   const [state, setPassword, pending] = useActionState<AuthState, FormData>(setPasswordAction, {});
   const describedBy = state.error ? "password-hint password-error" : "password-hint";
+  if (!verified) {
+    return (
+      <form className={`stack ${styles.form}`} action={sendLink} aria-label="Verify email for password setup">
+        <p className="muted">Confirm your email before saving a password.</p>
+        {link.info ? <p role="status">{link.info}</p> : null}
+        <button type="submit" disabled={sending}>{sending ? "Sending…" : "Send verification link"}</button>
+      </form>
+    );
+  }
   return (
     <form className={`stack ${styles.form}`} action={setPassword} aria-label="Set a password">
       <label>

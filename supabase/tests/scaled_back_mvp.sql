@@ -303,8 +303,13 @@ end $$;
 set local role beachhero_media_reader;
 select set_config('storage.operation', 'object.get_authenticated', true);
 do $$ begin
-  if (select count(*) from storage.objects where bucket_id = 'media') <> 2 then
-    raise exception 'FAIL: delivery reader does not see exactly the published objects';
+  if (select array_agg(name order by name) from storage.objects
+      where bucket_id = 'media' and name like '11111111-1111-4111-8111-111111111111/%')
+    is distinct from array[
+      '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
+      '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4'
+    ] then
+    raise exception 'FAIL: delivery reader does not see exactly the published fixture objects';
   end if;
   if has_table_privilege(current_user, 'public.media', 'INSERT, UPDATE, DELETE')
     or has_function_privilege(current_user, 'public.hide_media(uuid, text)', 'EXECUTE') then
@@ -941,4 +946,27 @@ do $$ begin
   end if;
 end $$;
 select 'password opt-in: all checks passed' as result;
+
+-- The server's identity bridge gets one resolver, with no public table access.
+do $$
+declare
+  first_account uuid;
+  second_account uuid;
+begin
+  if has_function_privilege('anon', 'beachhero_private.resolve_better_auth_account(text,text)', 'execute') or
+      has_function_privilege('authenticated', 'beachhero_private.resolve_better_auth_account(text,text)', 'execute') or
+      has_table_privilege('beachhero_identity_bridge', 'beachhero_private.better_auth_identities', 'INSERT, UPDATE, DELETE') then
+    raise exception 'FAIL: the identity mapping is writable outside the trusted resolver';
+  end if;
+  first_account := beachhero_private.resolve_better_auth_account('http://127.0.0.1:38461', 'synthetic-subject');
+  second_account := beachhero_private.resolve_better_auth_account('http://127.0.0.1:38462', 'synthetic-subject');
+  if first_account = second_account or
+      first_account <> beachhero_private.resolve_better_auth_account('http://127.0.0.1:38461', 'synthetic-subject') then
+    raise exception 'FAIL: the canonical UUID is unstable or shared across issuers';
+  end if;
+  if not exists (select 1 from public.profiles where id = first_account and not is_moderator) then
+    raise exception 'FAIL: a new identity has no default photographer profile';
+  end if;
+end $$;
+select 'Better Auth identity bridge: all checks passed' as result;
 rollback;

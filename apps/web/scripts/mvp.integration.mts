@@ -23,11 +23,15 @@ import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
 import { createOriginFetch, loopbackOrigin, resolveOnOrigin } from "./lib/integration-url-policy.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
 
 const url = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
 const configuredApp = process.env.APP_URL;
 const appUrl = configuredApp ? loopbackOrigin(configuredApp, "APP_URL") : "";
 const fixtureSql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
+const betterAuthFixtures = appUrl && process.env.BEACHHERO_AUTH_DB_URL
+  ? await createBetterAuthSessionFixture(appUrl, fixtureSql)
+  : null;
 const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
 if (!anonKey || !serviceKey) throw new Error("Supabase keys are required for the integration test");
@@ -86,6 +90,10 @@ const hiddenPath = (m: { id: string; ext: string }) => `${actors.photographer.id
 async function sessionCookie(client: SupabaseClient) {
   const session = (await client.auth.getSession()).data.session;
   assert.ok(session);
+  if (betterAuthFixtures) {
+    assert.ok(session.user.email);
+    return betterAuthFixtures.cookie(session.user.id, session.user.email);
+  }
   const cookies = new Map<string, string>();
   const ssr = createServerClient(url, anonKey, {
     global: { fetch: backendFetch },
@@ -114,6 +122,11 @@ before(async () => {
 
 after(async () => {
   const failures: string[] = [];
+  try {
+    await betterAuthFixtures?.close();
+  } catch {
+    failures.push("Better Auth fixture cleanup failed");
+  }
   for (const [name, actor] of Object.entries(actors)) {
     try {
       await deleteAccountAndMedia(admin, actor.id);
