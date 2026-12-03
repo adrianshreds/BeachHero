@@ -64,7 +64,7 @@ test("beach ids, report reasons and captions", () => {
 
 test("post-sign-in redirect stays on this site", () => {
   assert.equal(safeNextPath("/media/abc"), "/media/abc");
-  for (const bad of ["https://evil.test", "//evil.test", "/\\evil.test", "javascript:alert(1)", "/ok\r\nSet-Cookie: x", undefined]) {
+  for (const bad of ["https://evil.test", "//evil.test", "/\\evil.test", "/\t/evil.test", "javascript:alert(1)", "/ok\r\nSet-Cookie: x", undefined]) {
     assert.equal(safeNextPath(bad), "/", String(bad));
   }
 });

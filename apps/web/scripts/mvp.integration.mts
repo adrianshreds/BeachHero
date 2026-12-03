@@ -16,6 +16,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { deleteMediaFlow } from "../src/lib/media/delete.ts";
 import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
+import { signInFixtureByEmail } from "./lib/email-auth.mts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
 const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
@@ -35,12 +36,10 @@ const actors: Record<string, Actor> = {};
 
 async function makeUser(name: string): Promise<Actor> {
   const email = `${name}-${run}@example.test`;
-  const password = `Synthetic-${randomUUID()}`;
-  const { data, error } = await admin.auth.admin.createUser({ email, password, email_confirm: true });
+  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
   if (error || !data.user) throw error ?? new Error("createUser failed");
   const client = createClient(url, anonKey, opts);
-  const signIn = await client.auth.signInWithPassword({ email, password });
-  if (signIn.error) throw signIn.error;
+  await signInFixtureByEmail(admin, client, email);
   return { id: data.user.id, client };
 }
 

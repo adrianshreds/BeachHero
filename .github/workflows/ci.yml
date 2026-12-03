@@ -88,6 +88,8 @@ jobs:
       - name: Install, build and start the app
         working-directory: apps/web
         shell: bash
+        env:
+          APP_ORIGIN: http://127.0.0.1:3000
         run: |
           set -euo pipefail
           npm ci
@@ -108,6 +110,7 @@ jobs:
         shell: bash
         env:
           APP_URL: http://127.0.0.1:3000
+          MAILPIT_URL: http://127.0.0.1:54324
         run: |
           set -euo pipefail
           service_key="$(supabase --workdir ../.. status -o env | awk -F '"' '/^SERVICE_ROLE_KEY=/ { print $2 }')"

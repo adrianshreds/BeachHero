@@ -1,10 +1,15 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { appOrigin, loginPath } from "@/lib/auth-links";
 import { updateSession } from "@/lib/supabase/middleware";
 
-const SIGNED_IN_ONLY = ["/upload", "/me", "/mod"];
+const SIGNED_IN_ONLY = ["/upload", "/me", "/mod", "/settings"];
 
 function needsSignIn(pathname: string): boolean {
   return SIGNED_IN_ONLY.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
+
+function requireSignIn(next: string) {
+  return NextResponse.redirect(new URL(loginPath(next), appOrigin()));
 }
 
 export async function proxy(request: NextRequest) {
@@ -12,19 +17,14 @@ export async function proxy(request: NextRequest) {
   try {
     const { user, supabaseResponse } = await updateSession(request);
     if (!user && needsSignIn(pathname)) {
-      const url = request.nextUrl.clone();
-      url.pathname = "/login";
-      url.search = "";
-      url.searchParams.set("next", pathname + search);
-      return NextResponse.redirect(url);
+      const response = requireSignIn(pathname + search);
+      for (const cookie of supabaseResponse.cookies.getAll()) response.cookies.set(cookie);
+      return response;
     }
     return supabaseResponse;
   } catch {
     if (needsSignIn(pathname)) {
-      const url = request.nextUrl.clone();
-      url.pathname = "/login";
-      url.search = "";
-      return NextResponse.redirect(url);
+      return requireSignIn(pathname + search);
     }
     return NextResponse.next();
   }

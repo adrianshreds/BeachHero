@@ -6,6 +6,7 @@ import { createClient } from "@supabase/supabase-js";
 import type { ElementHandle, Locator, Page } from "playwright";
 import { storagePathFor } from "../src/lib/media/rules.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
+import { signInFixtureByEmail } from "./lib/email-auth.mts";
 import {
   assertDecodedFixturePhoto,
   assertGuest,
@@ -32,8 +33,7 @@ async function publishFixtures(t: TestContext, supabaseUrl: string) {
   const publisher = createClient(supabaseUrl, publicKey, SUPABASE_OPTIONS);
   const run = randomUUID();
   const email = `hero-2-${run}@example.test`;
-  const password = `Synthetic-${randomUUID()}`;
-  const { data, error } = await admin.auth.admin.createUser({ email, password, email_confirm: true });
+  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
   assert.ifError(error);
   assert.ok(data.user, "Creating the fixture photographer must return a user");
   const ownerId = data.user.id;
@@ -44,7 +44,7 @@ async function publishFixtures(t: TestContext, supabaseUrl: string) {
       throw new Error(`Cleanup failed for synthetic fixture user ${ownerId}`, { cause });
     }
   });
-  assert.ifError((await publisher.auth.signInWithPassword({ email, password })).error);
+  await signInFixtureByEmail(admin, publisher, email);
 
   const captions = { photo: `Synthetic HERO-2 photo ${run}`, clip: `Synthetic HERO-2 clip ${run}` };
   for (const { kind, ext, contentType } of [

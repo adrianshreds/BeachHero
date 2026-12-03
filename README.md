@@ -1,6 +1,6 @@
 # BeachHero (scaled-back MVP)
 
-Photographers publish surf photos and short clips once, tagged with a beach and a date.
+Photographers sign in with an email link and publish surf photos and short clips once, tagged with a beach and a date.
 Anyone can browse a beach/date gallery, open a photo or play and seek a clip.
 Signed-in viewers can report media, and moderators can hide it. Only the owner can change their own media, and the owner can always delete it, including after a moderator hid it.
 
@@ -12,7 +12,7 @@ identity claims and matching.
 
 | Issue | What it covers | Where |
 | --- | --- | --- |
-| TES-1 | Photographer signs in, uploads a photo (JPEG/PNG/WebP) or clip (MP4/WebM/MOV, at most 60 s, 50 MB) with a beach and date, and publishes it once | `/login`, `/upload`, `publish_media()` |
+| TES-1 | Photographer signs in, uploads a photo (JPEG/PNG/WebP) or clip (MP4/WebM/MOV, at most 60 s, 50 MB) with a beach and date, and publishes it once | `/login`, `/settings`, `/upload`, `publish_media()` |
 | TES-2 | Anonymous gallery by beach and date, detail page, clip playback with seeking (HTTP range) | `/`, `/gallery`, `/media/[id]`, `/api/media/[id]` |
 | TES-3 | Report (signed-in, once per viewer), moderator hide with a reason, audit log, owner-only edit/delete | `/media/[id]`, `/mod`, `hide_media()`, `dismiss_report()` |
 | TES-4 | End-to-end journey check | `npm run test:integration` and `npm run test:browser` in CI |
@@ -67,10 +67,41 @@ afterward. It publishes the existing synthetic JPEG and H.264 fixtures under one
 and removes that account and its media afterward. Use a local test database with no media on Pavones
 2000-03-01 or Tamarindo 2000-02-29 so those searches can verify the empty state.
 
-The 375 × 844 photographer check uses the real signup and sign-in forms, then publishes a synthetic
-JPEG and opens it from a fresh guest session. It uses the repository's local Auth settings with email
-confirmation disabled. The service-role key is used to remove only the temporary test photographer
-and their media after the run.
+Set `MAILPIT_URL=http://127.0.0.1:54324` to run the 375 × 844 photographer check.
+It exercises first and returning email sign-ins with local Mailpit, the callback, password opt-in and
+an existing account. It also publishes a synthetic JPEG and opens it in a fresh guest session.
+The service-role key is used only by the test process for synthetic fixture setup and cleanup.
+
+## Release email-link sign-in
+
+1. Apply `20261203090000_password_login_opt_in.sql` to the target database. It leaves existing
+   accounts and password hashes intact and starts with no password opt-ins.
+2. Enable the Email provider and new user signup. Require email confirmation. Set **Site URL** to
+   the public origin and allow that exact origin followed by `/auth/callback`. Keep
+   `{{ .ConfirmationURL }}` in both the Confirm signup and Magic Link templates so Supabase returns
+   a one-time PKCE code. The user must open the link in the browser that requested it.
+3. In the Hostinger packaging checkout, build the reviewed source with Next.js
+   `output: "standalone"`, the target `NEXT_PUBLIC_SUPABASE_URL` and the target
+   `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (or `NEXT_PUBLIC_SUPABASE_ANON_KEY`). Copy
+   `.next/static` into the standalone output's `.next/static` and include `public/` if present.
+   Pack the standalone app as `runtime/` in `runtime.tgz`. Keep the existing Hostinger launcher
+   and package files alongside it in the ZIP. Hostinger builds with `tar -xzf runtime.tgz` and
+   starts with `node server.js`.
+4. At the approved release, supply the same public connection variables and
+   `APP_ORIGIN=https://staging.beachhero.app` to the staging app. `APP_ORIGIN` is server-only
+   and runtime-read. For production, use the approved production origin. Switch to the new
+   web build and enable the **Custom Access Token** Postgres hook
+   `public.beachhero_access_token` in the same release window. The local CLI already enables it.
+5. Before sending real invitations, verify mail delivery and the callback with an approved test
+   inbox on the target. Check that anonymous gallery visits still work, that a rejected link can
+   be replaced, and that an authenticated photographer can enable and use a password in Settings.
+
+The app also checks opt-in before setting password session cookies. The Auth hook is required to
+enforce that policy on Supabase's direct password endpoint. It blocks refresh for legacy
+password-only sessions without an opt-in. Already-issued access tokens can last until their
+configured expiry. Existing users can always request an email link and set a new password in Settings.
+If rollback requires the old password-first web build, restore that build and disable this hook
+only with release approval. Keeping the opt-in migration preserves any choices already recorded.
 
 ## Deleting media
 

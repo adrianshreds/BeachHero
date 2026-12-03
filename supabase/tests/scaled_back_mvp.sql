@@ -766,4 +766,76 @@ do $$ begin
 end $$;
 
 select 'scaled_back_mvp.sql: all checks passed' as result;
+
+-- Existing passwords and client-controlled metadata cannot opt in to a
+-- password grant. A new password must be recorded by the same setup session.
+insert into auth.users (id, aud, role, email, encrypted_password, raw_user_meta_data)
+values ('ad2509e7-93aa-40d0-9f2f-9dd1d95b3627', 'authenticated', 'authenticated',
+  'auth-policy@example.test', 'synthetic-old', '{"password_login_enabled":true}');
+
+do $$ begin
+  if has_function_privilege('anon', 'public.begin_password_setup()', 'execute') or
+     has_function_privilege('authenticated', 'public.beachhero_access_token(jsonb)', 'execute') then
+    raise exception 'FAIL: password setup or the Auth hook is exposed to the wrong role';
+  end if;
+  if not public.beachhero_access_token(
+    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","authentication_method":"password","claims":{}}'
+  ) ? 'error' then
+    raise exception 'FAIL: a historical password received a session';
+  end if;
+  if not public.beachhero_access_token(
+    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","authentication_method":"token_refresh","claims":{"amr":[{"method":"password"}]}}'
+  ) ? 'error' then
+    raise exception 'FAIL: a historical password session was refreshed';
+  end if;
+  if not public.beachhero_access_token(
+    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","authentication_method":"otp","claims":{}}'
+  ) ? 'claims' then
+    raise exception 'FAIL: an existing account was blocked from using an email link';
+  end if;
+end $$;
+
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}', true);
+do $$ begin
+  if public.password_login_enabled() or not public.begin_password_setup() then
+    raise exception 'FAIL: existing password was enabled or setup did not start';
+  end if;
+  if public.finish_password_setup() then
+    raise exception 'FAIL: password opt-in accepted without a new password';
+  end if;
+end $$;
+
+reset role;
+update auth.users set encrypted_password = 'synthetic-new'
+where id = 'ad2509e7-93aa-40d0-9f2f-9dd1d95b3627';
+
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","session_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}', true);
+do $$ begin
+  if public.finish_password_setup() then
+    raise exception 'FAIL: a different session could finish password setup';
+  end if;
+end $$;
+select set_config('request.jwt.claims', '{"sub":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}', true);
+do $$ begin
+  if not public.finish_password_setup() then
+    raise exception 'FAIL: authenticated password setup could not finish';
+  end if;
+  if not public.password_login_enabled() then
+    raise exception 'FAIL: authenticated password setup did not enable the password';
+  end if;
+end $$;
+
+reset role;
+update auth.users set encrypted_password = 'synthetic-provider-update'
+where id = 'ad2509e7-93aa-40d0-9f2f-9dd1d95b3627';
+do $$ begin
+  if not public.beachhero_access_token(
+    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","authentication_method":"password","claims":{}}'
+  ) ? 'error' then
+    raise exception 'FAIL: changing the password outside setup retained the opt-in';
+  end if;
+end $$;
+select 'password opt-in: all checks passed' as result;
 rollback;

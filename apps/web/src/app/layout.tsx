@@ -25,6 +25,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               <>
                 <Link href="/upload">Upload</Link>
                 <Link href="/me">My uploads</Link>
+                <Link href="/settings">Settings</Link>
                 {isModerator ? <Link href="/mod">Reports</Link> : null}
                 <form action="/auth/signout" method="post">
                   <button type="submit" className="secondary">

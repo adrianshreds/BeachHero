@@ -1,82 +1,44 @@
 "use client";
 
-import { useActionState, useState } from "react";
-import { signInAction, signUpAction, type AuthState } from "@/app/actions/auth";
-import { SIGN_UP_PASSWORD_HINT, SIGN_UP_PASSWORD_MIN_LENGTH } from "@/lib/auth-password";
-import styles from "./login-forms.module.css";
+import { useActionState } from "react";
+import { emailLinkAction, passwordSignInAction, type AuthState } from "@/app/actions/auth";
+import styles from "../auth-forms.module.css";
 
 export function LoginForms({ next }: { next: string }) {
-  const [signIn, signInFormAction, signingIn] = useActionState<AuthState, FormData>(signInAction, {});
-  const [signUp, signUpFormAction, signingUp] = useActionState<AuthState, FormData>(signUpAction, {});
-  const [signupEmail, setSignupEmail] = useState("");
-  const emailInvalid = signUp.field === "email";
-  const passwordInvalid = signUp.field === "password";
+  const [link, sendLink, sending] = useActionState<AuthState, FormData>(emailLinkAction, {});
+  const [signIn, signInWithPassword, signingIn] = useActionState<AuthState, FormData>(passwordSignInAction, {});
   return (
     <>
-      <form className={`stack ${styles.form}`} action={signInFormAction} aria-labelledby="signin-heading">
-        <h2 id="signin-heading">Sign in</h2>
+      <form className={`stack ${styles.form}`} action={sendLink} aria-label="Sign in with an email link">
         <input type="hidden" name="next" value={next} />
         <label>
           Email
-          <input type="email" name="email" autoComplete="email" required />
+          <input type="email" name="email" autoComplete="email" maxLength={254} required />
         </label>
-        <label>
-          Password
-          <input type="password" name="password" autoComplete="current-password" required />
-        </label>
-        {signIn.error ? (
-          <p className="error" role="alert">
-            {signIn.error}
-          </p>
-        ) : null}
-        <button type="submit" disabled={signingIn}>
-          {signingIn ? "Signing in…" : "Sign in"}
-        </button>
+        {link.error ? <p className="error" role="alert">{link.error}</p> : null}
+        {link.info ? <p role="status">{link.info}</p> : null}
+        <button type="submit" disabled={sending}>{sending ? "Sending…" : "Send sign-in link"}</button>
       </form>
 
-      <form className={`stack ${styles.form}`} action={signUpFormAction} aria-labelledby="signup-heading">
-        <h2 id="signup-heading">New photographer? Create an account</h2>
-        <input type="hidden" name="next" value={next} />
-        <label>
-          Email
-          <input
-            type="email"
-            name="email"
-            autoComplete="email"
-            value={signupEmail}
-            onChange={(event) => setSignupEmail(event.target.value)}
-            aria-invalid={emailInvalid || undefined}
-            aria-describedby={emailInvalid ? "signup-error" : undefined}
-            required
-          />
-        </label>
-        <label>
-          Password
-          <input
-            type="password"
-            name="password"
-            autoComplete="new-password"
-            minLength={SIGN_UP_PASSWORD_MIN_LENGTH}
-            aria-invalid={passwordInvalid || undefined}
-            aria-describedby={passwordInvalid ? "signup-password-hint signup-error" : "signup-password-hint"}
-            required
-          />
-        </label>
-        <p id="signup-password-hint" className={`muted ${styles.hint}`}>{SIGN_UP_PASSWORD_HINT}</p>
-        {signUp.error ? (
-          <p id="signup-error" className="error" role="alert">
-            {signUp.error}
-          </p>
-        ) : null}
-        {signUp.info ? (
-          <p className="ok" role="status">
-            {signUp.info}
-          </p>
-        ) : null}
-        <button type="submit" className="secondary" disabled={signingUp}>
-          {signingUp ? "Creating account…" : "Create account"}
-        </button>
-      </form>
+      <details className={styles.passwordOption}>
+        <summary>Use a password</summary>
+        <p className="muted">Use this if you enabled password sign-in in Settings.</p>
+        <form className={`stack ${styles.form}`} action={signInWithPassword} aria-label="Sign in with a password">
+          <input type="hidden" name="next" value={next} />
+          <label>
+            Email
+            <input type="email" name="email" autoComplete="email" maxLength={254} required />
+          </label>
+          <label>
+            Password
+            <input type="password" name="password" autoComplete="current-password" required />
+          </label>
+          {signIn.error ? <p className="error" role="alert">{signIn.error}</p> : null}
+          <button type="submit" className="secondary" disabled={signingIn}>
+            {signingIn ? "Signing in…" : "Sign in"}
+          </button>
+        </form>
+      </details>
     </>
   );
 }

@@ -93,7 +93,7 @@ export function isReportReason(value: unknown): value is ReportReason {
 /** Only same-site relative paths are allowed as post-sign-in destinations. */
 export function safeNextPath(value: unknown): string {
   if (typeof value !== "string") return "/";
-  if (!value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) return "/";
-  if (/[\r\n]/.test(value)) return "/";
+  if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/";
+  if (Array.from(value).some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) return "/";
   return value;
 }
