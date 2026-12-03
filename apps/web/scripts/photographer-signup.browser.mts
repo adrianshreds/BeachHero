@@ -55,10 +55,9 @@ async function mailLink(mailUrl: string, appUrl: string, email: string, previous
   throw new Error("The local inbox did not receive the expected message");
 }
 
-async function requestLink(page: Page, email: string, linkExisting = false) {
+async function requestLink(page: Page, email: string) {
   const form = page.getByRole("form", { name: "Sign in with an email link" });
   await form.getByLabel("Email", { exact: true }).fill(email);
-  if (linkExisting) await form.getByRole("checkbox", { name: "Link my existing BeachHero account" }).check();
   await form.getByRole("button", { name: "Send sign-in link" }).tap();
   const notice = form.getByRole("status").filter({ hasText: NOTICE });
   await notice.waitFor();
@@ -254,7 +253,7 @@ test("HERO-1: an expired email link leaves the visitor signed out", async (t) =>
   await assertGuest(page);
 });
 
-test("HERO-1: two real email proofs link the existing UUID, storage path, and moderator role", { timeout: 60_000 }, async (t) => {
+test("HERO-1: default sign-in requires both proofs and preserves existing ownership", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const mail = localUrl("MAILPIT_URL");
   const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
@@ -289,15 +288,21 @@ test("HERO-1: two real email proofs link the existing UUID, storage path, and mo
   assert.equal((await other.request.get(`${app}/api/media/${draft}`, { maxRedirects: 0 })).status(), 404);
 
   await page.goto(`${app}/login?next=%2Fme`);
-  await requestLink(page, email, true);
+  await requestLink(page, email);
   const better = await mailLink(mail, app, email);
   await redeem(page, better.link, "/auth/link-existing");
   await page.getByRole("heading", { name: "Link your existing BeachHero account" }).waitFor();
-  assert.deepEqual((await db.query("select account_id from beachhero_private.better_auth_identities where account_id = $1", [owner])).rows, []);
+  assert.deepEqual((await db.query(`select i.account_id from beachhero_private.better_auth_identities i
+    join better_auth."user" u on u.id = i.subject where u.email = $1`, [email])).rows, []);
+  const nativeSessions = async () => (await db.query<{ count: number }>(
+    "select count(*)::int from auth.sessions where user_id = $1", [owner],
+  )).rows[0].count;
+  assert.equal(await nativeSessions(), 1);
   const native = await requestNativeLink(page, mail, api, email, better.id);
   await page.goto(native.href);
   await page.waitForURL((url) => url.pathname === "/me");
   await page.getByText(caption, { exact: true }).waitFor();
+  assert.equal(await nativeSessions(), 1, "The temporary native session was closed, preserving the prior session");
   const file = await page.request.get(`${app}/api/media/${draft}`, { maxRedirects: 0 });
   assert.equal(file.status(), 200);
   assert.deepEqual(await file.body(), readFileSync(PHOTO));
@@ -307,11 +312,33 @@ test("HERO-1: two real email proofs link the existing UUID, storage path, and mo
   await page.getByRole("heading", { name: "Open reports", exact: true }).waitFor();
   assert.equal(await page.getByText("Only moderators can review reports.").count(), 0);
 
+  await signOut(page);
+  await page.goto(`${app}/login?next=%2Fme`);
+  await requestLink(page, email);
+  await redeem(page, (await mailLink(mail, app, email, better.id)).link, "/me");
+  await page.getByText(caption, { exact: true }).waitFor();
+
   const { data: { session } } = await nativeUser.auth.getSession();
   assert.ok(session);
   const { rows: [{ subject: linkedSubject }] } = await db.query(
     "select subject from beachhero_private.better_auth_identities where issuer = $1 and account_id = $2", [REALM, owner],
   );
+  const transaction = await db.connect();
+  try {
+    await transaction.query("begin");
+    // Model a second confirmed provider identity without changing the browser fixture.
+    await transaction.query(`insert into auth.users (id, aud, role, email, email_confirmed_at, is_sso_user)
+      values ($1, 'authenticated', 'authenticated', $2, now(), true)`, [randomUUID(), email]);
+    const ambiguous = await transaction.query(`select
+      beachhero_private.prepare_better_auth_sign_in($1, $2) state,
+      beachhero_private.active_better_auth_account($1, $2) account,
+      beachhero_private.complete_better_auth_link($1, $2, $3) linked`, [REALM, linkedSubject, owner]);
+    assert.deepEqual(ambiguous.rows, [{ state: "prove", account: null, linked: false }]);
+  } finally {
+    await transaction.query("rollback");
+    transaction.release();
+  }
+
   // Stop deliberately between beginning and finishing to exercise a retry with
   // both original sessions present and files still stored.
   const started = await admin.rpc("begin_account_deletion", { p_user_id: owner });
@@ -333,6 +360,47 @@ test("HERO-1: two real email proofs link the existing UUID, storage path, and mo
     exists (select 1 from beachhero_private.better_auth_identities where account_id = $1) mapping,
     exists (select 1 from beachhero_private.deleted_accounts where id = $1) tombstone`, [owner, linkedSubject]);
   assert.deepEqual(identities.rows, [{ native: false, better: false, mapping: false, tombstone: true }]);
+});
+
+test("HERO-1: pre-existing conflicting accounts retain their mappings and close the native proof session", { timeout: 45_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const mail = localUrl("MAILPIT_URL");
+  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
+  const db = fixtureDb();
+  t.after(() => db.end());
+  const { admin } = fixtureClients(api);
+  const email = `conflicting-${randomUUID()}@example.test`;
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, VIEWPORT);
+  await page.goto(`${app}/login`);
+  const notice = await requestLink(page, email);
+  const initial = await mailLink(mail, app, email);
+  await redeem(page, initial.link, "/upload");
+  const mapping = async () => (await db.query<{ account_id: string }>(
+    `select i.account_id from beachhero_private.better_auth_identities i
+    join better_auth."user" u on u.id = i.subject where u.email = $1`, [email],
+  )).rows;
+  const original = await mapping();
+  assert.equal(original.length, 1);
+  await signOut(page);
+
+  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
+  assert.ifError(error);
+  assert.ok(data.user);
+  assert.notEqual(data.user.id, original[0].account_id);
+
+  await page.goto(`${app}/login?next=%2Fme`);
+  assert.equal(await requestLink(page, email), notice);
+  const proof = await mailLink(mail, app, email, initial.id);
+  await redeem(page, proof.link, "/auth/link-existing");
+  await assertGuest(page);
+  const native = await requestNativeLink(page, mail, api, email, proof.id);
+  await page.goto(native.href);
+  await page.getByRole("alert").filter({ hasText: "We couldn’t link those accounts." }).waitFor();
+  assert.deepEqual(await mapping(), original);
+  assert.deepEqual((await db.query("select id from auth.sessions where user_id = $1", [data.user.id])).rows, []);
+  await page.goto(`${app}/upload`);
+  await assertGuest(page);
 });
 
 test("HERO-1: discovery validates the dedicated reader's real signed access token", async () => {
@@ -468,4 +536,12 @@ test("HERO-1: SDK password attempts and email/Settings delivery obey durable acc
   await assertGuest(visitor);
   await owner.reload();
   await owner.getByRole("heading", { name: "Settings" }).waitFor();
+
+  const db = fixtureDb();
+  t.after(() => db.end());
+  const { rows } = await db.query(`select split_part(bucket, ':', 1) kind,
+    count(distinct split_part(bucket, ':', 3))::int clients
+    from better_auth.auth_budget
+    where split_part(bucket, ':', 2) = 'client' group by 1 order by 1`);
+  assert.deepEqual(rows, [{ kind: "mail", clients: 1 }, { kind: "password", clients: 1 }]);
 });

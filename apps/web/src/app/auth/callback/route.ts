@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { appOrigin, AUTH_RETURN_COOKIE, authReturnPath, loginPath } from "@/lib/auth-links";
-import { betterAccount, withActiveMailbox } from "@/lib/better-auth/account";
+import { betterAccount, prepareEmailSignIn, withActiveMailbox } from "@/lib/better-auth/account";
 import { betterAuthRuntime, proofSignature, settingsGrantSeconds, validSignature } from "@/lib/better-auth/config";
 import { LEGACY_INTENT_COOKIE, LEGACY_PATH, LEGACY_RETURN_COOKIE } from "@/lib/better-auth/legacy-link";
 import { issueSettingsProof, SETTINGS_PROOF_COOKIE } from "@/lib/better-auth/settings-proof";
@@ -48,10 +48,13 @@ export async function GET(request: Request) {
       const result = await verified.json();
       if (!result.user?.emailVerified || result.user.email !== email || typeof result.token !== "string" ||
           (subject && result.user.id !== subject)) return null;
-      if (!linkExisting && !await betterAccount(result.user.id, !subject)) return null;
+      if (subject && !await betterAccount(subject)) return null;
+      const state = subject ? "ready" : linkExisting ? "prove" : await prepareEmailSignIn(result.user.id);
+      if (state === "blocked") return null;
+      const needsNativeProof = state === "prove";
 
       const grant = subject ? await issueSettingsProof(subject, result.token) : null;
-      const response = finish(grant ? "/settings" : linkExisting ? LEGACY_PATH : next);
+      const response = finish(grant ? "/settings" : needsNativeProof ? LEGACY_PATH : next);
       const options = { httpOnly: true, secure: appOrigin().startsWith("https:"), sameSite: "lax" as const };
       response.cookies.set("bh-link-intent", "", { path: "/auth/callback", maxAge: 0 });
       response.cookies.set(AUTH_RETURN_COOKIE, "", { path: "/auth/callback", maxAge: 0 });
@@ -59,10 +62,10 @@ export async function GET(request: Request) {
         ...options, path: "/", maxAge: grant ? settingsGrantSeconds : 0,
       });
       response.cookies.set(LEGACY_INTENT_COOKIE,
-        linkExisting ? proofSignature("legacy-intent", result.user.id, result.token) : "",
-        { ...options, path: LEGACY_PATH, maxAge: linkExisting ? 600 : 0 });
-      if (linkExisting) response.cookies.set(LEGACY_RETURN_COOKIE, next,
-        { ...options, path: LEGACY_PATH, maxAge: 600 });
+        needsNativeProof ? proofSignature("legacy-intent", result.user.id, result.token) : "",
+        { ...options, path: LEGACY_PATH, maxAge: needsNativeProof ? 600 : 0 });
+      response.cookies.set(LEGACY_RETURN_COOKIE, needsNativeProof ? next : "",
+        { ...options, path: LEGACY_PATH, maxAge: needsNativeProof ? 600 : 0 });
       for (const cookie of verified.headers.getSetCookie()) response.headers.append("Set-Cookie", cookie);
       return response;
     });

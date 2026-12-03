@@ -773,11 +773,14 @@ end $$;
 -- unaffected. (The real overlap is exercised by mvp.integration.mts.)
 -- ---------------------------------------------------------------------------
 set local role authenticated;
-select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","role":"authenticated"}', true);
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","role":"authenticated","session_id":"bac00000-0000-4000-8000-000000000003"}', true);
 insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path) values
   ('77777777-7777-4777-8777-777777777777', 'dominical', date '2026-11-20', 'photo', 'image/jpeg',
    '33333333-3333-4333-8333-333333333333/77777777-7777-4777-8777-777777777777.jpg');
 do $$ begin
+  if not public.begin_password_setup() then
+    raise exception 'FAIL: active native owner could not begin password setup';
+  end if;
   if not public.media_object_uploadable('33333333-3333-4333-8333-333333333333/77777777-7777-4777-8777-777777777777.jpg') then
     raise exception 'FAIL: owner cannot upload to their own draft';
   end if;
@@ -796,6 +799,8 @@ do $$ begin
 end $$;
 
 reset role;
+update auth.users set encrypted_password = 'synthetic-pending-change'
+where id = '33333333-3333-4333-8333-333333333333';
 set local role service_role;
 do $$ begin
   begin
@@ -815,8 +820,19 @@ do $$ begin
 end $$;
 
 set local role authenticated;
-select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","role":"authenticated"}', true);
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","role":"authenticated","session_id":"bac00000-0000-4000-8000-000000000003"}', true);
 do $$ begin
+  begin
+    perform public.begin_media_deletion('77777777-7777-4777-8777-777777777777');
+    raise exception 'FAIL: inactive owner could begin owner media deletion';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.finish_media_deletion('77777777-7777-4777-8777-777777777777');
+    raise exception 'FAIL: inactive owner could finish owner media deletion';
+  exception when insufficient_privilege then null; end;
+  if public.finish_password_setup() or public.begin_password_setup() then
+    raise exception 'FAIL: inactive native owner could advance password setup';
+  end if;
   if public.media_object_uploadable('33333333-3333-4333-8333-333333333333/77777777-7777-4777-8777-777777777777.jpg') then
     raise exception 'FAIL: upload allowed for an account being deleted';
   end if;
@@ -969,6 +985,10 @@ begin
       has_function_privilege('authenticated', 'beachhero_private.resolve_better_auth_account(text,text)', 'execute') or
       has_function_privilege('authenticated', 'beachhero_private.link_verified_native_account(text,text,uuid)', 'execute') or
       has_function_privilege('authenticated', 'public.finish_canonical_account_deletion(uuid)', 'execute') or
+      has_function_privilege('authenticated', 'beachhero_private.prepare_better_auth_sign_in(text,text)', 'execute') or
+      has_function_privilege('authenticated', 'beachhero_private.complete_better_auth_link(text,text,uuid)', 'execute') or
+      has_function_privilege('beachhero_identity_bridge', 'beachhero_private.resolve_better_auth_account(text,text)', 'execute') or
+      has_function_privilege('beachhero_identity_bridge', 'beachhero_private.link_verified_native_account(text,text,uuid)', 'execute') or
       has_table_privilege('beachhero_identity_bridge', 'beachhero_private.better_auth_identities', 'INSERT, UPDATE, DELETE') then
     raise exception 'FAIL: the identity mapping is writable outside the trusted resolver';
   end if;

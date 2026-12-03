@@ -68,7 +68,7 @@ try {
   )`);
   // The canonical deletion functions run as the migration owner. Give them
   // only the records they need to locate, revoke and remove an identity.
-  await pool.query(`grant select (id, email), delete on table "user" to postgres;
+  await pool.query(`grant select (id, email, "emailVerified"), delete on table "user" to postgres;
     grant select ("userId"), delete on table session to postgres;
     grant select (identifier, value), delete on table verification to postgres;`);
   const fixtureAuth = betterAuth({ ...auth.options, plugins: [...auth.options.plugins, testUtils()] });

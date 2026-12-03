@@ -26,19 +26,26 @@ export async function withActiveMailbox<T>(email: string, work: () => Promise<T>
   }
 }
 
-export async function betterAccount(subject: string, allocate = false): Promise<string | null> {
+export async function betterAccount(subject: string): Promise<string | null> {
   const { pool } = betterAuthRuntime();
-  const sql = allocate
-    ? "select beachhero_private.resolve_better_auth_account($1, $2) as id"
-    : "select beachhero_private.account_for_better_auth($1, $2) as id";
-  const { rows: [{ id }] } = await pool.query<{ id: string | null }>(sql, [IDENTITY_REALM, subject]);
+  const { rows: [{ id }] } = await pool.query<{ id: string | null }>(
+    "select beachhero_private.active_better_auth_account($1, $2) as id", [IDENTITY_REALM, subject],
+  );
   return id;
+}
+
+export async function prepareEmailSignIn(subject: string) {
+  const { pool } = betterAuthRuntime();
+  const { rows: [{ state }] } = await pool.query<{ state: "prove" | "ready" | "blocked" }>(
+    "select beachhero_private.prepare_better_auth_sign_in($1, $2) as state", [IDENTITY_REALM, subject],
+  );
+  return state;
 }
 
 export async function linkNativeAccount(subject: string, nativeId: string) {
   const { pool } = betterAuthRuntime();
   const { rows: [{ linked }] } = await pool.query<{ linked: boolean }>(
-    "select beachhero_private.link_verified_native_account($1, $2, $3) as linked",
+    "select beachhero_private.complete_better_auth_link($1, $2, $3) as linked",
     [IDENTITY_REALM, subject, nativeId],
   );
   return linked;

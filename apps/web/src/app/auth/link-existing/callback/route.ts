@@ -27,13 +27,23 @@ export async function GET(request: Request) {
       const verifier = await consumeNativeChallenge(session.user.id, session.session.token);
       if (!verifier) return false;
       const { client } = nativeLinkClient(verifier);
-      const { data, error } = await client.auth.exchangeCodeForSession(code);
-      if (error || !data.user?.email_confirmed_at || data.user.email?.toLowerCase() !== session.user.email) return false;
+      let accessToken: string | undefined;
+      let nativeId: string;
       try {
-        return await linkNativeAccount(session.user.id, data.user.id);
+        const { data, error } = await client.auth.exchangeCodeForSession(code);
+        accessToken = data.session?.access_token;
+        if (error || !accessToken || !data.user?.email_confirmed_at ||
+            data.user.email?.toLowerCase() !== session.user.email.toLowerCase()) return false;
+        nativeId = data.user.id;
       } finally {
-        await client.auth.signOut({ scope: "local" });
+        const closed = await client.auth.signOut({ scope: "local" })
+          .then(({ error }) => !error, () => false);
+        // The SDK may discard its local session on a failed revocation.
+        if (!closed && (!accessToken || (await client.auth.admin.signOut(accessToken, "local")).error)) {
+          throw new Error("Temporary native session revocation failed");
+        }
       }
+      return linkNativeAccount(session.user.id, nativeId);
     }));
   } catch {
     // Both providers and the mapping must agree before account access is granted.

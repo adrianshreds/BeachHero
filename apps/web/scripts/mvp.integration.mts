@@ -15,6 +15,9 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { Pool } from "pg";
+import { betterAuthDatabaseUrl } from "../src/lib/loopback-policy.ts";
+import { takeDatabaseAuthBudget } from "../src/lib/better-auth/auth-budget.ts";
 import { createServerClient } from "@supabase/ssr";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { deleteMediaFlow } from "../src/lib/media/delete.ts";
@@ -530,8 +533,21 @@ test("Account cleanup removes an owner with hidden media, keeps the audit", asyn
 
   const unmarked = await admin.rpc("finish_account_media_deletion", { p_user_id: leaver.id });
   assert.equal(unmarked.error?.code, "55000");
+  const startedSetup = await leaver.client.rpc("begin_password_setup");
+  assert.ifError(startedSetup.error);
+  assert.equal(startedSetup.data, true);
+
   const marked = await admin.rpc("begin_account_deletion", { p_user_id: leaver.id });
   assert.equal(marked.data, 1, marked.error?.message);
+  for (const rpc of ["begin_media_deletion", "finish_media_deletion"]) {
+    assert.equal((await leaver.client.rpc(rpc, { p_media_id: item.id })).error?.code, "42501");
+  }
+  for (const rpc of ["begin_password_setup", "finish_password_setup"]) {
+    const setup = await leaver.client.rpc(rpc);
+    assert.ifError(setup.error);
+    assert.equal(setup.data, false);
+  }
+
   const hasFile = await admin.rpc("finish_account_media_deletion", { p_user_id: leaver.id });
   assert.equal(hasFile.error?.code, "55000");
   assert.match(hasFile.error?.message ?? "", /files remain/);
@@ -793,3 +809,54 @@ function tally(xs: string[]): Record<string, number> {
   for (const x of xs) out[x] = (out[x] ?? 0) + 1;
   return out;
 }
+
+test("HERO-1: client allowance precedes shared budgets and rolls over independently",
+  { skip: !betterAuthFixtures }, async (t) => {
+    const url = betterAuthDatabaseUrl(process.env.BEACHHERO_AUTH_DB_URL ?? "");
+    const budget = new Pool({ connectionString: url.href, options: "-c search_path=pg_temp,better_auth", max: 1 });
+    t.after(() => budget.end());
+    await budget.query("create temporary table auth_budget (like better_auth.auth_budget including all)");
+    const start = new Date("2030-01-01T00:00:00Z");
+    const at = (minute: number) => new Date(start.getTime() + minute * 60_000);
+    const take = (client: string, recipient: string, minute = 0) =>
+      takeDatabaseAuthBudget(budget, "mail", recipient, client, at(minute));
+    const count = async (key: string) => (await budget.query<{ count: number }>(
+      "select count from auth_budget where starts_with(bucket, $1)", [`mail:${key}:`],
+    )).rows[0]?.count ?? 0;
+
+    for (let n = 0; n < 24; n++) assert.ok(await take("a", `mailbox-${n}`));
+    assert.equal(await take("a", "unused"), false);
+    assert.equal(await count("client:a"), 24);
+    assert.equal(await count("global-hour"), 24);
+    assert.equal(await count("unused"), 0);
+    for (let n = 0; n < 6; n++) assert.ok(await take("b", "same-mailbox"));
+    assert.equal(await take("b", "same-mailbox"), false);
+    assert.equal(await count("client:b"), 7);
+    assert.equal(await count("global-hour"), 30);
+    for (let n = 0; n < 10; n++) assert.ok(await take("b", `other-${n}`));
+    assert.equal(await take("c", "unused"), false);
+    assert.equal(await count("client:c"), 1);
+    assert.equal(await count("global-day"), 40);
+    assert.equal(await count("unused"), 0);
+
+    assert.equal(await take("a", "mailbox-0", 15), false);
+    assert.equal(await count("client:a"), 1);
+    assert.equal(await count("global-hour"), 40);
+    for (let n = 0; n < 24; n++) assert.ok(await take("a", `new-${n}`, 60));
+    for (let n = 0; n < 16; n++) assert.ok(await take("b", `new-${n}`, 60));
+    for (let n = 0; n < 10; n++) assert.ok(await take("b", `last-${n}`, 120));
+    assert.equal(await count("global-day"), 90);
+    assert.equal(await take("c", "unused", 120), false);
+    assert.equal(await count("global-hour"), 10);
+    assert.ok(await take("a", "mailbox-0", 1_440));
+    assert.equal(await count("global-day"), 1);
+    assert.equal(await count("global-hour"), 1);
+    assert.equal(await count("client:a"), 1);
+
+    for (let n = 0; n < 30; n++) {
+      assert.ok(await takeDatabaseAuthBudget(budget, "password", `pw-${n}`, "a", at(1_440)));
+    }
+    assert.equal(await takeDatabaseAuthBudget(budget, "password", "unused", "a", at(1_440)), false);
+    assert.ok(await takeDatabaseAuthBudget(budget, "password", "unused", "b", at(1_440)));
+    assert.ok(await takeDatabaseAuthBudget(budget, "password", "unused", "a", at(1_455)));
+  });
