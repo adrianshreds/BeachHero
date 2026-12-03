@@ -710,7 +710,11 @@ do $$ begin
         and media_owner_id = '11111111-1111-4111-8111-111111111111') <> 1 then
     raise exception 'FAIL: hide audit lost when the media row was deleted';
   end if;
-  if (select count(*) from public.moderation_actions where action = 'dismiss_report') <> 1 then
+  if (select count(*) from public.moderation_actions
+      where action = 'dismiss_report'
+        and media_id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        and media_owner_id = '11111111-1111-4111-8111-111111111111'
+        and moderator_id = '44444444-4444-4444-8444-444444444444') <> 1 then
     raise exception 'FAIL: dismiss audit lost when the media row was deleted';
   end if;
 
@@ -719,7 +723,14 @@ do $$ begin
   if exists (select 1 from public.profiles where id = '11111111-1111-4111-8111-111111111111') then
     raise exception 'FAIL: profile survived account deletion';
   end if;
-  if (select count(*) from public.moderation_actions where moderator_id is null) <> 3 then
+  if (select count(*) from public.moderation_actions
+      where moderator_id is null
+        and media_owner_id = '11111111-1111-4111-8111-111111111111'
+        and media_id in (
+          'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          '99999999-9999-4999-8999-999999999999'
+        )) <> 3 then
     raise exception 'FAIL: audit rows lost or kept the deleted moderator id';
   end if;
 end $$;
