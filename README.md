@@ -119,8 +119,11 @@ verification hook is missing, but it cannot set the same provider error code. Ke
 if the target cannot enable both hooks. The token hook also blocks refresh for legacy password-only
 sessions without opt-in. Already-issued access tokens can last until expiry. Existing users can
 always use an email link and set a new password in Settings.
-If rollback requires the old password-first web build, restore it and disable both hooks only
-with release approval. Keeping the migrations preserves choices already recorded.
+Before direct Storage access closes, a rollback to the old password-first build and disabling
+both hooks require release approval. Keeping the migrations preserves choices already recorded.
+After direct access closes, any fallback build must support the active scoped reader and keep
+the Auth configuration it needs. Published photos and clips fail to load if the fallback
+cannot sign in that reader and serve its media.
 
 ## Deleting media
 
@@ -219,9 +222,9 @@ the target history.
 1. After phase 1, provision a dedicated reader as described below. Start the reader-capable web
    build with the project's publishable key and the server-only `SUPABASE_MEDIA_READER_EMAIL`
    and `SUPABASE_MEDIA_READER_PASSWORD`. From a signed-out session, open a synthetic photo and
-   seek within a synthetic clip using the app URL. Check the Range response for `206`,
-   `Content-Range` and `Cache-Control: private, no-store`. The local rehearsal also used
-   `ffmpeg` to decode a frame after seeking.
+   seek within a synthetic clip using the app URL. Check the Range response for `206` and
+   `Content-Range`. `Cache-Control` must include both `private` and `no-store` and may also
+   include `max-age=0`. The local rehearsal used `ffmpeg` to decode a frame after seeking.
 2. Before phase 2, retain an independently smoke-tested reader-capable fallback build and its
    working server configuration. The old Coastal ZIP (`656f098`) can serve as a fallback before
    phase 2. After phase 2 it cannot restore published playback because direct Storage access
@@ -237,12 +240,15 @@ the target history.
    `beachhero_media_reader` using `auth.admin.updateUserById`. Verify password sign-in and the
    role on the verified token without recording credentials or tokens.
    [Supabase Admin user update](https://supabase.com/docs/reference/javascript/auth-admin-updateuserbyid)
-2. To replace a reader, provision a second dedicated account through the same steps. Start a
-   second app instance with the new reader and repeat the signed-out photo and clip seek checks.
-   Switch the active app to the new reader and repeat them before retiring the old account
-   through normal Auth operator controls. Keep the fallback's reader configuration usable.
-   Issued tokens can remain valid until they expire, even after the old sessions are revoked.
-3. If a published item returns `503 Media temporarily unavailable` because the reader is
+2. To replace reader A, provision reader B through the same steps. Start a second app instance
+   with B and repeat the signed-out photo and clip seek checks. Switch the active app to B and
+   repeat both checks.
+3. Before retiring A, verify the actual fallback build can serve a photo and seek a clip
+   using B or another reader that will remain active. An Auth operator then demotes A from
+   `beachhero_media_reader` to `authenticated` and bans A. Verify that a fresh sign-in for A
+   is refused, and confirm that B still signs in and serves photos and clips. Tokens already
+   issued to A can remain valid until they expire.
+4. If a published item returns `503 Media temporarily unavailable` because the reader is
    missing or its sign-in or token verification fails, restore working reader credentials on
    a compatible build or switch to the smoke-tested reader-capable fallback. Verify signed-out
    photo delivery and clip seeking again. Keep direct Storage access closed during recovery.
