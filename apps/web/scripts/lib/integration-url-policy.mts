@@ -1,11 +1,25 @@
-const LOOPBACK_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
+import { isIP } from "node:net";
+
+function isLoopbackHost(host: string): boolean {
+  return host.toLowerCase() === "localhost" || host === "[::1]" || (host.startsWith("127.") && isIP(host) === 4);
+}
 
 export function loopbackOrigin(value: string, setting: string): string {
   const url = URL.parse(value);
-  if (url?.protocol !== "http:" || !LOOPBACK_HOST.test(url.hostname) || url.href !== `${url.origin}/`) {
+  if (url?.protocol !== "http:" || !isLoopbackHost(url.hostname) || url.href !== `${url.origin}/`) {
     throw new Error(`${setting} must be an HTTP loopback origin`);
   }
   return url.origin;
+}
+
+export function fixtureDatabaseUrl(value: string): URL {
+  const url = URL.parse(value);
+  if (!url || !["postgres:", "postgresql:"].includes(url.protocol) ||
+      !isLoopbackHost(url.hostname) || !url.port || !url.username || !url.password ||
+      url.pathname !== "/postgres" || url.search || url.hash) {
+    throw new Error("SUPABASE_DB_URL must point to the loopback PostgreSQL database of a disposable Supabase stack");
+  }
+  return url;
 }
 
 export function resolveOnOrigin(origin: string, reference: string | URL, base: string | URL = origin): URL {

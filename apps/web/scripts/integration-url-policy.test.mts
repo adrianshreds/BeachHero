@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createOriginFetch, loopbackOrigin, resolveOnOrigin } from "./lib/integration-url-policy.mts";
+import { createOriginFetch, fixtureDatabaseUrl, loopbackOrigin, resolveOnOrigin } from "./lib/integration-url-policy.mts";
 
 const app = "http://127.0.0.1:38386";
 
@@ -40,6 +40,23 @@ test("relative pagination and absolute retry destinations stay on the exact app 
     "blob:http://127.0.0.1:38386/mod",
   ]) {
     assert.throws(() => resolveOnOrigin(app, reference, page), /must stay on its configured HTTP origin/);
+  }
+});
+
+test("fixture SQL requires a loopback Supabase database without connection overrides", () => {
+  const local = "postgresql://postgres:fixture@127.0.0.1:62322/postgres";
+  assert.equal(fixtureDatabaseUrl(local).hostname, "127.0.0.1");
+  assert.equal(fixtureDatabaseUrl("postgres://postgres:fixture@[::1]:62322/postgres").hostname, "[::1]");
+  for (const value of [
+    "",
+    local.replace("127.0.0.1", "127.example.invalid"),
+    local.replace("127.0.0.1", "192.0.2.1"),
+    local.replace(":62322", ""),
+    local.replace(/\/postgres$/, "/other"),
+    `${local}?host=example.invalid`,
+    `${local}?service=other`,
+  ]) {
+    assert.throws(() => fixtureDatabaseUrl(value), /must point to the loopback PostgreSQL database/);
   }
 });
 

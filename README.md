@@ -37,12 +37,15 @@ npm run dev                  # http://127.0.0.1:3000
 ```
 
 Checks: `npm run lint`, `npm run typecheck`, `npm test` (offline unit tests), `npm run build`.
-The live lifecycle test needs a running local Supabase and, for the HTTP part, a running app:
+The live lifecycle test uses a disposable local Supabase stack, `psql`, and a running app for the
+HTTP checks. Automatic table grants are disabled in the local config. Use `DB_URL` from
+`supabase status` for the direct database connection that prepares synthetic fixtures.
 
 ```bash
 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 \
 NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon key> \
 SUPABASE_SERVICE_ROLE_KEY=<service role key, test setup only> \
+SUPABASE_DB_URL=<local DB_URL> \
 APP_URL=http://127.0.0.1:3000 \
 npm run test:integration
 ```

@@ -54,8 +54,8 @@ jobs:
         with:
           version: latest
 
-      - name: Install ffmpeg (real playback/seek checks)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install PostgreSQL client and ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client ffmpeg
 
       - name: Start local Supabase
         # The startup status table includes local secrets.
@@ -65,11 +65,13 @@ jobs:
         run: supabase db reset
 
       - name: SQL policy tests (TES-1..TES-3)
-        env:
-          PGPASSWORD: postgres
-        run: >
-          psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
-          -v ON_ERROR_STOP=1 -f supabase/tests/scaled_back_mvp.sql
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_url="$(supabase status -o env | awk -F '"' '/^DB_URL=/ { print $2 }')"
+          test -n "$db_url"
+          printf '::add-mask::%s\n' "$db_url"
+          psql "$db_url" -v ON_ERROR_STOP=1 -f supabase/tests/scaled_back_mvp.sql
 
       - name: Export public local Supabase configuration
         shell: bash
@@ -113,10 +115,17 @@ jobs:
           MAILPIT_URL: http://127.0.0.1:54324
         run: |
           set -euo pipefail
-          service_key="$(supabase --workdir ../.. status -o env | awk -F '"' '/^SERVICE_ROLE_KEY=/ { print $2 }')"
-          test -n "$service_key"
-          printf '::add-mask::%s\n' "$service_key"
-          SUPABASE_SERVICE_ROLE_KEY="$service_key" REQUIRE_FFPROBE=1 npm run test:integration
+          test_keys="$(supabase --workdir ../.. status -o env | awk -F '"' '
+            /^SERVICE_ROLE_KEY=/ { service = $2 }
+            /^DB_URL=/ { db = $2 }
+            END {
+              if (service == "" || db == "") exit 1
+              printf "%s\t%s\n", service, db
+            }
+          ')"
+          IFS=$'\t' read -r service_key db_url <<< "$test_keys"
+          printf '::add-mask::%s\n' "$service_key" "$db_url"
+          SUPABASE_SERVICE_ROLE_KEY="$service_key" SUPABASE_DB_URL="$db_url" REQUIRE_FFPROBE=1 npm run test:integration
           SUPABASE_SERVICE_ROLE_KEY="$service_key" npm run test:browser
 
       - name: App log

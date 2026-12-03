@@ -34,7 +34,7 @@ const REPORT_MESSAGES: Record<string, { text: string; error?: boolean }> = {
 const MOD_MESSAGES: Record<string, { text: string; error?: boolean }> = {
   hidden: { text: "Media hidden from visitors and the original storage path cleared. Earlier Storage links may still work from cache." },
   revoke_pending: {
-    text: "Media hidden from visitors. The original storage path still needs to be cleared. Retry from Reports.",
+    text: "Media hidden from visitors in BeachHero. Earlier Storage links may still work while the file is at its original path. Retry from Reports.",
     error: true,
   },
   reason: { text: "Give a reason of at least 3 characters.", error: true },

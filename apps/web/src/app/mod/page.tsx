@@ -26,7 +26,7 @@ const MESSAGES: Record<string, { text: string; error?: boolean }> = {
   hidden: { text: "Media hidden from visitors, open reports closed, and the original storage path cleared. Earlier Storage links may still work from cache." },
   revoked: { text: "Original storage path cleared. Earlier Storage links may still work from cache." },
   revoke_pending: {
-    text: "Media hidden from visitors. The original storage path still needs to be cleared. Use Finish file move below to retry.",
+    text: "Media hidden from visitors in BeachHero. Earlier Storage links may still work while the file is at its original path. Use Finish file move below to retry.",
     error: true,
   },
   dismissed: { text: "Report dismissed. The media stays public." },

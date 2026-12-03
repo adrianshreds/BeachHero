@@ -5,7 +5,8 @@
 // at the end through the same account cleanup operators use.
 //
 // Env: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
-//      SUPABASE_SERVICE_ROLE_KEY (test setup/cleanup only), APP_URL (optional),
+//      SUPABASE_SERVICE_ROLE_KEY (test setup/cleanup only),
+//      SUPABASE_DB_URL (local psql fixture setup), APP_URL (optional),
 //      REQUIRE_FFPROBE=1 to fail instead of skip when ffprobe/ffmpeg are missing.
 // The Supabase and app URLs must be HTTP loopback origins.
 import { after, before, test } from "node:test";
@@ -20,10 +21,12 @@ import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
 import { createOriginFetch, loopbackOrigin, resolveOnOrigin } from "./lib/integration-url-policy.mts";
+import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
 
 const url = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
 const configuredApp = process.env.APP_URL;
 const appUrl = configuredApp ? loopbackOrigin(configuredApp, "APP_URL") : "";
+const fixtureSql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
 const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
 if (!anonKey || !serviceKey) throw new Error("Supabase keys are required for the integration test");
@@ -47,8 +50,10 @@ async function makeUser(name: string): Promise<Actor> {
   const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
   if (error || !data.user) throw error ?? new Error("createUser failed");
   const client = createClient(url, anonKey, opts);
+  const actor = { id: data.user.id, client };
+  actors[name] = actor;
   await signInFixtureByEmail(admin, client, email);
-  return { id: data.user.id, client };
+  return actor;
 }
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
@@ -76,9 +81,10 @@ const path = (m: { id: string; ext: string }) => `${actors.photographer.id}/${m.
 const hiddenPath = (m: { id: string; ext: string }) => `${actors.photographer.id}/${m.id}.hidden.${m.ext}`;
 
 before(async () => {
-  for (const name of ["photographer", "other", "viewer", "moderator"]) actors[name] = await makeUser(name);
-  const { error } = await admin.from("profiles").update({ is_moderator: true }).eq("id", actors.moderator.id);
-  if (error) throw error;
+  for (const name of ["photographer", "other", "viewer", "moderator"]) await makeUser(name);
+  const id = actors.moderator.id;
+  const updated = fixtureSql("update public.profiles set is_moderator = true where id = :'id' returning id;", { id });
+  assert.equal(updated, id, "the fixture database must match the local Supabase API");
 });
 
 after(async () => {
@@ -94,7 +100,9 @@ after(async () => {
 });
 
 test("signup creates a non-moderator profile", async () => {
-  const { data } = await admin.from("profiles").select("id, is_moderator").eq("id", actors.photographer.id).single();
+  const { id, client } = actors.photographer;
+  const { data, error } = await client.from("profiles").select("id, is_moderator").eq("id", id).single();
+  assert.equal(error, null, error?.message);
   assert.equal(data?.is_moderator, false);
 });
 
@@ -402,7 +410,9 @@ test("Owner deletes their hidden photo; a failed Storage step is recoverable and
     const bytes = await admin.storage.from("media").download(target);
     assert.notEqual(bytes.error, null, "stored file must be gone");
   }
-  assert.deepEqual((await admin.from("media").select("id").eq("id", photo.id)).data, []);
+  const deletedRow = await p.from("media").select("id").eq("id", photo.id);
+  assert.equal(deletedRow.error, null, deletedRow.error?.message);
+  assert.deepEqual(deletedRow.data, []);
   assert.deepEqual(await deleteMediaFlow(p, photo.id), { ok: true, result: "already_deleted" });
 
   // The moderation audit outlives the media.
@@ -426,7 +436,6 @@ test("Owner deletes their published clip through the full flow", async () => {
 
 test("Account cleanup removes an owner with hidden media, keeps the audit", async () => {
   const leaver = await makeUser("leaver");
-  actors.leaver = leaver;
   const item = { id: randomUUID(), ext: "jpg" };
   const itemPath = `${leaver.id}/${item.id}.jpg`;
   const ins = await leaver.client.from("media").insert({
@@ -502,9 +511,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 test("TES-3: account cleanup racing the owner's own uploads settles to zero; another owner keeps their media", async (t) => {
   const control = await makeUser("control");
-  actors.control = control;
   assert.equal(await uploadOnce(control), "published");
-  const controlBefore = (await admin.from("media").select("id, storage_path, status").eq("owner_id", control.id)).data ?? [];
+  const controlBefore = (await control.client.from("media").select("id, storage_path, status").eq("owner_id", control.id)).data ?? [];
   assert.equal(controlBefore.length, 1);
 
   // Several rounds, each starting the cleanup at a different point of an
@@ -513,7 +521,6 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
   const problems: string[] = [];
   for (const [round, delay] of delays.entries()) {
     const racer = await makeUser(`racer${round}`);
-    actors[`racer${round}`] = racer;
     assert.equal(await uploadOnce(racer), "published");
 
     let cleanupStarted = false;
@@ -545,7 +552,7 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
     assert.equal(await controlDuring, "published", "the control owner's concurrent upload must succeed");
 
     // Settled state for the deleted owner.
-    const rows = (await admin.from("media").select("id").eq("owner_id", racer.id)).data?.length ?? -1;
+    const rows = (await admin.from("media").select("storage_path").eq("owner_id", racer.id)).data?.length ?? -1;
     const files = (await admin.storage.from("media").list(racer.id, { limit: 1000 })).data?.length ?? -1;
     // Gone means Auth answers exactly 404 user_not_found, not any error.
     const lookup = await admin.auth.admin.getUserById(racer.id);
@@ -561,7 +568,7 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
   }
 
   // The control owner's media is intact: same rows, published, bytes readable.
-  const controlAfter = (await admin.from("media").select("id, storage_path, status").eq("owner_id", control.id)).data ?? [];
+  const controlAfter = (await control.client.from("media").select("id, storage_path, status").eq("owner_id", control.id)).data ?? [];
   assert.equal(controlAfter.length, 1 + delays.length, "control owner keeps the item from before and one per round");
   for (const row of controlAfter) {
     assert.equal(row.status, "published");
@@ -619,17 +626,27 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     assert.equal(publish.error, null, publish.error?.message);
     const hide = await moderator.rpc("hide_media", { p_media_id: id, p_reason: "Synthetic retry test" });
     assert.equal(hide.data, "hidden", hide.error?.message);
-    const time = await admin.from("media").update({ hidden_at: id === oldest ? olderTime : batchTime }).eq("id", id);
-    assert.equal(time.error, null, time.error?.message);
+    const updated = fixtureSql(
+      "update public.media set hidden_at = :'time' where id = :'id' and owner_id = :'owner' returning id;",
+      { id, owner: owner.id, time: id === oldest ? olderTime : batchTime },
+    );
+    assert.equal(updated, id);
   }
 
-  const seeded = await admin.from("media").insert([
+  const fixtureRows = [
     ...Array.from({ length: 205 }, () => makeRow(randomUUID(), completedTime, "complete")),
     ...tied.filter((id) => !withBytes.has(id)).map((id) => makeRow(id, batchTime, "pending")),
     makeRow(randomUUID(), completedTime, "deleting"),
     makeRow(randomUUID(), completedTime, "no destination"),
-  ]);
-  assert.equal(seeded.error, null, seeded.error?.message);
+  ];
+  const fields = `id, owner_id, beach_id, captured_on, kind, content_type, caption, status,
+                  published_at, hidden_at, hidden_reason, storage_path, quarantine_path, deleting_at`;
+  for (let offset = 0; offset < fixtureRows.length; offset += 50) {
+    fixtureSql(`
+      insert into public.media (${fields})
+      select ${fields} from jsonb_populate_recordset(null::public.media, :'rows'::jsonb);
+    `, { rows: JSON.stringify(fixtureRows.slice(offset, offset + 50)) });
+  }
 
   // Build the same session cookie as the app so this can submit the rendered
   // form over HTTP with a moderator session and without browser dependencies.
@@ -648,6 +665,12 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
   const cookie = [...cookies].map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join("; ");
   const appFetch = createOriginFetch(appUrl);
   const moderatorFetch = (target: URL, options?: RequestInit) => appFetch(target, { ...options, headers: { cookie } });
+
+  for (const path of ["/mod", `/media/${tied[49]}`]) {
+    const pending = await moderatorFetch(new URL(`${path}?mod=revoke_pending`, appUrl));
+    assert.equal(pending.status, 200);
+    assert.match(await pending.text(), /Earlier Storage links may still work while the file is at its original path\./);
+  }
 
   let page = new URL("/mod", appUrl);
   for (const [index, expected] of [tied.slice(0, 50), tied.slice(50, 100), [...tied.slice(100), oldest]].entries()) {
