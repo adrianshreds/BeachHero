@@ -106,6 +106,16 @@ jobs:
           REQUIRE_FFPROBE: "1"
         run: npm run test:integration
 
+      - name: Install Chromium for browser tests
+        working-directory: apps/web
+        run: npx playwright install --with-deps --no-shell chromium
+
+      - name: Mobile browser tests (synthetic accounts and media)
+        working-directory: apps/web
+        env:
+          APP_URL: http://127.0.0.1:3000
+        run: npm run test:browser
+
       - name: App log
         if: always()
         run: cat /tmp/next.log || true

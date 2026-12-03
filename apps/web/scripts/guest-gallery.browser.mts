@@ -3,9 +3,18 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { createClient } from "@supabase/supabase-js";
-import { chromium, type ElementHandle, type Locator, type Page } from "playwright";
+import type { ElementHandle, Locator, Page } from "playwright";
 import { storagePathFor } from "../src/lib/media/rules.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
+import {
+  assertDecodedFixturePhoto,
+  assertGuest,
+  assertNoOverflow,
+  launchTestBrowser,
+  localUrl,
+  newMobilePage,
+  searchForm,
+} from "./lib/browser-harness.mts";
 
 const BEACH = { name: "Pavones", id: "pavones" };
 const OTHER_BEACH = { name: "Tamarindo", id: "tamarindo" };
@@ -14,17 +23,6 @@ const OTHER_DATE = "2000-03-01";
 const INVALID_DATE = "1999-12-31";
 const VIEWPORT = { width: 390, height: 844 };
 const SUPABASE_OPTIONS = { auth: { persistSession: false, autoRefreshToken: false } };
-
-function localUrl(envName: string) {
-  const value = process.env[envName];
-  assert.ok(value, `${envName} is required`);
-  const url = new URL(value);
-  assert.ok(
-    url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname),
-    `${envName} must point to a local HTTP test service`,
-  );
-  return url.origin;
-}
 
 async function publishFixtures(t: TestContext, supabaseUrl: string) {
   const publicKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -74,15 +72,6 @@ async function publishFixtures(t: TestContext, supabaseUrl: string) {
   return captions;
 }
 
-function searchForm(page: Page) {
-  const form = page.getByRole("search", { name: "Find media by beach and date" });
-  return {
-    beach: form.getByRole("combobox", { name: "Beach", exact: true }),
-    date: form.getByLabel("Date", { exact: true }),
-    submit: form.getByRole("button", { name: "Find photos and clips", exact: true }),
-  };
-}
-
 async function submitSearch(page: Page, beach: typeof BEACH, date: string) {
   const form = searchForm(page);
   await form.beach.selectOption({ label: beach.name });
@@ -91,25 +80,6 @@ async function submitSearch(page: Page, beach: typeof BEACH, date: string) {
   await page.waitForURL((url) => (
     url.pathname === "/gallery" && url.searchParams.get("beach") === beach.id && url.searchParams.get("date") === date
   ));
-}
-
-async function assertNoOverflow(page: Page) {
-  const layout = await page.evaluate(() => ({
-    viewport: document.documentElement.clientWidth,
-    document: document.documentElement.scrollWidth,
-    body: document.body.scrollWidth,
-  }));
-  assert.equal(layout.viewport, VIEWPORT.width, `Wrong layout viewport on ${page.url()}`);
-  assert.ok(
-    Math.max(layout.document, layout.body) <= layout.viewport,
-    `Horizontal overflow on ${page.url()}: ${JSON.stringify(layout)}`,
-  );
-}
-
-async function assertGuest(page: Page) {
-  const nav = page.getByRole("navigation", { name: "Main" });
-  await nav.getByRole("link", { name: "Photographer sign in" }).waitFor();
-  assert.equal(await nav.getByRole("link", { name: /^(Upload|My uploads|Reports)$/ }).count(), 0);
 }
 
 async function assertGuestMedia(page: Page, caption: string) {
@@ -167,13 +137,9 @@ async function playAndScrub(page: Page, locator: Locator) {
 test("HERO-2: a signed-out visitor can find and play published media on a phone viewport", { timeout: 60_000 }, async (t) => {
   const appUrl = localUrl("APP_URL");
   const supabaseUrl = localUrl("NEXT_PUBLIC_SUPABASE_URL");
-  const browserEnv = { ...process.env };
-  delete browserEnv.SUPABASE_SERVICE_ROLE_KEY;
-  const browser = await chromium.launch({ channel: "chromium", args: ["--lang=en-US"], env: browserEnv });
-  t.after(() => browser.close());
+  const browser = await launchTestBrowser(t);
   const captions = await publishFixtures(t, supabaseUrl);
-  const page = await browser.newPage({ viewport: VIEWPORT, locale: "en-US", isMobile: true, hasTouch: true });
-  page.setDefaultTimeout(8_000);
+  const page = await newMobilePage(browser, VIEWPORT);
   const main = page.getByRole("main");
   const gallery = main.getByRole("list", { name: "Published media" });
   const form = searchForm(page);
@@ -202,12 +168,7 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
 
   await photoCard.tap();
   await assertGuestMedia(page, captions.photo);
-  const photo = main.getByRole("img", { name: captions.photo, exact: true });
-  await photo.waitFor();
-  assert.deepEqual(await photo.evaluate(async (image: HTMLImageElement) => {
-    await image.decode();
-    return [image.naturalWidth, image.naturalHeight];
-  }), [320, 180]);
+  await assertDecodedFixturePhoto(main.getByRole("img", { name: captions.photo, exact: true }));
   await assertNoOverflow(page);
 
   await main.getByRole("link", { name: /^← Pavones,/ }).tap();

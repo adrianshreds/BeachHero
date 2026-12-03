@@ -1,0 +1,12 @@
+.form {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+
+.form input {
+  min-width: 0;
+}
+
+.hint {
+  margin: 0;
+}

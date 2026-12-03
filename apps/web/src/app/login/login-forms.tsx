@@ -1,14 +1,19 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { signInAction, signUpAction, type AuthState } from "@/app/actions/auth";
+import { SIGN_UP_PASSWORD_HINT, SIGN_UP_PASSWORD_MIN_LENGTH } from "@/lib/auth-password";
+import styles from "./login-forms.module.css";
 
 export function LoginForms({ next }: { next: string }) {
   const [signIn, signInFormAction, signingIn] = useActionState<AuthState, FormData>(signInAction, {});
   const [signUp, signUpFormAction, signingUp] = useActionState<AuthState, FormData>(signUpAction, {});
+  const [signupEmail, setSignupEmail] = useState("");
+  const emailInvalid = signUp.field === "email";
+  const passwordInvalid = signUp.field === "password";
   return (
     <>
-      <form className="stack" action={signInFormAction} aria-labelledby="signin-heading">
+      <form className={`stack ${styles.form}`} action={signInFormAction} aria-labelledby="signin-heading">
         <h2 id="signin-heading">Sign in</h2>
         <input type="hidden" name="next" value={next} />
         <label>
@@ -29,19 +34,37 @@ export function LoginForms({ next }: { next: string }) {
         </button>
       </form>
 
-      <form className="stack" action={signUpFormAction} aria-labelledby="signup-heading">
+      <form className={`stack ${styles.form}`} action={signUpFormAction} aria-labelledby="signup-heading">
         <h2 id="signup-heading">New photographer? Create an account</h2>
         <input type="hidden" name="next" value={next} />
         <label>
           Email
-          <input type="email" name="email" autoComplete="email" required />
+          <input
+            type="email"
+            name="email"
+            autoComplete="email"
+            value={signupEmail}
+            onChange={(event) => setSignupEmail(event.target.value)}
+            aria-invalid={emailInvalid || undefined}
+            aria-describedby={emailInvalid ? "signup-error" : undefined}
+            required
+          />
         </label>
         <label>
-          Password (8+ characters)
-          <input type="password" name="password" autoComplete="new-password" minLength={8} required />
+          Password
+          <input
+            type="password"
+            name="password"
+            autoComplete="new-password"
+            minLength={SIGN_UP_PASSWORD_MIN_LENGTH}
+            aria-invalid={passwordInvalid || undefined}
+            aria-describedby={passwordInvalid ? "signup-password-hint signup-error" : "signup-password-hint"}
+            required
+          />
         </label>
+        <p id="signup-password-hint" className={`muted ${styles.hint}`}>{SIGN_UP_PASSWORD_HINT}</p>
         {signUp.error ? (
-          <p className="error" role="alert">
+          <p id="signup-error" className="error" role="alert">
             {signUp.error}
           </p>
         ) : null}

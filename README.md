@@ -15,7 +15,7 @@ identity claims and matching.
 | TES-1 | Photographer signs in, uploads a photo (JPEG/PNG/WebP) or clip (MP4/WebM/MOV, at most 60 s, 50 MB) with a beach and date, and publishes it once | `/login`, `/upload`, `publish_media()` |
 | TES-2 | Anonymous gallery by beach and date, detail page, clip playback with seeking (HTTP range) | `/`, `/gallery`, `/media/[id]`, `/api/media/[id]` |
 | TES-3 | Report (signed-in, once per viewer), moderator hide with a reason, audit log, owner-only edit/delete | `/media/[id]`, `/mod`, `hide_media()`, `dismiss_report()` |
-| TES-4 | End-to-end journey check | `apps/web/scripts/mvp.integration.mts` in CI |
+| TES-4 | End-to-end journey check | `npm run test:integration` and `npm run test:browser` in CI |
 
 ## Layout
 
@@ -52,7 +52,7 @@ It uses a synthetic 3 s test-pattern H.264 clip and a test-pattern JPEG from `ap
 seeking with `ffprobe`/`ffmpeg` when they are installed (`REQUIRE_FFPROBE=1` makes them mandatory, as in CI),
 and removes every synthetic account and file afterwards with the account cleanup below.
 
-### Signed-out mobile browser check
+### Mobile browser checks
 
 With the same local app, Supabase and environment variables above, run this from `apps/web`:
 
@@ -61,11 +61,16 @@ npx playwright install --no-shell chromium
 npm run test:browser
 ```
 
-The check opens a fresh 390 × 844 touch browser, uses the gallery form, decodes the photo, and taps
+The guest gallery check opens a fresh 390 × 844 touch browser, uses the gallery form, decodes the photo, and taps
 the clip's native Play button and timeline. It verifies that the seek completes and playback advances
 afterward. It publishes the existing synthetic JPEG and H.264 fixtures under one temporary account
 and removes that account and its media afterward. Use a local test database with no media on Pavones
 2000-03-01 or Tamarindo 2000-02-29 so those searches can verify the empty state.
+
+The 375 × 844 photographer check uses the real signup and sign-in forms, then publishes a synthetic
+JPEG and opens it from a fresh guest session. It uses the repository's local Auth settings with email
+confirmation disabled. The service-role key is used to remove only the temporary test photographer
+and their media after the run.
 
 ## Deleting media
 
