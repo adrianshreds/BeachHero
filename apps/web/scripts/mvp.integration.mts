@@ -7,6 +7,7 @@
 // Env: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
 //      SUPABASE_SERVICE_ROLE_KEY (test setup/cleanup only), APP_URL (optional),
 //      REQUIRE_FFPROBE=1 to fail instead of skip when ffprobe/ffmpeg are missing.
+// The Supabase and app URLs must be HTTP loopback origins.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -17,14 +18,20 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { deleteMediaFlow } from "../src/lib/media/delete.ts";
 import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
+import { createOriginFetch, loopbackOrigin, resolveOnOrigin } from "./lib/integration-url-policy.mts";
 
-const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
+const url = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
+const configuredApp = process.env.APP_URL;
+const appUrl = configuredApp ? loopbackOrigin(configuredApp, "APP_URL") : "";
 const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-const appUrl = (process.env.APP_URL ?? "").replace(/\/$/, "");
-if (!url || !anonKey || !serviceKey) throw new Error("Supabase env vars are required for the integration test");
+if (!anonKey || !serviceKey) throw new Error("Supabase keys are required for the integration test");
 
-const opts = { auth: { persistSession: false, autoRefreshToken: false } };
+const backendFetch = createOriginFetch(url);
+const opts = {
+  auth: { persistSession: false, autoRefreshToken: false },
+  global: { fetch: backendFetch },
+};
 const admin = createClient(url, serviceKey, opts);
 const anon = createClient(url, anonKey, opts);
 const run = randomUUID().slice(0, 8);
@@ -295,7 +302,7 @@ test("TES-3: only moderators hide, with a reason, idempotently, and the hide rev
   assert.equal(anonLink.error, null, anonLink.error?.message);
   const links = [ownerLink.data!.signedUrl, anonLink.data!.signedUrl];
   for (const link of links) {
-    const pre = await fetch(link);
+    const pre = await backendFetch(link);
     assert.equal(pre.status, 200, "signed link works while the photo is public");
     assert.deepEqual(Buffer.from(await pre.arrayBuffer()), photo.bytes);
   }
@@ -317,8 +324,8 @@ test("TES-3: only moderators hide, with a reason, idempotently, and the hide rev
 
   // Every link issued before the hide is dead, well before it would expire.
   for (const link of links) {
-    const post = await fetch(link);
-    assert.notEqual(post.status, 200, `pre-hide signed link still served bytes (HTTP ${post.status})`);
+    const post = await backendFetch(link);
+    assert.ok(post.status >= 400 && post.status < 500, `pre-hide signed link was not refused (HTTP ${post.status})`);
     assert.notDeepEqual(Buffer.from(await post.arrayBuffer()), photo.bytes);
   }
   // Nobody but a moderator can sign a new link, at either path.
@@ -633,6 +640,7 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
   assert.ok(session);
   const cookies = new Map<string, string>();
   const ssr = createServerClient(url, anonKey, {
+    global: { fetch: backendFetch },
     cookies: {
       getAll: () => [...cookies].map(([name, value]) => ({ name, value })),
       setAll: (updates) => { for (const { name, value } of updates) cookies.set(name, value); },
@@ -640,11 +648,13 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
   });
   const installed = await ssr.auth.setSession(session);
   assert.equal(installed.error, null, installed.error?.message);
-  const headers = { cookie: [...cookies].map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join("; ") };
+  const cookie = [...cookies].map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join("; ");
+  const appFetch = createOriginFetch(appUrl);
+  const moderatorFetch = (target: URL, options?: RequestInit) => appFetch(target, { ...options, headers: { cookie } });
 
   let page = new URL("/mod", appUrl);
   for (const [index, expected] of [tied.slice(0, 50), tied.slice(50, 100), [...tied.slice(100), oldest]].entries()) {
-    const response = await fetch(page, { headers });
+    const response = await moderatorFetch(page);
     assert.equal(response.status, 200);
     const html = await response.text();
     const retryForms = [...html.matchAll(/<form\b[^>]*>([\s\S]*?)<\/form>/g)]
@@ -657,7 +667,7 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
 
     const id = expected.at(-1)!;
     const signedUrl = links.get(id)!;
-    const before = await fetch(signedUrl);
+    const before = await backendFetch(signedUrl);
     assert.equal(before.status, 200, "earlier link should still work while the hide is pending");
     assert.deepEqual(Buffer.from(await before.arrayBuffer()), photo.bytes);
     const form = retryForms[ids.indexOf(id)][1];
@@ -668,12 +678,14 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     body.set("media_id", id);
     const cursor = form.match(/name="before" value="([^"]+)"/)?.[1];
     if (cursor) body.set("before", cursor);
-    const retry = await fetch(page, { method: "POST", headers, body, redirect: "manual" });
+    const retry = await moderatorFetch(page, { method: "POST", body });
     assert.equal(retry.status, 303);
-    const target = new URL(retry.headers.get("location")!, page);
+    const location = retry.headers.get("location");
+    assert.ok(location, "retry redirect should include a Location header");
+    const target = resolveOnOrigin(appUrl, location, page);
     assert.equal(target.searchParams.get("mod"), "revoked");
     assert.equal(target.searchParams.get("before"), page.searchParams.get("before"));
-    const after = await (await fetch(target, { headers })).text();
+    const after = await (await moderatorFetch(target)).text();
     assert.match(after, /Earlier links revoked. The hide is complete\./);
     assert.ok(!after.includes(`name="media_id" value="${id}"`), "finished hide still has a retry form");
     const row = await moderator.from("media").select("storage_path, quarantine_path").eq("id", id).single();
@@ -682,15 +694,15 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     const bytes = await moderator.storage.from("media").download(destination);
     assert.equal(bytes.error, null, bytes.error?.message);
     assert.deepEqual(Buffer.from(await bytes.data!.arrayBuffer()), photo.bytes);
-    const old = await fetch(signedUrl);
-    assert.notEqual(old.status, 200, "earlier link was not revoked");
+    const old = await backendFetch(signedUrl);
+    assert.ok(old.status >= 400 && old.status < 500, `earlier link was not refused (HTTP ${old.status})`);
     assert.notDeepEqual(Buffer.from(await old.arrayBuffer()), photo.bytes);
-    if (older) page = new URL(older, page);
+    if (older) page = resolveOnOrigin(appUrl, older, page);
   }
 
   const beyondEnd = new URL("/mod", appUrl);
   beyondEnd.searchParams.set("before", `${olderTime}|${oldest}`);
-  const empty = await (await fetch(beyondEnd, { headers })).text();
+  const empty = await (await moderatorFetch(beyondEnd)).text();
   assert.match(empty, />No older unfinished hides\.<\/p>/);
   assert.match(empty, />Newest unfinished hides<\/a>/);
 });
