@@ -58,7 +58,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Start local Supabase
-        run: supabase start
+        # The startup status table includes local secrets.
+        run: supabase start >/dev/null
 
       - name: Reset database (migrations + seed)
         run: supabase db reset
@@ -70,20 +71,19 @@ jobs:
           psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
           -v ON_ERROR_STOP=1 -f supabase/tests/scaled_back_mvp.sql
 
-      - name: Export local Supabase keys
+      - name: Export public local Supabase configuration
         shell: bash
         run: |
           set -euo pipefail
-          supabase status -o env > /tmp/sb.env
-          get() { grep -E "^$1=" /tmp/sb.env | head -1 | cut -d= -f2- | tr -d '"'; }
-          ANON="$(get ANON_KEY)"; SERVICE="$(get SERVICE_ROLE_KEY)"; API="$(get API_URL)"
-          test -n "$ANON" && test -n "$SERVICE" && test -n "$API"
-          echo "::add-mask::$SERVICE"
-          {
-            echo "NEXT_PUBLIC_SUPABASE_URL=$API"
-            echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=$ANON"
-            echo "SUPABASE_SERVICE_ROLE_KEY=$SERVICE"
-          } >> "$GITHUB_ENV"
+          supabase status -o env | awk -F '"' '
+            /^API_URL=/ { url = $2 }
+            /^ANON_KEY=/ { anon = $2 }
+            END {
+              if (url == "" || anon == "") exit 1
+              print "NEXT_PUBLIC_SUPABASE_URL=" url
+              print "NEXT_PUBLIC_SUPABASE_ANON_KEY=" anon
+            }
+          ' >> "$GITHUB_ENV"
 
       - name: Install, build and start the app
         working-directory: apps/web
@@ -99,22 +99,22 @@ jobs:
           done
           cat /tmp/next.log; exit 1
 
-      - name: Live lifecycle test (synthetic users and bytes)
-        working-directory: apps/web
-        env:
-          APP_URL: http://127.0.0.1:3000
-          REQUIRE_FFPROBE: "1"
-        run: npm run test:integration
-
       - name: Install Chromium for browser tests
         working-directory: apps/web
         run: npx playwright install --with-deps --no-shell chromium
 
-      - name: Mobile browser tests (synthetic accounts and media)
+      - name: Live lifecycle and mobile browser tests (synthetic accounts and media)
         working-directory: apps/web
+        shell: bash
         env:
           APP_URL: http://127.0.0.1:3000
-        run: npm run test:browser
+        run: |
+          set -euo pipefail
+          service_key="$(supabase --workdir ../.. status -o env | awk -F '"' '/^SERVICE_ROLE_KEY=/ { print $2 }')"
+          test -n "$service_key"
+          printf '::add-mask::%s\n' "$service_key"
+          SUPABASE_SERVICE_ROLE_KEY="$service_key" REQUIRE_FFPROBE=1 npm run test:integration
+          SUPABASE_SERVICE_ROLE_KEY="$service_key" npm run test:browser
 
       - name: App log
         if: always()
