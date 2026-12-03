@@ -147,13 +147,18 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   const clipCard = gallery.getByRole("link", { name: `View footage: ${captions.clip} (clip)`, exact: true });
   const changeSearch = main.getByRole("link", { name: "Change search", exact: true });
   const backToResults = main.getByRole("link", { name: "Back to results", exact: true });
+  const current = page.getByRole("navigation", { name: "Main" }).locator("a[aria-current]");
 
   await page.goto(`${appUrl}/`);
   await main.getByRole("heading", { name: "Your surf", exact: true }).waitFor();
   await assertGuest(page);
+  assert.equal(await current.getAttribute("href"), "/");
+  assert.equal(await current.getAttribute("aria-current"), "page");
   await assertNoOverflow(page);
   await main.getByRole("link", { name: "Find footage", exact: true }).tap();
-  await main.getByRole("heading", { name: "Find your footage", exact: true }).waitFor();
+  await main.getByRole("heading", { name: "Find your footage", exact: true, level: 1 }).waitFor();
+  assert.equal(await current.getAttribute("href"), "/gallery");
+  assert.equal(await current.getAttribute("aria-current"), "page");
 
   await form.date.fill(DATE);
   await form.submit.tap();
@@ -168,10 +173,13 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   await submitSearch(page, BEACH, DATE);
   await photoCard.waitFor();
   await clipCard.waitFor();
+  assert.equal(await current.getAttribute("aria-current"), "page");
   await assertNoOverflow(page);
 
   await photoCard.tap();
   await assertGuestMedia(page, captions.photo);
+  assert.equal(await current.getAttribute("href"), "/gallery");
+  assert.equal(await current.getAttribute("aria-current"), "location");
   await assertDecodedFixturePhoto(main.getByRole("img", { name: captions.photo, exact: true }));
   await assertNoOverflow(page);
 

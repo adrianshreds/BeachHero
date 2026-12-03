@@ -18,7 +18,7 @@ export default async function GalleryPage({ searchParams }: Props) {
 
   if (!submitted || !beach || !date) {
     return (
-      <CoastalShell active="footage" guest={!user}>
+      <CoastalShell active="gallery" guest={!user}>
         <div className="coastal-heading">
           <h1>Find your footage</h1>
           <p>Choose where and when you surfed.</p>
@@ -55,7 +55,7 @@ export default async function GalleryPage({ searchParams }: Props) {
   const editUrl = `${resultUrl}&edit=1`;
 
   return (
-    <CoastalShell active="footage" guest={!user}>
+    <CoastalShell active="gallery" guest={!user}>
       <div className="coastal-heading">
         <h1>{!error && items.length === 0 ? "No footage yet" : "Your footage"}</h1>
         <p>Published photos and clips</p>

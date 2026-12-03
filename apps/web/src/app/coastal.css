@@ -1,6 +1,7 @@
+/* Vercel Geist from geist@1.4.1. See /coastal/fonts/OFL-Geist.txt. */
 @font-face {
   font-family: Geist;
-  src: url("next/dist/next-devtools/server/font/geist-latin.woff2") format("woff2");
+  src: url("/coastal/fonts/Geist-Variable.woff2") format("woff2");
   font-style: normal;
   font-weight: 100 900;
   font-display: swap;
@@ -14,7 +15,7 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   --coastal-surface: #eff3f2;
   --coastal-ink: #556270;
   --coastal-line: #bbc9c6;
-  --coastal-active: #4ecdc4;
+  --coastal-active: #206b66;
   --coastal-green: #c7f9cc;
   --coastal-focus: #176877;
   --coastal-raised: -6px -6px 14px rgb(255 255 255 / 95%), 6px 6px 14px rgb(140 163 158 / 24%);
@@ -107,7 +108,7 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   gap: 4px;
   min-height: 56px;
   padding: 0 8px;
-  border: 1px solid transparent;
+  border: 2px solid transparent;
   border-radius: 16px;
   text-decoration: none;
   font-size: 12px;
@@ -119,6 +120,12 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   border-color: var(--coastal-active);
   box-shadow: var(--coastal-inset);
   font-weight: 600;
+}
+
+.coastal-navigation a[aria-current] > span {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
 }
 
 .coastal-content {
@@ -303,7 +310,7 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   .coastal-navigation img,
   .coastal-profile-short { display: none; }
   .coastal-profile-long { display: inline; }
-  .coastal-navigation a[aria-current] { border-color: transparent; box-shadow: none; text-decoration: underline; }
+  .coastal-navigation a[aria-current] { box-shadow: none; }
   .coastal[data-guest] .coastal-content { grid-area: content; padding: 32px; }
   .coastal-heading { margin-bottom: 28px; }
   .coastal-columns { grid-template-columns: minmax(0, 1.43fr) minmax(0, 1fr); gap: 32px; }
@@ -333,17 +340,14 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
     padding-inline: 14px;
     border-radius: 12px;
   }
-  .coastal-navigation a[aria-current] {
-    background: #fff;
-    border-color: var(--coastal-active);
-    text-decoration: none;
-  }
+  .coastal-navigation a[aria-current] { background: #fff; }
   .coastal-columns { grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); }
   .coastal-thumb { aspect-ratio: 3 / 1; }
 }
 
 @media (forced-colors: active) {
-  .coastal-navigation a[aria-current] { border-color: Highlight; }
+  .coastal-navigation a { border-color: Canvas; }
+  .coastal-navigation a[aria-current] { border-color: LinkText; }
   .coastal .coastal-button { border-color: ButtonText; }
   .coastal :focus-visible { outline-color: Highlight; }
 }

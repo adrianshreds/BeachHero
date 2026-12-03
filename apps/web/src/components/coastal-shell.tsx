@@ -3,7 +3,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 export function CoastalShell({ active, guest, children }: {
-  active: "home" | "footage";
+  active: "home" | "gallery" | "detail";
   guest: boolean;
   children: ReactNode;
 }) {
@@ -24,11 +24,11 @@ export function CoastalShell({ active, guest, children }: {
           <nav className="coastal-navigation" aria-label="Main">
             <Link href="/" aria-current={active === "home" ? "page" : undefined}>
               <img src={active === "home" ? "/coastal/home-selected.svg" : "/coastal/home.svg"} alt="" />
-              Home
+              <span>Home</span>
             </Link>
-            <Link href="/gallery" aria-current={active === "footage" ? "location" : undefined}>
-              <img src={active === "footage" ? "/coastal/footage-selected.svg" : "/coastal/footage.svg"} alt="" />
-              Footage
+            <Link href="/gallery" aria-current={active === "home" ? undefined : active === "gallery" ? "page" : "location"}>
+              <img src={active === "home" ? "/coastal/footage.svg" : "/coastal/footage-selected.svg"} alt="" />
+              <span>Footage</span>
             </Link>
             <Link href="/login" aria-label="Photographer sign in">
               <img src="/coastal/profile.svg" alt="" />
