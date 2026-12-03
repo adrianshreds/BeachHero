@@ -31,9 +31,9 @@ export async function GET(request: Request, context: RouteContext) {
 
   // Authorize with the visitor's own session before using the server-only,
   // published-media reader. Private previews still use the caller's session.
-  const reader = rowResult.data?.status === "published" ? await getPublishedMediaReader() : supabase;
+  const reader = rowResult.data?.status === "published" ? await getPublishedMediaReader() : supabase.storage;
   if (!reader) return new Response("Media temporarily unavailable", { status: 503, headers: NO_STORE });
-  const { data: blob, error } = await reader.storage.from("media").download(path);
+  const { data: blob, error } = await reader.from("media").download(path);
   if (error || !blob) return notFound();
 
   return authorizedMediaRangeResponse(request, await blob.arrayBuffer(), contentType);

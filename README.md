@@ -189,6 +189,11 @@ available during the cutover.
    access to published objects and signing. Check the app's media delivery, permitted owner and
    moderator operations, and operator cleanup on the target before accepting the release.
 
+Before step 3, an app-only rollback to the previous build still has the old Storage access it
+needs. After step 3, that rollback breaks published photo display and clip playback. Keep or
+restore a build that uses the scoped reader. Restoring the prior Storage policy requires separate
+release approval because it reopens direct downloads and signed links.
+
 A hide immediately removes the item from new guest app requests. Moving the file clears its
 original path at Storage. Earlier signed URLs can still return cached bytes, and signed-link
 expiry and cache lifetime are separate. The effect on already cached URLs remains unresolved.

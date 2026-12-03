@@ -62,7 +62,8 @@ const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, imp
 const photo = { id: randomUUID(), bytes: fixture("synthetic-photo.jpg"), type: "image/jpeg", ext: "jpg" };
 const clip = { id: randomUUID(), bytes: fixture("synthetic-clip.mp4"), type: "video/mp4", ext: "mp4" };
 
-const hasTool = (bin: string) => spawnSync(bin, ["-version"], { stdio: "ignore" }).status === 0;
+const mediaToolEnv = { PATH: process.env.PATH };
+const hasTool = (bin: string) => spawnSync(bin, ["-version"], { stdio: "ignore", env: mediaToolEnv }).status === 0;
 const mediaTools = hasTool("ffprobe") && hasTool("ffmpeg");
 const requireTools = process.env.REQUIRE_FFPROBE === "1";
 if (requireTools && !mediaTools) throw new Error("REQUIRE_FFPROBE=1 but ffprobe/ffmpeg are not installed");
@@ -70,7 +71,7 @@ function ffprobe(target: string) {
   const out = spawnSync(
     "ffprobe",
     ["-v", "error", "-show_entries", "stream=codec_name,codec_type,width,height:format=duration", "-of", "json", target],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", timeout: 30_000, env: mediaToolEnv },
   );
   assert.equal(out.status, 0, `ffprobe failed: ${out.stderr}`);
   return JSON.parse(out.stdout) as {
@@ -297,7 +298,7 @@ test(
     const seek = spawnSync(
       "ffmpeg",
       ["-v", "error", "-ss", "2", "-i", `${appUrl}/api/media/${clip.id}`, "-frames:v", "1", "-f", "null", "-"],
-      { encoding: "utf8", timeout: 30_000 },
+      { encoding: "utf8", timeout: 30_000, env: mediaToolEnv },
     );
     assert.equal(seek.status, 0, `seek decode failed: ${seek.stderr}`);
 
