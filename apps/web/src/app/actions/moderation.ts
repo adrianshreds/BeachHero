@@ -26,7 +26,10 @@ export async function retryRevokeLinksAction(formData: FormData): Promise<void> 
   const supabase = await createClient();
   const outcome = await revokeHiddenMediaLinks(supabase, mediaId);
   revalidatePath("/mod");
-  redirect(`/mod?mod=${outcome.ok ? "revoked" : outcome.code}`);
+  const query = new URLSearchParams({ mod: outcome.ok ? "revoked" : outcome.code });
+  const before = formData.get("before");
+  if (typeof before === "string" && before.length <= 80) query.set("before", before);
+  redirect(`/mod?${query}`);
 }
 
 export async function dismissReportAction(formData: FormData): Promise<void> {
