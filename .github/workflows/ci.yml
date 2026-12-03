@@ -96,6 +96,12 @@ jobs:
           set -euo pipefail
           npm ci
           npm run build
+          service_key="$(supabase --workdir ../.. status -o env | awk -F '"' '/^SERVICE_ROLE_KEY=/ { print $2 }')"
+          test -n "$service_key"
+          printf '::add-mask::%s\n' "$service_key"
+          SUPABASE_SERVICE_ROLE_KEY="$service_key" node --experimental-strip-types scripts/create-media-reader-fixture.mts "$RUNNER_TEMP/beachhero-reader.env"
+          source "$RUNNER_TEMP/beachhero-reader.env"
+          printf '::add-mask::%s\n' "$SUPABASE_MEDIA_READER_PASSWORD"
           nohup npx next start -p 3000 > /tmp/next.log 2>&1 &
           for i in $(seq 1 60); do
             curl -fsS -o /dev/null http://127.0.0.1:3000/ && exit 0
@@ -125,8 +131,11 @@ jobs:
           ')"
           IFS=$'\t' read -r service_key db_url <<< "$test_keys"
           printf '::add-mask::%s\n' "$service_key" "$db_url"
+          source "$RUNNER_TEMP/beachhero-reader.env"
+          printf '::add-mask::%s\n' "$SUPABASE_MEDIA_READER_PASSWORD"
           SUPABASE_SERVICE_ROLE_KEY="$service_key" SUPABASE_DB_URL="$db_url" REQUIRE_FFPROBE=1 npm run test:integration
-          SUPABASE_SERVICE_ROLE_KEY="$service_key" npm run test:browser
+          env -u SUPABASE_MEDIA_READER_EMAIL -u SUPABASE_MEDIA_READER_PASSWORD \
+            SUPABASE_SERVICE_ROLE_KEY="$service_key" npm run test:browser
 
       - name: App log
         if: always()

@@ -168,6 +168,7 @@ end $$;
 -- Publish once; retries are harmless.
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
+select set_config('storage.operation', 'object.get_authenticated', true);
 do $$
 declare r text; n int;
 begin
@@ -273,8 +274,8 @@ do $$ begin
   if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is null then
     raise exception 'FAIL: anon cannot resolve published content';
   end if;
-  if (select count(*) from storage.objects where bucket_id = 'media') <> 2 then
-    raise exception 'FAIL: anon does not see exactly the published bytes';
+  if exists (select 1 from storage.objects where bucket_id = 'media') then
+    raise exception 'FAIL: anon can read published objects directly';
   end if;
   begin
     insert into public.reports (media_id, reason) values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'spam');
@@ -297,6 +298,23 @@ do $$ begin
     values ('dominical', date '2026-11-20', 'photo', 'image/jpeg', 'x/y.jpg');
     raise exception 'FAIL: anon inserted media';
   exception when insufficient_privilege then null; end;
+end $$;
+
+set local role beachhero_media_reader;
+select set_config('storage.operation', 'object.get_authenticated', true);
+do $$ begin
+  if (select count(*) from storage.objects where bucket_id = 'media') <> 2 then
+    raise exception 'FAIL: delivery reader does not see exactly the published objects';
+  end if;
+  if has_table_privilege(current_user, 'public.media', 'INSERT, UPDATE, DELETE')
+    or has_function_privilege(current_user, 'public.hide_media(uuid, text)', 'EXECUTE') then
+    raise exception 'FAIL: delivery reader may modify media';
+  end if;
+  perform set_config('storage.operation', 'object.sign', true);
+  if exists (select 1 from storage.objects where bucket_id = 'media') then
+    raise exception 'FAIL: delivery reader can sign a direct URL';
+  end if;
+  perform set_config('storage.operation', 'object.get_authenticated', true);
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -452,6 +470,7 @@ begin
 end $$;
 
 select set_config('request.jwt.claims', '{"sub":"44444444-4444-4444-8444-444444444444","role":"authenticated"}', true);
+select set_config('storage.operation', 'object.move', true);
 do $$
 declare n int; f text; t text; obj uuid;
 begin
@@ -520,10 +539,12 @@ begin
   if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') <> '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg' then
     raise exception 'FAIL: moderator cannot resolve quarantined content';
   end if;
+  perform set_config('storage.operation', 'object.get_authenticated', true);
   if not exists (select 1 from storage.objects where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg') then
     raise exception 'FAIL: moderator cannot review quarantined bytes';
   end if;
   -- A completed hide cannot be moved again.
+  perform set_config('storage.operation', 'object.move', true);
   with u as (
     update storage.objects set name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg'
      where name = '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg' returning 1
@@ -622,15 +643,15 @@ begin
   if exists (select 1 from storage.objects where name = r) then
     raise exception 'FAIL: owner deleting hidden media can read (and sign) its bytes';
   end if;
-  perform set_config('request.method', 'DELETE', true);
+  perform set_config('storage.operation', 'object.delete_many', true);
   if not exists (select 1 from storage.objects where name = r) then
     raise exception 'FAIL: owner deleting hidden media cannot pass Storage''s DELETE read check';
   end if;
-  perform set_config('request.method', 'POST', true);
+  perform set_config('storage.operation', 'object.sign', true);
   if exists (select 1 from storage.objects where name = r) then
     raise exception 'FAIL: owner deleting hidden media can sign a link to its bytes';
   end if;
-  perform set_config('request.method', '', true);
+  perform set_config('storage.operation', '', true);
   if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is not null then
     raise exception 'FAIL: media being deleted still resolves content';
   end if;

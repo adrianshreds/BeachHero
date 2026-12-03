@@ -16,6 +16,8 @@ export function localUrl(envName: string) {
 export async function launchTestBrowser(t: TestContext) {
   const browserEnv = { ...process.env };
   delete browserEnv.SUPABASE_SERVICE_ROLE_KEY;
+  delete browserEnv.SUPABASE_MEDIA_READER_EMAIL;
+  delete browserEnv.SUPABASE_MEDIA_READER_PASSWORD;
   const browser = await chromium.launch({ channel: "chromium", args: ["--lang=en-US"], env: browserEnv });
   t.after(() => browser.close());
   return browser;

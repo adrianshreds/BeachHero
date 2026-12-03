@@ -21,7 +21,7 @@ identity claims and matching.
 
 - `supabase/migrations/20261202000000_scaled_back_mvp.sql`: tables, RLS, column grants, RPCs, the private `media` bucket and its Storage policies.
 - `supabase/tests/scaled_back_mvp.sql`: transactional policy tests (run with `psql -v ON_ERROR_STOP=1`).
-- `apps/web`: Next.js 16 App Router app using `@supabase/ssr`. It uses only the publishable/anon key, so every read and write is checked by RLS and Storage policies. No service-role key in the app.
+- `apps/web`: Next.js 16 App Router app using `@supabase/ssr`. Its API key is publishable. RLS and Storage policies apply to viewer sessions and the app's scoped media reader.
 
 ## Run locally
 
@@ -33,13 +33,22 @@ psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=
 cd apps/web
 cp .env.example .env.local   # fill in API URL and anon/publishable key from `supabase status`
 npm ci
+reader_dir=$(mktemp -d)
+SUPABASE_SERVICE_ROLE_KEY="${service_key:?set service_key from local supabase status}" \
+  node --env-file=.env.local --experimental-strip-types scripts/create-media-reader-fixture.mts "$reader_dir/reader.env"
+source "$reader_dir/reader.env"
 npm run dev                  # http://127.0.0.1:3000
 ```
 
+The fixture provisioner accepts only a loopback Supabase URL. It creates a dedicated synthetic
+reader and writes its credentials to a private file. The app uses those credentials and the
+publishable key. Keep the service-role key in the fixture and cleanup commands only.
+
 Checks: `npm run lint`, `npm run typecheck`, `npm test` (offline unit tests), `npm run build`.
 The live lifecycle test uses a disposable local Supabase stack, `psql`, and a running app for the
-HTTP checks. Automatic table grants are disabled in the local config. Use `DB_URL` from
-`supabase status` for the direct database connection that prepares synthetic fixtures.
+HTTP checks. Source the same reader environment before running it. Automatic table grants are
+disabled in the local config. Use `DB_URL` from `supabase status` for the direct database
+connection that prepares synthetic fixtures.
 
 ```bash
 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 \
@@ -53,7 +62,8 @@ npm run test:integration
 It uses a synthetic 3 s test-pattern H.264 clip and a test-pattern JPEG from `apps/web/scripts/fixtures`
 (regenerate with the commands in `apps/web/scripts/fixtures/README.md`), checks real playback and
 seeking with `ffprobe`/`ffmpeg` when they are installed (`REQUIRE_FFPROBE=1` makes them mandatory, as in CI),
-and removes every synthetic account and file afterwards with the account cleanup below.
+and removes its synthetic accounts and files afterward with the account cleanup below. The separate
+reader remains available to the local preview until you discard its stack.
 
 ### Mobile browser checks
 
@@ -154,38 +164,41 @@ Use **Older unfinished hides** to work through the queue. Retrying keeps the cur
 Completed hides, items being deleted, and legacy hides without a destination are excluded.
 The live lifecycle test with `APP_URL` checks pagination and submits the rendered moderator form.
 
-## Storage links after a hide
+## Published media delivery
 
-BeachHero stops serving an item to visitors on new app requests as soon as a moderator hides it.
-Moving the file to its moderator-only path clears the original path at Storage. An earlier signed
-Storage link can still work from a provider or browser cache. Signed-link expiry and cache lifetime
-are separate. Supabase documents up to 60 seconds for Smart CDN invalidation after an object update
-or deletion. That figure does not establish the duration of cached responses after a BeachHero move.
-The hosted cache window remains unmeasured. [Supabase Smart CDN](https://supabase.com/docs/guides/storage/cdn/smart-cdn)
+BeachHero checks the item's current visibility on every `/api/media/[id]` request, including byte
+ranges. The app fetches published files with a server-only Supabase Auth identity and returns
+`private, no-store` responses. The reader's Storage role permits authenticated downloads only
+for published media that is not being deleted. Ordinary clients use the app URL for published
+media. Owners and moderators retain their permitted previews, uploads, moves and deletes.
+[Supabase Storage custom roles](https://supabase.com/docs/guides/storage/schema/custom-roles),
+[Storage operation filters](https://supabase.com/docs/guides/storage/schema/helper-functions)
 
-For future public delivery that BeachHero can revoke, route all visitor downloads through
-`/api/media/[id]`, authorize each request against the current row, and keep the response
-`private, no-store`. The current Storage read policies let visitors download published files directly
-and mint signed links. Remove those grants together when switching delivery. Keep the bucket private
-and use operation-aware Storage policies for owner upload and deletion and moderator relocation.
-Use the app for owner and moderator viewing where direct reads would let them issue new signed links.
-[Storage access control](https://supabase.com/docs/guides/storage/security/access-control)
+For an approved release, apply the two migrations in separate steps so published media stays
+available during the cutover.
 
-One option to validate is a server-only Storage reader with an RLS-scoped identity, using the uncached
-S3 endpoint and forwarding byte ranges. Supabase's S3 session-token mode currently requires a legacy
-anon key and a user JWT. Project-wide S3 credentials bypass RLS and would expand access substantially.
-The app proxy would add traffic and latency, and its credential and configuration would need review.
-Earlier Storage links, responses already in flight, and copies already delivered still need to be
-accounted for. This change leaves that delivery decision open.
-[Supabase Storage cache guidance](https://supabase.com/kb/troubleshooting/storage-private-bucket-files-still-accessible-after-remove-access-or-logout),
-[S3 authentication](https://supabase.com/docs/guides/storage/s3/authentication),
-[S3 byte-range support](https://supabase.com/docs/guides/storage/s3/compatibility#object-operations)
+1. Apply `20261203100000_app_gated_media.sql` on its own. Create a dedicated account by email
+   and use Settings to enable its generated password. Sign out the setup session, then have
+   an Auth operator assign `beachhero_media_reader` using `auth.admin.updateUserById`.
+   [Supabase Admin user update](https://supabase.com/docs/reference/javascript/auth-admin-updateuserbyid)
+2. Configure the server-only `SUPABASE_MEDIA_READER_EMAIL` and `SUPABASE_MEDIA_READER_PASSWORD`.
+   Start the new web build and verify the scoped sign-in, guest photo display and clip seeking
+   with a synthetic fixture. Missing reader credentials make published media temporarily
+   unavailable. The app continues to use the project's publishable key.
+3. Apply `20261203100100_disable_direct_published_media.sql` to close direct guest and user
+   access to published objects and signing. Check the app's media delivery, permitted owner and
+   moderator operations, and operator cleanup on the target before accepting the release.
+
+A hide immediately removes the item from new guest app requests. Moving the file clears its
+original path at Storage. Earlier signed URLs can still return cached bytes, and signed-link
+expiry and cache lifetime are separate. The effect on already cached URLs remains unresolved.
+Copies already delivered and responses in flight may also outlast a hide.
+[Supabase Smart CDN](https://supabase.com/docs/guides/storage/cdn/smart-cdn)
 
 ## Known limits
 
 - The media route streams through the app and buffers the whole object (up to 50 MB) before slicing a range.
 - Clip length (60 s) is checked in the browser only. Size and type are also enforced by the bucket.
 - Signed-in users can read `owner_id` on published media. Anonymous visitors cannot.
-- While a deletion is pending, the owner can still read their own file through the Storage API (needed so the
-  Storage API can delete it). Nobody else can, and the app shows nothing.
+- While a deletion is pending, the app hides the item, and Storage still permits its authorized deletion.
 - Account deletion is an operator script, not a button in the app.

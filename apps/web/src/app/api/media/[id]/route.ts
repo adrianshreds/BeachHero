@@ -1,5 +1,6 @@
 import { authorizedMediaRangeResponse } from "@/lib/media/range-response";
 import { isUuid } from "@/lib/media/rules";
+import { getPublishedMediaReader } from "@/lib/supabase/media-reader";
 import { createClient } from "@/lib/supabase/server";
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -22,13 +23,17 @@ export async function GET(request: Request, context: RouteContext) {
   const supabase = await createClient();
   const [pathResult, rowResult] = await Promise.all([
     supabase.rpc("media_content_path", { p_media_id: id }),
-    supabase.from("media").select("content_type").eq("id", id).maybeSingle(),
+    supabase.from("media").select("content_type, status").eq("id", id).maybeSingle(),
   ]);
   const path = pathResult.data as string | null;
   const contentType = rowResult.data?.content_type as string | undefined;
   if (pathResult.error || rowResult.error || !path || !contentType) return notFound();
 
-  const { data: blob, error } = await supabase.storage.from("media").download(path);
+  // Authorize with the visitor's own session before using the server-only,
+  // published-media reader. Private previews still use the caller's session.
+  const reader = rowResult.data?.status === "published" ? await getPublishedMediaReader() : supabase;
+  if (!reader) return new Response("Media temporarily unavailable", { status: 503, headers: NO_STORE });
+  const { data: blob, error } = await reader.storage.from("media").download(path);
   if (error || !blob) return notFound();
 
   return authorizedMediaRangeResponse(request, await blob.arrayBuffer(), contentType);

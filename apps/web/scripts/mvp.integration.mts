@@ -7,6 +7,7 @@
 // Env: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
 //      SUPABASE_SERVICE_ROLE_KEY (test setup/cleanup only),
 //      SUPABASE_DB_URL (local psql fixture setup), APP_URL (optional),
+//      SUPABASE_MEDIA_READER_EMAIL, SUPABASE_MEDIA_READER_PASSWORD,
 //      REQUIRE_FFPROBE=1 to fail instead of skip when ffprobe/ffmpeg are missing.
 // The Supabase and app URLs must be HTTP loopback origins.
 import { after, before, test } from "node:test";
@@ -38,6 +39,7 @@ const opts = {
 };
 const admin = createClient(url, serviceKey, opts);
 const anon = createClient(url, anonKey, opts);
+const mediaReader = createClient(url, anonKey, opts);
 const run = randomUUID().slice(0, 8);
 const BEACH = "pavones";
 const DATE = "2026-11-21";
@@ -80,7 +82,29 @@ const path = (m: { id: string; ext: string }) => `${actors.photographer.id}/${m.
 // Where a completed moderator hide moves the bytes.
 const hiddenPath = (m: { id: string; ext: string }) => `${actors.photographer.id}/${m.id}.hidden.${m.ext}`;
 
+async function sessionCookie(client: SupabaseClient) {
+  const session = (await client.auth.getSession()).data.session;
+  assert.ok(session);
+  const cookies = new Map<string, string>();
+  const ssr = createServerClient(url, anonKey, {
+    global: { fetch: backendFetch },
+    cookies: {
+      getAll: () => [...cookies].map(([name, value]) => ({ name, value })),
+      setAll: (updates) => { for (const { name, value } of updates) cookies.set(name, value); },
+    },
+  });
+  const installed = await ssr.auth.setSession(session);
+  assert.equal(installed.error, null, installed.error?.message);
+  return [...cookies].map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join("; ");
+}
+
 before(async () => {
+  const email = process.env.SUPABASE_MEDIA_READER_EMAIL;
+  const password = process.env.SUPABASE_MEDIA_READER_PASSWORD;
+  assert.ok(email && password, "Provision the local media reader fixture before running lifecycle tests");
+  const reader = await mediaReader.auth.signInWithPassword({ email, password });
+  assert.ifError(reader.error);
+  assert.equal(reader.data.user?.role, "beachhero_media_reader");
   for (const name of ["photographer", "other", "viewer", "moderator"]) await makeUser(name);
   const id = actors.moderator.id;
   const updated = fixtureSql("update public.profiles set is_moderator = true where id = :'id' returning id;", { id });
@@ -131,6 +155,13 @@ test("TES-1: photographer uploads a photo and a clip as private drafts", async (
   const draft = await anon.from("media").select("id").eq("id", photo.id);
   assert.deepEqual(draft.data, []);
   const draftBytes = await anon.storage.from("media").download(path(photo));
+  assert.notEqual((await mediaReader.storage.from("media").download(path(photo))).error, null);
+  if (appUrl) {
+    const appFetch = createOriginFetch(appUrl);
+    const ownerPreview = await appFetch(`/api/media/${photo.id}`, { headers: { cookie: await sessionCookie(p) } });
+    assert.equal(ownerPreview.status, 200);
+    assert.deepEqual(Buffer.from(await ownerPreview.arrayBuffer()), photo.bytes);
+  }
   assert.notEqual(draftBytes.error, null, "draft bytes must not be readable anonymously");
 });
 
@@ -172,9 +203,34 @@ test("TES-2: anonymous visitors find media by beach and date", async () => {
   const leak = await anon.from("media").select("owner_id").eq("id", photo.id);
   assert.notEqual(leak.error, null, "owner_id must not be readable anonymously");
 
-  const bytes = await anon.storage.from("media").download(path(clip));
+  const bytes = await mediaReader.storage.from("media").download(path(clip));
   assert.equal(bytes.error, null);
   assert.equal(bytes.data?.size, clip.bytes.length);
+});
+
+test("HERO-3: only the scoped reader can download published bytes directly", async () => {
+  for (const client of [anon, ...Object.values(actors).map(({ client }) => client)]) {
+    const download = await client.storage.from("media").download(path(photo));
+    assert.notEqual(download.error, null, "ordinary and moderator sessions must use the app for published bytes");
+  }
+  for (const client of [mediaReader, anon, ...Object.values(actors).map(({ client }) => client)]) {
+    const signed = await client.storage.from("media").createSignedUrl(path(photo), 60);
+    assert.notEqual(signed.error, null, "no client should be able to create a direct signed download");
+  }
+  const bucket = mediaReader.storage.from("media");
+  const listed = await bucket.list(actors.photographer.id);
+  assert.deepEqual(listed.data ?? [], []);
+  const removed = await bucket.remove([path(photo)]);
+  assert.deepEqual(removed.data ?? [], []);
+  const moved = await bucket.move(path(photo), path({ id: randomUUID(), ext: "jpg" }));
+  assert.notEqual(moved.error, null);
+  const attemptToDelete = await mediaReader.rpc("begin_media_deletion", { p_media_id: photo.id });
+  assert.equal(attemptToDelete.error?.code, "42501");
+  const report = await mediaReader.from("reports").insert({ media_id: photo.id, reason: "other" });
+  assert.equal(report.error?.code, "42501");
+  const allowed = await bucket.download(path(photo));
+  assert.equal(allowed.error, null, allowed.error?.message);
+  assert.deepEqual(Buffer.from(await allowed.data!.arrayBuffer()), photo.bytes);
 });
 
 test("TES-2: app gallery, wrong date/beach, detail and clip playback/seek over HTTP", { skip: !appUrl && "APP_URL not set" }, async () => {
@@ -199,6 +255,7 @@ test("TES-2: app gallery, wrong date/beach, detail and clip playback/seek over H
 
   const img = await fetch(`${appUrl}/api/media/${photo.id}`);
   assert.equal(img.status, 200);
+  assert.match(img.headers.get("cache-control") ?? "", /no-store/);
   assert.equal(img.headers.get("content-type"), "image/jpeg");
   assert.equal(Buffer.from(await img.arrayBuffer()).equals(photo.bytes), true);
 
@@ -211,6 +268,7 @@ test("TES-2: app gallery, wrong date/beach, detail and clip playback/seek over H
   const mid = Math.floor(clip.bytes.length / 2);
   const seek = await fetch(`${appUrl}/api/media/${clip.id}`, { headers: { Range: `bytes=${mid}-${mid + 99}` } });
   assert.equal(seek.status, 206);
+  assert.match(seek.headers.get("cache-control") ?? "", /no-store/);
   assert.equal(seek.headers.get("content-range"), `bytes ${mid}-${mid + 99}/${clip.bytes.length}`);
   assert.equal(Buffer.from(await seek.arrayBuffer()).equals(clip.bytes.subarray(mid, mid + 100)), true);
 
@@ -264,7 +322,7 @@ test("Owner-only changes: another user cannot edit or delete", async () => {
   assert.deepEqual(rm.data ?? [], []);
   const ownerDirect = await actors.photographer.client.from("media").delete().eq("id", photo.id).select("id");
   assert.notEqual(ownerDirect.error, null, "owners delete only through the deletion RPCs");
-  const stillThere = await anon.storage.from("media").download(path(photo));
+  const stillThere = await mediaReader.storage.from("media").download(path(photo));
   assert.equal(stillThere.error, null, "non-owner removed the bytes");
   const status = await o.from("media").update({ status: "hidden" } as never).eq("id", photo.id);
   assert.notEqual(status.error, null);
@@ -301,13 +359,6 @@ test("TES-3: only moderators hide, with a reason, idempotently, and the original
   const noReason = await m.rpc("hide_media", { p_media_id: photo.id, p_reason: " " });
   assert.equal(noReason.error?.code, "22023");
 
-  // Links issued while the photo was public: by its owner, and by a signed-out
-  // visitor (anyone who can read published bytes can sign a link to them).
-  const ownerLink = await actors.photographer.client.storage.from("media").createSignedUrl(path(photo), 3600);
-  const anonLink = await anon.storage.from("media").createSignedUrl(path(photo), 3600);
-  assert.equal(ownerLink.error, null, ownerLink.error?.message);
-  assert.equal(anonLink.error, null, anonLink.error?.message);
-
   assert.deepEqual(await hideMediaFlow(m, photo.id, "Synthetic: not a surf photo"), { ok: true, result: "hidden" });
   assert.deepEqual(await hideMediaFlow(m, photo.id, "Synthetic: not a surf photo"), {
     ok: true,
@@ -326,8 +377,8 @@ test("TES-3: only moderators hide, with a reason, idempotently, and the original
   const original = await admin.storage.from("media").list(actors.photographer.id, { search: `${photo.id}.${photo.ext}` });
   assert.equal(original.error, null, original.error?.message);
   assert.deepEqual(original.data, [], "the original object is gone from Storage");
-  // Nobody but a moderator can sign a new link, at either path.
-  for (const client of [anon, actors.photographer.client, actors.viewer.client]) {
+  // Moderator review can read hidden bytes but cannot mint a direct link.
+  for (const client of [mediaReader, anon, ...Object.values(actors).map(({ client }) => client)]) {
     for (const target of [path(photo), hiddenPath(photo)]) {
       const fresh = await client.storage.from("media").createSignedUrl(target, 60);
       assert.notEqual(fresh.error, null, `signed a link to hidden bytes at ${target}`);
@@ -352,6 +403,7 @@ test("TES-3: hidden media is gone for everyone but moderators", async () => {
   for (const target of [path(photo), hiddenPath(photo)]) {
     assert.notEqual((await anon.storage.from("media").download(target)).error, null);
     assert.notEqual((await p.storage.from("media").download(target)).error, null, "owner keeps no access to hidden bytes");
+    assert.notEqual((await mediaReader.storage.from("media").download(target)).error, null, "reader keeps no access to hidden bytes");
   }
 
   const modBytes = await actors.moderator.client.storage.from("media").download(hiddenPath(photo));
@@ -361,7 +413,9 @@ test("TES-3: hidden media is gone for everyone but moderators", async () => {
   assert.notEqual(oldPath.error, null, "nothing is left at the path earlier links pointed to");
 
   if (appUrl) {
-    assert.equal((await fetch(`${appUrl}/api/media/${photo.id}`)).status, 404);
+    const hiddenRange = await fetch(`${appUrl}/api/media/${photo.id}`, { headers: { Range: "bytes=0-31" } });
+    assert.equal(hiddenRange.status, 404);
+    assert.match(hiddenRange.headers.get("cache-control") ?? "", /no-store/);
     assert.equal((await fetch(`${appUrl}/media/${photo.id}`)).status, 404);
     const html = await (await fetch(`${appUrl}/gallery?beach=${BEACH}&date=${DATE}`)).text();
     assert.equal(html.includes(`/media/${photo.id}`), false);
@@ -572,7 +626,7 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
   assert.equal(controlAfter.length, 1 + delays.length, "control owner keeps the item from before and one per round");
   for (const row of controlAfter) {
     assert.equal(row.status, "published");
-    const bytes = await anon.storage.from("media").download(row.storage_path);
+    const bytes = await mediaReader.storage.from("media").download(row.storage_path);
     assert.equal(bytes.error, null, bytes.error?.message);
     const stored = Buffer.from(await bytes.data!.arrayBuffer());
     assert.equal(stored.length, photo.bytes.length, `${row.storage_path} size changed`);
@@ -650,21 +704,12 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
 
   // Build the same session cookie as the app so this can submit the rendered
   // form over HTTP with a moderator session and without browser dependencies.
-  const session = (await moderator.auth.getSession()).data.session;
-  assert.ok(session);
-  const cookies = new Map<string, string>();
-  const ssr = createServerClient(url, anonKey, {
-    global: { fetch: backendFetch },
-    cookies: {
-      getAll: () => [...cookies].map(([name, value]) => ({ name, value })),
-      setAll: (updates) => { for (const { name, value } of updates) cookies.set(name, value); },
-    },
-  });
-  const installed = await ssr.auth.setSession(session);
-  assert.equal(installed.error, null, installed.error?.message);
-  const cookie = [...cookies].map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join("; ");
+  const cookie = await sessionCookie(moderator);
   const appFetch = createOriginFetch(appUrl);
-  const moderatorFetch = (target: URL, options?: RequestInit) => appFetch(target, { ...options, headers: { cookie } });
+  const moderatorFetch = (target: URL, options?: RequestInit) => appFetch(target, {
+    ...options,
+    headers: { cookie, origin: appUrl },
+  });
 
   for (const path of ["/mod", `/media/${tied[49]}`]) {
     const pending = await moderatorFetch(new URL(`${path}?mod=revoke_pending`, appUrl));
@@ -686,7 +731,7 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     assert.equal(Boolean(older), index < 2);
 
     const id = expected.at(-1)!;
-    const guest = await appFetch(`/api/media/${id}`);
+    const guest = await appFetch(`/api/media/${id}`, { headers: { Range: "bytes=0-31" } });
     assert.equal(guest.status, 404, "BeachHero must hide the item before the file moves");
     assert.match(guest.headers.get("cache-control") ?? "", /no-store/);
     const form = retryForms[ids.indexOf(id)][1];
@@ -713,6 +758,9 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     const bytes = await moderator.storage.from("media").download(destination);
     assert.equal(bytes.error, null, bytes.error?.message);
     assert.deepEqual(Buffer.from(await bytes.data!.arrayBuffer()), photo.bytes);
+    const review = await moderatorFetch(new URL(`/api/media/${id}`, appUrl));
+    assert.equal(review.status, 200, "moderator still reviews quarantined bytes through BeachHero");
+    assert.deepEqual(Buffer.from(await review.arrayBuffer()), photo.bytes);
     const original = await admin.storage.from("media").list(owner.id, { search: `${id}.jpg` });
     assert.equal(original.error, null, original.error?.message);
     assert.deepEqual(original.data, [], "the original object is gone from Storage");
