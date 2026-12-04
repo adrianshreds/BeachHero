@@ -37,7 +37,7 @@ node --experimental-strip-types scripts/require-all-tests.mts test
 node --experimental-strip-types scripts/launch-better-auth-preview.mts --checks
 ```
 
-Optional ports follow the flag, as in `--checks APP_PORT SUPABASE_PORT_BASE`. The isolation check fails when the host refuses the clip sandbox. Ubuntu 24.04 can restrict unprivileged user namespaces through AppArmor; changing that is a host security decision and no script here does it.
+Optional ports follow the flag, as in `--checks APP_PORT SUPABASE_PORT_BASE`. CI runs on Ubuntu 26.04. The isolation check fails when the host refuses the clip sandbox, as stock Ubuntu 24.04 does through its AppArmor restriction on unprivileged user namespaces. Changing that is a host security decision and no script here does it.
 
 ## Tests and deletion
 

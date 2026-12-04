@@ -19,12 +19,12 @@ env:
   NODE_VERSION: "22.23.5"
   SUPABASE_CLI_VERSION: "2.122.0"
   # Upstream versions are fixed; Ubuntu may still ship security rebuilds.
-  MEDIA_PACKAGES: "ffmpeg=7:6.1.1-* bubblewrap=0.9.0-*"
+  MEDIA_PACKAGES: "ffmpeg=7:8.0.1-* bubblewrap=0.11.1-*"
 
 jobs:
   web:
     name: Web lint, typecheck, unit tests, build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     defaults:
       run:
@@ -61,7 +61,7 @@ jobs:
 
   supabase:
     name: Local Supabase RLS + Storage + app lifecycle
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -82,7 +82,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           read -ra packages <<< "$MEDIA_PACKAGES"
-          sudo apt-get install -y --no-install-recommends postgresql-client-16 "${packages[@]}"
+          sudo apt-get install -y --no-install-recommends postgresql-client-18 "${packages[@]}"
 
       - name: Install app dependencies
         working-directory: apps/web
