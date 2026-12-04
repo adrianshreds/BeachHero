@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { createClient } from "@supabase/supabase-js";
 import { Pool } from "pg";
 import type { Page } from "playwright";
@@ -171,9 +171,44 @@ test("HERO-5: the list and quick view keep working when Google fails or refuses 
   await selectedHeading(refused, "Playa Uvita").waitFor();
 });
 
+// Synthetic accounts and published photos on one beach, removed after the test.
+async function shakaFixtures(t: TestContext, count: number) {
+  const { admin, client } = fixtures();
+  const people: { id: string; api: ReturnType<typeof client> }[] = [];
+  t.after(async () => {
+    for (const { id } of people) await deleteAccountAndMedia(admin, id);
+  });
+  for (let index = 0; index < count; index++) {
+    const email = `hero-5-shaka-${randomUUID()}@example.test`;
+    const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
+    assert.ifError(error);
+    assert.ok(data.user);
+    const api = client();
+    people.push({ id: data.user.id, api });
+    await signInFixtureByEmail(admin, api, email);
+  }
+  const publish = async (caption: string) => {
+    const [owner] = people;
+    const id = randomUUID();
+    const path = storagePathFor(owner.id, id, "jpg");
+    const bytes = readFileSync(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
+    assert.ifError((await owner.api.from("media").insert({
+      id, kind: "photo", content_type: "image/jpeg", storage_path: path,
+      beach_id: "santa-teresa", captured_on: "2000-05-01", caption,
+    })).error);
+    assert.ifError((await owner.api.storage.from("media").upload(path, bytes, { contentType: "image/jpeg" })).error);
+    assert.equal((await owner.api.rpc("publish_media", { p_media_id: id })).data, "published");
+    return id;
+  };
+  const react = async (person: number, media: string, active: boolean) => {
+    assert.ifError((await people[person].api.rpc("set_capture_shaka", { p_media_id: media, p_active: active })).error);
+  };
+  return { people, publish, react };
+}
+
 test("HERO-5: the quick view shows the beach's real Shaka winner, or says it cannot", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const { admin, client, guest, sql } = fixtures();
+  const { guest, sql } = fixtures();
   const browser = await launchTestBrowser(t);
   const page = await newMobilePage(browser, VIEWPORT);
   await fakeGoogle(page);
@@ -189,40 +224,17 @@ test("HERO-5: the quick view shows the beach's real Shaka winner, or says it can
     return;
   }
 
-  const people: { id: string; api: ReturnType<typeof client> }[] = [];
-  t.after(async () => {
-    for (const { id } of people) await deleteAccountAndMedia(admin, id);
-  });
-  for (let index = 0; index < 2; index++) {
-    const email = `hero-5-shaka-${randomUUID()}@example.test`;
-    const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
-    assert.ifError(error);
-    assert.ok(data.user);
-    const api = client();
-    people.push({ id: data.user.id, api });
-    await signInFixtureByEmail(admin, api, email);
-  }
-  const [owner, fan] = people;
-  const publish = async (caption: string) => {
-    const id = randomUUID();
-    const path = storagePathFor(owner.id, id, "jpg");
-    const bytes = readFileSync(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
-    assert.ifError((await owner.api.from("media").insert({
-      id, kind: "photo", content_type: "image/jpeg", storage_path: path,
-      beach_id: "santa-teresa", captured_on: "2000-05-01", caption,
-    })).error);
-    assert.ifError((await owner.api.storage.from("media").upload(path, bytes, { contentType: "image/jpeg" })).error);
-    assert.equal((await owner.api.rpc("publish_media", { p_media_id: id })).data, "published");
-    return id;
-  };
+  const { publish, react } = await shakaFixtures(t, 2);
   const winner = await publish(`Winning wave ${randomUUID()}`);
   const other = await publish("Quieter wave");
 
   await open();
   await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
-  for (const [api, media] of [[owner.api, winner], [fan.api, winner], [fan.api, other]] as const) {
-    assert.ifError((await api.rpc("set_capture_shaka", { p_media_id: media, p_active: true })).error);
-  }
+  await react(1, other, true);
+  await open();
+  await page.getByRole("link", { name: /Quieter wave .*1 shaka · View photo/ }).waitFor();
+  await react(0, winner, true);
+  await react(1, winner, true);
   await open();
   const link = page.getByRole("link", { name: /Winning wave .*2 shakas · View photo/ });
   await link.waitFor();
@@ -232,6 +244,17 @@ test("HERO-5: the quick view shows the beach's real Shaka winner, or says it can
   await assertNoOverflow(page);
   await link.tap();
   await page.waitForURL((url) => url.pathname === `/media/${winner}`);
+  await page.getByText("2 Shakas", { exact: true }).waitFor();
+
+  // Removing reactions changes the ranking; removing all of one leaves the other.
+  await react(0, winner, false);
+  await react(1, winner, false);
+  await open();
+  await page.getByRole("link", { name: /Quieter wave .*1 shaka · View photo/ }).waitFor();
+  await react(1, other, false);
+  await open();
+  await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
+  await react(0, winner, true);
 
   sql("update beachhero_private.shaka_reactions set reacted_at = reacted_at - interval '13 hours';", {});
   await open();
@@ -353,4 +376,25 @@ test("HERO-5: sign in, confirm, change, move and leave; location only suggests",
   await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Check out", exact: true }).count(), 0);
   assert.equal(rows(), "");
+
+  if ((await fixtures().guest.rpc("beach_shaka_highlight", { p_beach_id: "santa-teresa" })).error) return;
+  const { publish, react } = await shakaFixtures(t, 1);
+  const capture = await publish("Tapped wave");
+  await react(0, capture, true);
+  const highlighted = (count: string) => page.getByRole("link", { name: new RegExp(`Tapped wave .*${count} · View photo`) });
+  const shaka = page.getByRole("button", { name: "Shaka" });
+  await page.goto(`${app}/map?beach=santa-teresa`);
+  await highlighted("1 shaka").tap();
+  await shaka.tap();
+  await page.getByText("2 Shakas", { exact: true }).waitFor();
+  // Going back must not show the count from before the reaction.
+  await page.goBack();
+  await highlighted("2 shakas").tap();
+  await page.getByRole("button", { name: "Shaka", pressed: true }).tap();
+  await page.getByText("1 Shaka", { exact: true }).waitFor();
+  await page.goBack();
+  await highlighted("1 shaka").waitFor();
+  await react(0, capture, false);
+  await page.reload();
+  await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
 });
