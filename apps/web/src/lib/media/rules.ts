@@ -4,7 +4,7 @@
 export type MediaKind = "photo" | "clip";
 
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
-export const MAX_CLIP_SECONDS = 60;
+export const MAX_CLIP_SECONDS = 20;
 export const MAX_CAPTION = 280;
 
 const TYPES: Record<string, { kind: MediaKind; ext: string }> = {

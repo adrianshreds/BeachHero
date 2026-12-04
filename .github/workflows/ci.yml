@@ -135,7 +135,7 @@ jobs:
           printf '::add-mask::%s\n' "$SUPABASE_MEDIA_READER_PASSWORD"
           SUPABASE_SERVICE_ROLE_KEY="$service_key" SUPABASE_DB_URL="$db_url" REQUIRE_FFPROBE=1 npm run test:integration
           env -u SUPABASE_MEDIA_READER_EMAIL -u SUPABASE_MEDIA_READER_PASSWORD \
-            SUPABASE_SERVICE_ROLE_KEY="$service_key" npm run test:browser
+            SUPABASE_SERVICE_ROLE_KEY="$service_key" SUPABASE_DB_URL="$db_url" npm run test:browser
 
       - name: App log
         if: always()

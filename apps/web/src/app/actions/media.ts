@@ -6,6 +6,7 @@ import {
   checkUpload,
   isBeachId,
   isUuid,
+  MAX_CLIP_SECONDS,
   normalizeCaption,
   parseCaptureDate,
   storagePathFor,
@@ -13,6 +14,7 @@ import {
 import { deleteMediaFlow, RETRY_MESSAGE } from "@/lib/media/delete";
 import { createClient } from "@/lib/supabase/server";
 import { currentAccount } from "@/lib/better-auth/viewer";
+import { verifyStoredClip } from "@/lib/media/verify-clip";
 
 export type DraftInput = {
   id: string;
@@ -80,8 +82,23 @@ export type PublishResult =
 export async function publishAction(id: string): Promise<PublishResult> {
   if (!isUuid(id)) return { ok: false, error: "Unknown upload." };
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("publish_media", { p_media_id: id });
+  const publish = () => supabase.rpc("publish_media", { p_media_id: id });
+  let { data, error } = await publish();
+  if (error?.code === "BH001") {
+    const account = await currentAccount();
+    if (!account) return { ok: false, error: "Sign in again to publish." };
+    const verification = await verifyStoredClip(account.id, id);
+    if (verification === "too_long") return { ok: false, error: `Clips must be ${MAX_CLIP_SECONDS} seconds or shorter.` };
+    if (verification === "unreadable") return { ok: false, error: "Could not read the clip. Choose a readable MP4, WebM or MOV." };
+
+    // A concurrent publish may have finished while verification was running.
+    ({ data, error } = await publish());
+    if (error?.code === "BH001") {
+      return { ok: false, error: "Could not verify the clip right now. Try publishing again from My uploads." };
+    }
+  }
   if (error) {
+    if (error.code === "28000") return { ok: false, error: "Sign in again to publish." };
     if (error.code === "42501") return { ok: false, error: "This item was hidden by a moderator and can't be published." };
     if (error.code === "P0002") return { ok: false, error: "The upload isn't finished yet. Try again." };
     if (error.code === "22023") return { ok: false, error: "The uploaded file type doesn't match. Upload it again." };

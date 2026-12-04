@@ -165,6 +165,61 @@ do $$ begin
   end if;
 end $$;
 
+-- A regular photographer needs a current passing object verification.
+reset role;
+update storage.objects set version = 'eaa00000-0000-4000-8000-000000000010'
+where bucket_id = 'media' and name = '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4';
+
+do $$ begin
+  if has_function_privilege('authenticated', 'beachhero_private.record_clip_verification(uuid,uuid,uuid,text,integer,bigint)', 'execute')
+      or has_function_privilege('anon', 'beachhero_private.clip_object_for_verification(uuid,uuid)', 'execute')
+      or not has_function_privilege('beachhero_clip_verifier', 'beachhero_private.record_clip_verification(uuid,uuid,uuid,text,integer,bigint)', 'execute')
+      or has_table_privilege('beachhero_clip_verifier', 'beachhero_private.clip_verifications', 'INSERT, UPDATE') then
+    raise exception 'FAIL: clip verification privileges are too broad';
+  end if;
+end $$;
+
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
+do $$ begin
+  begin
+    perform public.publish_media('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    raise exception 'FAIL: unverified clip published';
+  exception when sqlstate 'BH001' then null; end;
+end $$;
+
+reset role;
+do $$
+declare
+  owner_id constant uuid := '11111111-1111-4111-8111-111111111111';
+  clip_id constant uuid := 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  object record;
+begin
+  select * into object from beachhero_private.clip_object_for_verification(owner_id, clip_id);
+  if not found then raise exception 'FAIL: verifier could not read the draft object'; end if;
+  if beachhero_private.record_clip_verification(owner_id, clip_id, object.object_id, object.object_version, object.object_size, 20000000001)
+      or beachhero_private.record_clip_verification(owner_id, clip_id, object.object_id, 'stale-version', object.object_size, 20000000000)
+      or not beachhero_private.record_clip_verification(owner_id, clip_id, object.object_id, object.object_version, object.object_size, 20000000000) then
+    raise exception 'FAIL: verification did not honor the exact duration or object version';
+  end if;
+end $$;
+reset role;
+update storage.objects set version = 'eaa00000-0000-4000-8000-000000000011'
+where bucket_id = 'media' and name = '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4';
+
+set local role authenticated;
+do $$ begin
+  begin
+    perform public.publish_media('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    raise exception 'FAIL: stale object verification permitted publication';
+  exception when sqlstate 'BH001' then null; end;
+end $$;
+reset role;
+select beachhero_private.record_clip_verification(
+  '11111111-1111-4111-8111-111111111111', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  object_id, object_version, object_size, 20000000000)
+from beachhero_private.clip_object_for_verification('11111111-1111-4111-8111-111111111111', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+
 -- Publish once; retries are harmless.
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
@@ -1013,4 +1068,26 @@ begin
   end if;
 end $$;
 select 'Better Auth identity bridge: all checks passed' as result;
+-- A legacy publication stays visible and the owner retry remains idempotent.
+reset role;
+insert into public.media (id, owner_id, beach_id, captured_on, kind, content_type, storage_path, status, published_at)
+values ('a0430000-0000-4000-8000-000000000001', 'ad2509e7-93aa-40d0-9f2f-9dd1d95b3627',
+  'dominical', date '2026-11-21', 'clip', 'video/mp4',
+  'ad2509e7-93aa-40d0-9f2f-9dd1d95b3627/a0430000-0000-4000-8000-000000000001.mp4', 'published', now());
+set local role anon;
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+do $$ begin
+  if not exists (select 1 from public.media where id = 'a0430000-0000-4000-8000-000000000001') then
+    raise exception 'FAIL: legacy clip became private';
+  end if;
+end $$;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","role":"authenticated"}', true);
+do $$ begin
+  if public.publish_media('a0430000-0000-4000-8000-000000000001') <> 'already_published' then
+    raise exception 'FAIL: legacy publication retry was not idempotent';
+  end if;
+end $$;
+select 'clip duration policy: all checks passed' as result;
+
 rollback;

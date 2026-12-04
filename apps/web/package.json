@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "node --experimental-strip-types --test scripts/rules.test.mts scripts/range-response.test.mts scripts/delete-flow.test.mts scripts/hide-flow.test.mts scripts/integration-url-policy.test.mts scripts/media-reader-session.test.mts scripts/preview-launch-policy.test.mts scripts/preview-launch-cleanup.test.mts",
+    "test": "node --experimental-strip-types --test scripts/rules.test.mts scripts/range-response.test.mts scripts/delete-flow.test.mts scripts/hide-flow.test.mts scripts/integration-url-policy.test.mts scripts/media-reader-session.test.mts scripts/preview-launch-policy.test.mts scripts/preview-launch-cleanup.test.mts scripts/clip-duration.test.mts",
     "test:integration": "node --experimental-strip-types --test --test-concurrency=1 scripts/mvp.integration.mts",
     "test:browser": "node --experimental-strip-types --test --test-concurrency=1 scripts/guest-gallery.browser.mts scripts/photographer-signup.browser.mts",
     "delete-account": "node --experimental-strip-types scripts/delete-account.mts"

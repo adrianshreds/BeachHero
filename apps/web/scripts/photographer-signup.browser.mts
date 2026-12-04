@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -11,6 +14,7 @@ import type { Page } from "playwright";
 import {
   assertDecodedFixturePhoto, assertGuest, assertNoOverflow, launchTestBrowser, localUrl, newMobilePage, searchForm,
 } from "./lib/browser-harness.mts";
+import { clipFixture, fixtureMediaTools } from "./lib/clip-duration-media.mts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { betterAuthDatabaseUrl, fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
@@ -544,4 +548,64 @@ test("HERO-1: SDK password attempts and email/Settings delivery obey durable acc
     from better_auth.auth_budget
     where split_part(bucket, ':', 2) = 'client' group by 1 order by 1`);
   assert.deepEqual(rows, [{ kind: "mail", clients: 1 }, { kind: "password", clients: 1 }]);
+});
+
+test("HERO-1: 20-second uploads and saved drafts use the stored clip limit", { timeout: 90_000, skip: !fixtureMediaTools }, async (t) => {
+  const app = localUrl("APP_URL");
+  const mail = localUrl("MAILPIT_URL");
+  const db = fixtureDb();
+  t.after(() => db.end());
+  const directory = await mkdtemp(join(tmpdir(), "beachhero-clip-browser-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exact = clipFixture(directory, { name: "exact", ext: "mp4", seconds: 20, audioSeconds: 20 });
+  const over = clipFixture(directory, { name: "over", ext: "mp4", seconds: 20.04 });
+  const webm = clipFixture(directory, { name: "exact", ext: "webm", seconds: 20, recorder: true });
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, VIEWPORT);
+  const email = `clip-limit-${randomUUID()}@example.test`;
+  await page.goto(`${app}/login`);
+  await requestLink(page, email);
+  await redeem(page, (await mailLink(mail, app, email)).link, "/upload");
+  const { rows: [{ account_id: owner }] } = await db.query(`select i.account_id from beachhero_private.better_auth_identities i
+    join better_auth."user" u on u.id = i.subject where u.email = $1`, [email]);
+
+  const file = page.getByLabel("Photo or short clip");
+  await file.setInputFiles(over);
+  await page.getByRole("combobox", { name: "Beach", exact: true }).selectOption("pavones");
+  await page.getByLabel("Date you shot it", { exact: true }).fill("2000-03-04");
+  const limitMessage = "Clips must be 20 seconds or shorter.";
+  await page.getByRole("button", { name: "Upload and publish" }).tap();
+  await page.getByRole("status").getByText(limitMessage, { exact: true }).waitFor();
+  assert.deepEqual((await db.query("select id from public.media where owner_id = $1", [owner])).rows, []);
+
+  await file.setInputFiles(exact);
+  await page.getByLabel("Caption (optional)").fill("Exact browser upload");
+  await page.getByRole("button", { name: "Upload and publish" }).tap();
+  await page.getByRole("status").getByText("Published.", { exact: false }).waitFor();
+
+  async function savedDraft(caption: string, type: string, ext: string, bytes: Buffer) {
+    const id = randomUUID();
+    await db.query(`insert into public.media (id,owner_id,beach_id,captured_on,kind,content_type,storage_path,caption)
+      values ($1,$2,'pavones','2000-03-04','clip',$3,$4,$5)`, [id, owner, type, `${owner}/${id}.${ext}`, caption]);
+    const uploaded = await page.request.put(`${app}/api/upload/${id}`, {
+      headers: { "Content-Type": type, Origin: app }, data: bytes,
+    });
+    assert.equal(uploaded.status(), 204);
+    return id;
+  }
+  const longDraft = await savedDraft("Saved long draft", "video/mp4", "mp4", readFileSync(over));
+  const brokenDraft = await savedDraft("Saved unreadable draft", "video/mp4", "mp4", Buffer.from("Synthetic unreadable clip"));
+  await savedDraft("Saved exact WebM", "video/webm", "webm", readFileSync(webm));
+  async function publishSaved(caption: string) {
+    await page.goto(`${app}/me`);
+    await page.getByRole("row").filter({ hasText: caption }).getByRole("button", { name: "Publish" }).tap();
+  }
+  await publishSaved("Saved long draft");
+  await page.getByRole("alert").getByText(limitMessage, { exact: true }).waitFor();
+  await publishSaved("Saved unreadable draft");
+  await page.getByRole("alert").getByText("Could not read the clip. Choose a readable MP4, WebM or MOV.").waitFor();
+  await publishSaved("Saved exact WebM");
+  await page.getByRole("heading", { name: "Saved exact WebM" }).waitFor();
+  assert.deepEqual((await db.query("select distinct status from public.media where id in ($1, $2)", [longDraft, brokenDraft])).rows,
+    [{ status: "draft" }]);
 });

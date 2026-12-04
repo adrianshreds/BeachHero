@@ -12,7 +12,7 @@ identity claims and matching.
 
 | Issue | What it covers | Where |
 | --- | --- | --- |
-| TES-1 | Photographer signs in, uploads a photo (JPEG/PNG/WebP) or clip (MP4/WebM/MOV, at most 60 s, 50 MB) with a beach and date, and publishes it once | `/login`, `/settings`, `/upload`, `publish_media()` |
+| TES-1 | Photographer signs in, uploads a photo (JPEG/PNG/WebP) or clip (MP4/WebM/MOV, at most 20 s, 50 MB) with a beach and date, and publishes it once | `/login`, `/settings`, `/upload`, `publish_media()` |
 | TES-2 | Anonymous gallery by beach and date, detail page, clip playback with seeking (HTTP range) | `/`, `/gallery`, `/media/[id]`, `/api/media/[id]` |
 | TES-3 | Report (signed-in, once per viewer), moderator hide with a reason, audit log, owner-only edit/delete | `/media/[id]`, `/mod`, `hide_media()`, `dismiss_report()` |
 | TES-4 | End-to-end journey check | `npm run test:integration` and `npm run test:browser` in CI |
@@ -69,7 +69,15 @@ seeking with `ffprobe`/`ffmpeg` when they are installed (`REQUIRE_FFPROBE=1` mak
 and removes its synthetic accounts and files afterward with the account cleanup below. The separate
 reader remains available to the local preview until you discard its stack.
 
-### Mobile browser checks
+### Clip duration
+
+New MP4, MOV and WebM publications require a server measurement of the exact stored object. Exactly 20 seconds passes. Photos and existing publications keep their current behavior. Unpublished drafts are measured when published. A temporary read or verifier failure leaves the draft available from **My uploads**.
+
+The Node runtime needs `ffprobe` on its PATH and writable private temporary space. `ffmpeg` is used only to generate synthetic test clips. The verifier checks the container clock and demuxed audio and video timing. A recording with insufficient timing, such as a WebM missing both its declared endpoint and a measurable final frame, is refused with a readable-file error.
+
+Apply `20261203100500_verified_clip_duration.sql` before starting the updated app. Grant only `beachhero_clip_verifier` to the existing server database login. The migration upgrades the existing `bh_better_auth_app` role when present, and the local setup grants it for fresh previews. The gate takes effect as soon as the migration is applied, so an older app can publish photos but cannot verify a new clip during the cutover. An app rollback leaves that gate in place. Confirm the server binary and the scoped database membership before a hosted rollout.
+
+## Mobile browser checks
 
 With the same local app, Supabase and environment variables above, run this from `apps/web`:
 

@@ -17,14 +17,17 @@ function clipSeconds(file: File): Promise<number> {
     const url = URL.createObjectURL(file);
     const video = document.createElement("video");
     video.preload = "metadata";
-    video.onloadedmetadata = () => {
+    const finish = (duration: number) => {
+      clearTimeout(timeout);
+      video.onloadedmetadata = null;
+      video.onerror = null;
+      video.removeAttribute("src");
       URL.revokeObjectURL(url);
-      resolve(video.duration);
+      resolve(duration);
     };
-    video.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(Number.NaN);
-    };
+    const timeout = window.setTimeout(() => finish(Number.NaN), 2_000);
+    video.onloadedmetadata = () => finish(video.duration);
+    video.onerror = () => finish(Number.NaN);
     video.src = url;
   });
 }
@@ -48,6 +51,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
       return;
     }
     if (check.kind === "clip") {
+      setPhase({ step: "working", label: "Checking clip…" });
       const seconds = await clipSeconds(file);
       if (Number.isFinite(seconds) && seconds > MAX_CLIP_SECONDS) {
         setPhase({ step: "error", message: `Clips must be ${MAX_CLIP_SECONDS} seconds or shorter.` });
@@ -114,6 +118,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
           name="file"
           accept={ACCEPTED_TYPES.join(",")}
           required
+          disabled={busy}
           onChange={() => {
             pendingId.current = null;
             setPhase({ step: "idle" });

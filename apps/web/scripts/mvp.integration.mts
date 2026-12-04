@@ -25,6 +25,7 @@ import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
 import { createOriginFetch, loopbackOrigin, pinnedFetch, resolveOnOrigin } from "./lib/integration-url-policy.mts";
+import { verifyClipFixture } from "./lib/verified-clip-fixture.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
 import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
 
@@ -196,6 +197,9 @@ test("TES-1: publish happens once even with concurrent retries", async () => {
   for (const r of results) assert.equal(r.error, null, r.error?.message);
   const values = results.map((r) => r.data).sort();
   assert.deepEqual(values, ["already_published", "already_published", "published"]);
+  const pending = await p.rpc("publish_media", { p_media_id: clip.id });
+  assert.equal(pending.error?.code, "BH001");
+  await verifyClipFixture(fixtureSql, p, actors.photographer.id, clip.id);
   const clipPub = await p.rpc("publish_media", { p_media_id: clip.id });
   assert.equal(clipPub.data, "published");
   const row = await p.from("media").select("byte_size, status").eq("id", clip.id).single();
