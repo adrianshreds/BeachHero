@@ -19,12 +19,14 @@ export default async function SettingsPage({ searchParams }: Props) {
   const enabled = accounts.some((account) => account.providerId === "credential");
 
   return (
-    <>
-      <h1>Settings</h1>
-      <h2>Password sign-in</h2>
-      <p className="muted">Email links always work. You can also set a password for this account.</p>
-      {enabled ? <p className="ok" role="status">{password === "enabled" ? "Password sign-in is enabled." : "Password sign-in is enabled for this account."}</p> : null}
-      <PasswordForm enabled={enabled} verified={verified} />
-    </>
+    <section className="stack" aria-labelledby="settings-heading">
+      <h1 id="settings-heading">Settings</h1>
+      <section className="panel settings-panel" aria-labelledby="password-heading">
+        <h2 id="password-heading">Password sign-in</h2>
+        <p className="muted">You can keep using email links, or set a password for this account.</p>
+        {enabled ? <p className="ok" role="status">{password === "enabled" ? "Password sign-in is enabled." : "Password sign-in is enabled for this account."}</p> : null}
+        <PasswordForm enabled={enabled} verified={verified} />
+      </section>
+    </section>
   );
 }

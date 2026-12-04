@@ -88,7 +88,7 @@ async function redeem(page: Page, link: URL, destination: string) {
 async function signOut(page: Page) {
   await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Sign out" }).tap();
   await page.waitForURL((url) => url.pathname === "/");
-  await page.getByRole("link", { name: "Publish a capture", exact: true }).tap();
+  await page.getByRole("banner").getByRole("link", { name: "Publish a capture", exact: true }).tap();
   await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/upload");
   await assertGuest(page);
 }
@@ -182,7 +182,7 @@ test("HERO-1/2: local Better Auth signup and contextual return, with Settings-on
   await page.getByRole("link", { name: "Download photo", exact: true }).waitFor();
   await page.setViewportSize(VIEWPORT);
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Publish a capture", exact: true }).tap();
-  const upload = page.getByRole("heading", { name: "Upload a photo or clip", exact: true });
+  const upload = page.getByRole("heading", { name: "Publish a capture", exact: true });
   await upload.waitFor();
   await page.reload();
   await upload.waitFor();
@@ -339,7 +339,7 @@ test("HERO-2: one BeachHero account can download, publish, and sign out", { time
 
   await page.goto(app);
   await assertLandingAccountLinks(page, false);
-  await page.getByRole("link", { name: "Publish a capture", exact: true }).tap();
+  await page.getByRole("banner").getByRole("link", { name: "Publish a capture", exact: true }).tap();
   await page.waitForURL((url) => url.pathname === "/upload");
   await page.getByLabel("Photo or short clip").setInputFiles(PHOTO);
   await page.getByRole("combobox", { name: "Beach", exact: true }).selectOption("pavones");
@@ -726,7 +726,8 @@ test("HERO-1: 20-second uploads and saved drafts use the stored clip limit", { t
   await savedDraft("Saved exact WebM", "video/webm", "webm", readFileSync(webm));
   async function publishSaved(caption: string) {
     await page.goto(`${app}/me`);
-    await page.getByRole("row").filter({ hasText: caption }).getByRole("button", { name: "Publish" }).tap();
+    const captures = page.getByRole("list", { name: "Your captures" });
+    await captures.getByRole("listitem").filter({ hasText: caption }).getByRole("button", { name: "Publish" }).tap();
   }
   await publishSaved("Saved long draft");
   await page.getByRole("alert").getByText(limitMessage, { exact: true }).waitFor();

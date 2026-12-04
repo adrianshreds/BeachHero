@@ -15,10 +15,12 @@ export default async function LinkExistingPage({ searchParams }: {
 
   const { error } = await searchParams;
   return (
-    <section className="stack">
-      <h1>Link your existing BeachHero account</h1>
-      <p>Confirm your existing account by email to keep your uploads and permissions.</p>
-      {error ? <p role="alert">We couldn’t link those accounts. Request a new link or contact BeachHero if you already have two accounts.</p> : null}
+    <section className="panel account-sheet" aria-labelledby="link-account-heading">
+      <div className="workspace-heading">
+        <h1 id="link-account-heading">Link your existing BeachHero account</h1>
+        <p className="muted">Confirm your existing account by email to keep your uploads and permissions.</p>
+      </div>
+      {error ? <p className="error" role="alert">We couldn’t link those accounts. Request a new link or contact BeachHero if you already have two accounts.</p> : null}
       <VerifyLegacyForm />
     </section>
   );

@@ -13,7 +13,7 @@ export function PasswordForm({ enabled, verified }: { enabled: boolean; verified
     return (
       <form className={`stack ${styles.form}`} action={sendLink} aria-label="Verify email for password setup">
         <p className="muted">Confirm your email before saving a password.</p>
-        {link.info ? <p role="status">{link.info}</p> : null}
+        {link.info ? <p className="notice" role="status">{link.info}</p> : null}
         <button type="submit" disabled={sending}>{sending ? "Sending…" : "Send verification link"}</button>
       </form>
     );

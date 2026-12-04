@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { dismissReportAction, retryRevokeLinksAction } from "@/app/actions/moderation";
 import { HideForm } from "@/components/hide-form";
 import { getViewer } from "@/lib/auth";
+import { REPORT_REASONS } from "@/lib/media/rules";
 
 type Props = { searchParams: Promise<{ mod?: string | string[]; before?: string | string[] }> };
 
@@ -41,12 +42,12 @@ export default async function ModerationPage({ searchParams }: Props) {
   if (!user) redirect("/login?next=/mod");
   if (!isModerator) {
     return (
-      <>
-        <h1>Reports</h1>
+      <section className="stack" aria-labelledby="reports-heading">
+        <h1 id="reports-heading">Reports</h1>
         <p className="error" role="alert">
           Only moderators can review reports.
         </p>
-      </>
+      </section>
     );
   }
 
@@ -54,7 +55,7 @@ export default async function ModerationPage({ searchParams }: Props) {
   // Keep Postgres's fractional seconds intact for the next comparison.
   const cursor = before.match(HIDE_CURSOR);
   const validCursor = cursor && Number.isFinite(Date.parse(cursor[1])) ? cursor : null;
-  const [{ data: reports }, { data: actions }, { data: pendingHides, error: pendingError }] = await Promise.all([
+  const [{ data: reports, error: reportsError }, { data: actions, error: actionsError }, { data: pendingHides, error: pendingError }] = await Promise.all([
     supabase
       .from("reports")
       .select("id, media_id, reason, details, created_at, media(status, kind, caption)")
@@ -86,102 +87,112 @@ export default async function ModerationPage({ searchParams }: Props) {
   const msg = typeof query.mod === "string" ? MESSAGES[query.mod] : undefined;
 
   return (
-    <>
-      <h1>Open reports</h1>
-      {msg ? (
-        <p className={msg.error ? "error" : "ok"} role="status">
-          {msg.text}
-        </p>
-      ) : null}
-      {open.length === 0 ? (
-        <p className="muted">No open reports.</p>
-      ) : (
-        <ul style={{ listStyle: "none", padding: 0 }}>
-          {open.map((r) => (
-            <li key={r.id} className="panel">
-              <p>
-                <Link href={`/media/${r.media_id}`}>
-                  {r.media?.caption ?? (r.media?.kind === "clip" ? "Clip" : "Photo")}
-                </Link>{" "}
-                <span className="badge">{r.media?.status ?? "unknown"}</span>
-              </p>
-              <p>
-                <strong>{r.reason}</strong>
-                {r.details ? `: ${r.details}` : ""}{" "}
-                <span className="muted">({new Date(r.created_at).toLocaleString("en-US")})</span>
-              </p>
-              {r.media?.status === "published" ? <HideForm mediaId={r.media_id} back="mod" /> : null}
-              <form action={dismissReportAction} style={{ marginTop: 8 }}>
-                <input type="hidden" name="report_id" value={r.id} />
-                <button type="submit" className="secondary">
-                  Dismiss report
-                </button>
-              </form>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <h2 id="unfinished-hides">Hides not finished</h2>
-      {pendingError ? (
-        <p className="error" role="alert">Couldn’t load unfinished hides. Reload this page to try again.</p>
-      ) : unrevoked.length === 0 ? (
-        <p className="muted">{validCursor ? "No older unfinished hides." : "No unfinished hides."}</p>
-      ) : (
-        <>
-          <p className="muted">Visitors can no longer view these items in BeachHero. Earlier Storage links may still work, including from cache after the file moves.</p>
-          <ul style={{ listStyle: "none", padding: 0 }}>
-            {unrevoked.map((m) => (
-              <li key={m.id} className="panel">
-                <Link href={`/media/${m.id}`}>{m.caption ?? (m.kind === "clip" ? "Clip" : "Photo")}</Link>
-                <form action={retryRevokeLinksAction} style={{ marginTop: 8 }}>
-                  <input type="hidden" name="media_id" value={m.id} />
-                  {validCursor ? <input type="hidden" name="before" value={before} /> : null}
-                  <button type="submit">Finish file move</button>
+    <div className="stack">
+      <section className="workspace-section" aria-labelledby="open-reports">
+        <h1 id="open-reports">Open reports</h1>
+        {msg ? (
+          <p className={msg.error ? "error" : "ok"} role="status">
+            {msg.text}
+          </p>
+        ) : null}
+        {reportsError ? (
+          <p className="error" role="alert">Couldn’t load open reports. Reload this page to try again.</p>
+        ) : open.length === 0 ? (
+          <p className="panel coastal-note">No open reports.</p>
+        ) : (
+          <ul className="record-list">
+            {open.map((r) => (
+              <li key={r.id} className="panel">
+                <p>
+                  <Link href={`/media/${r.media_id}`}>
+                    {r.media?.caption ?? (r.media?.kind === "clip" ? "Clip" : "Photo")}
+                  </Link>{" "}
+                  <span className="badge">{r.media?.status ?? "unknown"}</span>
+                </p>
+                <p>
+                  <strong>{REPORT_REASONS.find(({ value }) => value === r.reason)?.label ?? r.reason}</strong>
+                  {r.details ? `: ${r.details}` : ""}{" "}
+                  <span className="muted">({new Date(r.created_at).toLocaleString("en-US")})</span>
+                </p>
+                {r.media?.status === "published" ? <HideForm mediaId={r.media_id} back="mod" /> : null}
+                <form action={dismissReportAction}>
+                  <input type="hidden" name="report_id" value={r.id} />
+                  <button type="submit" className="secondary">
+                    Dismiss report
+                  </button>
                 </form>
               </li>
             ))}
           </ul>
-        </>
-      )}
-      {validCursor || older ? (
-        <nav aria-label="Unfinished hides pages" style={{ display: "flex", flexWrap: "wrap", gap: 16 }}>
-          {validCursor ? <Link href="/mod#unfinished-hides">Newest unfinished hides</Link> : null}
-          {older ? <Link href={older}>Older unfinished hides</Link> : null}
-        </nav>
-      ) : null}
+        )}
+      </section>
 
-      <h2>Recent moderation log</h2>
-      {log.length === 0 ? (
-        <p className="muted">No actions yet.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">When</th>
-              <th scope="col">Action</th>
-              <th scope="col">Reason</th>
-            </tr>
-          </thead>
-          <tbody>
-            {log.map((a) => (
-              <tr key={a.id}>
-                <td>{new Date(a.created_at).toLocaleString("en-US")}</td>
-                <td>
-                  {a.action}
-                  {a.media_id ? (
-                    <>
-                      {" "}
-                      <Link href={`/media/${a.media_id}`}>item</Link>
-                    </>
-                  ) : null}
-                </td>
-                <td>{a.reason ?? ""}</td>
+      <section className="workspace-section" aria-labelledby="unfinished-hides">
+        <h2 id="unfinished-hides">Hides not finished</h2>
+        {pendingError ? (
+          <p className="error" role="alert">Couldn’t load unfinished hides. Reload this page to try again.</p>
+        ) : unrevoked.length === 0 ? (
+          <p className="muted">{validCursor ? "No older unfinished hides." : "No unfinished hides."}</p>
+        ) : (
+          <>
+            <p className="muted">Visitors can no longer view these items in BeachHero. Earlier Storage links may still work, including from cache after the file moves.</p>
+            <ul className="record-list">
+              {unrevoked.map((m) => (
+                <li key={m.id} className="panel">
+                  <Link href={`/media/${m.id}`}>{m.caption ?? (m.kind === "clip" ? "Clip" : "Photo")}</Link>
+                  <form action={retryRevokeLinksAction}>
+                    <input type="hidden" name="media_id" value={m.id} />
+                    {validCursor ? <input type="hidden" name="before" value={before} /> : null}
+                    <button type="submit">Finish file move</button>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {validCursor || older ? (
+          <nav aria-label="Unfinished hides pages" className="action-row">
+            {validCursor ? <Link href="/mod#unfinished-hides">Newest unfinished hides</Link> : null}
+            {older ? <Link href={older}>Older unfinished hides</Link> : null}
+          </nav>
+        ) : null}
+      </section>
+
+      <section className="workspace-section" aria-labelledby="moderation-log">
+        <h2 id="moderation-log">Recent moderation log</h2>
+        {actionsError ? (
+          <p className="error" role="alert">Couldn’t load the moderation log. Reload this page to try again.</p>
+        ) : log.length === 0 ? (
+          <p className="panel">No actions yet.</p>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th scope="col">When</th>
+                <th scope="col">Action</th>
+                <th scope="col">Reason</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </>
+            </thead>
+            <tbody>
+              {log.map((a) => (
+                <tr key={a.id}>
+                  <td>{new Date(a.created_at).toLocaleString("en-US")}</td>
+                  <td>
+                    {a.action}
+                    {a.media_id ? (
+                      <>
+                        {" "}
+                        <Link href={`/media/${a.media_id}`}>item</Link>
+                      </>
+                    ) : null}
+                  </td>
+                  <td>{a.reason ?? ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </div>
   );
 }

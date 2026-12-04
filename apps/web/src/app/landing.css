@@ -1,7 +1,6 @@
 body:has(> main > .coastal-landing) {
-  --landing-ink: #1f323b;
-  --landing-line: #d4dfdc;
-  background: #eff3f2;
+  --landing-ink: var(--coastal-ink);
+  --landing-line: var(--coastal-line);
 }
 
 body:has(> main > .coastal-landing) > .site {
@@ -9,7 +8,7 @@ body:has(> main > .coastal-landing) > .site {
   gap: 0 12px;
   padding: 8px max(clamp(12px, 4vw, 56px), calc((100% - 1320px) / 2));
   border-color: var(--landing-line);
-  background: #fbfcfa;
+  background: var(--coastal-paper);
   color: var(--landing-ink);
   font-family: Geist, system-ui, sans-serif;
 }
@@ -44,18 +43,18 @@ body:has(> main > .coastal-landing) > .site-landing-skip { display: block; }
 main:has(> .coastal-landing) { max-width: none; padding: 0; }
 
 .coastal-landing {
-  --landing-slate: #556270;
-  --landing-deep: #13292f;
-  --landing-coral: #ff6b6b;
-  --landing-seafoam: #c7f9cc;
-  background: #eff3f2;
+  --landing-slate: var(--coastal-slate);
+  --landing-deep: var(--coastal-media);
+  --landing-coral: var(--coastal-coral);
+  --landing-seafoam: var(--coastal-seafoam);
+  background: var(--coastal-surface);
   color: var(--landing-ink);
   font-family: Geist, system-ui, sans-serif;
 }
 
 .coastal-landing a { color: inherit; }
 body:has(> main > .coastal-landing) > .site :focus-visible,
-.coastal-landing :focus-visible { outline: 3px solid #176877; outline-offset: 4px; }
+.coastal-landing :focus-visible { outline: 3px solid var(--coastal-focus); outline-offset: 4px; }
 .landing-hero :focus-visible { outline-color: var(--landing-seafoam); }
 
 .landing-width {
@@ -167,11 +166,26 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   line-height: 1.1;
 }
 
+.landing-publish {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  margin-top: clamp(26px, 5vw, 56px);
+  background: var(--coastal-seafoam);
+}
+
+.landing-publish .button { justify-self: start; }
+.landing-publish p { max-width: 56ch; }
+
+@media (min-width: 640px) {
+  .landing-publish { grid-template-columns: minmax(0, 1fr) auto; }
+}
+
 .landing-message {
   padding: 16px 20px;
   border: 1px solid var(--landing-line);
   border-radius: 12px;
-  background: #fbfcfa;
+  background: var(--coastal-paper);
 }
 
 .landing-message p { margin: 0; }
@@ -179,8 +193,8 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 
 .coastal-captures {
   display: grid;
-  gap: 14px;
-  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   margin: 0;
   padding: 0;
   list-style: none;
@@ -189,12 +203,14 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .coastal-captures > li { display: grid; min-width: 0; }
 
 .coastal-capture {
+  position: relative;
   display: grid;
   grid-template-rows: auto 1fr;
   overflow: hidden;
   border: 1px solid var(--landing-line);
-  border-radius: 14px;
-  background: #fbfcfa;
+  border-radius: var(--coastal-radius);
+  background: var(--coastal-paper);
+  box-shadow: var(--coastal-shadow);
   text-decoration: none;
 }
 
@@ -227,8 +243,8 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .coastal-play {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   background: var(--landing-deep);
 }
@@ -243,27 +259,16 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 
 .coastal-capture-text {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
   align-content: start;
-  align-items: start;
-  gap: 3px 8px;
-  padding: 11px 12px 13px;
+  gap: 3px;
+  padding: 9px 10px 11px;
   overflow-wrap: anywhere;
 }
 
-.coastal-capture-text h3 { grid-column: 1; grid-row: 1; margin: 0; font-size: 1rem; line-height: 1.2; }
-.coastal-capture-text time { grid-column: 1; color: var(--landing-slate); font-size: .8125rem; }
-
-.coastal-capture-kind {
-  grid-column: 2;
-  grid-row: 1;
-  color: var(--landing-slate);
-  font-size: .75rem;
-  font-weight: 650;
-}
+.coastal-capture-text h3 { font-size: .9375rem; line-height: 1.22; }
+.coastal-capture-text time { color: var(--landing-slate); font-size: .8125rem; }
 
 .coastal-capture-caption {
-  grid-column: 1 / -1;
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
@@ -272,7 +277,6 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 }
 
 @media (min-width: 480px) {
-  .coastal-captures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .landing-hero-copy { padding: 4px 28px 30px; }
 }
 

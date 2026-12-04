@@ -15,9 +15,9 @@ export default async function Home() {
         <section className="landing-hero" id="landing-hero" aria-labelledby="landing-title" tabIndex={-1}>
           <div className="landing-hero-copy">
             <h1 id="landing-title"><span>See your wave</span> <span>again.</span></h1>
-            <p>Find surf photos and clips by beach and date.</p>
+            <p>Pick your beach and the day you surfed. See the photos and clips people shared from that session.</p>
             <Link className="landing-open-app" href="/gallery">
-              Open app <span aria-hidden="true">→</span>
+              Find my footage <span aria-hidden="true">→</span>
             </Link>
             <p className="landing-guest-note">Browse without signing in.</p>
           </div>
@@ -61,7 +61,7 @@ export default async function Home() {
                       </span>
                     )}
                     <div className="coastal-capture-text">
-                      <span className="coastal-capture-kind">{capture.kind === "clip" ? "Clip" : "Photo"}</span>
+                      <span className="coastal-media-kind">{capture.kind === "clip" ? "Clip" : "Photo"}</span>
                       <h3>{capture.beaches.name}</h3>
                       <time dateTime={capture.captured_on}>{formatDate(capture.captured_on)}</time>
                       {capture.caption ? <span className="coastal-capture-caption">{capture.caption}</span> : null}
@@ -71,6 +71,14 @@ export default async function Home() {
               ))}
             </ul>
           )}
+        </section>
+
+        <section className="panel landing-publish" aria-labelledby="landing-publish-title">
+          <div className="workspace-heading">
+            <h2 id="landing-publish-title">Shot the session?</h2>
+            <p>Publish your photos or clips with the beach and date so the surfers you shot can find them.</p>
+          </div>
+          <Link className="button secondary" href="/upload" prefetch={false}>Publish a capture</Link>
         </section>
       </div>
     </div>

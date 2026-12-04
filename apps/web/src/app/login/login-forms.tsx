@@ -19,7 +19,7 @@ export function LoginForms({ next }: { next: string }) {
           <input type="checkbox" name="linkExisting" value="yes" /> Link my existing BeachHero account
         </label>
         {link.error ? <p className="error" role="alert">{link.error}</p> : null}
-        {link.info ? <p role="status">{link.info}</p> : null}
+        {link.info ? <p className="notice" role="status">{link.info}</p> : null}
         <button type="submit" disabled={sending}>{sending ? "Sending…" : "Send sign-in link"}</button>
       </form>
 

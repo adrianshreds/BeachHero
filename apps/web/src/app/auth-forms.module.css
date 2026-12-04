@@ -1,10 +1,5 @@
 .form {
   grid-template-columns: minmax(0, 1fr);
-  overflow-wrap: anywhere;
-}
-
-.form input {
-  min-width: 0;
 }
 
 .hint {
@@ -12,5 +7,15 @@
 }
 
 .passwordOption {
-  margin-top: 24px;
+  padding-top: 14px;
+  border-top: 1px solid var(--coastal-line);
 }
+
+.passwordOption summary {
+  min-height: 44px;
+  padding-block: 9px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.passwordOption p { margin-bottom: 12px; }

@@ -198,11 +198,11 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   await main.getByRole("heading", { name: "See your wave again.", exact: true }).waitFor();
   assert.equal(await page.getByRole("banner").getByRole("link", { name: "Publish a capture", exact: true }).getAttribute("href"), "/upload");
   await assertNoOverflow(page);
-  const openApp = main.getByRole("link", { name: "Open app", exact: true });
-  assert.equal(await openApp.getAttribute("href"), "/gallery");
-  const openAppBox = await openApp.boundingBox();
-  assert.ok(openAppBox && openAppBox.y + openAppBox.height <= VIEWPORT.height, "Open app must be in the initial viewport");
-  await openApp.tap();
+  const findFootage = main.getByRole("link", { name: "Find my footage", exact: true });
+  assert.equal(await findFootage.getAttribute("href"), "/gallery");
+  const actionBox = await findFootage.boundingBox();
+  assert.ok(actionBox && actionBox.y + actionBox.height <= VIEWPORT.height, "Find my footage must be in the initial viewport");
+  await findFootage.tap();
   await main.getByRole("heading", { name: "Find your footage", exact: true, level: 1 }).waitFor();
   assert.equal(await current.getAttribute("href"), "/gallery");
   assert.equal(await current.getAttribute("aria-current"), "page");
@@ -248,7 +248,7 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   for (const [beach, date] of [[BEACH, OTHER_DATE], [OTHER_BEACH, DATE]] as const) {
     await changeSearch.tap();
     await submitSearch(page, beach, date);
-    await main.getByText("Nothing published for this beach and day yet.", { exact: false }).waitFor();
+    await main.getByText("No captures from this beach on that date.", { exact: false }).waitFor();
     assert.equal(await gallery.count(), 0);
     await assertNoOverflow(page);
   }
@@ -282,8 +282,13 @@ test("HERO-2: the landing highlights the gallery on compact phones and desktop",
       await page.goto(appUrl);
       const landing = page.getByRole("main");
       await landing.getByRole("heading", { name: "See your wave again.", level: 1 }).waitFor();
-      const openApp = await landing.getByRole("link", { name: "Open app", exact: true }).boundingBox();
-      assert.ok(openApp && openApp.y >= 0 && openApp.y + openApp.height <= viewport.height);
+      const findFootage = landing.getByRole("link", { name: "Find my footage", exact: true });
+      assert.equal(await findFootage.getAttribute("href"), "/gallery");
+      const actionBox = await findFootage.boundingBox();
+      assert.ok(actionBox && actionBox.y >= 0 && actionBox.y + actionBox.height <= viewport.height);
+      await landing.getByText("Pick your beach and the day you surfed. See the photos and clips people shared from that session.", { exact: true }).waitFor();
+      const publishInvite = landing.getByRole("region", { name: "Shot the session?" });
+      assert.equal(await publishInvite.getByRole("link", { name: "Publish a capture", exact: true }).getAttribute("href"), "/upload");
       await assertNoOverflow(page);
       const masthead = page.getByRole("banner");
       assert.equal(await masthead.count(), 1);
@@ -325,7 +330,7 @@ test("HERO-2: the landing page shows the six newest public captures and defers m
 
   const leadResponse = page.waitForResponse((response) => response.url().endsWith(`/api/media/${latestFour[0]}?preview=lead`));
   await page.goto(`${appUrl}/`, { waitUntil: "networkidle" });
-  await page.getByRole("link", { name: "Open app", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Find my footage", exact: true }).waitFor();
   const lead = await leadResponse;
   assert.equal(lead.headers()["content-type"], "image/webp");
   assert.match(lead.headers()["cache-control"], /private, no-store/);

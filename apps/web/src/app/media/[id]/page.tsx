@@ -103,11 +103,11 @@ export default async function MediaPage({ params, searchParams }: Props) {
             </div>
           </section>
           <div className="coastal-side-stack">
-            <Link className="coastal-button" href={loginPath(`/media/${id}`)} prefetch={false}>
+            <Link className="button coastal-button" href={loginPath(`/media/${id}`)} prefetch={false}>
               Sign in to download
             </Link>
-            <Link className="coastal-button coastal-button-secondary" href={gallery}>Back to results</Link>
-            <section className="coastal-help coastal-report" aria-labelledby="guest-report-heading">
+            <Link className="button secondary coastal-button" href={gallery}>Back to results</Link>
+            <section className="panel coastal-help coastal-report" aria-labelledby="guest-report-heading">
               <h2 id="guest-report-heading">Report</h2>
               {reportMsg ? (
                 <p className={reportMsg.error ? "error" : "ok"} role="status">{reportMsg.text}</p>
@@ -121,140 +121,139 @@ export default async function MediaPage({ params, searchParams }: Props) {
   }
 
   return (
-    <>
-      <p>
-        <Link href={gallery}>
-          ← {beachName}, {formatDate(item.captured_on)}
-        </Link>
-      </p>
-      <h1>{title}</h1>
-
-      {query.error ? (
-        <p className="error" role="alert">
-          {query.error.slice(0, 200)}
-        </p>
-      ) : null}
-
-      {deleting ? (
-        <section className="panel error" role="status" aria-labelledby="deleting-heading">
-          <h2 id="deleting-heading">Deletion not finished</h2>
-          <p>This item is hidden from everyone while it is being deleted.</p>
-          {isOwner ? (
-            <form action={deleteMediaAction}>
-              <input type="hidden" name="id" value={id} />
-              <button type="submit" className="danger">
-                Finish deleting
-              </button>
-            </form>
-          ) : null}
-        </section>
-      ) : null}
-
-      {item.status === "draft" && !deleting ? (
-        <p className="panel">Not published yet. Only you can see this.</p>
-      ) : null}
-      {item.status === "hidden" ? (
-        <p className="panel error" role="status">
-          Hidden by a moderator{item.hidden_reason ? `: ${item.hidden_reason}` : "."}
-        </p>
-      ) : null}
-
-      {preview}
-
-      <p className="muted">
-        {item.kind === "clip" ? "Clip" : "Photo"} · {beachName} · {formatDate(item.captured_on)}
-      </p>
-
-      {item.status === "published" && !deleting ? (
-        <a className="button" href={`${src}?download=1`}>Download {item.kind}</a>
-      ) : null}
-
-      {isOwner && item.status === "draft" && !deleting ? (
-        <form action={publishFormAction} className="panel">
-          <input type="hidden" name="id" value={id} />
-          <button type="submit">Publish</button>
-        </form>
-      ) : null}
-
-      {isOwner && !deleting ? (
-        <section className="panel" aria-labelledby="owner-heading">
-          <h2 id="owner-heading">Your upload</h2>
-          {item.status !== "hidden" ? (
-            <form className="stack" action={updateCaptionAction}>
-              <input type="hidden" name="id" value={id} />
-              <label>
-                Caption
-                <textarea name="caption" defaultValue={item.caption ?? ""} maxLength={MAX_CAPTION} />
-              </label>
-              <button type="submit" className="secondary">
-                Save caption
-              </button>
-            </form>
-          ) : (
-            <p className="muted">Hidden items can&apos;t be edited or republished, but you can delete them.</p>
-          )}
-          <form action={deleteMediaAction} style={{ marginTop: 12 }}>
-            <input type="hidden" name="id" value={id} />
-            <button type="submit" className="danger">
-              Delete permanently
-            </button>
-          </form>
-        </section>
-      ) : null}
-
-      {item.status === "published" && !isOwner ? (
-        <section className="panel" aria-labelledby="report-heading">
-          <h2 id="report-heading">Report</h2>
-          {reportMsg ? (
-            <p className={reportMsg.error ? "error" : "ok"} role="status">
-              {reportMsg.text}
+    <CoastalShell active="detail" guest={false} returnTo={`/media/${id}`}>
+      <header className="coastal-heading">
+        <h1>{title}</h1>
+        <p>{item.kind === "clip" ? "Clip" : "Photo"} · {beachName} · {formatDate(item.captured_on)}</p>
+      </header>
+      <div className="coastal-columns">
+        <div className="coastal-detail">
+          {query.error ? (
+            <p className="error" role="alert">
+              {query.error.slice(0, 200)}
             </p>
           ) : null}
-          {alreadyReported ? (
-            <p className="muted">You reported this. A moderator will review it.</p>
-          ) : (
-            <form className="stack" action={reportMediaAction}>
-              <input type="hidden" name="media_id" value={id} />
-              <label>
-                Reason
-                <select name="reason" defaultValue="" required>
-                  <option value="" disabled>
-                    Choose a reason
-                  </option>
-                  {REPORT_REASONS.map((r) => (
-                    <option key={r.value} value={r.value}>
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Details (optional)
-                <textarea name="details" maxLength={500} />
-              </label>
-              <button type="submit" className="secondary">
-                Send report
-              </button>
-            </form>
-          )}
-        </section>
-      ) : null}
 
-      {isModerator ? (
-        <section className="panel" aria-labelledby="mod-heading">
-          <h2 id="mod-heading">Moderation</h2>
-          {modMsg ? (
-            <p className={modMsg.error ? "error" : "ok"} role="status">
-              {modMsg.text}
+          {deleting ? (
+            <section className="panel error" role="status" aria-labelledby="deleting-heading">
+              <h2 id="deleting-heading">Deletion not finished</h2>
+              <p>This item is hidden from everyone while it is being deleted.</p>
+              {isOwner ? (
+                <form action={deleteMediaAction}>
+                  <input type="hidden" name="id" value={id} />
+                  <button type="submit" className="danger">
+                    Finish deleting
+                  </button>
+                </form>
+              ) : null}
+            </section>
+          ) : null}
+
+          {item.status === "draft" && !deleting ? (
+            <p className="notice">Not published yet. Only you can see this.</p>
+          ) : null}
+          {item.status === "hidden" ? (
+            <p className="panel error" role="status">
+              Hidden by a moderator{item.hidden_reason ? `: ${item.hidden_reason}` : "."}
             </p>
           ) : null}
+
+          {preview}
+          <Link className="button secondary coastal-button" href={gallery}>Back to results</Link>
+        </div>
+        <div className="coastal-side-stack">
           {item.status === "published" && !deleting ? (
-            <HideForm mediaId={id} back="media" />
-          ) : (
-            <p className="muted">Status: {deleting ? "being deleted by the owner" : item.status}</p>
-          )}
-        </section>
-      ) : null}
-    </>
+            <a className="button coastal-button" href={`${src}?download=1`}>Download {item.kind}</a>
+          ) : null}
+
+          {isOwner && item.status === "draft" && !deleting ? (
+            <form action={publishFormAction} className="panel">
+              <input type="hidden" name="id" value={id} />
+              <button type="submit">Publish</button>
+            </form>
+          ) : null}
+
+          {isOwner && !deleting ? (
+            <section className="panel" aria-labelledby="owner-heading">
+              <h2 id="owner-heading">Your upload</h2>
+              {item.status !== "hidden" ? (
+                <form className="stack" action={updateCaptionAction}>
+                  <input type="hidden" name="id" value={id} />
+                  <label>
+                    Caption
+                    <textarea name="caption" defaultValue={item.caption ?? ""} maxLength={MAX_CAPTION} />
+                  </label>
+                  <button type="submit" className="secondary">
+                    Save caption
+                  </button>
+                </form>
+              ) : (
+                <p className="muted">Hidden items can&apos;t be edited or republished, but you can delete them.</p>
+              )}
+              <form action={deleteMediaAction}>
+                <input type="hidden" name="id" value={id} />
+                <button type="submit" className="danger">
+                  Delete permanently
+                </button>
+              </form>
+            </section>
+          ) : null}
+
+          {item.status === "published" && !isOwner ? (
+            <section className="panel" aria-labelledby="report-heading">
+              <h2 id="report-heading">Report</h2>
+              {reportMsg ? (
+                <p className={reportMsg.error ? "error" : "ok"} role="status">
+                  {reportMsg.text}
+                </p>
+              ) : null}
+              {alreadyReported ? (
+                <p className="muted">You reported this. A moderator will review it.</p>
+              ) : (
+                <form className="stack" action={reportMediaAction}>
+                  <input type="hidden" name="media_id" value={id} />
+                  <label>
+                    Reason
+                    <select name="reason" defaultValue="" required>
+                      <option value="" disabled>
+                        Choose a reason
+                      </option>
+                      {REPORT_REASONS.map((r) => (
+                        <option key={r.value} value={r.value}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Details (optional)
+                    <textarea name="details" maxLength={500} />
+                  </label>
+                  <button type="submit" className="secondary">
+                    Send report
+                  </button>
+                </form>
+              )}
+            </section>
+          ) : null}
+
+          {isModerator ? (
+            <section className="panel" aria-labelledby="mod-heading">
+              <h2 id="mod-heading">Moderation</h2>
+              {modMsg ? (
+                <p className={modMsg.error ? "error" : "ok"} role="status">
+                  {modMsg.text}
+                </p>
+              ) : null}
+              {item.status === "published" && !deleting ? (
+                <HideForm mediaId={id} back="media" />
+              ) : (
+                <p className="muted">Status: {deleting ? "being deleted by the owner" : item.status}</p>
+              )}
+            </section>
+          ) : null}
+        </div>
+      </div>
+    </CoastalShell>
   );
 }

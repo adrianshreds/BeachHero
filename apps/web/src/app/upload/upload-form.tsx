@@ -104,7 +104,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
 
   return (
     <form
-      className="stack"
+      className="panel stack"
       onSubmit={(e) => {
         e.preventDefault();
         void submit(e.currentTarget);
@@ -146,11 +146,16 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
         Caption (optional)
         <textarea name="caption" maxLength={MAX_CAPTION} />
       </label>
-      <p className="muted">Up to 50 MB. Clips up to {MAX_CLIP_SECONDS} seconds. Published media is public.</p>
       <button type="submit" disabled={busy}>
-        {busy ? phase.label : phase.step === "error" ? "Try again" : "Upload and publish"}
+        {phase.step === "error" ? "Try again" : "Upload and publish"}
       </button>
       <div id="upload-status" role="status" aria-live="polite">
+        {phase.step === "working" ? (
+          <div className="notice upload-progress">
+            <p>{phase.label}</p>
+            <progress aria-label={phase.label} />
+          </div>
+        ) : null}
         {phase.step === "error" ? <p className="error">{phase.message}</p> : null}
         {phase.step === "done" ? (
           <p className="ok">

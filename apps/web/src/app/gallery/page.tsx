@@ -32,13 +32,13 @@ export default async function GalleryPage({ searchParams }: Props) {
         <div className="coastal-columns">
           <div>
             {submitted ? (
-              <p className="coastal-alert" role="alert">
+              <p className="error" role="alert">
                 {!beach ? "Choose a beach from the list." : "Choose a valid date that is not in the future."}
               </p>
             ) : null}
             <SearchForm beaches={beaches} beach={beach?.id} date={typeof params.date === "string" ? params.date : undefined} />
           </div>
-          <aside className="coastal-help">
+          <aside className="panel coastal-help">
             <h2>Published footage</h2>
             <p>Choose a beach and surf date to find published photos and clips. You can view them without signing in.</p>
           </aside>
@@ -72,30 +72,30 @@ export default async function GalleryPage({ searchParams }: Props) {
             <div><dt>Date</dt><dd>{formatDate(date)}</dd></div>
           </dl>
           {items.length > 0 && !error ? (
-            <Link className="coastal-button coastal-button-secondary" href={editUrl}>Change search</Link>
+            <Link className="button secondary coastal-button" href={editUrl}>Change search</Link>
           ) : null}
         </div>
         <div className="coastal-results-list">
           {error ? (
             <>
-              <p className="coastal-alert" role="alert">Could not load media right now. Try again.</p>
-              <a className="coastal-button" href={resultUrl}>Try again</a>
-              <Link className="coastal-button coastal-button-secondary" href={editUrl}>Change search</Link>
+              <p className="error" role="alert">Could not load media right now. Try again.</p>
+              <a className="button coastal-button" href={resultUrl}>Try again</a>
+              <Link className="button secondary coastal-button" href={editUrl}>Change search</Link>
             </>
           ) : items.length === 0 ? (
             <>
-              <section className="coastal-note coastal-empty">
-                <h2>Nothing published for this beach and day yet.</h2>
-                <p>Try another date or beach, or check again later.</p>
+              <section className="panel coastal-note coastal-empty">
+                <h2>No captures from this beach on that date.</h2>
+                <p>Try another date or beach.</p>
               </section>
-              <Link className="coastal-button" href={editUrl}>Change search</Link>
-              <Link className="coastal-button coastal-button-secondary" href="/gallery">Back to footage</Link>
+              <Link className="button coastal-button" href={editUrl}>Change search</Link>
+              <Link className="button secondary coastal-button" href="/gallery">Back to footage</Link>
             </>
           ) : (
             <>
               <p className="coastal-count">{items.length} {items.length === 1 ? "result" : "results"}</p>
               <ul className="coastal-gallery" aria-label="Published media">
-                {items.map((item) => <MediaCard key={item.id} item={item} />)}
+                {items.map((item) => <MediaCard key={item.id} item={item} beach={beach.name} />)}
               </ul>
             </>
           )}
