@@ -90,7 +90,7 @@ export default async function MapPage({ searchParams }: Props) {
         </div>
         <div className={styles.column} id="beach-quick-view">
           <div aria-live="polite">
-            <h2>{beach.name}</h2>
+            <h2 id="beach-heading" tabIndex={-1}>{beach.name}</h2>
             <p className="muted">
               {selected ? `People who checked in during the last ${lifetime}` : "Recent check-ins"}
             </p>
@@ -117,7 +117,7 @@ export default async function MapPage({ searchParams }: Props) {
             <p className="error" role="alert">Could not load your check-in. <a href={returnTo}>Try again</a></p>
           ) : (
             <>
-              <BeachSuggestion names={Object.fromEntries(beaches.map(({ id, name }) => [id, name]))} />
+              <BeachSuggestion names={Object.fromEntries(beaches.map(({ id, name }) => [id, name]))} selected={beach.id} />
               <CheckInPanel beachId={beach.id} beachName={beach.name} checkIn={checkIn} lifetime={lifetime} />
             </>
           )}
