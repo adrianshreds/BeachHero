@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { after, test, type TestContext } from "node:test";
 import { createClient } from "@supabase/supabase-js";
 import type { Browser, Page } from "playwright";
@@ -14,6 +15,7 @@ import { fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
+import { HERO_6_INCLUDED, requireHighlightRows } from "./lib/shaka-expectation.mts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
 import { verifyClipFixture } from "./lib/verified-clip-fixture.mts";
@@ -94,8 +96,12 @@ function duration(minutes: number) {
 // One emailed link for the whole file; later tests reuse the signed-in cookies.
 type Session = { accountId: string; state: Awaited<ReturnType<ReturnType<Page["context"]>["storageState"]>> };
 let session: Session | undefined;
+let signInEmail: string | undefined;
+const accountFor = (email: string) => fixtures().sql(`select i.account_id from beachhero_private.better_auth_identities i
+  join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
 after(async () => {
-  if (session) await deleteAccountAndMedia(fixtures().admin, session.accountId);
+  const accountId = signInEmail ? accountFor(signInEmail) : "";
+  if (accountId) await deleteAccountAndMedia(fixtures().admin, accountId);
 });
 
 async function signedInPage(browser: Browser, init?: () => void) {
@@ -103,6 +109,7 @@ async function signedInPage(browser: Browser, init?: () => void) {
   if (!session) {
     const mail = localUrl("MAILPIT_URL");
     const email = `hero-5-${randomUUID()}@example.test`;
+    signInEmail = email;
     const first = await newMobilePage(browser, VIEWPORT);
     await fakeGoogle(first);
     await first.goto(`${app}/map?beach=dominical`);
@@ -112,8 +119,7 @@ async function signedInPage(browser: Browser, init?: () => void) {
     await redeem(first, (await mailLink(mail, app, email)).link, "/map?beach=dominical");
     await first.waitForURL((url) => url.pathname === "/map");
     await selectedHeading(first, "Playa Dominical").waitFor();
-    const accountId = fixtures().sql(`select i.account_id from beachhero_private.better_auth_identities i
-      join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
+    const accountId = accountFor(email);
     assert.ok(accountId);
     session = { accountId, state: await first.context().storageState() };
     await first.context().close();
@@ -192,13 +198,13 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   await assertSelected(page, "Playa Uvita", "uvita");
   assert.equal(await page.getByRole("region", { name: "Map of beaches" }).getByRole("button").count(), 5);
 
-  // Until HERO-6's function is in the database the page must say it could not
-  // load, never claim there are no Shakas.
-  const highlight = await guest.rpc("beach_shaka_highlight", { p_beach_id: "uvita" });
+  // Until HERO-6 is in the tree the page must say it could not load, never
+  // claim there are no Shakas. Once it is, the guest query has to work.
   await page.getByRole("heading", { name: "Most shakas · Last 12 hours" }).waitFor();
-  if (highlight.error) await page.getByText("Could not load the shaka highlight.", { exact: true }).waitFor();
-  else if (!highlight.data.length) await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
-  else await page.getByRole("link", { name: /View (clip|photo)/ }).waitFor();
+  if (!HERO_6_INCLUDED) await page.getByText("Could not load the shaka highlight.", { exact: true }).waitFor();
+  else if (!requireHighlightRows(await guest.rpc("beach_shaka_highlight", { p_beach_id: "uvita" })).length) {
+    await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
+  } else await page.getByRole("link", { name: /View (clip|photo)/ }).waitFor();
 
   for (const viewport of [{ width: 320, height: 640 }, VIEWPORT, { width: 1440, height: 900 }]) {
     await page.setViewportSize(viewport);
@@ -269,28 +275,26 @@ async function shakaFixtures(t: TestContext, count: number) {
   return { people, publish, react };
 }
 
-test("HERO-5: the quick view shows the beach's real Shaka winner, or says it cannot", { timeout: 60_000 }, async (t) => {
+// These register only with HERO-6 in the tree, and then must run in full.
+const withShakas: typeof test = ((...args: Parameters<typeof test>) =>
+  HERO_6_INCLUDED ? test(...args) : undefined) as typeof test;
+
+// The beach must be free of other Shakas. Refuse, writing nothing, if not.
+async function requireQuietBeach() {
+  assert.deepEqual(requireHighlightRows(await fixtures().guest.rpc("beach_shaka_highlight", { p_beach_id: "santa-teresa" })), [],
+    "Refusing: Santa Teresa already has Shakas here. Use a disposable database.");
+}
+
+withShakas("HERO-5: the quick view shows the beach's real Shaka winner", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const { guest, sql } = fixtures();
+  const { sql } = fixtures();
+  await requireQuietBeach();
   const browser = await launchTestBrowser(t);
   const page = await newMobilePage(browser, VIEWPORT);
   await fakeGoogle(page);
   const open = () => page.goto(`${app}/map?beach=santa-teresa`);
 
-  // Without HERO-6's migration the honest state is a load error. The winner
-  // checks below run once the function exists.
-  if ((await guest.rpc("beach_shaka_highlight", { p_beach_id: "santa-teresa" })).error) {
-    await open();
-    await page.getByText("Could not load the shaka highlight.", { exact: true }).waitFor();
-    assert.equal(await page.getByText("No shakas here in the last 12 hours.").count(), 0);
-    t.diagnostic("beach_shaka_highlight is not in this database; winner rendering was not exercised");
-    return;
-  }
-
-  // These checks need the beach to themselves. Refuse, writing nothing, if it has Shakas.
-  assert.deepEqual((await guest.rpc("beach_shaka_highlight", { p_beach_id: "santa-teresa" })).data, [],
-    "Refusing: Santa Teresa already has Shakas here. Use a disposable database.");
-  const { publish, react } = await shakaFixtures(t, 2);
+  const { people, publish, react } = await shakaFixtures(t, 2);
   const winner = await publish(`Winning wave ${randomUUID()}`);
   const other = await publish("Quieter wave");
 
@@ -322,8 +326,11 @@ test("HERO-5: the quick view shows the beach's real Shaka winner, or says it can
   await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
   await react(0, winner, true);
 
+  // Only this test's reactors on this test's captures are aged.
   sql(`update beachhero_private.shaka_reactions set reacted_at = reacted_at - interval '13 hours'
-    where media_id = any(pg_catalog.string_to_array(:'media', ',')::uuid[]);`, { media: `${winner},${other}` });
+    where media_id = any(pg_catalog.string_to_array(:'media', ',')::uuid[])
+      and account_id = any(pg_catalog.string_to_array(:'accounts', ',')::uuid[]);`,
+  { media: `${winner},${other}`, accounts: people.map(({ id }) => id).join(",") });
   await open();
   await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
   assert.equal(await page.getByRole("link", { name: /View (clip|photo)/ }).count(), 0);
@@ -346,9 +353,29 @@ test("HERO-5: the quick view shows the beach's real Shaka winner, or says it can
   await page.locator(`video[src="/api/media/${clip}"]`).waitFor();
 });
 
+withShakas("HERO-5: a failed highlight read is an error, never an empty beach", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const fault = process.env.BEACHHERO_TEST_SHAKA_FAULT;
+  assert.ok(fault, "Run through --checks, which provides the isolated Shaka read fault");
+  requireHighlightRows(await fixtures().guest.rpc("beach_shaka_highlight", { p_beach_id: "uvita" }));
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, VIEWPORT);
+  await fakeGoogle(page);
+  await writeFile(fault, JSON.stringify({ highlightBeach: "uvita" }));
+  t.after(() => writeFile(fault, "null"));
+  await page.goto(`${app}/map?beach=uvita`);
+  await page.getByText("Could not load the shaka highlight.", { exact: true }).waitFor();
+  assert.equal(await page.getByText("No shakas here in the last 12 hours.").count(), 0);
+  assert.equal(await page.locator("dl > div").count(), 2, "check-in totals still show");
+  assert.ok((await readFile(`${fault}.log`, "utf8")).split("\n").includes("highlight"), "the fault was applied");
+  await writeFile(fault, "null");
+  await page.getByRole("link", { name: "Try again", exact: true }).tap();
+  await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
+});
+
 test("HERO-5: sign in, confirm, change, move and leave; location only suggests", { timeout: 120_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const { sql, guest } = fixtures();
+  const { sql } = fixtures();
   const browser = await launchTestBrowser(t);
   const { page, context, rows, accountId } = await signedInPage(browser);
   const sent: string[] = [];
@@ -442,11 +469,13 @@ test("HERO-5: sign in, confirm, change, move and leave; location only suggests",
   await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Check out", exact: true }).count(), 0);
   assert.equal(rows(), "");
+});
 
-  // A person adds and removes a Shaka through the real button.
-  const existing = await guest.rpc("beach_shaka_highlight", { p_beach_id: "santa-teresa" });
-  if (existing.error) return;
-  assert.deepEqual(existing.data, [], "Refusing: Santa Teresa already has Shakas here. Use a disposable database.");
+withShakas("HERO-5: a person adds and removes a Shaka and the map follows", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  await requireQuietBeach();
+  const browser = await launchTestBrowser(t);
+  const { page } = await signedInPage(browser);
   const { publish, react } = await shakaFixtures(t, 1);
   const capture = await publish("Tapped wave");
   await react(0, capture, true);
