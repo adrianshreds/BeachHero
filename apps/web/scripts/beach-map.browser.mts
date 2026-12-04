@@ -1,20 +1,22 @@
 // HERO-5 map and check-ins. Google is always stood in for here: these checks
 // prove the page's own behaviour, not that Google draws a real map.
+// Writes are limited to accounts and captures made here, and totals are compared
+// with what was there before, so other rows in the database are left alone.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { test, type TestContext } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { createClient } from "@supabase/supabase-js";
-import { Pool } from "pg";
-import type { Page } from "playwright";
+import type { Browser, Page } from "playwright";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { storagePathFor } from "../src/lib/media/rules.ts";
-import { betterAuthDatabaseUrl, fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
+import { fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+import { verifyClipFixture } from "./lib/verified-clip-fixture.mts";
 
 const VIEWPORT = { width: 390, height: 844 };
 const BEACHES = ["Pavones", "Playa Dominical", "Playa Uvita", "Santa Teresa", "Tamarindo"];
@@ -72,6 +74,65 @@ function fixtures() {
   };
 }
 
+type Totals = { beach_id: string; surfing: number; filming: number; lifetime_minutes: number };
+const IDS: Record<string, string> = {
+  Pavones: "pavones", "Playa Dominical": "dominical", "Playa Uvita": "uvita", "Santa Teresa": "santa-teresa", Tamarindo: "tamarindo",
+};
+
+async function totals() {
+  const { data, error } = await fixtures().guest.rpc("beach_activity");
+  assert.ifError(error);
+  return Object.fromEntries((data as Totals[]).map((row) => [row.beach_id, row]));
+}
+const summary = (row: Totals, surfing = 0, filming = 0) =>
+  `${row.surfing + surfing} surfing · ${row.filming + filming} behind a camera`;
+function duration(minutes: number) {
+  const hours = minutes / 60;
+  return Number.isInteger(hours) ? `${hours} ${hours === 1 ? "hour" : "hours"}` : `${minutes} minutes`;
+}
+
+// One emailed link for the whole file; later tests reuse the signed-in cookies.
+type Session = { accountId: string; state: Awaited<ReturnType<ReturnType<Page["context"]>["storageState"]>> };
+let session: Session | undefined;
+after(async () => {
+  if (session) await deleteAccountAndMedia(fixtures().admin, session.accountId);
+});
+
+async function signedInPage(browser: Browser, init?: () => void) {
+  const app = localUrl("APP_URL");
+  if (!session) {
+    const mail = localUrl("MAILPIT_URL");
+    const email = `hero-5-${randomUUID()}@example.test`;
+    const first = await newMobilePage(browser, VIEWPORT);
+    await fakeGoogle(first);
+    await first.goto(`${app}/map?beach=dominical`);
+    await first.getByRole("link", { name: "Sign in to check in", exact: true }).tap();
+    await first.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/map?beach=dominical");
+    await requestLink(first, email);
+    await redeem(first, (await mailLink(mail, app, email)).link, "/map?beach=dominical");
+    await first.waitForURL((url) => url.pathname === "/map");
+    await selectedHeading(first, "Playa Dominical").waitFor();
+    const accountId = fixtures().sql(`select i.account_id from beachhero_private.better_auth_identities i
+      join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
+    assert.ok(accountId);
+    session = { accountId, state: await first.context().storageState() };
+    await first.context().close();
+  }
+  const context = await browser.newContext({
+    viewport: VIEWPORT, locale: "en-US", isMobile: true, hasTouch: true, storageState: session.state,
+  });
+  context.setDefaultTimeout(8_000);
+  if (init) await context.addInitScript(init);
+  const page = await context.newPage();
+  await fakeGoogle(page);
+  const accountId = session.accountId;
+  const rows = () => fixtures().sql(`select coalesce(string_agg(beach_id || ':' || activity, ','), '')
+    from beachhero_private.beach_check_ins where account_id = :'id';`, { id: accountId });
+  const clearCheckIn = () => fixtures().sql("delete from beachhero_private.beach_check_ins where account_id = :'id';", { id: accountId });
+  clearCheckIn();
+  return { page, context, rows, accountId };
+}
+
 const beachList = (page: Page) => page.getByRole("navigation", { name: "Beaches", exact: true });
 const listItem = (page: Page, name: string) => beachList(page).getByRole("link", { name: new RegExp(`^${name}`) });
 const pin = (page: Page, name: string) =>
@@ -91,8 +152,8 @@ async function assertSelected(page: Page, name: string, id: string) {
 
 test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone and desktop", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const { guest, sql } = fixtures();
-  sql("delete from beachhero_private.beach_check_ins;", {});
+  const { guest } = fixtures();
+  const before = await totals();
   const browser = await launchTestBrowser(t);
   const page = await newMobilePage(browser, VIEWPORT);
   const requests: URL[] = [];
@@ -104,9 +165,9 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   assert.equal(await page.getByRole("navigation", { name: "Main" })
     .getByRole("link", { name: "Beaches", exact: true }).getAttribute("aria-current"), "page");
   for (const name of BEACHES) {
-    assert.equal(await listItem(page, name).textContent(), `${name}0 surfing · 0 behind a camera`);
+    assert.equal(await listItem(page, name).textContent(), name + summary(before[IDS[name]]));
   }
-  await page.getByText("People who checked in during the last 2 hours", { exact: true }).waitFor();
+  await page.getByText(`People who checked in during the last ${duration(before.pavones.lifetime_minutes)}`, { exact: true }).waitFor();
   await page.getByRole("link", { name: "Sign in to check in", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: /Check in at|Use my location/ }).count(), 0);
 
@@ -135,9 +196,9 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   // load, never claim there are no Shakas.
   const highlight = await guest.rpc("beach_shaka_highlight", { p_beach_id: "uvita" });
   await page.getByRole("heading", { name: "Most shakas · Last 12 hours" }).waitFor();
-  await page.getByText(highlight.error
-    ? "Could not load the shaka highlight." : "No shakas here in the last 12 hours.", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("link", { name: /View (clip|photo)/ }).count(), 0);
+  if (highlight.error) await page.getByText("Could not load the shaka highlight.", { exact: true }).waitFor();
+  else if (!highlight.data.length) await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
+  else await page.getByRole("link", { name: /View (clip|photo)/ }).waitFor();
 
   for (const viewport of [{ width: 320, height: 640 }, VIEWPORT, { width: 1440, height: 900 }]) {
     await page.setViewportSize(viewport);
@@ -187,16 +248,18 @@ async function shakaFixtures(t: TestContext, count: number) {
     people.push({ id: data.user.id, api });
     await signInFixtureByEmail(admin, api, email);
   }
-  const publish = async (caption: string) => {
+  const publish = async (caption: string, kind: "photo" | "clip" = "photo") => {
     const [owner] = people;
     const id = randomUUID();
-    const path = storagePathFor(owner.id, id, "jpg");
-    const bytes = readFileSync(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
+    const [ext, contentType] = kind === "photo" ? ["jpg", "image/jpeg"] as const : ["mp4", "video/mp4"] as const;
+    const path = storagePathFor(owner.id, id, ext);
+    const bytes = readFileSync(new URL(`./fixtures/synthetic-${kind}.${ext}`, import.meta.url));
     assert.ifError((await owner.api.from("media").insert({
-      id, kind: "photo", content_type: "image/jpeg", storage_path: path,
+      id, kind, content_type: contentType, storage_path: path,
       beach_id: "santa-teresa", captured_on: "2000-05-01", caption,
     })).error);
-    assert.ifError((await owner.api.storage.from("media").upload(path, bytes, { contentType: "image/jpeg" })).error);
+    assert.ifError((await owner.api.storage.from("media").upload(path, bytes, { contentType })).error);
+    if (kind === "clip") await verifyClipFixture(fixtures().sql, owner.api, owner.id, id);
     assert.equal((await owner.api.rpc("publish_media", { p_media_id: id })).data, "published");
     return id;
   };
@@ -224,6 +287,9 @@ test("HERO-5: the quick view shows the beach's real Shaka winner, or says it can
     return;
   }
 
+  // These checks need the beach to themselves. Refuse, writing nothing, if it has Shakas.
+  assert.deepEqual((await guest.rpc("beach_shaka_highlight", { p_beach_id: "santa-teresa" })).data, [],
+    "Refusing: Santa Teresa already has Shakas here. Use a disposable database.");
   const { publish, react } = await shakaFixtures(t, 2);
   const winner = await publish(`Winning wave ${randomUUID()}`);
   const other = await publish("Quieter wave");
@@ -256,49 +322,43 @@ test("HERO-5: the quick view shows the beach's real Shaka winner, or says it can
   await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
   await react(0, winner, true);
 
-  sql("update beachhero_private.shaka_reactions set reacted_at = reacted_at - interval '13 hours';", {});
+  sql(`update beachhero_private.shaka_reactions set reacted_at = reacted_at - interval '13 hours'
+    where media_id = any(pg_catalog.string_to_array(:'media', ',')::uuid[]);`, { media: `${winner},${other}` });
   await open();
   await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
   assert.equal(await page.getByRole("link", { name: /View (clip|photo)/ }).count(), 0);
+
+  // A winning clip is a labelled tile: the map never asks for the video.
+  const clip = await publish("Winning clip", "clip");
+  await react(1, clip, true);
+  const media: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.includes(clip) && request.url().includes("/api/media/")) media.push(request.url());
+    if (request.url().includes("/storage/v1/")) media.push(request.url());
+  });
+  await page.goto(`${app}/map?beach=santa-teresa`, { waitUntil: "networkidle" });
+  const tile = page.getByRole("link", { name: /Clip Winning clip .*1 shaka · View clip/ });
+  await tile.waitFor();
+  assert.equal(await page.locator("video").count(), 0);
+  assert.deepEqual(media, []);
+  await tile.tap();
+  await page.waitForURL((url) => url.pathname === `/media/${clip}`);
+  await page.locator(`video[src="/api/media/${clip}"]`).waitFor();
 });
 
 test("HERO-5: sign in, confirm, change, move and leave; location only suggests", { timeout: 120_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const mail = localUrl("MAILPIT_URL");
-  const { admin, sql } = fixtures();
-  sql("delete from beachhero_private.beach_check_ins;", {});
-  // This file's one email must not spend the allowance other files measure.
-  const authDb = new Pool({ connectionString: betterAuthDatabaseUrl(process.env.BEACHHERO_AUTH_DB_URL ?? "").href, max: 1 });
-  const clearBudget = () => authDb.query("delete from better_auth.auth_budget");
-  await clearBudget();
-  const email = `hero-5-${randomUUID()}@example.test`;
-  t.after(async () => {
-    const account = sql(`select i.account_id from beachhero_private.better_auth_identities i
-      join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
-    if (account) await deleteAccountAndMedia(admin, account);
-    await clearBudget();
-    await authDb.end();
-  });
-  const rows = () => sql(`select coalesce(string_agg(beach_id || ':' || activity, ','), '')
-    from beachhero_private.beach_check_ins;`, {});
-
+  const { sql, guest } = fixtures();
   const browser = await launchTestBrowser(t);
-  const page = await newMobilePage(browser, VIEWPORT);
-  const context = page.context();
-  await fakeGoogle(page);
+  const { page, context, rows, accountId } = await signedInPage(browser);
   const sent: string[] = [];
   page.on("request", (request) => sent.push(`${request.url()} ${request.postData() ?? ""}`));
-
+  const before = await totals();
   await page.goto(`${app}/map?beach=dominical`);
-  await page.getByRole("link", { name: "Sign in to check in", exact: true }).tap();
-  await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/map?beach=dominical");
-  await requestLink(page, email);
-  await redeem(page, (await mailLink(mail, app, email)).link, "/map?beach=dominical");
-  await page.waitForURL((url) => url.pathname === "/map");
   await selectedHeading(page, "Playa Dominical").waitFor();
 
-  const session = page.getByRole("region", { name: "Your session" });
-  const status = session.getByRole("status");
+  const region = page.getByRole("region", { name: "Your session" });
+  const status = region.getByRole("status");
   const locate = page.getByRole("button", { name: "Use my location to suggest a beach", exact: true });
   await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
   assert.equal(await page.evaluate(async () => (await navigator.permissions.query({ name: "geolocation" })).state), "prompt");
@@ -327,9 +387,15 @@ test("HERO-5: sign in, confirm, change, move and leave; location only suggests",
   sent.length = 0;
   await locate.tap();
   await page.getByText("You appear to be at Tamarindo. This is an estimate: nothing is counted until you check in.", { exact: true }).waitFor();
-  await page.waitForURL((url) => url.searchParams.get("beach") === "tamarindo");
-  await selectedHeading(page, "Tamarindo").waitFor();
-  assert.equal(rows(), "", "a suggestion never counts anyone");
+  // The suggestion alone changes neither the address, the page nor the map.
+  const pans = () => page.evaluate(() => (window as unknown as { __maps: { pans: unknown[] } }).__maps.pans.length);
+  assert.equal(new URL(page.url()).searchParams.get("beach"), "pavones");
+  await selectedHeading(page, "Pavones").waitFor();
+  assert.equal(await pans(), 0);
+  assert.ok(!sent.some((request) => request.includes("tamarindo")), "the suggestion is not sent anywhere");
+  await page.getByRole("button", { name: "Show Tamarindo", exact: true }).tap();
+  await assertSelected(page, "Tamarindo", "tamarindo");
+  assert.equal(rows(), "", "showing a suggestion never counts anyone");
 
   const confirm = page.getByRole("button", { name: "Check in at Tamarindo", exact: true });
   await page.getByRole("radio", { name: "Surfing", exact: true }).check();
@@ -337,9 +403,9 @@ test("HERO-5: sign in, confirm, change, move and leave; location only suggests",
   await status.filter({ hasText: /You are counted at Tamarindo as surfing until \d/ }).waitFor();
   assert.equal(rows(), "tamarindo:surfing");
   const tile = (label: string) => page.locator("dl > div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
-  assert.equal(await tile("Surfing").textContent(), "1");
-  assert.equal(await tile("Behind a camera").textContent(), "0");
-  assert.ok((await listItem(page, "Tamarindo").textContent())?.includes("1 surfing · 0 behind a camera"));
+  assert.equal(await tile("Surfing").textContent(), String(before.tamarindo.surfing + 1));
+  assert.equal(await tile("Behind a camera").textContent(), String(before.tamarindo.filming));
+  assert.ok((await listItem(page, "Tamarindo").textContent())?.includes(summary(before.tamarindo, 1, 0)));
   for (const request of sent) {
     for (const value of [latitude, longitude]) {
       assert.ok(!request.includes(String(value)), "the device position never leaves the page");
@@ -357,7 +423,7 @@ test("HERO-5: sign in, confirm, change, move and leave; location only suggests",
   await page.getByRole("button", { name: "Move to Playa Uvita", exact: true }).tap();
   await status.filter({ hasText: "You are counted at Playa Uvita" }).waitFor();
   assert.equal(rows(), "uvita:filming");
-  assert.ok((await listItem(page, "Tamarindo").textContent())?.includes("0 surfing · 0 behind a camera"));
+  assert.ok((await listItem(page, "Tamarindo").textContent())?.includes(summary(before.tamarindo)));
 
   for (const viewport of [{ width: 320, height: 640 }, { width: 1440, height: 900 }, VIEWPORT]) {
     await page.setViewportSize(viewport);
@@ -365,10 +431,10 @@ test("HERO-5: sign in, confirm, change, move and leave; location only suggests",
   }
 
   // An expired check-in is not presented as current.
-  sql("update beachhero_private.beach_check_ins set expires_at = now() - interval '1 second';", {});
+  sql("update beachhero_private.beach_check_ins set expires_at = now() - interval '1 second' where account_id = :'id';", { id: accountId });
   await page.reload();
   await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
-  assert.equal(await tile("Behind a camera").textContent(), "0");
+  assert.equal(await tile("Behind a camera").textContent(), String((await totals()).uvita.filming));
 
   await page.getByRole("button", { name: "Check in at Playa Uvita", exact: true }).tap();
   await status.filter({ hasText: "You are counted at Playa Uvita as surfing" }).waitFor();
@@ -377,7 +443,10 @@ test("HERO-5: sign in, confirm, change, move and leave; location only suggests",
   assert.equal(await page.getByRole("button", { name: "Check out", exact: true }).count(), 0);
   assert.equal(rows(), "");
 
-  if ((await fixtures().guest.rpc("beach_shaka_highlight", { p_beach_id: "santa-teresa" })).error) return;
+  // A person adds and removes a Shaka through the real button.
+  const existing = await guest.rpc("beach_shaka_highlight", { p_beach_id: "santa-teresa" });
+  if (existing.error) return;
+  assert.deepEqual(existing.data, [], "Refusing: Santa Teresa already has Shakas here. Use a disposable database.");
   const { publish, react } = await shakaFixtures(t, 1);
   const capture = await publish("Tapped wave");
   await react(0, capture, true);
@@ -397,4 +466,244 @@ test("HERO-5: sign in, confirm, change, move and leave; location only suggests",
   await react(0, capture, false);
   await page.reload();
   await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
+});
+
+// Location and permission answers are held until the test releases them.
+function holdLocation() {
+  type Held = { positions: PositionCallback[]; permissions: ((status: { state: string }) => void)[] };
+  const held: Held = { positions: [], permissions: [] };
+  (window as unknown as { __geo: Held }).__geo = held;
+  navigator.geolocation.getCurrentPosition = (ok) => {
+    held.positions.push(ok);
+  };
+  navigator.permissions.query = () => new Promise((resolve) => {
+    held.permissions.push(resolve as (status: { state: string }) => void);
+  });
+  let hidden = false;
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => hidden ? "hidden" : "visible" });
+  (window as unknown as { __hide: (value: boolean) => void }).__hide = (value) => {
+    hidden = value;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+}
+
+function delayed(page: Page) {
+  type Geo = { positions: PositionCallback[]; permissions: ((status: { state: string }) => void)[] };
+  const [latitude, longitude] = BEACH_PLACES.tamarindo.outline![0];
+  return {
+    lookups: () => page.evaluate(() => (window as unknown as { __geo: Geo }).__geo.positions.length),
+    asked: () => page.waitForFunction(() => (window as unknown as { __geo: Geo }).__geo.permissions.length > 0),
+    grant: () => page.evaluate(async () => {
+      for (const resolve of (window as unknown as { __geo: Geo }).__geo.permissions) resolve({ state: "granted" });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }),
+    // Answer the newest lookup as if the person were on Tamarindo.
+    answer: () => page.evaluate(async ([lat, lng]) => {
+      (window as unknown as { __geo: Geo }).__geo.positions.at(-1)!(
+        { coords: { latitude: lat, longitude: lng, accuracy: 12 } } as GeolocationPosition);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }, [latitude, longitude]),
+    hide: (value: boolean) => page.evaluate((next) => (window as unknown as { __hide: (v: boolean) => void }).__hide(next), value),
+    pans: () => page.evaluate(() => (window as unknown as { __maps: { pans: unknown[] } }).__maps.pans),
+  };
+}
+
+test("HERO-5: late permission and location answers never override the person", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const { page } = await signedInPage(browser, holdLocation);
+  const geo = delayed(page);
+  const locate = page.getByRole("button", { name: "Use my location to suggest a beach", exact: true });
+  const show = page.getByRole("button", { name: "Show Tamarindo", exact: true });
+  const suggestion = page.getByText(/You appear to be at/);
+  const beach = () => new URL(page.url()).searchParams.get("beach");
+  const open = async () => {
+    await page.goto(`${app}/map?beach=dominical`);
+    await pin(page, "Playa Uvita").waitFor();
+    await geo.asked();
+  };
+  const dropped = async () => {
+    assert.equal(await suggestion.count(), 0);
+    assert.equal(await show.count(), 0);
+    assert.equal(await locate.getAttribute("aria-disabled"), null, "a new lookup can be started");
+  };
+
+  // An explicit link stays, even when the automatic lookup answers late.
+  await open();
+  await geo.grant();
+  assert.equal(await geo.lookups(), 1);
+  await geo.answer();
+  await show.waitFor();
+  assert.equal(beach(), "dominical");
+  await selectedHeading(page, "Playa Dominical").waitFor();
+  assert.deepEqual(await geo.pans(), []);
+
+  // So does a deliberate choice from the list, or a pin, made while waiting.
+  await locate.tap();
+  await listItem(page, "Pavones").tap();
+  await assertSelected(page, "Pavones", "pavones");
+  await geo.answer();
+  await dropped();
+  assert.equal(beach(), "pavones");
+
+  await locate.tap();
+  await pin(page, "Playa Uvita").tap();
+  await assertSelected(page, "Playa Uvita", "uvita");
+  await geo.answer();
+  await dropped();
+  assert.equal(beach(), "uvita");
+  assert.deepEqual(await geo.pans(), [BEACH_PLACES.pavones.position, BEACH_PLACES.uvita.position]);
+
+  // Hiding the tab and returning drops the pending answer.
+  await locate.tap();
+  await geo.hide(true);
+  await geo.hide(false);
+  await geo.answer();
+  await dropped();
+  assert.equal(beach(), "uvita");
+
+  // A permission answer after hide and return starts nothing.
+  await open();
+  await geo.hide(true);
+  await geo.hide(false);
+  await geo.grant();
+  assert.equal(await geo.lookups(), 0);
+  await dropped();
+
+  // Nor does one that arrives after another beach was chosen.
+  await open();
+  await listItem(page, "Tamarindo").tap();
+  await assertSelected(page, "Tamarindo", "tamarindo");
+  await geo.grant();
+  assert.equal(await geo.lookups(), 0);
+
+  // Leaving the map drops both: nothing navigates back.
+  await open();
+  await locate.tap();
+  await page.getByRole("banner").getByRole("link", { name: "Find footage", exact: true }).tap();
+  await page.waitForURL((url) => url.pathname === "/gallery");
+  await geo.grant();
+  await geo.answer();
+  assert.equal(await geo.lookups(), 1);
+  assert.equal(new URL(page.url()).pathname, "/gallery");
+});
+
+test("HERO-5: keyboard focus survives location, check-in and checkout without duplicates", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const { page, rows } = await signedInPage(browser, holdLocation);
+  const geo = delayed(page);
+
+  // Server actions are held until released, and counted.
+  let posts = 0;
+  let release: () => void = () => undefined;
+  let gate: Promise<void> | undefined;
+  await page.route(`${app}/map**`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posts += 1;
+    await gate;
+    return route.continue();
+  });
+  const hold = () => {
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+  };
+
+  const focused = () => page.evaluate(() => {
+    const element = document.activeElement as HTMLElement | null;
+    if (!element || element === document.body) return "body";
+    if (element instanceof HTMLInputElement) return `radio ${element.value}`;
+    return element.textContent?.trim() ?? element.tagName;
+  });
+  const tabTo = async (name: string) => {
+    for (let presses = 0; presses < 60; presses++) {
+      await page.keyboard.press("Tab");
+      if (await focused() === name) return;
+    }
+    assert.fail(`Tab never reached ${name}`);
+  };
+  const expectFocus = async (name: string | RegExp) => {
+    const found = await focused();
+    if (typeof name === "string") assert.equal(found, name);
+    else assert.match(found, name);
+  };
+  const status = page.getByRole("region", { name: "Your session" }).getByRole("status");
+  const settled = async (text: string) => {
+    await status.filter({ hasText: text }).waitFor();
+    await page.waitForFunction(() => !document.querySelector('button[aria-disabled="true"]'));
+  };
+  const posted = async (count: number) => {
+    for (let wait = 0; wait < 50 && posts < count; wait++) await page.waitForTimeout(100);
+    await page.waitForTimeout(300);
+    assert.equal(posts, count);
+  };
+
+  await page.goto(`${app}/map?beach=pavones`);
+  await pin(page, "Pavones").waitFor();
+
+  // Location: repeats while pending are ignored and focus stays.
+  await tabTo("Use my location to suggest a beach");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Space");
+  assert.equal(await geo.lookups(), 1);
+  await expectFocus("Use my location to suggest a beach");
+  await geo.answer();
+  await expectFocus("Use my location to suggest a beach");
+  await page.keyboard.press("Tab");
+  await expectFocus("Show Tamarindo");
+  await page.keyboard.press("Enter");
+  await assertSelected(page, "Tamarindo", "tamarindo");
+  await expectFocus("Tamarindo");
+
+  // Check in: one request, focus stays on the button that now renews.
+  await tabTo("radio surfing");
+  await page.keyboard.press("ArrowRight");
+  await expectFocus("radio filming");
+  await page.keyboard.press("Tab");
+  await expectFocus("Check in at Tamarindo");
+  hold();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Space");
+  await posted(1);
+  await expectFocus("Saving…");
+  release();
+  await settled("You are counted at Tamarindo as behind a camera");
+  await expectFocus("Update or renew at Tamarindo");
+  assert.equal(posts, 1);
+  assert.equal(rows(), "tamarindo:filming");
+
+  // Check out removes its own button: continue from the status.
+  await page.keyboard.press("Tab");
+  await expectFocus("Check out");
+  hold();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await posted(2);
+  await expectFocus("Checking out…");
+  release();
+  await settled("You are not counted at any beach.");
+  await expectFocus("You are not counted at any beach.");
+  assert.equal(posts, 2);
+  assert.equal(rows(), "");
+
+  // If the person moves on while it runs, focus is not taken back.
+  await tabTo("Check in at Tamarindo");
+  gate = undefined;
+  await page.keyboard.press("Enter");
+  await settled("You are counted at Tamarindo");
+  await page.keyboard.press("Tab");
+  await expectFocus("Check out");
+  hold();
+  await page.keyboard.press("Enter");
+  await posted(4);
+  await page.keyboard.press("Shift+Tab");
+  const chosen = await focused();
+  assert.notEqual(chosen, "Checking out…");
+  release();
+  await settled("You are not counted at any beach.");
+  await expectFocus(/^(Check in at Tamarindo|Update or renew at Tamarindo)$/);
+  assert.equal(rows(), "");
 });

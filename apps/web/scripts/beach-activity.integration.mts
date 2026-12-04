@@ -1,4 +1,6 @@
-// HERO-5 check-ins against the disposable local stack. Synthetic accounts only.
+// HERO-5 check-ins against a disposable local stack. Synthetic accounts only.
+// Writes are limited to the accounts made here; settings are changed only inside
+// rolled-back transactions; totals are compared with what was there before.
 // Env: NEXT_PUBLIC_SUPABASE_URL, a publishable key, SUPABASE_SERVICE_ROLE_KEY
 // and SUPABASE_DB_URL.
 import assert from "node:assert/strict";
@@ -41,8 +43,11 @@ async function totals() {
 }
 async function counts(beach: string) {
   const row = (await totals())[beach];
-  return [row.surfing, row.filming];
+  return [row.surfing - baseline[beach].surfing, row.filming - baseline[beach].filming];
 }
+// Totals added since this run began, so other people's check-ins are left alone.
+let baseline: Record<string, Row>;
+const total = (all: Record<string, Row>) => Object.values(all).reduce((sum, row) => sum + row.surfing + row.filming, 0);
 const rows = (id: string) => Number(sql("select count(*) from beachhero_private.beach_check_ins where account_id = :'id';", { id }));
 const mine = async (client: SupabaseClient) => {
   const { data, error } = await client.rpc("my_beach_check_in");
@@ -55,12 +60,11 @@ const checkIn = (client: SupabaseClient, beach: string, activity: string) =>
 let first: Actor;
 let second: Actor;
 before(async () => {
-  sql("delete from beachhero_private.beach_check_ins;", {});
+  baseline = await totals();
   first = await actor();
   second = await actor();
 });
 after(async () => {
-  sql("update beachhero_private.check_in_settings set lifetime = interval '2 hours';", {});
   for (const id of created) await deleteAccountAndMedia(admin, id);
 });
 
@@ -68,7 +72,8 @@ test("HERO-5: guests read two totals per beach and nothing else", async () => {
   const all = await totals();
   assert.deepEqual(Object.keys(all).sort(), ["dominical", "pavones", "santa-teresa", "tamarindo", "uvita"]);
   assert.deepEqual(Object.keys(all.pavones).sort(), ["beach_id", "filming", "lifetime_minutes", "surfing"]);
-  assert.equal(all.pavones.lifetime_minutes, 120);
+  assert.equal(sql(`select column_default from information_schema.columns where table_schema = 'beachhero_private'
+    and table_name = 'check_in_settings' and column_name = 'lifetime';`, {}), "'02:00:00'::interval");
   for (const [name, args] of [["my_beach_check_in", {}], ["check_out_of_beach", {}],
     ["check_in_to_beach", { p_beach_id: "pavones", p_activity: "surfing" }]] as const) {
     assert.ok((await guest.rpc(name, args)).error, `guest ${name}`);
@@ -118,7 +123,7 @@ test("HERO-5: concurrent requests leave exactly one check-in", async () => {
     checkIn(first.client, beaches[index % 5], index % 2 ? "surfing" : "filming")));
   for (const result of results) assert.ifError(result.error);
   assert.equal(rows(first.id), 1);
-  assert.equal(Object.values(await totals()).reduce((sum, row) => sum + row.surfing + row.filming, 0), 1);
+  assert.equal(total(await totals()) - total(baseline), 1);
   assert.ifError((await first.client.rpc("check_out_of_beach")).error);
 });
 
@@ -126,7 +131,8 @@ test("HERO-5: an expired check-in stops counting, is purged, and can be renewed"
   const start = Date.now();
   assert.ifError((await checkIn(first.client, "tamarindo", "surfing")).error);
   const lifetime = Date.parse((await mine(first.client)).expires_at) - start;
-  assert.ok(lifetime > 119 * 60_000 && lifetime < 121 * 60_000, `two hour default, got ${lifetime}`);
+  const configured = baseline.tamarindo.lifetime_minutes * 60_000;
+  assert.ok(Math.abs(lifetime - configured) < 60_000, `configured lifetime, got ${lifetime}`);
   sql("update beachhero_private.beach_check_ins set expires_at = now() - interval '1 second' where account_id = :'id';", { id: first.id });
   assert.deepEqual(await counts("tamarindo"), [0, 0]);
   assert.equal(await mine(first.client), undefined);
@@ -138,15 +144,19 @@ test("HERO-5: an expired check-in stops counting, is purged, and can be renewed"
 });
 
 test("HERO-5: an operator can change the lifetime within bounds; clients cannot", async () => {
-  sql("update beachhero_private.check_in_settings set lifetime = interval '45 minutes';", {});
-  const start = Date.now();
-  assert.ifError((await checkIn(first.client, "tamarindo", "surfing")).error);
-  const lifetime = Date.parse((await mine(first.client)).expires_at) - start;
-  assert.ok(lifetime > 44 * 60_000 && lifetime < 46 * 60_000);
-  assert.equal((await totals()).pavones.lifetime_minutes, 45);
-  assert.throws(() => sql("update beachhero_private.check_in_settings set lifetime = interval '2 days';", {}), /check/i);
-  assert.ok((await first.client.schema("beachhero_private").from("check_in_settings").update({ lifetime: "9 hours" })).error);
-  sql("update beachhero_private.check_in_settings set lifetime = interval '2 hours';", {});
+  // One rolled-back transaction: nothing outside it ever sees the new value.
+  const seconds = sql(`begin;
+    update beachhero_private.check_in_settings set lifetime = interval '45 minutes';
+    select pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', :'id')::text, true) \g /dev/null
+    select pg_catalog.set_config('request.jwt.claim.sub', :'id', true) \g /dev/null
+    select round(extract(epoch from public.check_in_to_beach('tamarindo', 'surfing') - pg_catalog.clock_timestamp()));
+    rollback;`, { id: first.id });
+  assert.ok(Math.abs(Number(seconds) - 45 * 60) < 5, `45 minute check-in, got ${seconds}`);
+  assert.throws(() => sql(`begin; update beachhero_private.check_in_settings set lifetime = interval '2 days'; rollback;`, {}),
+    /check constraint/i);
+  assert.ok((await first.client.schema("beachhero_private").from("check_in_settings").update({ lifetime: "9 hours" })
+    .not("lifetime", "is", null)).error);
+  assert.equal((await totals()).pavones.lifetime_minutes, baseline.pavones.lifetime_minutes);
 });
 
 test("HERO-5: account deletion removes the count and a stale session cannot add it back", async () => {

@@ -19,6 +19,8 @@ async function highlight(supabase: SupabaseClient, beachId: string): Promise<Hig
   return { ...(media.data as Omit<Highlight, "shakas">), shakas: Number(top.shaka_count) };
 }
 
+// A photo shows its small rendition. Clips have none, so they get a labelled
+// tile: the original is fetched only on the capture's own page.
 export async function ShakaHighlight({ supabase, beachId }: { supabase: SupabaseClient; beachId: string }) {
   const item = await highlight(supabase, beachId);
   return (
@@ -36,7 +38,7 @@ export async function ShakaHighlight({ supabase, beachId }: { supabase: Supabase
           <span className={styles.thumb}>
             {item.kind === "photo"
               ? <img src={`/api/media/${item.id}?preview=card`} alt="" />
-              : <video src={`/api/media/${item.id}#t=0.1`} preload="metadata" muted playsInline aria-hidden="true" />}
+              : <span className={styles.clipTile}><span aria-hidden="true">▶</span> Clip</span>}
           </span>
           <span>
             <strong>{item.caption ?? (item.kind === "clip" ? "Surf clip" : "Surf photo")}</strong>
