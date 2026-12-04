@@ -137,7 +137,7 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   await page.getByRole("heading", { name: "Most shakas · Last 12 hours" }).waitFor();
   await page.getByText(highlight.error
     ? "Could not load the shaka highlight." : "No shakas here in the last 12 hours.", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("link", { name: /View clip/ }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: /View (clip|photo)/ }).count(), 0);
 
   for (const viewport of [{ width: 320, height: 640 }, VIEWPORT, { width: 1440, height: 900 }]) {
     await page.setViewportSize(viewport);
@@ -224,7 +224,7 @@ test("HERO-5: the quick view shows the beach's real Shaka winner, or says it can
     assert.ifError((await api.rpc("set_capture_shaka", { p_media_id: media, p_active: true })).error);
   }
   await open();
-  const link = page.getByRole("link", { name: /Winning wave .*2 shakas · View clip/ });
+  const link = page.getByRole("link", { name: /Winning wave .*2 shakas · View photo/ });
   await link.waitFor();
   assert.equal(await link.getAttribute("href"), `/media/${winner}`);
   await page.waitForFunction((id) =>
@@ -236,7 +236,7 @@ test("HERO-5: the quick view shows the beach's real Shaka winner, or says it can
   sql("update beachhero_private.shaka_reactions set reacted_at = reacted_at - interval '13 hours';", {});
   await open();
   await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("link", { name: /View clip/ }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: /View (clip|photo)/ }).count(), 0);
 });
 
 test("HERO-5: sign in, confirm, change, move and leave; location only suggests", { timeout: 120_000 }, async (t) => {
