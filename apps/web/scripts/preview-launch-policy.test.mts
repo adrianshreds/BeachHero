@@ -109,3 +109,25 @@ test("loopback binding checks fail closed with synthetic network and port metada
   assert.throws(() => assertLoopbackBindings(metadata.split("\n")[0], network, project, ports), /not published/);
   assert.throws(() => assertLoopbackBindings(metadata + "\n" + container("other", { "9000/tcp": onPort(65000) }), network, project, ports), /unexpected/);
 });
+
+test("each verification process receives only the secrets its role needs", () => {
+  const values = (...names: string[]) => Object.fromEntries(names.map((name) => [name, sentinel]));
+  const publicNames = Object.keys(publicConfig);
+  const roles = {
+    sql: ["PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD"],
+    reader: [...publicNames, "SUPABASE_SERVICE_ROLE_KEY"],
+    lifecycle: [...publicNames, "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL", "APP_URL", "APP_ORIGIN",
+      "BEACHHERO_OIDC_ISSUER", "BEACHHERO_AUTH_DB_URL", "BETTER_AUTH_SECRET", "BEACHHERO_TEST_SMTP_PORT",
+      "SUPABASE_MEDIA_READER_EMAIL", "SUPABASE_MEDIA_READER_PASSWORD", "REQUIRE_FFPROBE"],
+    browser: [...publicNames, "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL", "APP_URL", "MAILPIT_URL",
+      "BEACHHERO_AUTH_DB_URL", "BEACHHERO_READER_CLIENT_ID", "BEACHHERO_READER_CLIENT_SECRET"],
+  } as const;
+  for (const [role, names] of Object.entries(roles) as [keyof typeof roles, readonly string[]][]) {
+    const config = values(...names);
+    assert.deepEqual(childEnvironment(role, config, "/usr/bin"), { ...config, PATH: "/usr/bin" });
+    assert.throws(() => childEnvironment(role, { ...config, BEACHHERO_LOCAL_JWT_SECRET: sentinel }, "/usr/bin"),
+      new RegExp(`Unexpected or missing ${role}`));
+  }
+  // The signing key stays with the bridge, and operator keys never reach the app.
+  assert.throws(() => childEnvironment("app", { ...appConfig, SUPABASE_SERVICE_ROLE_KEY: sentinel }, "/usr/bin"));
+});

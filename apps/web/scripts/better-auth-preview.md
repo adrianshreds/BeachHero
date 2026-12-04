@@ -24,6 +24,21 @@ Database-backed fixed windows admit 24 mail requests and 30 password attempts pe
 
 Hosted operation needs a trusted proxy that strips incoming client-address headers, derives a normalized address from a verified peer and forwards it through a protected ingress. Block direct access to the app server and validate proxy topology before using network addresses for client allowances.
 
+## One-shot verification (CI and local)
+
+`--checks` uses the same disposable project to run the SQL policy tests, the lifecycle suite and the mobile browser suite once, then removes it. It exits non-zero if any step fails, any test is skipped or the run is interrupted. Each process receives only its own generated credentials. It also needs `psql`, FFmpeg, bubblewrap, `prlimit` and Playwright's Chromium.
+
+```sh
+cd apps/web
+npm ci
+npx playwright install --no-shell chromium
+node --experimental-strip-types scripts/check-media-isolation.mts
+node --experimental-strip-types scripts/require-all-tests.mts test
+node --experimental-strip-types scripts/launch-better-auth-preview.mts --checks
+```
+
+Optional ports follow the flag, as in `--checks APP_PORT SUPABASE_PORT_BASE`. The isolation check fails when the host refuses the clip sandbox. Ubuntu 24.04 can restrict unprivileged user namespaces through AppArmor; changing that is a host security decision and no script here does it.
+
 ## Tests and deletion
 
 With the preview running, the sign-in smoke test needs only the two loopback URLs and Chromium.

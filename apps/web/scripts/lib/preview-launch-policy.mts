@@ -13,6 +13,14 @@ const launchKeys = {
   app: [...publicKeys, ...sharedKeys, ...bridgeClientKeys, "APP_ORIGIN", "BEACHHERO_AUTH_DB_URL",
     "BETTER_AUTH_SECRET", "BEACHHERO_TEST_SMTP_PORT", "BEACHHERO_READER_CLIENT_SECRET"],
   bridge: [...sharedKeys, ...bridgeClientKeys, "BEACHHERO_LOCAL_JWT_SECRET"],
+  // Roles used only by --checks, each for one disposable verification process.
+  sql: ["PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD"],
+  reader: [...publicKeys, "SUPABASE_SERVICE_ROLE_KEY"],
+  lifecycle: [...publicKeys, "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL", "APP_URL", "APP_ORIGIN",
+    "BEACHHERO_OIDC_ISSUER", "BEACHHERO_AUTH_DB_URL", "BETTER_AUTH_SECRET", "BEACHHERO_TEST_SMTP_PORT",
+    "SUPABASE_MEDIA_READER_EMAIL", "SUPABASE_MEDIA_READER_PASSWORD", "REQUIRE_FFPROBE"],
+  browser: [...publicKeys, "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL", "APP_URL", "MAILPIT_URL",
+    "BEACHHERO_AUTH_DB_URL", "BEACHHERO_READER_CLIENT_ID", "BEACHHERO_READER_CLIENT_SECRET"],
 };
 type Role = keyof typeof launchKeys;
 type Env = Record<string, string | undefined>;

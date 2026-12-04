@@ -1,5 +1,6 @@
 import { execFile, spawn, type ExecFileOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { closeSync, openSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -14,6 +15,7 @@ import {
   cleanupPreview, previewErrorMessage, PreviewLaunchInterrupted, previewNetworkLabel, runWithPreviewCleanup,
   type PreviewResources, type PreviewRuntime,
 } from "./lib/preview-launch-cleanup.mts";
+import { maskInActions, runAppChecks, runSqlChecks } from "./lib/preview-checks.mts";
 
 const execute = promisify(execFile);
 const web = fileURLToPath(new URL("../", import.meta.url));
@@ -36,8 +38,12 @@ async function run(
   }
 }
 
-function startRuntime(name: PreviewRuntime["name"], args: string[], env: NodeJS.ProcessEnv): PreviewRuntime {
-  const child = spawn(process.execPath, args, { cwd: web, env, stdio: "ignore" });
+function startRuntime(
+  name: PreviewRuntime["name"], args: string[], env: NodeJS.ProcessEnv, log?: string,
+): PreviewRuntime {
+  const output = log ? openSync(log, "w", 0o600) : "ignore";
+  const child = spawn(process.execPath, args, { cwd: web, env, stdio: ["ignore", output, output] });
+  if (typeof output === "number") closeSync(output);
   let finished = false;
   const exited = new Promise<void>((resolve) => {
     const settled = () => {
@@ -60,8 +66,14 @@ async function isReady(url: string, status: number) {
 
 async function launch() {
   assertCleanParent(Object.keys(process.env));
-  if (process.argv.length > 4) throw new PreviewLaunchError("Usage: launch-better-auth-preview.mts [APP_PORT SUPABASE_PORT_BASE]");
-  const ports = previewPorts(process.argv[2], process.argv[3]);
+  // --checks runs the SQL, lifecycle and browser suites once, then removes the stack.
+  const checks = process.argv[2] === "--checks";
+  const portArgs = process.argv.slice(checks ? 3 : 2);
+  if (portArgs.length > 2) {
+    throw new PreviewLaunchError("Usage: launch-better-auth-preview.mts [--checks] [APP_PORT SUPABASE_PORT_BASE]");
+  }
+  const ports = previewPorts(portArgs[0], portArgs[1]);
+  let checksPassed = false;
   await assertNoNextEnvFiles(web);
   const project = `bhpreview${randomBytes(6).toString("hex")}`;
   const network = `${project}-loopback`;
@@ -132,7 +144,8 @@ Private work directory ${privateDir}`);
 
     // Status is read only after checking bindings. Its captured output is
     // parsed as data, never sourced or written out as a credential dump.
-    const { API_URL, PUBLISHABLE_KEY, DB_URL, JWT_SECRET } = parseEnv(await cli(["status", "-o", "env"], "Local Supabase status"));
+    const { API_URL, PUBLISHABLE_KEY, DB_URL, JWT_SECRET, SERVICE_ROLE_KEY } =
+      parseEnv(await cli(["status", "-o", "env"], "Local Supabase status"));
     const database = fixtureDatabaseUrl(DB_URL ?? "");
     if (API_URL !== localOrigin(ports.api) || !PUBLISHABLE_KEY?.startsWith("sb_publishable_") ||
         database.hostname !== "127.0.0.1" || database.port !== String(ports.db) ||
@@ -140,6 +153,12 @@ Private work directory ${privateDir}`);
       throw new PreviewLaunchError("Unexpected credentials or origins for the disposable Supabase project");
     }
     const publicConfig = { NEXT_PUBLIC_SUPABASE_URL: API_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE_KEY };
+    if (checks) {
+      if (!SERVICE_ROLE_KEY) throw new PreviewLaunchError("The disposable stack reported no service role key");
+      maskInActions(SERVICE_ROLE_KEY, JWT_SECRET, DB_URL!);
+      // Policy tests see the freshly migrated database, before any fixtures.
+      await runSqlChecks(database, join(supabase, "tests/scaled_back_mvp.sql"), tooling.PATH, controller.signal);
+    }
     const appOrigin = localOrigin(ports.app);
     const bridgeOrigin = localOrigin(ports.bridge);
     const sharedConfig = {
@@ -170,29 +189,50 @@ Private work directory ${privateDir}`);
     await node([next, "build"], "Preview production build", childEnvironment("build", publicConfig, tooling.PATH));
     if (controller.signal.aborted) return;
     await assertNoNextEnvFiles(web);
-    const bridge = startRuntime("bridge", ["--import", "tsx", join(web, "scripts/local-token-bridge.mts")], bridgeEnv);
+    const logs = checks ? { app: join(privateDir, "app.log"), bridge: join(privateDir, "bridge.log") } : undefined;
+    const bridge = startRuntime("bridge", ["--import", "tsx", join(web, "scripts/local-token-bridge.mts")], bridgeEnv, logs?.bridge);
     resources.runtimes.push(bridge);
-    const app = startRuntime("app", [next, "start", "--hostname", "127.0.0.1", "--port", String(ports.app)], appEnv);
+    const app = startRuntime("app", [next, "start", "--hostname", "127.0.0.1", "--port", String(ports.app)], appEnv, logs?.app);
     resources.runtimes.push(app);
     const ended = Promise.race(resources.runtimes.map((runtime) => runtime.exited)).then(() => {
       if (!controller.signal.aborted) throw new PreviewLaunchError("A local preview process exited");
     });
 
     const ready = async () => {
-      for (let attempt = 0; attempt < 40 && !controller.signal.aborted; attempt++) {
+      // Shared CI runners start more slowly than a developer machine.
+      for (let attempt = 0; attempt < (checks ? 240 : 40) && !controller.signal.aborted; attempt++) {
         if (await isReady(bridgeOrigin, 404) && await isReady(appOrigin, 200)) return;
         await delay(250);
       }
       if (!controller.signal.aborted) throw new PreviewLaunchError("The loopback preview did not become ready");
     };
-    await Promise.race([ready(), ended, stopped]);
-    if (controller.signal.aborted) return;
-    console.log(`Preview ${appOrigin}\nTest inbox ${localOrigin(ports.inbox)}`);
-    await Promise.race([ended, stopped]);
+    try {
+      await Promise.race([ready(), ended, stopped]);
+      if (controller.signal.aborted) return;
+      console.log(`Preview ${appOrigin}\nTest inbox ${localOrigin(ports.inbox)}`);
+      if (!checks) {
+        await Promise.race([ended, stopped]);
+        return;
+      }
+      // childEnvironment("app") above already required each of these.
+      maskInActions(appConfig.BEACHHERO_AUTH_DB_URL!, appConfig.BETTER_AUTH_SECRET!,
+        appConfig.BEACHHERO_TOKEN_BRIDGE_KEY!, appConfig.BEACHHERO_READER_CLIENT_SECRET!);
+      await Promise.race([runAppChecks({
+        web, privateDir, path: tooling.PATH, home: process.env.HOME, signal: controller.signal,
+        publicConfig, appConfig, appOrigin, inboxOrigin: localOrigin(ports.inbox),
+        databaseUrl: DB_URL!, serviceKey: SERVICE_ROLE_KEY!,
+      }), ended, stopped]);
+      checksPassed = !controller.signal.aborted;
+    } finally {
+      // Print before cleanup removes the private directory that holds the logs.
+      for (const [name, file] of Object.entries(logs ?? {})) {
+        console.log(`--- ${name} log ---\n${await readFile(file, "utf8").catch(() => "(unavailable)")}`);
+      }
+    }
   };
 
   try {
-    return await runWithPreviewCleanup(scope, start, () => {
+    const code = await runWithPreviewCleanup(scope, start, () => {
       stop();
       return cleanupPreview(scope, resources, {
         cli, docker,
@@ -202,6 +242,13 @@ Private work directory ${privateDir}`);
         },
       });
     }, console.error);
+    // An interrupted or partial run is never a passing verification.
+    if (checks && !checksPassed) {
+      console.error("Verification did not complete");
+      return 1;
+    }
+    if (checks && code === 0) console.log("Verification passed: SQL policies, lifecycle and browser suites, with no skipped tests");
+    return code;
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
