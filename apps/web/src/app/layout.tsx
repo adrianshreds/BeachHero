@@ -17,13 +17,14 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="en">
       <body>
+        <a className="coastal-skip site-landing-skip" href="#landing-hero">Skip to content</a>
         <header className="site">
           <Link href="/" className="brand">
             {/* eslint-disable-next-line @next/next/no-img-element -- local brand rendition at a fixed size */}
             <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
           </Link>
           <nav aria-label="Main">
-            <Link href="/gallery">Find footage</Link>
+            <Link href="/gallery" className="site-gallery-link">Find footage</Link>
             {user ? (
               <>
                 <Link href="/upload">Publish a capture</Link>
@@ -37,7 +38,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 </form>
               </>
             ) : (
-              <Link href={loginPath("/gallery")}>Sign in</Link>
+              <>
+                <Link href="/upload" className="site-landing-publish" prefetch={false}>Publish a capture</Link>
+                <Link href={loginPath("/gallery")}>Sign in</Link>
+              </>
             )}
           </nav>
         </header>

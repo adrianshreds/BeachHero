@@ -196,7 +196,7 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
 
   await page.goto(`${appUrl}/`);
   await main.getByRole("heading", { name: "See your wave again.", exact: true }).waitFor();
-  assert.equal(await main.getByRole("link", { name: "Publish a capture", exact: true }).getAttribute("href"), "/upload");
+  assert.equal(await page.getByRole("banner").getByRole("link", { name: "Publish a capture", exact: true }).getAttribute("href"), "/upload");
   await assertNoOverflow(page);
   const openApp = main.getByRole("link", { name: "Open app", exact: true });
   assert.equal(await openApp.getAttribute("href"), "/gallery");
@@ -285,7 +285,12 @@ test("HERO-2: the landing highlights the gallery on compact phones and desktop",
       const openApp = await landing.getByRole("link", { name: "Open app", exact: true }).boundingBox();
       assert.ok(openApp && openApp.y >= 0 && openApp.y + openApp.height <= viewport.height);
       await assertNoOverflow(page);
-      await landing.getByRole("link", { name: "Publish a capture", exact: true }).click();
+      const masthead = page.getByRole("banner");
+      assert.equal(await masthead.count(), 1);
+      const skip = page.getByRole("link", { name: "Skip to content", exact: true });
+      await page.keyboard.press("Tab");
+      assert.ok(await skip.evaluate((element) => element === document.activeElement));
+      await masthead.getByRole("link", { name: "Publish a capture", exact: true }).click();
       await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/upload");
     } finally {
       await page.close();

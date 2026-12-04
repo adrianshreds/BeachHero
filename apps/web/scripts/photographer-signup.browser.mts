@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
@@ -139,7 +139,20 @@ function fixtureDb() {
   return new Pool({ connectionString: url.href, max: 1 });
 }
 
-test("HERO-1: local Better Auth signup, return links, Settings-only passwords and published photo", { timeout: 100_000 }, async (t) => {
+async function followContextSignIn(page: Page, app: string, destination: string, entry: "account" | "profile") {
+  await page.goto(app + destination);
+  const profile = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Sign in", exact: true });
+  const account = page.getByRole("link", { name: "BeachHero account sign in", exact: true });
+  for (const control of [profile, account]) {
+    const href = await control.getAttribute("href");
+    assert.ok(href);
+    assert.equal(new URL(href, app).searchParams.get("next"), destination);
+  }
+  await (entry === "profile" ? profile : account).click();
+  await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === destination);
+}
+
+test("HERO-1/2: local Better Auth signup and contextual return, with Settings-only passwords", { timeout: 100_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const mail = localUrl("MAILPIT_URL");
   const id = randomUUID();
@@ -154,7 +167,10 @@ test("HERO-1: local Better Auth signup, return links, Settings-only passwords an
   assert.equal(bad.status, 303);
   assert.equal(bad.headers.get("location"), "/login?next=%2Fupload&error=link");
 
-  await page.goto(`${app}/login?next=%2Fupload%3Ffrom%3Demail`);
+  const { mediaId } = await publishedDownloadFixture(t);
+  const publicCapture = `/media/${mediaId}`;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await followContextSignIn(page, app, publicCapture, "account");
   await assertGuest(page);
   await assertNoOverflow(page);
   const notice = await requestLink(page, email);
@@ -162,7 +178,10 @@ test("HERO-1: local Better Auth signup, return links, Settings-only passwords an
   await redeem(guest, first.link, "/login?next=%2Fupload&error=link");
   const originalIntent = (await page.context().cookies()).find((cookie) => cookie.name === "bh-link-intent");
   assert.ok(originalIntent, "The initiating browser has a link intent");
-  await redeem(page, first.link, "/upload?from=email");
+  await redeem(page, first.link, publicCapture);
+  await page.getByRole("link", { name: "Download photo", exact: true }).waitFor();
+  await page.setViewportSize(VIEWPORT);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Publish a capture", exact: true }).tap();
   const upload = page.getByRole("heading", { name: "Upload a photo or clip", exact: true });
   await upload.waitFor();
   await page.reload();
@@ -195,10 +214,17 @@ test("HERO-1: local Better Auth signup, return links, Settings-only passwords an
   await passwordSignIn(page, email, password, true);
   await passwordSignIn(page, `unknown-${id}@example.test`, password, true);
 
-  await page.goto(`${app}/settings`);
+  const filtered = "/gallery?beach=pavones&date=2000-03-02";
+  await page.setViewportSize({ width: 320, height: 568 });
+  await followContextSignIn(page, app, filtered, "profile");
   assert.equal(await requestLink(page, email), notice);
   const returning = await mailLink(mail, app, email, first.id);
-  await redeem(page, returning.link, "/settings");
+  await redeem(page, returning.link, filtered);
+  const results = page.getByRole("list", { name: "Published media" });
+  await results.locator(`a[href="${publicCapture}"]`).waitFor();
+  await page.setViewportSize(VIEWPORT);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Settings", exact: true }).tap();
+  await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
   assert.equal(await page.getByRole("form", { name: "Set a password" }).count(), 0);
   await requestSettingsProof(page);
   const settings = await mailLink(mail, app, email, returning.id);
@@ -239,9 +265,7 @@ test("HERO-1: local Better Auth signup, return links, Settings-only passwords an
   await assertDecodedFixturePhoto(guest.getByRole("main").getByRole("img", { name: caption, exact: true }));
 });
 
-test("HERO-2: one BeachHero account can download, publish, and sign out", { timeout: 60_000 }, async (t) => {
-  const app = localUrl("APP_URL");
-  const mail = localUrl("MAILPIT_URL");
+async function publishedDownloadFixture(t: TestContext) {
   const { admin, native } = fixtureClients(localUrl("NEXT_PUBLIC_SUPABASE_URL"));
   const ownerEmail = `download-owner-${randomUUID()}@example.test`;
   const created = await admin.auth.admin.createUser({ email: ownerEmail, email_confirm: true });
@@ -252,8 +276,6 @@ test("HERO-2: one BeachHero account can download, publish, and sign out", { time
   await signInFixtureByEmail(admin, native, ownerEmail);
 
   const mediaId = randomUUID();
-  const detail = `/media/${mediaId}`;
-  const downloadPath = `/api/media/${mediaId}?download=1`;
   const storagePath = storagePathFor(owner, mediaId, "jpg");
   const bytes = readFileSync(PHOTO);
   assert.ifError((await native.from("media").insert({
@@ -262,6 +284,36 @@ test("HERO-2: one BeachHero account can download, publish, and sign out", { time
   })).error);
   assert.ifError((await native.storage.from("media").upload(storagePath, bytes, { contentType: "image/jpeg" })).error);
   assert.ifError((await native.rpc("publish_media", { p_media_id: mediaId })).error);
+  return { mediaId, bytes };
+}
+
+async function assertLandingAccountLinks(page: Page, moderator: boolean) {
+  const masthead = page.getByRole("banner");
+  assert.equal(await masthead.count(), 1);
+  for (const viewport of [{ width: 320, height: 568 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    for (const [name, href] of [["My uploads", "/me"], ["Settings", "/settings"], ["Publish a capture", "/upload"]]) {
+      const link = masthead.getByRole("link", { name, exact: true });
+      await link.waitFor();
+      assert.equal(await link.getAttribute("href"), href);
+    }
+    const reports = masthead.getByRole("link", { name: "Reports", exact: true });
+    if (moderator) {
+      await reports.waitFor();
+      assert.equal(await reports.getAttribute("href"), "/mod");
+    } else {
+      assert.equal(await reports.count(), 0);
+    }
+    await assertNoOverflow(page);
+  }
+}
+
+test("HERO-2: one BeachHero account can download, publish, and sign out", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const mail = localUrl("MAILPIT_URL");
+  const { mediaId, bytes } = await publishedDownloadFixture(t);
+  const detail = `/media/${mediaId}`;
+  const downloadPath = `/api/media/${mediaId}?download=1`;
 
   const browser = await launchTestBrowser(t);
   const page = await newMobilePage(browser, VIEWPORT);
@@ -286,6 +338,7 @@ test("HERO-2: one BeachHero account can download, publish, and sign out", { time
   assert.deepEqual(readFileSync(await file.path()), bytes);
 
   await page.goto(app);
+  await assertLandingAccountLinks(page, false);
   await page.getByRole("link", { name: "Publish a capture", exact: true }).tap();
   await page.waitForURL((url) => url.pathname === "/upload");
   await page.getByLabel("Photo or short clip").setInputFiles(PHOTO);
@@ -387,6 +440,10 @@ test("HERO-1: default sign-in requires both proofs and preserves existing owners
   await page.getByRole("heading", { name: "Open reports", exact: true }).waitFor();
   assert.equal(await page.getByText("Only moderators can review reports.").count(), 0);
 
+  await page.goto(app);
+  await assertLandingAccountLinks(page, true);
+  await page.getByRole("banner").getByRole("link", { name: "Reports", exact: true }).click();
+  await page.getByRole("heading", { name: "Open reports", exact: true }).waitFor();
   await signOut(page);
   await page.goto(`${app}/login?next=%2Fme`);
   await requestLink(page, email);

@@ -3,11 +3,13 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { loginPath } from "@/lib/auth-links";
 
-export function CoastalShell({ active, guest, children }: {
+export function CoastalShell({ active, guest, returnTo, children }: {
   active: "gallery" | "detail";
   guest: boolean;
+  returnTo: string;
   children: ReactNode;
 }) {
+  const signIn = loginPath(returnTo);
   return (
     <div className="coastal" data-guest={guest || undefined}>
       {guest ? (
@@ -17,7 +19,7 @@ export function CoastalShell({ active, guest, children }: {
             <Link href="/" className="coastal-brand">
               <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
             </Link>
-            <Link href={loginPath("/gallery")} className="coastal-account" aria-label="BeachHero account sign in">
+            <Link href={signIn} className="coastal-account" aria-label="BeachHero account sign in">
               <img src="/coastal/account.svg" alt="" />
               <span>Account</span>
             </Link>
@@ -31,7 +33,7 @@ export function CoastalShell({ active, guest, children }: {
               <img src="/coastal/footage-selected.svg" alt="" />
               <span>Footage</span>
             </Link>
-            <Link href={loginPath("/gallery")}>
+            <Link href={signIn}>
               <img src="/coastal/profile.svg" alt="" />
               <span>Sign in</span>
             </Link>

@@ -1,41 +1,16 @@
-/* eslint-disable @next/next/no-img-element -- approved logo served at a fixed size */
 import Link from "next/link";
 import { LandingHeroPhoto } from "@/components/landing-hero-photo";
 import { LandingPhoto } from "@/components/landing-photo";
-import { loginPath } from "@/lib/auth-links";
 import { formatDate } from "@/lib/beaches";
-import { currentAccount } from "@/lib/better-auth/viewer";
 import { latestCaptures } from "@/lib/landing";
 import { createClient } from "@/lib/supabase/server";
 import "./landing.css";
 
 export default async function Home() {
-  const [user, { captures, failed, heroPhoto }] = await Promise.all([
-    currentAccount(),
-    createClient().then(latestCaptures),
-  ]);
+  const { captures, failed, heroPhoto } = await latestCaptures(await createClient());
 
   return (
     <div className="coastal-landing">
-      <a className="coastal-skip" href="#landing-hero">Skip to content</a>
-      <header className="landing-masthead">
-        <div className="landing-width">
-          <Link href="/" className="landing-brand">
-            <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
-          </Link>
-          <nav className="landing-actions" aria-label="Account">
-            <Link href="/upload" className="landing-account-action" prefetch={false}>Publish a capture</Link>
-            {user ? (
-              <form action="/auth/signout" method="post">
-                <button type="submit" className="landing-account-action">Sign out</button>
-              </form>
-            ) : (
-              <Link href={loginPath("/gallery")} className="landing-account-action">Sign in</Link>
-            )}
-          </nav>
-        </div>
-      </header>
-
       <div className="landing-width landing-content">
         <section className="landing-hero" id="landing-hero" aria-labelledby="landing-title" tabIndex={-1}>
           <div className="landing-hero-copy">

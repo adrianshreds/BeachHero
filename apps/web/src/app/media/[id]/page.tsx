@@ -89,7 +89,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
 
   if (!user) {
     return (
-      <CoastalShell active="detail" guest>
+      <CoastalShell active="detail" guest returnTo={`/media/${id}`}>
         <div className="coastal-heading">
           <h1>Footage detail</h1>
           <p>{item.kind === "clip" ? "Published clip" : "Published photo"}</p>

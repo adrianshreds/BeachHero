@@ -14,11 +14,17 @@ export default async function GalleryPage({ searchParams }: Props) {
   const beaches = await listBeaches(supabase);
   const beach = isBeachId(params.beach) ? beaches.find((b) => b.id === params.beach) : undefined;
   const date = parseCaptureDate(params.date);
-  const submitted = params.edit !== "1" && (params.beach !== undefined || params.date !== undefined);
+  const editing = params.edit === "1";
+  const submitted = !editing && (params.beach !== undefined || params.date !== undefined);
+  const selected = new URLSearchParams();
+  if (beach) selected.set("beach", beach.id);
+  if (date) selected.set("date", date);
+  if (editing) selected.set("edit", "1");
+  const resultUrl = selected.size ? `/gallery?${selected}` : "/gallery";
 
   if (!submitted || !beach || !date) {
     return (
-      <CoastalShell active="gallery" guest={!user}>
+      <CoastalShell active="gallery" guest={!user} returnTo={resultUrl}>
         <div className="coastal-heading">
           <h1>Find your footage</h1>
           <p>Choose where and when you surfed.</p>
@@ -51,11 +57,10 @@ export default async function GalleryPage({ searchParams }: Props) {
     .order("published_at", { ascending: false })
     .limit(200);
   const items = (data ?? []) as PublicMedia[];
-  const resultUrl = `/gallery?beach=${encodeURIComponent(beach.id)}&date=${date}`;
   const editUrl = `${resultUrl}&edit=1`;
 
   return (
-    <CoastalShell active="gallery" guest={!user}>
+    <CoastalShell active="gallery" guest={!user} returnTo={resultUrl}>
       <div className="coastal-heading">
         <h1>{!error && items.length === 0 ? "No footage yet" : "Your footage"}</h1>
         <p>Published photos and clips</p>

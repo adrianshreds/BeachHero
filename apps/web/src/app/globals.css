@@ -34,6 +34,8 @@ header.site {
   background: #fff;
 }
 
+.site-landing-publish, .site-landing-skip { display: none; }
+
 header.site nav { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
 header.site .brand { display: inline-flex; align-items: center; min-height: 44px; }
 header.site .brand img { display: block; width: 148px; height: auto; }
