@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { Pool } from "pg";
-import type { Page } from "playwright";
+import type { Page, Route } from "playwright";
 import {
   assertDecodedFixturePhoto, assertGuest, assertNoOverflow, launchTestBrowser, localUrl, newMobilePage, searchForm,
 } from "./lib/browser-harness.mts";
@@ -155,22 +155,125 @@ async function followContextSignIn(page: Page, app: string, destination: string,
 async function verifyShaka(page: Page, guest: Page, capture: string) {
   const status = (viewer: Page, count: string) => viewer.getByRole("status").filter({ hasText: new RegExp(`^${count}$`) });
   const control = page.getByRole("button", { name: "Shaka", exact: true });
-  await page.getByRole("button", { name: "Shaka", pressed: false }).waitFor();
-  await status(page, "0 Shakas").waitFor();
-  await control.press("Space");
-  await page.getByRole("button", { name: "Shaka", pressed: true }).waitFor();
-  await status(page, "1 Shaka").waitFor();
-  await assertNoOverflow(page);
-  await guest.goto(capture);
-  await status(guest, "1 Shaka").waitFor();
-  assert.equal(await guest.getByRole("button", { name: "Shaka", exact: true }).count(), 0);
+  const focused = () => control.evaluate((button) => document.activeElement === button);
+  let posts = 0;
+  let hold = Promise.withResolvers<void>();
+  let started = Promise.withResolvers<void>();
+  const route = async (request: Route) => {
+    if (request.request().method() === "POST" && request.request().headers()["next-action"]) {
+      posts++;
+      started.resolve();
+      await hold.promise;
+    }
+    await request.continue();
+  };
+  await page.route(capture, route);
+  try {
+    await page.getByRole("button", { name: "Shaka", pressed: false }).waitFor();
+    await status(page, "0 Shakas").waitFor();
+    await control.focus();
+    await page.keyboard.press("Space");
+    await started.promise;
+    await page.waitForFunction(() => document.querySelector(".capture-shaka button")?.getAttribute("aria-busy") === "true");
+    assert.equal(await focused(), true, "The Shaka button retains keyboard focus while a request is pending");
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Space");
+    hold.resolve();
+    await page.getByRole("button", { name: "Shaka", pressed: true }).waitFor();
+    await status(page, "1 Shaka").waitFor();
+    assert.equal(await focused(), true, "Focus stays on Shaka after adding");
+    assert.equal(posts, 1, "Repeated key presses submit just one request");
+    await assertNoOverflow(page);
+    await guest.goto(capture);
+    await status(guest, "1 Shaka").waitFor();
+    assert.equal(await guest.getByRole("button", { name: "Shaka", exact: true }).count(), 0);
 
-  await page.reload();
-  await page.getByRole("button", { name: "Shaka", pressed: true }).waitFor();
-  await control.click();
-  await page.getByRole("button", { name: "Shaka", pressed: false }).waitFor();
-  await guest.reload();
-  await status(guest, "0 Shakas").waitFor();
+    // The second intentional press uses existing focus without a click or reload.
+    await page.keyboard.press("Space");
+    await page.getByRole("button", { name: "Shaka", pressed: false }).waitFor();
+    await status(page, "0 Shakas").waitFor();
+    assert.equal(await focused(), true, "Focus stays on Shaka after removing");
+    assert.equal(posts, 2, "Only the two intentional actions were submitted");
+    await guest.reload();
+    await status(guest, "0 Shakas").waitFor();
+
+    hold = Promise.withResolvers<void>();
+    started = Promise.withResolvers<void>();
+    await page.keyboard.press("Space");
+    await started.promise;
+    const elsewhere = page.getByRole("link", { name: "Back to results", exact: true });
+    await elsewhere.focus();
+    hold.resolve();
+    await status(page, "1 Shaka").waitFor();
+    assert.equal(await elsewhere.evaluate((element) => document.activeElement === element), true,
+      "Settling the action does not take back focus the viewer moved");
+    await control.click();
+    await status(page, "0 Shakas").waitFor();
+  } finally {
+    hold.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+async function verifyShakaRefresh(page: Page, guest: Page, capture: string) {
+  const button = page.getByRole("button", { name: "Shaka", pressed: false });
+  const count = (viewer: Page, text: string) => viewer.getByRole("status").filter({ hasText: new RegExp(`^${text}$`) });
+  // Change the same account's reaction in another tab, then exercise a
+  // same-route refresh through Next's browser debugging interface.
+  const second = await page.context().newPage();
+  try {
+    await second.goto(capture);
+    await second.getByRole("button", { name: "Shaka", pressed: false }).click();
+    await count(second, "1 Shaka").waitFor();
+    await button.focus();
+    await page.evaluate(() => {
+      const next = (window as Window & { next: { router: { refresh(): void } } }).next;
+      next.router.refresh();
+    });
+    const refreshed = page.getByRole("button", { name: "Shaka", pressed: true });
+    await refreshed.waitFor();
+    await count(page, "1 Shaka").waitFor();
+    assert.equal(await refreshed.evaluate((element) => document.activeElement === element), true,
+      "A same-capture refresh uses authoritative props with focus intact");
+  } finally {
+    await second.close();
+  }
+
+  // Simulate a temporary read failure only in the disposable test database.
+  const db = fixtureDb();
+  const retry = page.getByRole("button", { name: "Retry Shaka count", exact: true });
+  try {
+    await db.query("revoke execute on function public.capture_shakas(uuid) from authenticated");
+    try {
+      await page.reload();
+      await count(page, "Shaka count unavailable").waitFor();
+      assert.equal(await retry.getAttribute("aria-pressed"), null);
+      assert.equal(await page.getByRole("button", { name: "Shaka", exact: true }).count(), 0);
+      await retry.focus();
+      const read = page.waitForResponse((response) => response.url() === capture &&
+        response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
+      await page.keyboard.press("Space");
+      assert.equal((await read).status(), 200);
+      await count(page, "Shaka count unavailable").waitFor();
+      await page.waitForFunction(() => document.querySelector(".capture-shaka button")?.getAttribute("aria-busy") === "false");
+      assert.equal(await retry.evaluate((element) => document.activeElement === element), true);
+      await guest.reload();
+      await count(guest, "1 Shaka").waitFor();
+    } finally {
+      await db.query("grant execute on function public.capture_shakas(uuid) to authenticated");
+    }
+
+    await page.keyboard.press("Space");
+    const recovered = page.getByRole("button", { name: "Shaka", pressed: true });
+    await recovered.waitFor();
+    await count(page, "1 Shaka").waitFor();
+    assert.equal(await recovered.evaluate((element) => document.activeElement === element), true,
+      "Retry recovers the existing reaction without moving focus or writing a new reaction");
+    await page.keyboard.press("Space");
+    await count(page, "0 Shakas").waitFor();
+  } finally {
+    await db.end();
+  }
 }
 
 test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Settings-only passwords", { timeout: 100_000 }, async (t) => {
@@ -182,7 +285,9 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   const replacement = `Replacement2-${randomUUID()}`;
   const caption = `Better Auth photo ${id}`;
   const browser = await launchTestBrowser(t);
-  const page = await newMobilePage(browser, VIEWPORT);
+  const context = await browser.newContext({ viewport: VIEWPORT, locale: "en-US", isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
   const guest = await newMobilePage(browser, VIEWPORT);
   const bad = await fetch(`${app}/auth/callback?error=access_denied`, { redirect: "manual", headers: PROXY_HEADERS });
   assert.equal(bad.status, 303);
@@ -239,6 +344,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(app + clipDetail);
   await verifyShaka(page, guest, app + clipDetail);
+  await verifyShakaRefresh(page, guest, app + clipDetail);
   await page.setViewportSize(VIEWPORT);
 
   await signOut(page);

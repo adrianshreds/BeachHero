@@ -78,7 +78,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
     const { data: summary, error } = await supabase
       .rpc("capture_shakas", { p_media_id: id })
       .maybeSingle<ShakaSummary>();
-    if (summary || error) shaka = <CaptureShaka mediaId={id} guest={!user} summary={summary} />;
+    if (summary || error) shaka = <CaptureShaka key={id} mediaId={id} guest={!user} summary={summary} />;
   }
 
   const src = `/api/media/${id}`;

@@ -215,6 +215,7 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   gap: 8px 14px;
 }
 .capture-shaka :is(button, a) { gap: 7px; }
+.capture-shaka button[aria-disabled="true"] { cursor: progress; }
 .capture-shaka button[aria-pressed="true"],
 .capture-shaka button[aria-pressed="true"]:hover:not(:disabled) {
   background: var(--coastal-seafoam);
