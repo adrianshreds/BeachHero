@@ -1,5 +1,6 @@
 "use server";
 
+import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import { loginPath } from "@/lib/auth-links";
@@ -11,29 +12,32 @@ export type ShakaSummary = {
   viewer_has_shaka: boolean;
 };
 
-export type ShakaActionState = {
-  summary: ShakaSummary | null;
-  message?: string;
-};
+type ShakaActionState = { message?: string };
 
 export async function setShakaAction(
   mediaId: string,
-  previous: ShakaActionState,
+  _previous: ShakaActionState,
   formData: FormData,
 ): Promise<ShakaActionState> {
   if (!isUuid(mediaId)) redirect("/");
   const back = `/media/${mediaId}`;
   if (!(await currentAccount())) redirect(loginPath(back));
   const active = formData.get("active");
+  if (active === "retry") {
+    refresh();
+    return {};
+  }
   if (active !== "true" && active !== "false") {
-    return { ...previous, message: "Could not update your Shaka. Try again." };
+    return { message: "Could not update your Shaka. Try again." };
   }
 
   const supabase = await createClient();
   const { data, error } = await supabase
     .rpc("set_capture_shaka", { p_media_id: mediaId, p_active: active === "true" })
     .maybeSingle<ShakaSummary>();
-  if (error) return { ...previous, message: "Could not update your Shaka. Try again." };
-  if (!data) redirect(back);
-  return { summary: data };
+  if (!error && !data) redirect(back);
+  // Read the current summary on the page, including when a write's outcome
+  // is uncertain. A previous action result never wins over a refreshed read.
+  refresh();
+  return error ? { message: "Could not update your Shaka. Try again." } : {};
 }
