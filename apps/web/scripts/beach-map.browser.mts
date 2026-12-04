@@ -2,14 +2,17 @@
 // prove the page's own behaviour, not that Google draws a real map.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createClient } from "@supabase/supabase-js";
 import { Pool } from "pg";
 import type { Page } from "playwright";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
+import { storagePathFor } from "../src/lib/media/rules.ts";
 import { betterAuthDatabaseUrl, fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
+import { signInFixtureByEmail } from "./lib/email-auth.mts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
 
@@ -63,6 +66,7 @@ function fixtures() {
   const options = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(api) } };
   return {
     admin: createClient(api, serviceKey, options),
+    client: () => createClient(api, publicKey, options),
     guest: createClient(api, publicKey, options),
     sql: createFixtureSql(database),
   };
@@ -165,6 +169,74 @@ test("HERO-5: the list and quick view keep working when Google fails or refuses 
   await refused.getByText(FALLBACK, { exact: true }).waitFor();
   await listItem(refused, "Playa Uvita").tap();
   await selectedHeading(refused, "Playa Uvita").waitFor();
+});
+
+test("HERO-5: the quick view shows the beach's real Shaka winner, or says it cannot", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const { admin, client, guest, sql } = fixtures();
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, VIEWPORT);
+  await fakeGoogle(page);
+  const open = () => page.goto(`${app}/map?beach=santa-teresa`);
+
+  // Without HERO-6's migration the honest state is a load error. The winner
+  // checks below run once the function exists.
+  if ((await guest.rpc("beach_shaka_highlight", { p_beach_id: "santa-teresa" })).error) {
+    await open();
+    await page.getByText("Could not load the shaka highlight.", { exact: true }).waitFor();
+    assert.equal(await page.getByText("No shakas here in the last 12 hours.").count(), 0);
+    t.diagnostic("beach_shaka_highlight is not in this database; winner rendering was not exercised");
+    return;
+  }
+
+  const people: { id: string; api: ReturnType<typeof client> }[] = [];
+  t.after(async () => {
+    for (const { id } of people) await deleteAccountAndMedia(admin, id);
+  });
+  for (let index = 0; index < 2; index++) {
+    const email = `hero-5-shaka-${randomUUID()}@example.test`;
+    const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
+    assert.ifError(error);
+    assert.ok(data.user);
+    const api = client();
+    people.push({ id: data.user.id, api });
+    await signInFixtureByEmail(admin, api, email);
+  }
+  const [owner, fan] = people;
+  const publish = async (caption: string) => {
+    const id = randomUUID();
+    const path = storagePathFor(owner.id, id, "jpg");
+    const bytes = readFileSync(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
+    assert.ifError((await owner.api.from("media").insert({
+      id, kind: "photo", content_type: "image/jpeg", storage_path: path,
+      beach_id: "santa-teresa", captured_on: "2000-05-01", caption,
+    })).error);
+    assert.ifError((await owner.api.storage.from("media").upload(path, bytes, { contentType: "image/jpeg" })).error);
+    assert.equal((await owner.api.rpc("publish_media", { p_media_id: id })).data, "published");
+    return id;
+  };
+  const winner = await publish(`Winning wave ${randomUUID()}`);
+  const other = await publish("Quieter wave");
+
+  await open();
+  await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
+  for (const [api, media] of [[owner.api, winner], [fan.api, winner], [fan.api, other]] as const) {
+    assert.ifError((await api.rpc("set_capture_shaka", { p_media_id: media, p_active: true })).error);
+  }
+  await open();
+  const link = page.getByRole("link", { name: /Winning wave .*2 shakas · View clip/ });
+  await link.waitFor();
+  assert.equal(await link.getAttribute("href"), `/media/${winner}`);
+  await page.waitForFunction((id) =>
+    (document.querySelector(`a[href="/media/${id}"] img`) as HTMLImageElement | null)?.naturalWidth, winner);
+  await assertNoOverflow(page);
+  await link.tap();
+  await page.waitForURL((url) => url.pathname === `/media/${winner}`);
+
+  sql("update beachhero_private.shaka_reactions set reacted_at = reacted_at - interval '13 hours';", {});
+  await open();
+  await page.getByText("No shakas here in the last 12 hours.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("link", { name: /View clip/ }).count(), 0);
 });
 
 test("HERO-5: sign in, confirm, change, move and leave; location only suggests", { timeout: 120_000 }, async (t) => {
