@@ -14,7 +14,7 @@ export function CoastalShell({ active, guest, children }: {
           <a className="coastal-skip" href="#coastal-content">Skip to content</a>
           <header className="coastal-header">
             <Link href="/" className="coastal-brand">
-              <img src="/coastal/beachhero-coastal.png" width="464" height="77" alt="BeachHero" />
+              <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
             </Link>
             <Link href="/login" className="coastal-account" aria-label="Photographer account sign in">
               <img src="/coastal/account.svg" alt="" />

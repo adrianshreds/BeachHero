@@ -13,6 +13,7 @@ identity claims and matching.
 | Issue | What it covers | Where |
 | --- | --- | --- |
 | TES-1 | Photographer signs in, uploads a photo (JPEG/PNG/WebP) or clip (MP4/WebM/MOV, at most 20 s, 50 MB) with a beach and date, and publishes it once | `/login`, `/settings`, `/upload`, `publish_media()` |
+| HERO-2 | Public landing page with the six newest published captures and **Open app** into the gallery | `/` |
 | TES-2 | Anonymous gallery by beach and date, detail page, clip playback with seeking (HTTP range) | `/`, `/gallery`, `/media/[id]`, `/api/media/[id]` |
 | TES-3 | Report (signed-in, once per viewer), moderator hide with a reason, audit log, owner-only edit/delete | `/media/[id]`, `/mod`, `hide_media()`, `dismiss_report()` |
 | TES-4 | End-to-end journey check | `npm run test:integration` and `npm run test:browser` in CI |
@@ -91,6 +92,7 @@ the clip's native Play button and timeline. It verifies that the seek completes 
 afterward. It publishes the existing synthetic JPEG and H.264 fixtures under one temporary account
 and removes that account and its media afterward. Use a local test database with no media on Pavones
 2000-03-01 or Tamarindo 2000-02-29 so those searches can verify the empty state.
+The landing page check expects no other published media, so run it before the photographer check.
 
 Set `MAILPIT_URL=http://127.0.0.1:54324` to run the 375 × 844 photographer check.
 It exercises first and returning email sign-ins with local Mailpit, the callback, password opt-in and
@@ -267,6 +269,13 @@ original path at Storage. Earlier signed URLs can still return cached bytes, and
 expiry and cache lifetime are separate. The effect on already cached URLs remains unresolved.
 Copies already delivered and responses in flight may also outlast a hide.
 [Supabase Smart CDN](https://supabase.com/docs/guides/storage/cdn/smart-cdn)
+
+## Landing page
+
+`/` lists six published captures, newest capture date first, then publication time and id, with the
+same public filters for every viewer. Photos are full uploads: the lead loads with the page and the
+others when they come on screen. Clips have no stored still, so their cards are labeled tap-to-watch
+tiles and request no video. Logo originals and renditions are described in `apps/web/brand/README.md`.
 
 ## Known limits
 

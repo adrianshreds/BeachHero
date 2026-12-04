@@ -35,7 +35,8 @@ header.site {
 }
 
 header.site nav { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
-header.site .brand { font-weight: 700; text-decoration: none; color: var(--fg); font-size: 1.1rem; }
+header.site .brand { display: inline-flex; align-items: center; min-height: 44px; }
+header.site .brand img { display: block; width: 148px; height: auto; }
 
 main { max-width: 960px; margin: 0 auto; padding: 20px 16px 48px; }
 

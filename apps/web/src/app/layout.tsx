@@ -18,7 +18,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <body>
         <header className="site">
           <Link href="/" className="brand">
-            BeachHero
+            {/* eslint-disable-next-line @next/next/no-img-element -- local brand rendition at a fixed size */}
+            <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
           </Link>
           <nav aria-label="Main">
             <Link href="/">Find media</Link>

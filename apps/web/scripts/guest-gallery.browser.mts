@@ -78,6 +78,44 @@ async function publishFixtures(t: TestContext, supabaseUrl: string) {
   return captions;
 }
 
+async function publishLandingPhotos(t: TestContext, supabaseUrl: string) {
+  const publicKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  assert.ok(publicKey && serviceKey, "A local Supabase anon/publishable key and service-role key are required");
+  const options = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(supabaseUrl) } };
+  const admin = createClient(supabaseUrl, serviceKey, options);
+  const publisher = createClient(supabaseUrl, publicKey, options);
+  const email = `hero-2-landing-${randomUUID()}@example.test`;
+  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
+  assert.ifError(error);
+  assert.ok(data.user, "Creating the landing photographer must return a user");
+  const ownerId = data.user.id;
+  t.after(() => deleteAccountAndMedia(admin, ownerId));
+  await signInFixtureByEmail(admin, publisher, email);
+  const bytes = readFileSync(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
+
+  async function add(capturedOn: string, state: "published" | "draft" | "deleting") {
+    const id = randomUUID();
+    const path = storagePathFor(ownerId, id, "jpg");
+    assert.ifError((await publisher.from("media").insert({
+      id, beach_id: "dominical", captured_on: capturedOn, kind: "photo", content_type: "image/jpeg", storage_path: path,
+    })).error);
+    assert.ifError((await publisher.storage.from("media").upload(path, bytes, { contentType: "image/jpeg" })).error);
+    if (state !== "draft") assert.ifError((await publisher.rpc("publish_media", { p_media_id: id })).error);
+    if (state === "deleting") assert.ifError((await publisher.rpc("begin_media_deletion", { p_media_id: id })).error);
+    return id;
+  }
+
+  const third = await add("2001-01-03", "published");
+  const earlierSameDay = await add("2001-01-01", "published");
+  const laterSameDay = await add("2001-01-01", "published");
+  const second = await add("2001-01-02", "published");
+  const fourth = await add("2001-01-04", "published");
+  await add("2001-01-09", "draft");
+  await add("2001-01-08", "deleting");
+  return { listed: [fourth, third, second, laterSameDay, earlierSameDay] };
+}
+
 async function submitSearch(page: Page, beach: typeof BEACH, date: string) {
   const form = searchForm(page);
   await form.beach.selectOption({ label: beach.name });
@@ -156,12 +194,17 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   const current = page.getByRole("navigation", { name: "Main" }).locator("a[aria-current]");
 
   await page.goto(`${appUrl}/`);
-  await main.getByRole("heading", { name: "Your surf", exact: true }).waitFor();
+  await main.getByRole("heading", { name: "Find your surf", exact: true }).waitFor();
   await assertGuest(page);
   assert.equal(await current.getAttribute("href"), "/");
   assert.equal(await current.getAttribute("aria-current"), "page");
   await assertNoOverflow(page);
-  await main.getByRole("link", { name: "Find footage", exact: true }).tap();
+  const openApp = main.getByRole("link", { name: "Open app", exact: true });
+  assert.equal(await openApp.getAttribute("href"), "/gallery");
+  const openAppBox = await openApp.boundingBox();
+  const navigationBox = await page.getByRole("navigation", { name: "Main" }).boundingBox();
+  assert.ok(openAppBox && navigationBox && openAppBox.y + openAppBox.height <= navigationBox.y, "Open app must be above the fold");
+  await openApp.tap();
   await main.getByRole("heading", { name: "Find your footage", exact: true, level: 1 }).waitFor();
   assert.equal(await current.getAttribute("href"), "/gallery");
   assert.equal(await current.getAttribute("aria-current"), "page");
@@ -228,4 +271,48 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   assert.equal(await alert.count(), 0);
   await assertGuest(page);
   await assertNoOverflow(page);
+});
+
+// Expects a disposable stack with no other published media.
+test("HERO-2: the landing page shows the six newest public captures and defers media", { timeout: 60_000 }, async (t) => {
+  const appUrl = localUrl("APP_URL");
+  const supabaseUrl = localUrl("NEXT_PUBLIC_SUPABASE_URL");
+  const browser = await launchTestBrowser(t);
+  const older = await publishFixtures(t, supabaseUrl);
+  const newer = await publishLandingPhotos(t, supabaseUrl);
+  const page = await newMobilePage(browser, VIEWPORT);
+  const requested: string[] = [];
+  page.on("request", (request) => {
+    const match = /\/api\/media\/([0-9a-f-]+)/.exec(request.url());
+    if (match) requested.push(match[1]);
+  });
+
+  await page.goto(`${appUrl}/`, { waitUntil: "networkidle" });
+  await assertGuest(page);
+  const feed = page.getByRole("region", { name: "Latest captures", exact: true });
+  const cards = feed.getByRole("listitem").getByRole("link");
+  assert.equal(await cards.count(), 6);
+  const hrefs = await cards.evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+  assert.deepEqual(hrefs.slice(0, 5), newer.listed.map((id) => `/media/${id}`),
+    "Newest capture date first, then newest publication; drafts and items being deleted are excluded");
+  const clipCard = cards.nth(5);
+  assert.match(await clipCard.innerText(), new RegExp(`Tap to watch clip[\\s\\S]*Clip[\\s\\S]*Pavones[\\s\\S]*Feb 29, 2000[\\s\\S]*${older.clip}`));
+  assert.match(await cards.first().innerText(), /Photo[\s\S]*Playa Dominical[\s\S]*Jan 4, 2001/);
+  await assertDecodedFixturePhoto(cards.first().locator("img"));
+  assert.equal(await page.locator("video").count(), 0);
+  const clipId = hrefs[5]!.split("/").at(-1)!;
+  assert.ok(!requested.includes(clipId), "The landing page must not request clip bytes");
+  assert.ok(!requested.includes(newer.listed[4]), "An off-screen photo must wait until it is scrolled into view");
+  await assertNoOverflow(page);
+
+  await cards.nth(4).scrollIntoViewIfNeeded();
+  await assertDecodedFixturePhoto(cards.nth(4).locator("img"));
+  await clipCard.tap();
+  await page.waitForURL(`${appUrl}${hrefs[5]}`);
+  await assertGuestMedia(page, older.clip);
+
+  await page.route(`**/api/media/${newer.listed[0]}`, (route) => route.abort());
+  await page.goto(`${appUrl}/`);
+  await cards.first().getByText("Photo preview unavailable. Open details.", { exact: true }).waitFor();
+  assert.equal(await cards.first().getAttribute("href"), `/media/${newer.listed[0]}`);
 });
