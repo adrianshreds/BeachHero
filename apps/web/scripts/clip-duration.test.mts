@@ -35,7 +35,7 @@ test("recorder-style MP4 and WebM qualify from their packet timelines", { skip: 
   }
 });
 
-test("unreadable bytes are distinct from an unavailable verifier", async (t) => {
+test("unreadable bytes are distinct from an unavailable verifier", { skip: !fixtureMediaTools }, async (t) => {
   assert.deepEqual(await measureClip(Buffer.from("Synthetic non-video data"), "video/mp4"), { ok: false, reason: "unreadable" });
   if (!fixtureMediaTools) return;
   const directory = await mkdtemp(join(tmpdir(), "beachhero-clip-tool-test-"));

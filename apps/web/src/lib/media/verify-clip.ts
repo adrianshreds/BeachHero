@@ -1,40 +1,47 @@
 import "server-only";
+import type { Pool } from "pg";
 import { betterAuthRuntime } from "@/lib/better-auth/config";
-import { createClient } from "@/lib/supabase/server";
+import { photographerGatewayToken } from "@/lib/better-auth/tokens";
+import { getPublicSupabaseKey, getPublicSupabaseUrl } from "@/lib/supabase/env";
 import { measureClip } from "./clip-duration";
-import { MAX_UPLOAD_BYTES } from "./rules";
-
-type StoredClip = {
-  object_id: string;
-  object_version: string;
-  object_size: number;
-  storage_path: string;
-  content_type: string;
-};
+import { readClipRevision, type StoredClip } from "./clip-storage-revision";
+import { createClipVerificationGate } from "./clip-verification-gate";
 
 type Verification = "verified" | "too_long" | "unreadable" | "temporary";
 
-async function readStoredClip(path: string, expected: number) {
-  if (!Number.isSafeInteger(expected) || expected < 1 || expected > MAX_UPLOAD_BYTES) return null;
-  const supabase = await createClient();
-  const { data, error } = await supabase.storage.from("media")
-    .download(path, {}, { signal: AbortSignal.timeout(12_000) }).asStream();
-  if (error || !data) return null;
+// Separate from Storage and account-deletion advisory lock keys.
+const admissionNamespace = 0x4248434c;
+const admit = createClipVerificationGate<Verification>(2, 64 * 1024 * 1024, "temporary");
 
-  const reader = data.getReader();
-  const bytes = Buffer.alloc(expected);
-  let received = 0;
+async function underDatabaseAdmission(pool: Pool, revision: string, work: (signal: AbortSignal) => Promise<Verification>) {
+  const lease = await pool.connect();
+  const controller = new AbortController();
+  const onError = () => controller.abort();
+  lease.on("error", onError);
+  let discard = false;
   try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) return received === expected ? bytes : null;
-      if (value.length > expected - received) return null;
-      bytes.set(value, received);
-      received += value.length;
+    await lease.query("begin");
+    await lease.query("set local idle_in_transaction_session_timeout = '30s'");
+    const { rows: [{ acquired }] } = await lease.query<{ acquired: boolean }>(`
+      select pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('beachhero.clip:' || $1, 0)) as acquired`, [revision]);
+    if (!acquired) return "temporary";
+    // Two project-wide slots limit work across app processes. Neither query
+    // waits for a slot or another worker of the same revision.
+    for (const slot of [1, 2]) {
+      const { rows: [{ ready }] } = await lease.query<{ ready: boolean }>(
+        "select pg_catalog.pg_try_advisory_xact_lock($1, $2) as ready", [admissionNamespace, slot],
+      );
+      if (ready) return await work(controller.signal);
     }
+    return "temporary";
   } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    try {
+      await lease.query("rollback");
+    } catch {
+      discard = true;
+    }
+    lease.off("error", onError);
+    lease.release(discard || controller.signal.aborted);
   }
 }
 
@@ -45,16 +52,22 @@ export async function verifyStoredClip(owner: string, media: string): Promise<Ve
       "select * from beachhero_private.clip_object_for_verification($1, $2)", [owner, media],
     );
     if (!object) return "temporary";
-    const bytes = await readStoredClip(object.storage_path, object.object_size);
-    if (!bytes) return "temporary";
-    const measured = await measureClip(bytes, object.content_type);
-    if (!measured.ok) return measured.reason;
+    const revision = `${object.object_id}:${object.object_version}`;
+    return await admit(revision, object.object_size, async () => underDatabaseAdmission(pool, revision, async (signal) => {
+      const token = await photographerGatewayToken(owner);
+      const bytes = await readClipRevision(getPublicSupabaseUrl(), getPublicSupabaseKey(), token, object,
+        AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+      if (!bytes || signal.aborted) return "temporary";
+      const measured = await measureClip(bytes, object.content_type, signal);
+      if (!measured.ok) return measured.reason;
+      if (signal.aborted) return "temporary";
 
-    const { rows: [{ recorded }] } = await pool.query<{ recorded: boolean }>(
-      "select beachhero_private.record_clip_verification($1, $2, $3, $4, $5, $6) as recorded",
-      [owner, media, object.object_id, object.object_version, object.object_size, measured.nanoseconds],
-    );
-    return recorded ? "verified" : "temporary";
+      const { rows: [{ recorded }] } = await pool.query<{ recorded: boolean }>(
+        "select beachhero_private.record_clip_verification($1, $2, $3, $4, $5, $6, $7) as recorded",
+        [owner, media, object.object_id, object.object_version, object.object_size, measured.nanoseconds, object.object_etag],
+      );
+      return recorded && !signal.aborted ? "verified" : "temporary";
+    }));
   } catch {
     return "temporary";
   }

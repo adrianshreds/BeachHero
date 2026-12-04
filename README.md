@@ -74,9 +74,28 @@ reader remains available to the local preview until you discard its stack.
 
 New MP4, MOV and WebM publications require a server measurement of the exact stored object. Exactly 20 seconds passes. Photos and existing publications keep their current behavior. Unpublished drafts are measured when published. A temporary read or verifier failure leaves the draft available from **My uploads**.
 
-The Node runtime needs `ffprobe` on its PATH and writable private temporary space. `ffmpeg` is used only to generate synthetic test clips. The verifier checks the container clock and demuxed audio and video timing. A recording with insufficient timing, such as a WebM missing both its declared endpoint and a measurable final frame, is refused with a readable-file error.
+The verifier reads the explicit Storage `versionId` at the same authenticated endpoint. It checks
+that the endpoint refuses a missing version and that the response matches the Storage entity tag,
+type and byte length before measuring. The database rechecks the current version and entity tag
+before recording the result and again before first publication. Bucket history stays disabled.
 
-Apply `20261203100500_verified_clip_duration.sql` before starting the updated app. Grant only `beachhero_clip_verifier` to the existing server database login. The migration upgrades the existing `bh_better_auth_app` role when present, and the local setup grants it for fresh previews. The gate takes effect as soon as the migration is applied, so an older app can publish photos but cannot verify a new clip during the cutover. An app rollback leaves that gate in place. Confirm the server binary and the scoped database membership before a hosted rollout.
+Verification admits up to two jobs and 64 MiB of input per app process. Concurrent requests for the
+same revision share a job in one process. Postgres also caps the project at two active workers and
+one per revision across app processes. Busy, missing and uncertain revisions remain private and
+retryable. The measurement requires Linux namespaces, `bwrap` on PATH, `/usr/bin/prlimit`,
+`/usr/bin/ffprobe`, Node 22 and writable temporary space. Its worker gets one read-only input,
+read-only tools and libraries, an empty application environment, and a separate network namespace.
+Its address space is capped at 1.5 GiB, its FFprobe child at 512 MiB, and the parent kills the isolated
+job after 12 seconds. `ffmpeg` is used only to generate synthetic fixtures. Recordings without enough
+timing to establish an end are refused with a readable-file error.
+
+Apply `20261203100500_verified_clip_duration.sql` and `20261203100600_clip_revision_evidence.sql`
+before starting the updated app. Keep the existing server database login scoped to
+`beachhero_clip_verifier` for this capability. Draft proofs from the earlier verifier require
+remeasurement. Already-published clips and photos keep their current behavior. An app rollback
+leaves the newer gate in place. Hosted rollout needs separate verification of the Storage
+revision API, disabled bucket history, and worker prerequisites. A missing prerequisite keeps
+new clips private.
 
 ## Mobile browser checks
 

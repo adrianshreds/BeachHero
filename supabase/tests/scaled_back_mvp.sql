@@ -167,13 +167,18 @@ end $$;
 
 -- A regular photographer needs a current passing object verification.
 reset role;
-update storage.objects set version = 'eaa00000-0000-4000-8000-000000000010'
+update storage.objects set version = 'eaa00000-0000-4000-8000-000000000010', metadata = metadata || '{"eTag": "test-etag"}'::jsonb
 where bucket_id = 'media' and name = '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4';
 
+-- A draft attested by the previous verifier had no revision read evidence.
+insert into beachhero_private.clip_verifications (media_id, object_id, object_version, object_size, duration_ns)
+select 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', object_id, object_version, object_size, 20000000000
+from beachhero_private.clip_object_for_verification('11111111-1111-4111-8111-111111111111', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+
 do $$ begin
-  if has_function_privilege('authenticated', 'beachhero_private.record_clip_verification(uuid,uuid,uuid,text,integer,bigint)', 'execute')
+  if has_function_privilege('authenticated', 'beachhero_private.record_clip_verification(uuid,uuid,uuid,text,integer,bigint,text)', 'execute')
       or has_function_privilege('anon', 'beachhero_private.clip_object_for_verification(uuid,uuid)', 'execute')
-      or not has_function_privilege('beachhero_clip_verifier', 'beachhero_private.record_clip_verification(uuid,uuid,uuid,text,integer,bigint)', 'execute')
+      or not has_function_privilege('beachhero_clip_verifier', 'beachhero_private.record_clip_verification(uuid,uuid,uuid,text,integer,bigint,text)', 'execute')
       or has_table_privilege('beachhero_clip_verifier', 'beachhero_private.clip_verifications', 'INSERT, UPDATE') then
     raise exception 'FAIL: clip verification privileges are too broad';
   end if;
@@ -197,9 +202,10 @@ declare
 begin
   select * into object from beachhero_private.clip_object_for_verification(owner_id, clip_id);
   if not found then raise exception 'FAIL: verifier could not read the draft object'; end if;
-  if beachhero_private.record_clip_verification(owner_id, clip_id, object.object_id, object.object_version, object.object_size, 20000000001)
-      or beachhero_private.record_clip_verification(owner_id, clip_id, object.object_id, 'stale-version', object.object_size, 20000000000)
-      or not beachhero_private.record_clip_verification(owner_id, clip_id, object.object_id, object.object_version, object.object_size, 20000000000) then
+  if beachhero_private.record_clip_verification(owner_id, clip_id, object.object_id, object.object_version, object.object_size, 20000000001, object.object_etag)
+      or beachhero_private.record_clip_verification(owner_id, clip_id, object.object_id, object.object_version, object.object_size, 20000000000, 'different-etag')
+      or beachhero_private.record_clip_verification(owner_id, clip_id, object.object_id, 'stale-version', object.object_size, 20000000000, object.object_etag)
+      or not beachhero_private.record_clip_verification(owner_id, clip_id, object.object_id, object.object_version, object.object_size, 20000000000, object.object_etag) then
     raise exception 'FAIL: verification did not honor the exact duration or object version';
   end if;
 end $$;
@@ -217,7 +223,7 @@ end $$;
 reset role;
 select beachhero_private.record_clip_verification(
   '11111111-1111-4111-8111-111111111111', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-  object_id, object_version, object_size, 20000000000)
+  object_id, object_version, object_size, 20000000000, object_etag)
 from beachhero_private.clip_object_for_verification('11111111-1111-4111-8111-111111111111', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
 
 -- Publish once; retries are harmless.

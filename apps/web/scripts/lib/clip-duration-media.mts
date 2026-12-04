@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 export const fixtureMediaTools = ["ffmpeg", "ffprobe"].every((bin) =>
   spawnSync(bin, ["-version"], { stdio: "ignore" }).status === 0,
+) && ["bwrap", "prlimit"].every((bin) =>
+  spawnSync(bin, ["--version"], { stdio: "ignore" }).status === 0,
 );
 
 export function clipFixture(directory: string, options: {

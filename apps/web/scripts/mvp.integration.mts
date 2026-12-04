@@ -14,7 +14,9 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Pool } from "pg";
 import { betterAuthDatabaseUrl } from "../src/lib/loopback-policy.ts";
 import { takeDatabaseAuthBudget } from "../src/lib/better-auth/auth-budget.ts";
@@ -25,6 +27,7 @@ import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
 import { createOriginFetch, loopbackOrigin, pinnedFetch, resolveOnOrigin } from "./lib/integration-url-policy.mts";
+import { readClipRevision, type StoredClip } from "../src/lib/media/clip-storage-revision.ts";
 import { verifyClipFixture } from "./lib/verified-clip-fixture.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
 import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
@@ -204,6 +207,50 @@ test("TES-1: publish happens once even with concurrent retries", async () => {
   assert.equal(clipPub.data, "published");
   const row = await p.from("media").select("byte_size, status").eq("id", clip.id).single();
   assert.equal(row.data?.byte_size, clip.bytes.length);
+});
+
+test("HERO-1: a same-size ordinary replacement needs a new exact-revision measurement", { skip: !mediaTools }, async (t) => {
+  const photographer = actors.photographer;
+  const id = randomUUID();
+  const relative = `${photographer.id}/${id}.mp4`;
+  const dir = mkdtempSync(join(tmpdir(), "beachhero-clip-revision-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = new URL("./fixtures/synthetic-clip.mp4", import.meta.url);
+  const [original, replacement] = ["old", "new"].map((label) => {
+    const output = join(dir, `${label}.mp4`);
+    const result = spawnSync("ffmpeg", ["-v", "error", "-i", source.pathname, "-map", "0", "-c", "copy",
+      "-metadata", `comment=synthetic ${label} version`, output], { timeout: 10_000, env: mediaToolEnv });
+    assert.equal(result.status, 0);
+    return readFileSync(output);
+  });
+  assert.equal(original.length, replacement.length);
+  assert.notDeepEqual(original, replacement);
+  assert.ifError((await photographer.client.from("media").insert({
+    id, kind: "clip", content_type: clip.type, storage_path: relative, beach_id: BEACH, captured_on: "2000-01-01",
+  })).error);
+  assert.ifError((await photographer.client.storage.from("media").upload(relative, original, { contentType: clip.type })).error);
+  const revision = () => JSON.parse(fixtureSql(
+    "select row_to_json(o) from beachhero_private.clip_object_for_verification(:'owner', :'media') o;",
+    { owner: photographer.id, media: id },
+  )) as StoredClip;
+  const before = revision();
+  const { data: { session } } = await photographer.client.auth.getSession();
+  assert.ok(session);
+  const read = (object: StoredClip) => readClipRevision(url, anonKey, session.access_token, object, AbortSignal.timeout(10_000));
+  assert.deepEqual(await read(before), original);
+  await verifyClipFixture(fixtureSql, photographer.client, photographer.id, id);
+
+  assert.ifError((await admin.storage.from("media").update(relative, replacement, { contentType: clip.type })).error);
+  const after = revision();
+  assert.equal(after.object_size, before.object_size);
+  assert.notEqual(after.object_version, before.object_version);
+  assert.notEqual(after.object_etag, before.object_etag);
+  const previousBytes = await read(before);
+  assert.ok(previousBytes === null || previousBytes.equals(original), "An old-version read may never return replacement bytes");
+  assert.deepEqual(await read(after), replacement);
+  assert.equal((await photographer.client.rpc("publish_media", { p_media_id: id })).error?.code, "BH001");
+  await verifyClipFixture(fixtureSql, photographer.client, photographer.id, id);
+  assert.equal((await photographer.client.rpc("publish_media", { p_media_id: id })).data, "published");
 });
 
 test("TES-2: anonymous visitors find media by beach and date", async () => {
