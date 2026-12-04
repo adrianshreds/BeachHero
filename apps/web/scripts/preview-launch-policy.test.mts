@@ -131,3 +131,12 @@ test("each verification process receives only the secrets its role needs", () =>
   // The signing key stays with the bridge, and operator keys never reach the app.
   assert.throws(() => childEnvironment("app", { ...appConfig, SUPABASE_SERVICE_ROLE_KEY: sentinel }, "/usr/bin"));
 });
+
+test("only the app process may receive an injected Maps browser key", () => {
+  const key = "NEXT_PUBLIC_GOOGLE_MAPS_API_KEY";
+  const app = childEnvironment("app", { ...appConfig, [key]: sentinel }, "/usr/bin");
+  assert.equal(app[key], sentinel);
+  assert.equal(childEnvironment("app", appConfig, "/usr/bin")[key], undefined);
+  assert.throws(() => childEnvironment("app", { ...appConfig, [key]: "" }, "/usr/bin"), /Unexpected or missing app/);
+  assert.throws(() => childEnvironment("build", { ...publicConfig, [key]: sentinel }, "/usr/bin"), /Unexpected or missing build/);
+});

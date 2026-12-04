@@ -25,6 +25,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           </Link>
           <nav aria-label="Main">
             <Link href="/gallery" className="site-gallery-link">Find footage</Link>
+            <Link href="/map" prefetch={false}>Beach activity</Link>
             {user ? (
               <>
                 <Link href="/upload">Publish a capture</Link>

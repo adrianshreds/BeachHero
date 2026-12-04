@@ -22,6 +22,9 @@ const launchKeys = {
   browser: [...publicKeys, "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL", "APP_URL", "MAILPIT_URL",
     "BEACHHERO_AUTH_DB_URL", "BEACHHERO_READER_CLIENT_ID", "BEACHHERO_READER_CLIENT_SECRET"],
 };
+// A browser key the operator may inject. Only the app process receives it.
+export const MAPS_KEY = "NEXT_PUBLIC_GOOGLE_MAPS_API_KEY";
+const optionalKeys: Partial<Record<keyof typeof launchKeys, string[]>> = { app: [MAPS_KEY] };
 type Role = keyof typeof launchKeys;
 type Env = Record<string, string | undefined>;
 
@@ -38,7 +41,8 @@ export function assertCleanParent(names: string[]) {
 
 export function childEnvironment(role: Role, config: Env, path: string): NodeJS.ProcessEnv {
   const keys = launchKeys[role];
-  if (Object.keys(config).some((key) => !keys.includes(key)) || keys.some((key) => !config[key])) {
+  const allowed = [...keys, ...optionalKeys[role] ?? []];
+  if (Object.keys(config).some((key) => !allowed.includes(key) || !config[key]) || keys.some((key) => !config[key])) {
     throw new PreviewLaunchError(`Unexpected or missing ${role} configuration`);
   }
   return { ...config, PATH: path, ...(role === "build" || role === "app" ? { NEXT_TELEMETRY_DISABLED: "1" } : {}) };

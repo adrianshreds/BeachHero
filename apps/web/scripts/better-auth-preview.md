@@ -24,6 +24,12 @@ Database-backed fixed windows admit 24 mail requests and 30 password attempts pe
 
 Hosted operation needs a trusted proxy that strips incoming client-address headers, derives a normalized address from a verified peer and forwards it through a protected ingress. Block direct access to the app server and validate proxy topology before using network addresses for client allowances.
 
+## Beach map and check-ins
+
+`/map` shows recent check-in totals to guests and lets a signed-in account check in at one beach, change, or leave. A check-in lasts two hours by default. An operator can set 15 minutes to 12 hours with `update beachhero_private.check_in_settings set lifetime = interval '3 hours';`. It applies to check-ins confirmed afterwards. No position is sent or stored: the browser compares one foreground reading with the OpenStreetMap outlines in `src/lib/beach-geography.ts`, which are estimates. Uvita has no mapped beach outline and is chosen by hand.
+
+The interactive map needs `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` in the launcher's environment, supplied by a secret store. A Google Maps demo key is enough for testing. The launcher passes it only to the app process. It is a browser key, so every visitor's browser can read it: restrict it in Google's console before any wider use. Google receives the public beach positions and the map area on screen. Without the key, or when Google fails, the beach list and every action still work. `--checks` ignores a real key and stands in for Google.
+
 ## One-shot verification (CI and local)
 
 `--checks` uses the same disposable project to run the SQL policy tests, the lifecycle suite and the mobile browser suite once, then removes it. It exits non-zero if any step fails, any test is skipped or the run is interrupted. Each process receives only its own generated credentials. It also needs `psql`, FFmpeg, bubblewrap, `prlimit` and Playwright's Chromium.

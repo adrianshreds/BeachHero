@@ -9,7 +9,7 @@ import { parseEnv, promisify } from "node:util";
 import { betterAuthDatabaseUrl, fixtureDatabaseUrl } from "../src/lib/loopback-policy.ts";
 import {
   assertCleanParent, assertLoopbackBindings, assertLoopbackNetwork, assertNoNextEnvFiles, childEnvironment,
-  localOrigin, PreviewLaunchError, previewPorts, previewSupabaseConfig,
+  localOrigin, MAPS_KEY, PreviewLaunchError, previewPorts, previewSupabaseConfig,
 } from "./lib/preview-launch-policy.mts";
 import {
   cleanupPreview, previewErrorMessage, PreviewLaunchInterrupted, previewNetworkLabel, runWithPreviewCleanup,
@@ -179,7 +179,10 @@ Private work directory ${privateDir}`);
         Object.entries(sharedConfig).some(([key, value]) => appConfig[key] !== value)) {
       throw new PreviewLaunchError("The app environment belongs to a different preview stack");
     }
-    const appEnv = childEnvironment("app", appConfig, tooling.PATH);
+    // Verification never uses a real key: its browser tests stand in for Google.
+    const mapsKey = checks ? "synthetic-maps-test-key" : process.env[MAPS_KEY];
+    maskSecrets(checks ? undefined : mapsKey);
+    const appEnv = childEnvironment("app", mapsKey ? { ...appConfig, [MAPS_KEY]: mapsKey } : appConfig, tooling.PATH);
     const bridgeEnv = childEnvironment("bridge", {
       BEACHHERO_OIDC_ISSUER: appOrigin,
       BEACHHERO_TOKEN_BRIDGE_ORIGIN: bridgeOrigin,

@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { loginPath } from "@/lib/auth-links";
 
 export function CoastalShell({ active, guest, returnTo, children }: {
-  active: "gallery" | "detail";
+  active: "gallery" | "detail" | "map";
   guest: boolean;
   returnTo: string;
   children: ReactNode;
@@ -29,9 +29,13 @@ export function CoastalShell({ active, guest, returnTo, children }: {
               <img src="/coastal/home.svg" alt="" />
               <span>Home</span>
             </Link>
-            <Link href="/gallery" aria-current={active === "gallery" ? "page" : "location"}>
-              <img src="/coastal/footage-selected.svg" alt="" />
+            <Link href="/gallery" aria-current={active === "gallery" ? "page" : active === "detail" ? "location" : undefined}>
+              <img src={active === "map" ? "/coastal/footage.svg" : "/coastal/footage-selected.svg"} alt="" />
               <span>Footage</span>
+            </Link>
+            <Link href="/map" aria-current={active === "map" ? "page" : undefined}>
+              <img src={active === "map" ? "/coastal/map-selected.svg" : "/coastal/map.svg"} alt="" />
+              <span>Beaches</span>
             </Link>
             <Link href={signIn}>
               <img src="/coastal/profile.svg" alt="" />
