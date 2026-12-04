@@ -924,3 +924,69 @@ test("HERO-1: client allowance precedes shared budgets and rolls over independen
     assert.ok(await takeDatabaseAuthBudget(budget, "password", "unused", "b", at(1_440)));
     assert.ok(await takeDatabaseAuthBudget(budget, "password", "unused", "a", at(1_455)));
   });
+
+test("HERO-2: restricted captures cannot be downloaded as attachments", { skip: !appUrl }, async (t) => {
+  const appFetch = createOriginFetch(appUrl);
+  const owner = actors.photographer.client;
+  const moderator = actors.moderator.client;
+  const ownerHeaders = { cookie: await sessionCookie(owner) };
+  const moderatorHeaders = { cookie: await sessionCookie(moderator) };
+
+  async function uploadDraft() {
+    const id = randomUUID();
+    const storagePath = path({ id, ext: photo.ext });
+    assert.ifError((await owner.from("media").insert({
+      id, beach_id: BEACH, captured_on: DATE, kind: "photo", content_type: photo.type, storage_path: storagePath,
+    })).error);
+    assert.ifError((await owner.storage.from("media").upload(storagePath, photo.bytes, { contentType: photo.type })).error);
+    return id;
+  }
+
+  async function publish(id: string) {
+    const result = await owner.rpc("publish_media", { p_media_id: id });
+    assert.ifError(result.error);
+    assert.equal(result.data, "published");
+  }
+
+  async function assertInlinePhoto(id: string, headers: HeadersInit) {
+    const response = await appFetch(`/api/media/${id}`, { headers });
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), photo.bytes);
+  }
+
+  async function assertDownloadDenied(id: string, headers: HeadersInit) {
+    const response = await appFetch(`/api/media/${id}?download=1`, { headers });
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("content-disposition"), null);
+    assert.equal(await response.text(), "Not found");
+  }
+
+  await t.test("the owner can see a draft inline but cannot download it", async () => {
+    const id = await uploadDraft();
+    await assertInlinePhoto(id, ownerHeaders);
+    await assertDownloadDenied(id, ownerHeaders);
+  });
+
+  await t.test("a moderator can review a hidden capture inline but cannot download it", async () => {
+    const id = await uploadDraft();
+    await publish(id);
+    assert.deepEqual(await hideMediaFlow(moderator, id, "Synthetic attachment denial"), { ok: true, result: "hidden" });
+    await assertInlinePhoto(id, moderatorHeaders);
+    await assertDownloadDenied(id, moderatorHeaders);
+  });
+
+  await t.test("starting deletion revokes the attachment while the published row still exists", async () => {
+    const id = await uploadDraft();
+    await publish(id);
+    await assertInlinePhoto(id, ownerHeaders);
+    const begun = await owner.rpc("begin_media_deletion", { p_media_id: id });
+    assert.ifError(begun.error);
+    assert.equal(begun.data, path({ id, ext: photo.ext }));
+    const row = await owner.from("media").select("status, deleting_at").eq("id", id).single();
+    assert.ifError(row.error);
+    assert.equal(row.data.status, "published");
+    assert.ok(row.data.deleting_at);
+
+    await assertDownloadDenied(id, ownerHeaders);
+  });
+});
