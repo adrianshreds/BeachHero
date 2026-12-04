@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -215,7 +215,9 @@ async function verifyShaka(page: Page, guest: Page, capture: string) {
   }
 }
 
-async function verifyShakaRefresh(page: Page, guest: Page, capture: string) {
+async function verifyShakaRefresh(
+  page: Page, guest: Page, capture: string, control: Awaited<ReturnType<typeof publishedDownloadFixture>>["native"],
+) {
   const button = page.getByRole("button", { name: "Shaka", pressed: false });
   const count = (viewer: Page, text: string) => viewer.getByRole("status").filter({ hasText: new RegExp(`^${text}$`) });
   // Change the same account's reaction in another tab, then exercise a
@@ -239,40 +241,84 @@ async function verifyShakaRefresh(page: Page, guest: Page, capture: string) {
     await second.close();
   }
 
-  // Simulate a temporary read failure only in the disposable test database.
-  const db = fixtureDb();
-  const retry = page.getByRole("button", { name: "Retry Shaka count", exact: true });
-  try {
-    await db.query("revoke execute on function public.capture_shakas(uuid) from authenticated");
-    try {
-      await page.reload();
-      await count(page, "Shaka count unavailable").waitFor();
-      assert.equal(await retry.getAttribute("aria-pressed"), null);
-      assert.equal(await page.getByRole("button", { name: "Shaka", exact: true }).count(), 0);
-      await retry.focus();
-      const read = page.waitForResponse((response) => response.url() === capture &&
-        response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
-      await page.keyboard.press("Space");
-      assert.equal((await read).status(), 200);
-      await count(page, "Shaka count unavailable").waitFor();
-      await page.waitForFunction(() => document.querySelector(".capture-shaka button")?.getAttribute("aria-busy") === "false");
-      assert.equal(await retry.evaluate((element) => document.activeElement === element), true);
-      await guest.reload();
-      await count(guest, "1 Shaka").waitFor();
-    } finally {
-      await db.query("grant execute on function public.capture_shakas(uuid) to authenticated");
-    }
+  // The ordinary preview has no fault injector. --checks supplies the private
+  // fixture path to its app process and this browser test.
+  const fixture = process.env.BEACHHERO_TEST_SHAKA_FAULT;
+  if (!fixture) {
+    await page.keyboard.press("Space");
+    await count(page, "0 Shakas").waitFor();
+    return;
+  }
 
+  assert.equal(await readFile(fixture, "utf8"), "null");
+  const db = fixtureDb();
+  const mediaId = new URL(capture).pathname.split("/").at(-1);
+  const retry = page.getByRole("button", { name: "Retry Shaka count", exact: true });
+  const trace = async () => (await readFile(`${fixture}.log`, "utf8")).trim().split("\n");
+  async function assertReadOnly(since: number) {
+    const operations = (await trace()).slice(since);
+    assert.ok(operations.length > 0 && operations.every((operation) => operation === "read"),
+      "Retry only called the read RPC");
+  }
+  async function setFault(scope: { accountId: string; mediaId: string; failReads: boolean } | null) {
+    const next = `${fixture}.next`;
+    await writeFile(next, JSON.stringify(scope), { mode: 0o600 });
+    await rename(next, fixture!);
+  }
+  try {
+    const { rows: [owner] } = await db.query<{ owner_id: string }>(
+      "select owner_id from public.media where id = $1", [mediaId],
+    );
+    assert.ok(owner && mediaId, "The fault must target the fixture capture and its owner");
+    const scope = { accountId: owner.owner_id, mediaId, failReads: true };
+    await setFault(scope);
+
+    await page.reload();
+    await count(page, "Shaka count unavailable").waitFor();
+    assert.equal(await retry.getAttribute("aria-pressed"), null);
+    assert.equal(await page.getByRole("button", { name: "Shaka", exact: true }).count(), 0);
+    const before = (await trace()).length;
+    await retry.focus();
+    const read = page.waitForResponse((response) => response.url() === capture &&
+      response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
+    await page.keyboard.press("Space");
+    assert.equal((await read).status(), 200);
+    await count(page, "Shaka count unavailable").waitFor();
+    await page.waitForFunction(() => document.querySelector(".capture-shaka button")?.getAttribute("aria-busy") === "false");
+    assert.equal(await retry.evaluate((element) => document.activeElement === element), true);
+    await assertReadOnly(before);
+
+    // The real signed-in control account and the guest on the same app can
+    // still read this capture while the fixture owner's read is failing.
+    const controlRead = await control.rpc("capture_shakas", { p_media_id: mediaId }).single();
+    assert.ifError(controlRead.error);
+    assert.deepEqual(controlRead.data, { shaka_count: 1, viewer_has_shaka: false });
+    const grant = await db.query("select has_function_privilege('authenticated', 'public.capture_shakas(uuid)', 'execute') as allowed");
+    assert.equal(grant.rows[0].allowed, true);
+    await guest.reload();
+    await count(guest, "1 Shaka").waitFor();
+
+    await setFault({ ...scope, failReads: false });
+    const beforeRecovery = (await trace()).length;
     await page.keyboard.press("Space");
     const recovered = page.getByRole("button", { name: "Shaka", pressed: true });
     await recovered.waitFor();
     await count(page, "1 Shaka").waitFor();
     assert.equal(await recovered.evaluate((element) => document.activeElement === element), true,
-      "Retry recovers the existing reaction without moving focus or writing a new reaction");
+      "Retry recovers the existing reaction without moving focus");
+    await assertReadOnly(beforeRecovery);
+    const beforeRemoval = (await trace()).length;
     await page.keyboard.press("Space");
     await count(page, "0 Shakas").waitFor();
+    const removal = (await trace()).slice(beforeRemoval);
+    assert.equal(removal.filter((operation) => operation === "write").length, 1,
+      "The observer records the intentional removal");
   } finally {
-    await db.end();
+    try {
+      await setFault(null);
+    } finally {
+      await db.end();
+    }
   }
 }
 
@@ -293,7 +339,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   assert.equal(bad.status, 303);
   assert.equal(bad.headers.get("location"), "/login?next=%2Fupload&error=link");
 
-  const { mediaId } = await publishedDownloadFixture(t);
+  const { mediaId, native } = await publishedDownloadFixture(t);
   const publicCapture = `/media/${mediaId}`;
   await page.setViewportSize({ width: 1440, height: 900 });
   await followContextSignIn(page, app, publicCapture, "account");
@@ -344,7 +390,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(app + clipDetail);
   await verifyShaka(page, guest, app + clipDetail);
-  await verifyShakaRefresh(page, guest, app + clipDetail);
+  await verifyShakaRefresh(page, guest, app + clipDetail, native);
   await page.setViewportSize(VIEWPORT);
 
   await signOut(page);
@@ -425,7 +471,7 @@ async function publishedDownloadFixture(t: TestContext) {
   })).error);
   assert.ifError((await native.storage.from("media").upload(storagePath, bytes, { contentType: "image/jpeg" })).error);
   assert.ifError((await native.rpc("publish_media", { p_media_id: mediaId })).error);
-  return { mediaId, bytes };
+  return { mediaId, bytes, native };
 }
 
 async function assertLandingAccountLinks(page: Page, moderator: boolean) {

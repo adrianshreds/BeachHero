@@ -197,10 +197,18 @@ Private work directory ${privateDir}`);
     await node([next, "build"], "Preview production build", childEnvironment("build", publicConfig, tooling.PATH));
     if (controller.signal.aborted) return;
     await assertNoNextEnvFiles(web);
+    const shakaFault = join(privateDir, "shaka-read-fault.json");
+    const appPreloads: string[] = [];
+    if (checks) {
+      await writeFile(shakaFault, "null", { mode: 0o600 });
+      const preload = new URL("./lib/shaka-read-fault.mjs", import.meta.url);
+      preload.searchParams.set("fixture", shakaFault);
+      appPreloads.push("--import", preload.href);
+    }
     const logs = checks ? { app: join(privateDir, "app.log"), bridge: join(privateDir, "bridge.log") } : undefined;
     const bridge = startRuntime("bridge", ["--import", "tsx", join(web, "scripts/local-token-bridge.mts")], bridgeEnv, logs?.bridge);
     resources.runtimes.push(bridge);
-    const app = startRuntime("app", [next, "start", "--hostname", "127.0.0.1", "--port", String(ports.app)], appEnv, logs?.app);
+    const app = startRuntime("app", [...appPreloads, next, "start", "--hostname", "127.0.0.1", "--port", String(ports.app)], appEnv, logs?.app);
     resources.runtimes.push(app);
     const ended = Promise.race(resources.runtimes.map((runtime) => runtime.exited)).then(() => {
       if (!controller.signal.aborted) throw new PreviewLaunchError("A local preview process exited");
@@ -225,7 +233,7 @@ Private work directory ${privateDir}`);
       await Promise.race([runAppChecks({
         web, privateDir, path: tooling.PATH, home: process.env.HOME, signal: controller.signal,
         publicConfig, appConfig, appOrigin, inboxOrigin: localOrigin(ports.inbox),
-        databaseUrl: DB_URL!, serviceKey: SERVICE_ROLE_KEY!,
+        databaseUrl: DB_URL!, serviceKey: SERVICE_ROLE_KEY!, shakaFault,
       }), ended, stopped]);
       checksPassed = !controller.signal.aborted;
     } finally {
