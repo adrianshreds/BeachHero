@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
+import { loginPath } from "@/lib/auth-links";
 import { getViewer } from "@/lib/auth";
 import "./globals.css";
 import "./coastal.css";
@@ -22,10 +23,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
           </Link>
           <nav aria-label="Main">
-            <Link href="/">Find media</Link>
+            <Link href="/gallery">Find footage</Link>
             {user ? (
               <>
-                <Link href="/upload">Upload</Link>
+                <Link href="/upload">Publish a capture</Link>
                 <Link href="/me">My uploads</Link>
                 <Link href="/settings">Settings</Link>
                 {isModerator ? <Link href="/mod">Reports</Link> : null}
@@ -36,7 +37,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 </form>
               </>
             ) : (
-              <Link href="/login">Photographer sign in</Link>
+              <Link href={loginPath("/gallery")}>Sign in</Link>
             )}
           </nav>
         </header>

@@ -17,6 +17,7 @@ import {
 import { clipFixture, fixtureMediaTools } from "./lib/clip-duration-media.mts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { betterAuthDatabaseUrl, fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
+import { storagePathFor } from "../src/lib/media/rules.ts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
 
 const VIEWPORT = { width: 375, height: 844 };
@@ -87,6 +88,8 @@ async function redeem(page: Page, link: URL, destination: string) {
 async function signOut(page: Page) {
   await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Sign out" }).tap();
   await page.waitForURL((url) => url.pathname === "/");
+  await page.getByRole("link", { name: "Publish a capture", exact: true }).tap();
+  await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/upload");
   await assertGuest(page);
 }
 
@@ -234,6 +237,74 @@ test("HERO-1: local Better Auth signup, return links, Settings-only passwords an
   await card.tap();
   await assertGuest(guest);
   await assertDecodedFixturePhoto(guest.getByRole("main").getByRole("img", { name: caption, exact: true }));
+});
+
+test("HERO-2: one BeachHero account can download, publish, and sign out", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const mail = localUrl("MAILPIT_URL");
+  const { admin, native } = fixtureClients(localUrl("NEXT_PUBLIC_SUPABASE_URL"));
+  const ownerEmail = `download-owner-${randomUUID()}@example.test`;
+  const created = await admin.auth.admin.createUser({ email: ownerEmail, email_confirm: true });
+  assert.ifError(created.error);
+  assert.ok(created.data.user);
+  const owner = created.data.user.id;
+  t.after(() => deleteAccountAndMedia(admin, owner));
+  await signInFixtureByEmail(admin, native, ownerEmail);
+
+  const mediaId = randomUUID();
+  const detail = `/media/${mediaId}`;
+  const downloadPath = `/api/media/${mediaId}?download=1`;
+  const storagePath = storagePathFor(owner, mediaId, "jpg");
+  const bytes = readFileSync(PHOTO);
+  assert.ifError((await native.from("media").insert({
+    id: mediaId, beach_id: "pavones", captured_on: "2000-03-02",
+    kind: "photo", content_type: "image/jpeg", storage_path: storagePath,
+  })).error);
+  assert.ifError((await native.storage.from("media").upload(storagePath, bytes, { contentType: "image/jpeg" })).error);
+  assert.ifError((await native.rpc("publish_media", { p_media_id: mediaId })).error);
+
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, VIEWPORT);
+  await page.goto(app + detail);
+  await assertGuest(page);
+  await assertDecodedFixturePhoto(page.getByRole("main").getByRole("img", { name: "Surf photo" }));
+  const guestDownload = await page.request.get(app + downloadPath, { maxRedirects: 0 });
+  assert.equal(guestDownload.status(), 303);
+  assert.equal(new URL(guestDownload.headers().location, app).searchParams.get("next"), detail);
+  await page.getByRole("link", { name: "Sign in to download" }).tap();
+  await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === detail);
+  const email = `shared-account-${randomUUID()}@example.test`;
+  await requestLink(page, email);
+  const link = await mailLink(mail, app, email);
+  await redeem(page, link.link, detail);
+  assert.equal(await page.getByRole("heading", { name: "Your upload", exact: true }).count(), 0);
+
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download photo", exact: true }).tap();
+  const file = await downloading;
+  assert.equal(file.suggestedFilename(), `beachhero-${mediaId}.jpg`);
+  assert.deepEqual(readFileSync(await file.path()), bytes);
+
+  await page.goto(app);
+  await page.getByRole("link", { name: "Publish a capture", exact: true }).tap();
+  await page.waitForURL((url) => url.pathname === "/upload");
+  await page.getByLabel("Photo or short clip").setInputFiles(PHOTO);
+  await page.getByRole("combobox", { name: "Beach", exact: true }).selectOption("pavones");
+  await page.getByLabel("Date you shot it").fill("2000-03-02");
+  await page.getByLabel("Caption (optional)").fill("Shared account publication");
+  await page.getByRole("button", { name: "Upload and publish", exact: true }).tap();
+  const published = page.getByRole("status").filter({ hasText: /^Published\./ });
+  await published.getByRole("link", { name: "View it" }).tap();
+  await page.getByRole("heading", { name: "Your upload", exact: true }).waitFor();
+
+  await page.goto(app);
+  await page.getByRole("button", { name: "Sign out", exact: true }).tap();
+  await page.getByRole("link", { name: "Sign in", exact: true }).waitFor();
+  await page.goto(app + detail);
+  await page.getByRole("link", { name: "Sign in to download" }).waitFor();
+  assert.equal((await page.request.get(app + downloadPath, { maxRedirects: 0 })).status(), 303);
+  await page.goto(app + "/upload");
+  await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/upload");
 });
 
 test("HERO-1: an expired email link leaves the visitor signed out", async (t) => {

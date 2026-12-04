@@ -1,51 +1,88 @@
+/* eslint-disable @next/next/no-img-element -- approved logo served at a fixed size */
 import Link from "next/link";
-import { CoastalShell } from "@/components/coastal-shell";
+import { LandingHeroPhoto } from "@/components/landing-hero-photo";
 import { LandingPhoto } from "@/components/landing-photo";
-import { getViewer } from "@/lib/auth";
+import { loginPath } from "@/lib/auth-links";
 import { formatDate } from "@/lib/beaches";
+import { currentAccount } from "@/lib/better-auth/viewer";
 import { latestCaptures } from "@/lib/landing";
+import { createClient } from "@/lib/supabase/server";
+import "./landing.css";
 
 export default async function Home() {
-  const { supabase, user } = await getViewer();
-  const { captures, failed } = await latestCaptures(supabase);
+  const [user, { captures, failed, heroPhoto }] = await Promise.all([
+    currentAccount(),
+    createClient().then(latestCaptures),
+  ]);
 
   return (
-    <CoastalShell active="home" guest={!user}>
-      <div className="coastal-landing">
-        <div className="coastal-landing-intro">
-          <div className="coastal-heading">
-            <h1>Find your surf</h1>
-            <p>Photos and clips by beach and date. No account needed.</p>
-          </div>
-          <Link className="coastal-button coastal-open-app" href="/gallery">Open app</Link>
+    <div className="coastal-landing">
+      <a className="coastal-skip" href="#landing-hero">Skip to content</a>
+      <header className="landing-masthead">
+        <div className="landing-width">
+          <Link href="/" className="landing-brand">
+            <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
+          </Link>
+          <nav className="landing-actions" aria-label="Account">
+            <Link href="/upload" className="landing-account-action" prefetch={false}>Publish a capture</Link>
+            {user ? (
+              <form action="/auth/signout" method="post">
+                <button type="submit" className="landing-account-action">Sign out</button>
+              </form>
+            ) : (
+              <Link href={loginPath("/gallery")} className="landing-account-action">Sign in</Link>
+            )}
+          </nav>
         </div>
-        {failed ? (
-          <section className="coastal-landing-message">
-            <p className="coastal-alert" role="alert">Could not load the latest footage.</p>
-            {/* A full document request, so the retry always queries again. */}
-            {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-            <a className="coastal-button coastal-button-secondary" href="/">Try again</a>
-          </section>
-        ) : captures.length === 0 ? (
-          <section className="coastal-landing-message coastal-note">
-            <h2>No footage published yet.</h2>
-            <p>Check back after your next surf.</p>
-          </section>
-        ) : (
-          <section aria-labelledby="latest-heading">
-            <h2 id="latest-heading">Latest captures</h2>
+      </header>
+
+      <div className="landing-width landing-content">
+        <section className="landing-hero" id="landing-hero" aria-labelledby="landing-title" tabIndex={-1}>
+          <div className="landing-hero-copy">
+            <h1 id="landing-title"><span>See your wave</span> <span>again.</span></h1>
+            <p>Find surf photos and clips by beach and date.</p>
+            <Link className="landing-open-app" href="/gallery">
+              Open app <span aria-hidden="true">→</span>
+            </Link>
+            <p className="landing-guest-note">Browse without signing in.</p>
+          </div>
+          <LandingHeroPhoto
+            key={heroPhoto?.id ?? "editorial"}
+            capture={heroPhoto ? {
+              src: `/api/media/${heroPhoto.id}?preview=lead`,
+              beach: heroPhoto.beaches.name,
+              date: formatDate(heroPhoto.captured_on),
+              capturedOn: heroPhoto.captured_on,
+              caption: heroPhoto.caption,
+            } : undefined}
+          />
+        </section>
+
+        <section className="landing-latest" aria-labelledby="latest-heading">
+          <h2 id="latest-heading">Latest captures</h2>
+          {failed ? (
+            <div className="landing-message">
+              <p role="alert">Could not load the latest footage.</p>
+              {/* A full document request, so the retry always queries again. */}
+              {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+              <a href="/">Try again</a>
+            </div>
+          ) : captures.length === 0 ? (
+            <div className="landing-message">
+              <p>No footage published yet. Check back after your next surf.</p>
+            </div>
+          ) : (
             <ul className="coastal-captures">
-              {captures.map((capture, index) => (
+              {captures.map((capture) => (
                 <li key={capture.id}>
-                  <Link className="coastal-capture" href={`/media/${capture.id}`}>
+                  <Link className="coastal-capture" href={`/media/${capture.id}`} prefetch={false}>
                     {capture.kind === "photo" ? (
-                      <LandingPhoto src={`/api/media/${capture.id}?preview=${index === 0 ? "lead" : "card"}`} lead={index === 0} />
+                      <LandingPhoto src={`/api/media/${capture.id}?preview=card`} />
                     ) : (
-                      // No stored still exists, and any video frame would make the server fetch the
-                      // whole clip. Request nothing until the visitor opens it.
+                      // Wait until the visitor opens the clip before requesting any video bytes.
                       <span className="coastal-capture-media coastal-capture-clip">
                         <span className="coastal-play" aria-hidden="true" />
-                        <span className="coastal-capture-status">Tap to watch clip</span>
+                        <span className="coastal-capture-status">Watch clip</span>
                       </span>
                     )}
                     <div className="coastal-capture-text">
@@ -58,9 +95,9 @@ export default async function Home() {
                 </li>
               ))}
             </ul>
-          </section>
-        )}
+          )}
+        </section>
       </div>
-    </CoastalShell>
+    </div>
   );
 }

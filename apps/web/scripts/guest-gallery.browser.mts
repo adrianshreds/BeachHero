@@ -195,16 +195,13 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   const current = page.getByRole("navigation", { name: "Main" }).locator("a[aria-current]");
 
   await page.goto(`${appUrl}/`);
-  await main.getByRole("heading", { name: "Find your surf", exact: true }).waitFor();
-  await assertGuest(page);
-  assert.equal(await current.getAttribute("href"), "/");
-  assert.equal(await current.getAttribute("aria-current"), "page");
+  await main.getByRole("heading", { name: "See your wave again.", exact: true }).waitFor();
+  assert.equal(await main.getByRole("link", { name: "Publish a capture", exact: true }).getAttribute("href"), "/upload");
   await assertNoOverflow(page);
   const openApp = main.getByRole("link", { name: "Open app", exact: true });
   assert.equal(await openApp.getAttribute("href"), "/gallery");
   const openAppBox = await openApp.boundingBox();
-  const navigationBox = await page.getByRole("navigation", { name: "Main" }).boundingBox();
-  assert.ok(openAppBox && navigationBox && openAppBox.y + openAppBox.height <= navigationBox.y, "Open app must be above the fold");
+  assert.ok(openAppBox && openAppBox.y + openAppBox.height <= VIEWPORT.height, "Open app must be in the initial viewport");
   await openApp.tap();
   await main.getByRole("heading", { name: "Find your footage", exact: true, level: 1 }).waitFor();
   assert.equal(await current.getAttribute("href"), "/gallery");
@@ -274,6 +271,28 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   await assertNoOverflow(page);
 });
 
+test("HERO-2: the landing highlights the gallery on compact phones and desktop", { timeout: 30_000 }, async (t) => {
+  const appUrl = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  for (const viewport of [{ width: 320, height: 568 }, { width: 1440, height: 900 }]) {
+    const page = viewport.width < 768
+      ? await newMobilePage(browser, viewport)
+      : await browser.newPage({ viewport, locale: "en-US" });
+    try {
+      await page.goto(appUrl);
+      const landing = page.getByRole("main");
+      await landing.getByRole("heading", { name: "See your wave again.", level: 1 }).waitFor();
+      const openApp = await landing.getByRole("link", { name: "Open app", exact: true }).boundingBox();
+      assert.ok(openApp && openApp.y >= 0 && openApp.y + openApp.height <= viewport.height);
+      await assertNoOverflow(page);
+      await landing.getByRole("link", { name: "Publish a capture", exact: true }).click();
+      await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/upload");
+    } finally {
+      await page.close();
+    }
+  }
+});
+
 // Safe on a reused disposable stack. Its six cards use the latest capture date the database
 // accepts (UTC tomorrow) and the latest publication times, so earlier rows cannot displace
 // them. Nothing else may publish while it runs.
@@ -301,7 +320,7 @@ test("HERO-2: the landing page shows the six newest public captures and defers m
 
   const leadResponse = page.waitForResponse((response) => response.url().endsWith(`/api/media/${latestFour[0]}?preview=lead`));
   await page.goto(`${appUrl}/`, { waitUntil: "networkidle" });
-  await assertGuest(page);
+  await page.getByRole("link", { name: "Open app", exact: true }).waitFor();
   const lead = await leadResponse;
   assert.equal(lead.headers()["content-type"], "image/webp");
   assert.match(lead.headers()["cache-control"], /private, no-store/);
@@ -313,13 +332,18 @@ test("HERO-2: the landing page shows the six newest public captures and defers m
   const hrefs = await cards.evaluateAll((links) => links.map((link) => link.getAttribute("href")!));
   assert.deepEqual(hrefs.slice(0, 4), latestFour.map((id) => `/media/${id}`), "Same capture date: newest publication first");
   const [clipCard, photoCard] = [cards.nth(4), cards.nth(5)];
-  assert.match(await clipCard.innerText(), new RegExp(`Tap to watch clip[\\s\\S]*Clip[\\s\\S]*Pavones[\\s\\S]*${fixtures.clip}`));
+  assert.match(await clipCard.innerText(), new RegExp(`Watch clip[\\s\\S]*Clip[\\s\\S]*Pavones[\\s\\S]*${fixtures.clip}`));
   assert.match(await photoCard.innerText(), new RegExp(`Photo[\\s\\S]*Pavones[\\s\\S]*${fixtures.photo}`));
   assert.ok((await cards.first().innerText()).includes(formatDate(newest)));
   for (const excluded of [seventh, olderDate, draft, deleting]) {
     assert.ok(!hrefs.includes(`/media/${excluded}`),
       "The limit, an older capture date, drafts and items being deleted keep rows out");
   }
+  const hero = page.locator(".landing-hero-photo");
+  await assertDecodedFixturePhoto(hero.locator("img"));
+  assert.equal(await hero.getByText("Playa Dominical", { exact: true }).count(), 1);
+  assert.equal(await hero.locator("time").getAttribute("datetime"), newest);
+  await cards.first().scrollIntoViewIfNeeded();
   await assertDecodedFixturePhoto(cards.first().locator("img"));
   assert.equal(await page.locator("video").count(), 0);
   const [clipId, photoId] = [hrefs[4], hrefs[5]].map((href) => href.split("/").at(-1)!);
@@ -343,6 +367,9 @@ test("HERO-2: the landing page shows the six newest public captures and defers m
 
   await page.route(new RegExp(`/api/media/${latestFour[0]}\\?preview=`), (route) => route.abort());
   await page.goto(`${appUrl}/`);
+  await hero.getByText("Editorial photo · Austin Neill", { exact: true }).waitFor();
+  assert.equal(await hero.locator("time").count(), 0);
+  await cards.first().scrollIntoViewIfNeeded();
   await cards.first().getByText("Photo preview unavailable. Open details.", { exact: true }).waitFor();
   assert.equal(await cards.first().getAttribute("href"), `/media/${latestFour[0]}`);
 });

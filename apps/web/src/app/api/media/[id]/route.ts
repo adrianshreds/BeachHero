@@ -1,6 +1,8 @@
+import { loginPath } from "@/lib/auth-links";
+import { currentAccount } from "@/lib/better-auth/viewer";
 import { isPreviewSize, photoPreviews, renderPreview } from "@/lib/media/photo-preview";
 import { authorizedMediaRangeResponse } from "@/lib/media/range-response";
-import { isUuid } from "@/lib/media/rules";
+import { isUuid, mediaTypeInfo } from "@/lib/media/rules";
 import { getPublishedMediaReader } from "@/lib/supabase/media-reader";
 import { createClient } from "@/lib/supabase/server";
 
@@ -21,9 +23,18 @@ function notFound() {
 export async function GET(request: Request, context: RouteContext) {
   const { id } = await context.params;
   if (!isUuid(id)) return new Response("Invalid media id", { status: 400, headers: NO_STORE });
-  const preview = new URL(request.url).searchParams.get("preview");
+  const query = new URL(request.url).searchParams;
+  const preview = query.get("preview");
+  const download = query.get("download") === "1";
   if (preview !== null && !isPreviewSize(preview)) {
     return new Response("Invalid preview size", { status: 400, headers: NO_STORE });
+  }
+
+  if (download && preview) {
+    return new Response("Choose either a preview or a download", { status: 400, headers: NO_STORE });
+  }
+  if (download && !await currentAccount()) {
+    return new Response(null, { status: 303, headers: { ...NO_STORE, Location: loginPath(`/media/${id}`) } });
   }
 
   const supabase = await createClient();
@@ -34,12 +45,15 @@ export async function GET(request: Request, context: RouteContext) {
   const path = pathResult.data as string | null;
   const contentType = rowResult.data?.content_type as string | undefined;
   if (pathResult.error || rowResult.error || !path || !contentType) return notFound();
-  // Drafts and hidden items stay readable to some viewers, but never get previews.
-  if (preview && (rowResult.data?.status !== "published" || !contentType.startsWith("image/"))) return notFound();
+  // Drafts and hidden items stay readable to some viewers through the inline route.
+  const published = rowResult.data?.status === "published";
+  if (preview && (!published || !contentType.startsWith("image/"))) return notFound();
+  const downloadType = download && mediaTypeInfo(contentType);
+  if (download && (!published || !downloadType)) return notFound();
 
   // Authorize with the visitor's own session before using the server-only,
   // published-media reader. Private previews still use the caller's session.
-  const reader = rowResult.data?.status === "published" ? await getPublishedMediaReader() : supabase.storage;
+  const reader = published ? await getPublishedMediaReader() : supabase.storage;
   if (!reader) return new Response("Media temporarily unavailable", { status: 503, headers: NO_STORE });
 
   if (preview) {
@@ -65,5 +79,9 @@ export async function GET(request: Request, context: RouteContext) {
   const { data: blob, error } = await reader.from("media").download(path);
   if (error || !blob) return notFound();
 
-  return authorizedMediaRangeResponse(request, await blob.arrayBuffer(), contentType);
+  const response = authorizedMediaRangeResponse(request, await blob.arrayBuffer(), contentType);
+  if (downloadType) {
+    response.headers.set("Content-Disposition", `attachment; filename="beachhero-${id}.${downloadType.ext}"`);
+  }
+  return response;
 }

@@ -12,8 +12,8 @@ export default async function LoginPage({ searchParams }: Props) {
   if (user) redirect(next);
   return (
     <>
-      <h1>Photographer sign in</h1>
-      <p className="muted">Sign in to upload and publish. Looking for your photos? You don&apos;t need an account.</p>
+      <h1>Continue with BeachHero</h1>
+      <p className="muted">Use one account to download or publish captures. A sign-in link also creates an account if you&apos;re new.</p>
       {params.error === "link" ? (
         <p className="error" role="alert">
           This sign-in link is expired or invalid. Request a new link and open it in this browser.

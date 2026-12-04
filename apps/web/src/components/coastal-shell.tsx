@@ -1,9 +1,10 @@
 /* eslint-disable @next/next/no-img-element -- these local assets retain their Figma dimensions */
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { loginPath } from "@/lib/auth-links";
 
 export function CoastalShell({ active, guest, children }: {
-  active: "home" | "gallery" | "detail";
+  active: "gallery" | "detail";
   guest: boolean;
   children: ReactNode;
 }) {
@@ -16,24 +17,23 @@ export function CoastalShell({ active, guest, children }: {
             <Link href="/" className="coastal-brand">
               <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
             </Link>
-            <Link href="/login" className="coastal-account" aria-label="Photographer account sign in">
+            <Link href={loginPath("/gallery")} className="coastal-account" aria-label="BeachHero account sign in">
               <img src="/coastal/account.svg" alt="" />
               <span>Account</span>
             </Link>
           </header>
           <nav className="coastal-navigation" aria-label="Main">
-            <Link href="/" aria-current={active === "home" ? "page" : undefined}>
-              <img src={active === "home" ? "/coastal/home-selected.svg" : "/coastal/home.svg"} alt="" />
+            <Link href="/">
+              <img src="/coastal/home.svg" alt="" />
               <span>Home</span>
             </Link>
-            <Link href="/gallery" aria-current={active === "home" ? undefined : active === "gallery" ? "page" : "location"}>
-              <img src={active === "home" ? "/coastal/footage.svg" : "/coastal/footage-selected.svg"} alt="" />
+            <Link href="/gallery" aria-current={active === "gallery" ? "page" : "location"}>
+              <img src="/coastal/footage-selected.svg" alt="" />
               <span>Footage</span>
             </Link>
-            <Link href="/login" aria-label="Photographer sign in">
+            <Link href={loginPath("/gallery")}>
               <img src="/coastal/profile.svg" alt="" />
-              <span className="coastal-profile-short">Sign in</span>
-              <span className="coastal-profile-long">Photographer sign in</span>
+              <span>Sign in</span>
             </Link>
           </nav>
         </>

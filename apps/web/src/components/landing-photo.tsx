@@ -4,12 +4,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
- * Shows a small authorized rendition in a fixed-ratio frame. Only the lead is requested
- * with the page; the others wait until they are on screen.
+ * The authorized card rendition is requested when its fixed-ratio frame enters view.
  */
-export function LandingPhoto({ src, lead }: { src: string; lead: boolean }) {
+export function LandingPhoto({ src }: { src: string }) {
   const frame = useRef<HTMLSpanElement>(null);
-  const [visible, setVisible] = useState(lead);
+  const [visible, setVisible] = useState(false);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
 
   useEffect(() => {
@@ -21,7 +20,6 @@ export function LandingPhoto({ src, lead }: { src: string; lead: boolean }) {
     return () => observer.disconnect();
   }, [visible]);
 
-  // The server-rendered lead can finish or fail before React attaches its handlers.
   const settled = useCallback((image: HTMLImageElement | null) => {
     if (image?.complete) setState(image.naturalWidth > 0 ? "ready" : "failed");
   }, []);
@@ -39,7 +37,6 @@ export function LandingPhoto({ src, lead }: { src: string; lead: boolean }) {
           src={src}
           alt=""
           decoding="async"
-          fetchPriority={lead ? "high" : "auto"}
           onLoad={() => setState("ready")}
           onError={() => setState("failed")}
         />

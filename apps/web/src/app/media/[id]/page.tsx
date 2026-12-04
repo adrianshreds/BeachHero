@@ -6,6 +6,7 @@ import { reportMediaAction } from "@/app/actions/reports";
 import { CoastalShell } from "@/components/coastal-shell";
 import { HideForm } from "@/components/hide-form";
 import { getViewer } from "@/lib/auth";
+import { loginPath } from "@/lib/auth-links";
 import { formatDate } from "@/lib/beaches";
 import { MAX_CAPTION, REPORT_REASONS, isUuid } from "@/lib/media/rules";
 
@@ -102,6 +103,9 @@ export default async function MediaPage({ params, searchParams }: Props) {
             </div>
           </section>
           <div className="coastal-side-stack">
+            <Link className="coastal-button" href={loginPath(`/media/${id}`)} prefetch={false}>
+              Sign in to download
+            </Link>
             <Link className="coastal-button coastal-button-secondary" href={gallery}>Back to results</Link>
             <section className="coastal-help coastal-report" aria-labelledby="guest-report-heading">
               <h2 id="guest-report-heading">Report</h2>
@@ -160,6 +164,10 @@ export default async function MediaPage({ params, searchParams }: Props) {
       <p className="muted">
         {item.kind === "clip" ? "Clip" : "Photo"} · {beachName} · {formatDate(item.captured_on)}
       </p>
+
+      {item.status === "published" && !deleting ? (
+        <a className="button" href={`${src}?download=1`}>Download {item.kind}</a>
+      ) : null}
 
       {isOwner && item.status === "draft" && !deleting ? (
         <form action={publishFormAction} className="panel">

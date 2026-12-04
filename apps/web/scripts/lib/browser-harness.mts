@@ -55,8 +55,8 @@ export async function assertNoOverflow(page: Page) {
 
 export async function assertGuest(page: Page) {
   const nav = page.getByRole("navigation", { name: "Main" });
-  await nav.getByRole("link", { name: "Photographer sign in" }).waitFor();
-  assert.equal(await nav.getByRole("link", { name: /^(Upload|My uploads|Settings|Reports)$/ }).count(), 0);
+  await nav.getByRole("link", { name: "Sign in", exact: true }).waitFor();
+  assert.equal(await nav.getByRole("link", { name: /^(Publish a capture|My uploads|Settings|Reports)$/ }).count(), 0);
 }
 
 export async function assertDecodedFixturePhoto(photo: Locator) {
