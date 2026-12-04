@@ -4,23 +4,25 @@ import { spawn } from "node:child_process";
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
+import { boundedDiagnostics, maskSecrets } from "./diagnostics.mts";
 import { childEnvironment, PreviewLaunchError } from "./preview-launch-policy.mts";
 
-// GitHub redacts these from every later log line. Elsewhere nothing is printed.
-export function maskInActions(...values: string[]) {
-  if (process.env.GITHUB_ACTIONS !== "true") return;
-  for (const value of values) console.log(`::add-mask::${value}`);
-}
-
-// Output is streamed so a failing test is visible. The child leads its own
-// process group, so an interrupt also stops the test runner's workers.
+// Output is streamed, sanitized and bounded, so a failing test is visible. The
+// child leads its own process group, so an interrupt also stops the test
+// runner's workers.
 function runCheck(
   label: string, command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
 ) {
   signal.throwIfAborted();
   console.log(`--- ${label} ---`);
   return new Promise<void>((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "inherit", "inherit"], detached: true });
+    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const streams = ([[child.stdout, process.stdout], [child.stderr, process.stderr]] as const).map(([from, to]) => {
+      const diagnostics = boundedDiagnostics((line) => to.write(`${line}\n`));
+      from?.on("data", diagnostics.push);
+      return { from, diagnostics };
+    });
+    let lingering: NodeJS.Timeout | undefined;
     const kill = () => {
       try {
         if (child.pid) process.kill(-child.pid, "SIGKILL");
@@ -29,14 +31,26 @@ function runCheck(
       }
     };
     signal.addEventListener("abort", kill, { once: true });
+    let settled = false;
     const settle = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(lingering);
+      for (const { diagnostics } of streams) diagnostics.end();
       signal.removeEventListener("abort", kill);
       if (signal.aborted) reject(signal.reason);
       else if (code === 0) resolve();
       else reject(new PreviewLaunchError(`${label} failed`));
     };
     child.once("error", () => settle(null));
-    child.once("exit", settle);
+    // A leftover grandchild can hold the pipes open after the check has ended.
+    child.once("exit", () => {
+      lingering = setTimeout(() => {
+        kill();
+        for (const { from } of streams) from?.destroy();
+      }, 5_000);
+    });
+    child.once("close", settle);
   });
 }
 
@@ -68,7 +82,7 @@ export async function runAppChecks(options: AppChecks) {
     [...script("create-media-reader-fixture.mts"), readerFile], web, environment("reader", operator), signal);
   const reader = parseEnv((await readFile(readerFile, "utf8")).replace(/^export /gm, ""));
   await unlink(readerFile);
-  maskInActions(reader.SUPABASE_MEDIA_READER_PASSWORD!);
+  maskSecrets(reader.SUPABASE_MEDIA_READER_PASSWORD);
 
   const lifecycle = environment("lifecycle", {
     ...operator, ...reader, SUPABASE_DB_URL: options.databaseUrl, APP_URL: appOrigin, REQUIRE_FFPROBE: "1",

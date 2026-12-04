@@ -2,11 +2,16 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
-export const fixtureMediaTools = ["ffmpeg", "ffprobe"].every((bin) =>
-  spawnSync(bin, ["-version"], { stdio: "ignore" }).status === 0,
-) && ["bwrap", "prlimit"].every((bin) =>
-  spawnSync(bin, ["--version"], { stdio: "ignore" }).status === 0,
-);
+// Media tools get PATH alone: test processes hold local credentials.
+const toolEnv = () => ({ PATH: process.env.PATH });
+
+export function hasFixtureMediaTools() {
+  const runs = (bin: string, flag: string) => spawnSync(bin, [flag], { stdio: "ignore", env: toolEnv() }).status === 0;
+  return ["ffmpeg", "ffprobe"].every((bin) => runs(bin, "-version"))
+    && ["bwrap", "prlimit"].every((bin) => runs(bin, "--version"));
+}
+
+export const fixtureMediaTools = hasFixtureMediaTools();
 
 export function clipFixture(directory: string, options: {
   name: string; ext: "mp4" | "mov" | "webm"; seconds: number; audioSeconds?: number; recorder?: boolean;
@@ -22,7 +27,7 @@ export function clipFixture(directory: string, options: {
     ...(webm ? (recorder ? ["-live", "1"] : []) : ["-bf", "0", "-movflags",
       recorder ? "empty_moov+frag_keyframe+default_base_moof" : "faststart"]),
     file,
-  ], { encoding: "utf8", timeout: 15_000, env: { PATH: process.env.PATH } });
+  ], { encoding: "utf8", timeout: 15_000, env: toolEnv() });
   assert.equal(result.status, 0, "Could not create the synthetic media fixture");
   return file;
 }

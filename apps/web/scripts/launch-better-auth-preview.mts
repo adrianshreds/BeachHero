@@ -15,7 +15,8 @@ import {
   cleanupPreview, previewErrorMessage, PreviewLaunchInterrupted, previewNetworkLabel, runWithPreviewCleanup,
   type PreviewResources, type PreviewRuntime,
 } from "./lib/preview-launch-cleanup.mts";
-import { maskInActions, runAppChecks, runSqlChecks } from "./lib/preview-checks.mts";
+import { logTail, maskSecrets } from "./lib/diagnostics.mts";
+import { runAppChecks, runSqlChecks } from "./lib/preview-checks.mts";
 
 const execute = promisify(execFile);
 const web = fileURLToPath(new URL("../", import.meta.url));
@@ -146,6 +147,7 @@ Private work directory ${privateDir}`);
     // parsed as data, never sourced or written out as a credential dump.
     const { API_URL, PUBLISHABLE_KEY, DB_URL, JWT_SECRET, SERVICE_ROLE_KEY } =
       parseEnv(await cli(["status", "-o", "env"], "Local Supabase status"));
+    maskSecrets(SERVICE_ROLE_KEY, JWT_SECRET, DB_URL);
     const database = fixtureDatabaseUrl(DB_URL ?? "");
     if (API_URL !== localOrigin(ports.api) || !PUBLISHABLE_KEY?.startsWith("sb_publishable_") ||
         database.hostname !== "127.0.0.1" || database.port !== String(ports.db) ||
@@ -155,7 +157,6 @@ Private work directory ${privateDir}`);
     const publicConfig = { NEXT_PUBLIC_SUPABASE_URL: API_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE_KEY };
     if (checks) {
       if (!SERVICE_ROLE_KEY) throw new PreviewLaunchError("The disposable stack reported no service role key");
-      maskInActions(SERVICE_ROLE_KEY, JWT_SECRET, DB_URL!);
       // Policy tests see the freshly migrated database, before any fixtures.
       await runSqlChecks(database, join(supabase, "tests/scaled_back_mvp.sql"), tooling.PATH, controller.signal);
     }
@@ -169,6 +170,10 @@ Private work directory ${privateDir}`);
     const setupEnv = childEnvironment("setup", { ...sharedConfig, SUPABASE_DB_URL: DB_URL }, tooling.PATH);
     await node(["--import", "tsx", join(web, "scripts/setup-better-auth-preview.mts"), previewFile], "Synthetic fixture setup", setupEnv);
     const appConfig = parseEnv(await readFile(previewFile, "utf8"));
+    // Register the generated secrets before any later step can log or fail.
+    const authDb = appConfig.BEACHHERO_AUTH_DB_URL ?? "";
+    maskSecrets(authDb, URL.canParse(authDb) ? new URL(authDb).password : undefined, appConfig.BETTER_AUTH_SECRET,
+      appConfig.BEACHHERO_TOKEN_BRIDGE_KEY, appConfig.BEACHHERO_READER_CLIENT_SECRET);
     await unlink(previewFile);
     if (betterAuthDatabaseUrl(appConfig.BEACHHERO_AUTH_DB_URL ?? "").port !== String(ports.db) ||
         Object.entries(sharedConfig).some(([key, value]) => appConfig[key] !== value)) {
@@ -214,9 +219,6 @@ Private work directory ${privateDir}`);
         await Promise.race([ended, stopped]);
         return;
       }
-      // childEnvironment("app") above already required each of these.
-      maskInActions(appConfig.BEACHHERO_AUTH_DB_URL!, appConfig.BETTER_AUTH_SECRET!,
-        appConfig.BEACHHERO_TOKEN_BRIDGE_KEY!, appConfig.BEACHHERO_READER_CLIENT_SECRET!);
       await Promise.race([runAppChecks({
         web, privateDir, path: tooling.PATH, home: process.env.HOME, signal: controller.signal,
         publicConfig, appConfig, appOrigin, inboxOrigin: localOrigin(ports.inbox),
@@ -226,7 +228,7 @@ Private work directory ${privateDir}`);
     } finally {
       // Print before cleanup removes the private directory that holds the logs.
       for (const [name, file] of Object.entries(logs ?? {})) {
-        console.log(`--- ${name} log ---\n${await readFile(file, "utf8").catch(() => "(unavailable)")}`);
+        console.log(`--- ${name} log ---\n${await logTail(file)}`);
       }
     }
   };

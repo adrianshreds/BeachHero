@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clipSandboxArgs, measureClip } from "../src/lib/media/clip-duration.ts";
 import { clipFixture, fixtureMediaTools } from "./lib/clip-duration-media.mts";
+import { sanitizeLine } from "./lib/diagnostics.mts";
 
 function fail(reason: string): never {
   console.error(`::error::Clip verification cannot run here. ${reason}`);
@@ -44,7 +45,7 @@ try {
     } catch {
       // Only AppArmor kernels expose this setting.
     }
-    console.error((probe.stderr ?? "").slice(0, 2_000));
+    console.error((probe.stderr ?? "").slice(0, 2_000).split("\n").map(sanitizeLine).join("\n"));
     await rm(directory, { recursive: true, force: true });
     fail(`${ext} measurement returned ${JSON.stringify(result)}; sandbox exit ${probe.status}.${restriction}`);
   }

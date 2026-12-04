@@ -13,7 +13,8 @@ const child = spawn("npm", ["run", script], {
 });
 let output = "";
 child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-  output += chunk;
+  // The summary closes the report, so the end is all that needs keeping.
+  output = (output + chunk).slice(-65_536);
   process.stdout.write(chunk);
 });
 const code = await new Promise<number | null>((resolve, reject) => child.on("error", reject).on("close", resolve));
