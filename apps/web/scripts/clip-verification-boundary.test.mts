@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readlink, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { clipSandboxArgs } from "../src/lib/media/clip-duration.ts";
+import { alternativeLibraryArgs, clipSandboxArgs } from "../src/lib/media/clip-duration.ts";
 import { readClipRevision, type StoredClip } from "../src/lib/media/clip-storage-revision.ts";
 import { createClipVerificationGate } from "../src/lib/media/clip-verification-gate.ts";
 import { fixtureMediaTools } from "./lib/clip-duration-media.mts";
@@ -78,6 +78,30 @@ test("only the explicit Storage revision with matching response evidence is read
   assert.equal(await run(async (input) => String(input).includes(clip.object_version) ? asset("AB") : absent()), null);
 });
 
+test("only alternative library links that stay inside the mounted libraries are recreated", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "beachhero-library-links-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const [mounted, alternatives, outside] = ["lib", "alternatives", "outside"].map((name) => join(root, name));
+  const directory = join(mounted, "arch");
+  for (const path of [directory, alternatives, outside]) await mkdir(path, { recursive: true });
+  const blas = join(directory, "reference-blas");
+  const foreign = join(outside, "vendor-lapack");
+  await writeFile(blas, "synthetic library");
+  await writeFile(foreign, "synthetic library");
+  await symlink(blas, join(alternatives, "blas"));
+  await symlink(foreign, join(alternatives, "lapack"));
+  const links = () => alternativeLibraryArgs(directory, alternatives, `${mounted}/`);
+
+  assert.deepEqual(await links(), [], "a host without these libraries changes nothing");
+  await symlink(join(alternatives, "blas"), join(directory, "libblas.so.3"));
+  await symlink(join(alternatives, "lapack"), join(directory, "liblapack.so.3"));
+  assert.deepEqual(await links(), ["--symlink", blas, join(alternatives, "blas")]);
+
+  await rm(join(directory, "libblas.so.3"));
+  await writeFile(join(directory, "libblas.so.3"), "an ordinary library file needs no link");
+  assert.deepEqual(await links(), []);
+});
+
 test("the launched worker has resource limits, private files and a separate network", { skip: !fixtureMediaTools }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "beachhero-worker-policy-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -96,6 +120,7 @@ test("the launched worker has resource limits, private files and a separate netw
         input: fs.readFileSync('/input', 'utf8'),
         outside: fs.existsSync(process.argv[1]),
         sentinel: Object.hasOwn(process.env, 'CLIP_TEST_SENTINEL'),
+        etc: fs.existsSync('/etc') ? fs.readdirSync('/etc') : [],
         network: fs.readlinkSync('/proc/self/ns/net'),
         interfaces: Object.keys(os.networkInterfaces()),
         limits: fs.readFileSync('/proc/self/limits', 'utf8'),
@@ -108,6 +133,7 @@ test("the launched worker has resource limits, private files and a separate netw
   assert.equal(observed.input, "synthetic clip placeholder");
   assert.equal(observed.outside, false);
   assert.equal(observed.sentinel, false);
+  assert.ok(observed.etc.every((name: string) => name === "alternatives"), "no host configuration is visible");
   assert.equal(observed.rootWritable, false);
   assert.notEqual(observed.network, hostNetwork);
   assert.ok(observed.interfaces.every((name: string) => name === "lo"));
