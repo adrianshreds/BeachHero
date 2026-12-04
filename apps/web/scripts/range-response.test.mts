@@ -53,7 +53,7 @@ const noisePhoto = (width: number, height: number) => sharp({
 test("photo previews stay within their edge and byte bounds, even for incompressible large photos", async () => {
   const source = await noisePhoto(4000, 3000).jpeg({ quality: 95 }).toBuffer();
   for (const size of ["card", "lead"] as const) {
-    const output = await renderPreview(source, size);
+    const output = await renderPreview(source, size, "image/jpeg");
     const { format, width, height } = await sharp(output).metadata();
     assert.equal(format, "webp");
     assert.ok(output.length <= PREVIEW_SIZES[size].maxBytes, `${size} is ${output.length} bytes`);
@@ -63,15 +63,15 @@ test("photo previews stay within their edge and byte bounds, even for incompress
 
 test("photo previews apply camera orientation, drop metadata and never enlarge", async () => {
   const source = await noisePhoto(320, 180).jpeg().withExif({ IFD0: { Artist: "synthetic" } }).withMetadata({ orientation: 6 }).toBuffer();
-  const { width, height, exif, orientation } = await sharp(await renderPreview(source, "lead")).metadata();
+  const { width, height, exif, orientation } = await sharp(await renderPreview(source, "lead", "image/jpeg")).metadata();
   assert.deepEqual([width, height, exif, orientation], [180, 320, undefined, undefined]);
 });
 
 test("photo previews refuse oversized pixel counts and bytes that are not an image", async () => {
   const side = Math.ceil(Math.sqrt(MAX_INPUT_PIXELS)) + 8;
   const huge = await sharp({ create: { width: side, height: side, channels: 3, background: "#000" } }).png().toBuffer();
-  await assert.rejects(renderPreview(huge, "card"), /pixel limit/);
-  await assert.rejects(renderPreview(new TextEncoder().encode("not a photo"), "card"));
+  await assert.rejects(renderPreview(huge, "card", "image/png"), /pixel limit/);
+  await assert.rejects(renderPreview(new TextEncoder().encode("not a photo"), "card", "image/jpeg"));
   assert.equal(isPreviewSize("toString"), false);
 });
 
@@ -108,4 +108,27 @@ test("the preview store expires entries and evicts the least recently used withi
   time = 101;
   await load("a");
   assert.equal(made.at(-1), "a");
+});
+
+const swatch = () => sharp({ create: { width: 64, height: 48, channels: 3, background: "#468" } });
+
+test("photo previews accept each upload format only under its own stored content type", async () => {
+  const photos = {
+    "image/jpeg": await swatch().jpeg().toBuffer(),
+    "image/png": await swatch().png().toBuffer(),
+    "image/webp": await swatch().webp().toBuffer(),
+  };
+  for (const [contentType, source] of Object.entries(photos)) {
+    const { format, width, height } = await sharp(await renderPreview(source, "card", contentType)).metadata();
+    assert.deepEqual([format, width, height], ["webp", 64, 48], contentType);
+  }
+  await assert.rejects(renderPreview(photos["image/png"], "card", "image/jpeg"), /do not match/);
+  await assert.rejects(renderPreview(photos["image/jpeg"], "card", "video/mp4"), /Unsupported photo content type/);
+});
+
+test("other image formats have no loader, whatever content type is declared", async () => {
+  for (const source of [await swatch().gif().toBuffer(), await swatch().tiff().toBuffer()]) {
+    await assert.rejects(sharp(source).metadata(), "The decoder itself must be unavailable");
+    await assert.rejects(renderPreview(source, "card", "image/jpeg"));
+  }
 });

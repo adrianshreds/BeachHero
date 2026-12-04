@@ -277,7 +277,8 @@ Copies already delivered and responses in flight may also outlast a hide.
 same public filters for every viewer. Cards request `/api/media/[id]?preview=lead|card`: a WebP of
 at most 1280 px / 220 KB or 720 px / 100 KB, made on first use from the original, for existing and new
 photos. Every request runs the same visibility, hide and deletion checks as the original and returns
-`private, no-store`; only published photos have previews. The server makes two at a time, queues at
+`private, no-store`; only published photos have previews. The server can decode only JPEG, PNG and WebP,
+and a file whose real format differs from its stored content type gets no preview (`422`). The server makes two at a time, queues at
 most 24 more (then `503`), refuses inputs above 64 megapixels and keeps finished previews in memory
 for up to 10 minutes (24 MB in total). Nothing is written to Storage, and a restart empties the cache.
 The lead loads with the page and the others when they come on screen. Detail pages show the original.

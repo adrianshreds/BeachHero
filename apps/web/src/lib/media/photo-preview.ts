@@ -21,10 +21,28 @@ export const MAX_INPUT_PIXELS = 64_000_000;
 sharp.concurrency(1);
 sharp.cache(false);
 
-/** Returns WebP no larger than the size's edge and byte bounds, with orientation applied and metadata removed. */
-export async function renderPreview(source: Uint8Array, size: PreviewSize): Promise<Buffer> {
+// libvips picks a decoder from the bytes, so only the three upload formats stay loadable.
+// This is process-wide and limited to in-memory input.
+sharp.block({ operation: ["VipsForeignLoad"] });
+sharp.unblock({
+  operation: ["VipsForeignLoadJpegBuffer", "VipsForeignLoadPngBuffer", "VipsForeignLoadWebpBuffer"],
+});
+
+const FORMATS = new Map([["image/jpeg", "jpeg"], ["image/png", "png"], ["image/webp", "webp"]]);
+
+/**
+ * Returns WebP no larger than the size's edge and byte bounds, with orientation applied and metadata removed.
+ * Throws unless the bytes are a JPEG, PNG or WebP that matches the stored content type.
+ */
+export async function renderPreview(source: Uint8Array, size: PreviewSize, contentType: string): Promise<Buffer> {
   const { edge, maxBytes } = PREVIEW_SIZES[size];
-  const { data, info } = await sharp(source, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", sequentialRead: true })
+  const expected = FORMATS.get(contentType);
+  if (!expected) throw new Error("Unsupported photo content type");
+  const image = sharp(source, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", sequentialRead: true });
+  // Reads the header only, before any pixels are decoded.
+  const { format } = await image.metadata();
+  if (format !== expected) throw new Error("Photo bytes do not match the stored content type");
+  const { data, info } = await image
     .rotate()
     .resize(edge, edge, { fit: "inside", withoutEnlargement: true })
     .toColourspace("srgb")

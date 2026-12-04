@@ -49,7 +49,7 @@ export async function GET(request: Request, context: RouteContext) {
       const bytes = await photoPreviews(key, async () => {
         const original = await reader.from("media").download(path, undefined, { signal: AbortSignal.timeout(20_000) });
         if (original.error || !original.data) throw new Error("Original unavailable");
-        return renderPreview(new Uint8Array(await original.data.arrayBuffer()), preview);
+        return renderPreview(new Uint8Array(await original.data.arrayBuffer()), preview, contentType);
       });
       if (!bytes) {
         return new Response("Preview busy", { status: 503, headers: { ...NO_STORE, "Retry-After": "2" } });
