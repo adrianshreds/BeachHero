@@ -152,7 +152,28 @@ async function followContextSignIn(page: Page, app: string, destination: string,
   await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === destination);
 }
 
-test("HERO-1/2: local Better Auth signup and contextual return, with Settings-only passwords", { timeout: 100_000 }, async (t) => {
+async function verifyShaka(page: Page, guest: Page, capture: string) {
+  const status = (viewer: Page, count: string) => viewer.getByRole("status").filter({ hasText: new RegExp(`^${count}$`) });
+  const control = page.getByRole("button", { name: "Shaka", exact: true });
+  await page.getByRole("button", { name: "Shaka", pressed: false }).waitFor();
+  await status(page, "0 Shakas").waitFor();
+  await control.press("Space");
+  await page.getByRole("button", { name: "Shaka", pressed: true }).waitFor();
+  await status(page, "1 Shaka").waitFor();
+  await assertNoOverflow(page);
+  await guest.goto(capture);
+  await status(guest, "1 Shaka").waitFor();
+  assert.equal(await guest.getByRole("button", { name: "Shaka", exact: true }).count(), 0);
+
+  await page.reload();
+  await page.getByRole("button", { name: "Shaka", pressed: true }).waitFor();
+  await control.click();
+  await page.getByRole("button", { name: "Shaka", pressed: false }).waitFor();
+  await guest.reload();
+  await status(guest, "0 Shakas").waitFor();
+}
+
+test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Settings-only passwords", { timeout: 100_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const mail = localUrl("MAILPIT_URL");
   const id = randomUUID();
@@ -171,6 +192,12 @@ test("HERO-1/2: local Better Auth signup and contextual return, with Settings-on
   const publicCapture = `/media/${mediaId}`;
   await page.setViewportSize({ width: 1440, height: 900 });
   await followContextSignIn(page, app, publicCapture, "account");
+  // Exercise the real Shaka return using the same sign-in request. The local
+  // browser suite shares a single client mail allowance.
+  await page.goto(app + publicCapture);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.getByRole("link", { name: "Sign in to give a Shaka", exact: true }).tap();
+  await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === publicCapture);
   await assertGuest(page);
   await assertNoOverflow(page);
   const notice = await requestLink(page, email);
@@ -180,6 +207,7 @@ test("HERO-1/2: local Better Auth signup and contextual return, with Settings-on
   assert.ok(originalIntent, "The initiating browser has a link intent");
   await redeem(page, first.link, publicCapture);
   await page.getByRole("link", { name: "Download photo", exact: true }).waitFor();
+  await verifyShaka(page, guest, app + publicCapture);
   await page.setViewportSize(VIEWPORT);
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Publish a capture", exact: true }).tap();
   const upload = page.getByRole("heading", { name: "Publish a capture", exact: true });
@@ -189,6 +217,7 @@ test("HERO-1/2: local Better Auth signup and contextual return, with Settings-on
   assert.ok((await page.context().cookies()).some((cookie) => cookie.httpOnly && cookie.name.endsWith("session_token")));
 
   let detail: string | null = null;
+  let clipDetail: string | null = null;
   for (const fixture of [
     { file: PHOTO, caption },
     { file: CLIP, caption: `Better Auth clip ${id}` },
@@ -204,7 +233,13 @@ test("HERO-1/2: local Better Auth signup and contextual return, with Settings-on
     const href = await published.getByRole("link", { name: "View it", exact: true }).getAttribute("href");
     assert.match(href ?? "", /^\/media\/[\da-f-]{36}$/);
     if (fixture.file === PHOTO) detail = href;
+    else clipDetail = href;
   }
+  assert.ok(clipDetail);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(app + clipDetail);
+  await verifyShaka(page, guest, app + clipDetail);
+  await page.setViewportSize(VIEWPORT);
 
   await signOut(page);
   await page.context().addCookies([originalIntent]);
@@ -722,6 +757,9 @@ test("HERO-1: 20-second uploads and saved drafts use the stored clip limit", { t
     return id;
   }
   const longDraft = await savedDraft("Saved long draft", "video/mp4", "mp4", readFileSync(over));
+  await page.goto(`${app}/media/${longDraft}`);
+  await page.getByText("Not published yet. Visible to the owner and BeachHero moderators.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Shaka", exact: true }).count(), 0);
   const brokenDraft = await savedDraft("Saved unreadable draft", "video/mp4", "mp4", Buffer.from("Synthetic unreadable clip"));
   await savedDraft("Saved exact WebM", "video/webm", "webm", readFileSync(webm));
   async function publishSaved(caption: string) {

@@ -1097,3 +1097,5 @@ end $$;
 select 'clip duration policy: all checks passed' as result;
 
 rollback;
+
+\ir shaka_reactions.sql
