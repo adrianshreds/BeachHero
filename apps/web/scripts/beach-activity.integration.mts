@@ -147,8 +147,7 @@ test("HERO-5: an operator can change the lifetime within bounds; clients cannot"
   // One rolled-back transaction: nothing outside it ever sees the new value.
   const seconds = sql(`begin;
     update beachhero_private.check_in_settings set lifetime = interval '45 minutes';
-    select pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', :'id')::text, true) \g /dev/null
-    select pg_catalog.set_config('request.jwt.claim.sub', :'id', true) \g /dev/null
+    set local request.jwt.claim.sub = :'id';
     select round(extract(epoch from public.check_in_to_beach('tamarindo', 'surfing') - pg_catalog.clock_timestamp()));
     rollback;`, { id: first.id });
   assert.ok(Math.abs(Number(seconds) - 45 * 60) < 5, `45 minute check-in, got ${seconds}`);
