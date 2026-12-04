@@ -150,7 +150,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
           ) : null}
 
           {item.status === "draft" && !deleting ? (
-            <p className="notice">Not published yet. Only you can see this.</p>
+            <p className="notice">Not published yet. Visible to the owner and BeachHero moderators.</p>
           ) : null}
           {item.status === "hidden" ? (
             <p className="panel error" role="status">
