@@ -3,6 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { deleteMediaAction, publishFormAction, updateCaptionAction } from "@/app/actions/media";
 import { reportMediaAction } from "@/app/actions/reports";
+import type { ShakaSummary } from "@/app/actions/shakas";
+import { CaptureShaka } from "@/components/capture-shaka";
 import { CoastalShell } from "@/components/coastal-shell";
 import { HideForm } from "@/components/hide-form";
 import { getViewer } from "@/lib/auth";
@@ -52,7 +54,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
   const { supabase, user, isModerator } = await getViewer();
   const columns = user
     ? "id, owner_id, beach_id, captured_on, kind, caption, status, hidden_reason, deleting_at"
-    : "id, beach_id, captured_on, kind, caption, status";
+    : "id, beach_id, captured_on, kind, caption, status, deleting_at";
   const { data } = await supabase.from("media").select(columns).eq("id", id).maybeSingle();
   if (!data) notFound();
   const item = data as unknown as Row;
@@ -69,6 +71,14 @@ export default async function MediaPage({ params, searchParams }: Props) {
       .eq("reporter_id", user.id)
       .maybeSingle();
     alreadyReported = Boolean(mine);
+  }
+
+  let shaka = null;
+  if (item.status === "published" && !deleting) {
+    const { data: summary, error } = await supabase
+      .rpc("capture_shakas", { p_media_id: id })
+      .maybeSingle<ShakaSummary>();
+    if (summary || error) shaka = <CaptureShaka mediaId={id} guest={!user} summary={summary} />;
   }
 
   const src = `/api/media/${id}`;
@@ -101,6 +111,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
               <h2 id="footage-title">{title}</h2>
               <p>{beachName} · {formatDate(item.captured_on)}</p>
             </div>
+            {shaka}
           </section>
           <div className="coastal-side-stack">
             <Link className="button coastal-button" href={loginPath(`/media/${id}`)} prefetch={false}>
@@ -150,7 +161,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
           ) : null}
 
           {item.status === "draft" && !deleting ? (
-            <p className="notice">Not published yet. Only you can see this.</p>
+            <p className="notice">Not published yet. Visible to the owner and BeachHero moderators.</p>
           ) : null}
           {item.status === "hidden" ? (
             <p className="panel error" role="status">
@@ -159,6 +170,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
           ) : null}
 
           {preview}
+          {shaka}
           <Link className="button secondary coastal-button" href={gallery}>Back to results</Link>
         </div>
         <div className="coastal-side-stack">

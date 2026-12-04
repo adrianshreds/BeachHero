@@ -990,3 +990,42 @@ test("HERO-2: restricted captures cannot be downloaded as attachments", { skip: 
     await assertDownloadDenied(id, ownerHeaders);
   });
 });
+
+test("HERO-6: concurrent desired-state retries remain one Shaka and cleanup revokes it", async () => {
+  const owner = actors.photographer;
+  const reactor = await makeUser("shaka-reactor");
+  const other = actors.other;
+  const id = randomUUID();
+  const storagePath = `${owner.id}/${id}.jpg`;
+  assert.ifError((await owner.client.from("media").insert({
+    id, beach_id: "tamarindo", captured_on: DATE, kind: "photo",
+    content_type: "image/jpeg", storage_path: storagePath,
+  })).error);
+  assert.ifError((await owner.client.storage.from("media").upload(storagePath, photo.bytes, { contentType: "image/jpeg" })).error);
+  assert.equal((await owner.client.rpc("publish_media", { p_media_id: id })).data, "published");
+
+  async function set(actor: Actor, active: boolean, count: number) {
+    const result = await actor.client.rpc("set_capture_shaka", { p_media_id: id, p_active: active });
+    assert.ifError(result.error);
+    assert.deepEqual(result.data, [{ shaka_count: count, viewer_has_shaka: active }]);
+  }
+  await Promise.all(Array.from({ length: 4 }, () => set(reactor, true, 1)));
+  await set(other, true, 2);
+  assert.equal((await anon.rpc("set_capture_shaka", { p_media_id: id, p_active: false })).status, 401);
+  assert.deepEqual((await anon.rpc("capture_shakas", { p_media_id: id })).data, [
+    { shaka_count: 2, viewer_has_shaka: false },
+  ]);
+  await Promise.all(Array.from({ length: 4 }, () => set(reactor, false, 1)));
+  await set(reactor, true, 2);
+  await deleteAccountAndMedia(admin, reactor.id);
+  delete actors["shaka-reactor"];
+  const stale = await reactor.client.rpc("set_capture_shaka", { p_media_id: id, p_active: true });
+  assert.ok(stale.error);
+  assert.deepEqual((await anon.rpc("capture_shakas", { p_media_id: id })).data, [
+    { shaka_count: 1, viewer_has_shaka: false },
+  ]);
+  const begin = await owner.client.rpc("begin_media_deletion", { p_media_id: id });
+  assert.ifError(begin.error);
+  assert.deepEqual((await anon.rpc("capture_shakas", { p_media_id: id })).data, []);
+  assert.deepEqual((await other.client.rpc("set_capture_shaka", { p_media_id: id, p_active: false })).data, []);
+});

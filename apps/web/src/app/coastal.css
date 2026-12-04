@@ -208,6 +208,19 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
 }
 
 .coastal-detail .viewer :is(img, video) { min-height: 132px; }
+.capture-shaka {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.capture-shaka :is(button, a) { gap: 7px; }
+.capture-shaka button[aria-pressed="true"],
+.capture-shaka button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--coastal-seafoam);
+  border-color: var(--coastal-focus);
+}
+.capture-shaka p.error { flex-basis: 100%; margin: 0; color: var(--coastal-danger); }
 .coastal-empty h2 { font-size: 1.125rem; }
 
 @media (min-width: 700px) {

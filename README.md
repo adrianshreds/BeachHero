@@ -306,6 +306,24 @@ The lead loads with the page and the others when they come on screen. Detail pag
 Clips have no stored still, so their cards are labeled tap-to-watch
 tiles and request no video. Logo originals and renditions are described in `apps/web/brand/README.md`.
 
+## Capture Shakas
+
+The capture detail shows the total number of active Shakas to guests. A signed-in BeachHero account
+can give or remove one Shaka per published capture. The sign-in link returns to the capture.
+The database keeps individual reactions private. Retrying an add keeps its original timestamp, and
+removing a reaction takes it out of the count. Starting account deletion clears the account's Shakas.
+Hiding or beginning deletion of a capture removes it from Shaka reads immediately. Finishing media
+deletion removes its reaction rows.
+
+Apply `20261204100000_shaka_reactions.sql` before starting an app build with capture Shakas or a map
+build that consumes the highlight. The guest-readable
+`public.beach_shaka_highlight(p_beach_id text)` returns zero or one row of
+`(media_id uuid, shaka_count bigint)`. It counts still-active reactions in the beach from the
+previous 12 hours, including the exact cutoff, on currently public captures. Count ties go to the
+most recently published capture, then the lowest media ID. The detail total includes older active
+Shakas. To roll back the UI, restore the earlier app build and leave the additive migration and its
+reaction data in place.
+
 ## Known limits
 
 - The media route streams through the app and buffers the whole object (up to 50 MB) before slicing a range.
