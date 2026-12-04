@@ -153,8 +153,12 @@ test("HERO-5: an operator can change the lifetime within bounds; clients cannot"
   assert.ok(Math.abs(Number(seconds) - 45 * 60) < 5, `45 minute check-in, got ${seconds}`);
   assert.throws(() => sql(`begin; update beachhero_private.check_in_settings set lifetime = interval '2 days'; rollback;`, {}),
     /check constraint/i);
+  // Permission probes that cannot touch the real setting even if allowed: a
+  // rolled-back transaction, and an API filter that matches no row.
+  assert.throws(() => sql(`begin; set local role authenticated;
+    update beachhero_private.check_in_settings set lifetime = interval '9 hours'; rollback;`, {}), /permission denied/i);
   assert.ok((await first.client.schema("beachhero_private").from("check_in_settings").update({ lifetime: "9 hours" })
-    .not("lifetime", "is", null)).error);
+    .eq("lifetime", "00:00:00")).error);
   assert.equal((await totals()).pavones.lifetime_minutes, baseline.pavones.lifetime_minutes);
 });
 
