@@ -8,10 +8,11 @@ import { readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { after, test, type TestContext } from "node:test";
 import { createClient } from "@supabase/supabase-js";
+import { Pool } from "pg";
 import type { Browser, Page } from "playwright";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { storagePathFor } from "../src/lib/media/rules.ts";
-import { fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
+import { betterAuthDatabaseUrl, fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
@@ -104,6 +105,29 @@ after(async () => {
   if (accountId) await deleteAccountAndMedia(fixtures().admin, accountId);
 });
 
+// The sign-in email counts against allowances the whole stack shares, and the
+// older tests use all of them. Give back exactly this file's one request: only a
+// mail counter that rose by exactly one, and only if it has not moved since.
+async function returningMailAllowance(send: () => Promise<void>) {
+  const url = process.env.BEACHHERO_AUTH_DB_URL;
+  if (!url) return send();
+  const db = new Pool({ connectionString: betterAuthDatabaseUrl(url).href, max: 1 });
+  try {
+    const read = async () => new Map((await db.query<{ bucket: string; count: number }>(
+      "select bucket, count from better_auth.auth_budget where bucket like 'mail:%'")).rows.map((row) => [row.bucket, row.count]));
+    const before = await read();
+    await send();
+    for (const [bucket, count] of await read()) {
+      if (count - (before.get(bucket) ?? 0) !== 1) continue;
+      await db.query(count === 1
+        ? "delete from better_auth.auth_budget where bucket = $1 and count = $2"
+        : "update better_auth.auth_budget set count = count - 1 where bucket = $1 and count = $2", [bucket, count]);
+    }
+  } finally {
+    await db.end();
+  }
+}
+
 async function signedInPage(browser: Browser, init?: () => void) {
   const app = localUrl("APP_URL");
   if (!session) {
@@ -115,7 +139,9 @@ async function signedInPage(browser: Browser, init?: () => void) {
     await first.goto(`${app}/map?beach=dominical`);
     await first.getByRole("link", { name: "Sign in to check in", exact: true }).tap();
     await first.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/map?beach=dominical");
-    await requestLink(first, email);
+    await returningMailAllowance(async () => {
+      await requestLink(first, email);
+    });
     await redeem(first, (await mailLink(mail, app, email)).link, "/map?beach=dominical");
     await first.waitForURL((url) => url.pathname === "/map");
     await selectedHeading(first, "Playa Dominical").waitFor();
