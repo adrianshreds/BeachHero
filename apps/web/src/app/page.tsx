@@ -39,7 +39,7 @@ export default async function Home() {
                 <li key={capture.id}>
                   <Link className="coastal-capture" href={`/media/${capture.id}`}>
                     {capture.kind === "photo" ? (
-                      <LandingPhoto src={`/api/media/${capture.id}`} lead={index === 0} />
+                      <LandingPhoto src={`/api/media/${capture.id}?preview=${index === 0 ? "lead" : "card"}`} lead={index === 0} />
                     ) : (
                       // No stored still exists, and any video frame would make the server fetch the
                       // whole clip. Request nothing until the visitor opens it.

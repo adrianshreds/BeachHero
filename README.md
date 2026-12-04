@@ -92,7 +92,8 @@ the clip's native Play button and timeline. It verifies that the seek completes 
 afterward. It publishes the existing synthetic JPEG and H.264 fixtures under one temporary account
 and removes that account and its media afterward. Use a local test database with no media on Pavones
 2000-03-01 or Tamarindo 2000-02-29 so those searches can verify the empty state.
-The landing page check expects no other published media, so run it before the photographer check.
+The landing page check can reuse a stack that still holds earlier published media, provided nothing
+else publishes while it runs.
 
 Set `MAILPIT_URL=http://127.0.0.1:54324` to run the 375 × 844 photographer check.
 It exercises first and returning email sign-ins with local Mailpit, the callback, password opt-in and
@@ -273,14 +274,21 @@ Copies already delivered and responses in flight may also outlast a hide.
 ## Landing page
 
 `/` lists six published captures, newest capture date first, then publication time and id, with the
-same public filters for every viewer. Photos are full uploads: the lead loads with the page and the
-others when they come on screen. Clips have no stored still, so their cards are labeled tap-to-watch
+same public filters for every viewer. Cards request `/api/media/[id]?preview=lead|card`: a WebP of
+at most 1280 px / 220 KB or 720 px / 100 KB, made on first use from the original, for existing and new
+photos. Every request runs the same visibility, hide and deletion checks as the original and returns
+`private, no-store`; only published photos have previews. The server makes two at a time, queues at
+most 24 more (then `503`), refuses inputs above 64 megapixels and keeps finished previews in memory
+for up to 10 minutes (24 MB in total). Nothing is written to Storage, and a restart empties the cache.
+The lead loads with the page and the others when they come on screen. Detail pages show the original.
+Clips have no stored still, so their cards are labeled tap-to-watch
 tiles and request no video. Logo originals and renditions are described in `apps/web/brand/README.md`.
 
 ## Known limits
 
 - The media route streams through the app and buffers the whole object (up to 50 MB) before slicing a range.
-- Clip length (60 s) is checked in the browser only. Size and type are also enforced by the bucket.
+- A landing preview that is not cached downloads the whole original from Storage once.
+- The Storage bucket enforces size and type. New clip publications also require the 20-second server measurement.
 - Signed-in users can read `owner_id` on published media. Anonymous visitors cannot.
 - While a deletion is pending, the app hides the item, and Storage still permits its authorized deletion.
 - Account deletion is an operator script, not a button in the app.

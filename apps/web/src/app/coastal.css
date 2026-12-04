@@ -321,7 +321,6 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   height: 100%;
   object-fit: cover;
 }
-.coastal-capture-media[data-state="loading"] img { opacity: 0; }
 .coastal-capture-status { padding: 0 16px; font-weight: 600; text-align: center; }
 .coastal-capture-clip { background: linear-gradient(160deg, #c7f9cc, #4ecdc4 55%, #556270); }
 .coastal-capture-clip .coastal-capture-status {

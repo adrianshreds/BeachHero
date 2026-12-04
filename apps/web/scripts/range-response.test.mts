@@ -1,3 +1,5 @@
+import sharp from "sharp";
+import { createPreviewStore, isPreviewSize, MAX_INPUT_PIXELS, PREVIEW_SIZES, renderPreview } from "../src/lib/media/photo-preview.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { authorizedMediaRangeResponse } from "../src/lib/media/range-response.ts";
@@ -42,4 +44,68 @@ test("no Range gives the full body", async () => {
 test("If-Range is ignored conservatively", () => {
   const res = authorizedMediaRangeResponse(req("bytes=0-0", '"tag"'), bytes, "video/mp4");
   assert.equal(res.status, 200);
+});
+
+const noisePhoto = (width: number, height: number) => sharp({
+  create: { width, height, channels: 3, background: "#468", noise: { type: "gaussian", mean: 128, sigma: 90 } },
+});
+
+test("photo previews stay within their edge and byte bounds, even for incompressible large photos", async () => {
+  const source = await noisePhoto(4000, 3000).jpeg({ quality: 95 }).toBuffer();
+  for (const size of ["card", "lead"] as const) {
+    const output = await renderPreview(source, size);
+    const { format, width, height } = await sharp(output).metadata();
+    assert.equal(format, "webp");
+    assert.ok(output.length <= PREVIEW_SIZES[size].maxBytes, `${size} is ${output.length} bytes`);
+    assert.ok(Math.max(width!, height!) <= PREVIEW_SIZES[size].edge);
+  }
+});
+
+test("photo previews apply camera orientation, drop metadata and never enlarge", async () => {
+  const source = await noisePhoto(320, 180).jpeg().withExif({ IFD0: { Artist: "synthetic" } }).withMetadata({ orientation: 6 }).toBuffer();
+  const { width, height, exif, orientation } = await sharp(await renderPreview(source, "lead")).metadata();
+  assert.deepEqual([width, height, exif, orientation], [180, 320, undefined, undefined]);
+});
+
+test("photo previews refuse oversized pixel counts and bytes that are not an image", async () => {
+  const side = Math.ceil(Math.sqrt(MAX_INPUT_PIXELS)) + 8;
+  const huge = await sharp({ create: { width: side, height: side, channels: 3, background: "#000" } }).png().toBuffer();
+  await assert.rejects(renderPreview(huge, "card"), /pixel limit/);
+  await assert.rejects(renderPreview(new TextEncoder().encode("not a photo"), "card"));
+  assert.equal(isPreviewSize("toString"), false);
+});
+
+test("the preview store shares identical work, bounds concurrency and queueing, and does not cache failures", async () => {
+  const get = createPreviewStore({ maxBytes: 100, ttlMs: 1_000, maxActive: 2, maxQueued: 1 });
+  const release: (() => void)[] = [];
+  let running = 0, peak = 0, runs = 0;
+  const slow = async () => {
+    runs++;
+    peak = Math.max(peak, ++running);
+    await new Promise<void>((resolve) => release.push(resolve));
+    running--;
+    return Buffer.alloc(10);
+  };
+  const first = get("a", slow), same = get("a", slow), second = get("b", slow), queued = get("c", slow);
+  assert.equal(await get("d", slow), null, "A full queue refuses new work");
+  while (runs < 3 || release.length) {
+    release.shift()?.();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await Promise.all([first, same, second, queued]);
+  assert.deepEqual([runs, peak], [3, 2]);
+  await assert.rejects(get("broken", async () => { throw new Error("download failed"); }));
+  assert.equal((await get("broken", async () => Buffer.from("ok")))?.toString(), "ok");
+});
+
+test("the preview store expires entries and evicts the least recently used within its byte budget", async () => {
+  let time = 0;
+  const get = createPreviewStore({ maxBytes: 20, ttlMs: 100, maxActive: 1, maxQueued: 4, now: () => time });
+  const made: string[] = [];
+  const load = (key: string) => get(key, async () => { made.push(key); return Buffer.alloc(10); });
+  for (const key of ["a", "b", "a", "c", "a", "b"]) await load(key);
+  assert.deepEqual(made, ["a", "b", "c", "b"]);
+  time = 101;
+  await load("a");
+  assert.equal(made.at(-1), "a");
 });

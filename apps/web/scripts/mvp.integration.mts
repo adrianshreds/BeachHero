@@ -280,6 +280,13 @@ test("TES-2: app gallery, wrong date/beach, detail and clip playback/seek over H
   assert.equal(img.headers.get("content-type"), "image/jpeg");
   assert.equal(Buffer.from(await img.arrayBuffer()).equals(photo.bytes), true);
 
+  const preview = await fetch(`${appUrl}/api/media/${photo.id}?preview=card`);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.headers.get("content-type"), "image/webp");
+  assert.match(preview.headers.get("cache-control") ?? "", /private, no-store/);
+  assert.equal((await fetch(`${appUrl}/api/media/${clip.id}?preview=card`)).status, 404, "clips have no preview");
+  assert.equal((await fetch(`${appUrl}/api/media/${photo.id}?preview=huge`)).status, 400);
+
   const full = await fetch(`${appUrl}/api/media/${clip.id}`);
   assert.equal(full.status, 200);
   assert.equal(full.headers.get("accept-ranges"), "bytes");
@@ -438,6 +445,12 @@ test("TES-3: hidden media is gone for everyone but moderators", async () => {
     assert.equal(hiddenRange.status, 404);
     assert.match(hiddenRange.headers.get("cache-control") ?? "", /no-store/);
     assert.equal((await fetch(`${appUrl}/media/${photo.id}`)).status, 404);
+    // The card preview was generated while published; no cached copy may be served now.
+    const appFetch = createOriginFetch(appUrl);
+    for (const client of [null, p, actors.moderator.client]) {
+      const headers: Record<string, string> = client ? { cookie: await sessionCookie(client) } : {};
+      assert.equal((await appFetch(`/api/media/${photo.id}?preview=card`, { headers })).status, 404);
+    }
     const html = await (await fetch(`${appUrl}/gallery?beach=${BEACH}&date=${DATE}`)).text();
     assert.equal(html.includes(`/media/${photo.id}`), false);
     assert.equal(html.includes(`/media/${clip.id}`), true);

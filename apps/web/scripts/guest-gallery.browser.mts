@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { createClient } from "@supabase/supabase-js";
 import type { ElementHandle, Locator, Page } from "playwright";
+import { formatDate } from "../src/lib/beaches.ts";
 import { storagePathFor } from "../src/lib/media/rules.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { pinnedFetch } from "../src/lib/loopback-policy.ts";
@@ -27,7 +28,7 @@ const OTHER_DATE = "2000-03-01";
 const INVALID_DATE = "1999-12-31";
 const VIEWPORT = { width: 390, height: 844 };
 
-async function publishFixtures(t: TestContext, supabaseUrl: string) {
+async function publishFixtures(t: TestContext, supabaseUrl: string, capturedOn = DATE) {
   const publicKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   assert.ok(publicKey && serviceKey, "A local Supabase anon/publishable key and service-role key are required");
@@ -60,7 +61,7 @@ async function publishFixtures(t: TestContext, supabaseUrl: string) {
     const draft = await publisher.from("media").insert({
       id,
       beach_id: BEACH.id,
-      captured_on: DATE,
+      captured_on: capturedOn,
       kind,
       content_type: contentType,
       storage_path: path,
@@ -78,7 +79,7 @@ async function publishFixtures(t: TestContext, supabaseUrl: string) {
   return captions;
 }
 
-async function publishLandingPhotos(t: TestContext, supabaseUrl: string) {
+async function landingPhotographer(t: TestContext, supabaseUrl: string, appUrl: string) {
   const publicKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   assert.ok(publicKey && serviceKey, "A local Supabase anon/publishable key and service-role key are required");
@@ -93,27 +94,27 @@ async function publishLandingPhotos(t: TestContext, supabaseUrl: string) {
   t.after(() => deleteAccountAndMedia(admin, ownerId));
   await signInFixtureByEmail(admin, publisher, email);
   const bytes = readFileSync(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
+  const previewStatus = async (id: string) => (await fetch(`${appUrl}/api/media/${id}?preview=card`)).status;
 
-  async function add(capturedOn: string, state: "published" | "draft" | "deleting") {
+  return async function add(capturedOn: string, state: "published" | "draft" | "deleting" = "published") {
     const id = randomUUID();
     const path = storagePathFor(ownerId, id, "jpg");
     assert.ifError((await publisher.from("media").insert({
       id, beach_id: "dominical", captured_on: capturedOn, kind: "photo", content_type: "image/jpeg", storage_path: path,
     })).error);
     assert.ifError((await publisher.storage.from("media").upload(path, bytes, { contentType: "image/jpeg" })).error);
-    if (state !== "draft") assert.ifError((await publisher.rpc("publish_media", { p_media_id: id })).error);
-    if (state === "deleting") assert.ifError((await publisher.rpc("begin_media_deletion", { p_media_id: id })).error);
+    if (state === "draft") {
+      assert.equal(await previewStatus(id), 404, "A draft has no public preview");
+      return id;
+    }
+    assert.ifError((await publisher.rpc("publish_media", { p_media_id: id })).error);
+    if (state === "deleting") {
+      assert.equal(await previewStatus(id), 200);
+      assert.ifError((await publisher.rpc("begin_media_deletion", { p_media_id: id })).error);
+      assert.equal(await previewStatus(id), 404, "A generated preview must not outlive the start of deletion");
+    }
     return id;
-  }
-
-  const third = await add("2001-01-03", "published");
-  const earlierSameDay = await add("2001-01-01", "published");
-  const laterSameDay = await add("2001-01-01", "published");
-  const second = await add("2001-01-02", "published");
-  const fourth = await add("2001-01-04", "published");
-  await add("2001-01-09", "draft");
-  await add("2001-01-08", "deleting");
-  return { listed: [fourth, third, second, laterSameDay, earlierSameDay] };
+  };
 }
 
 async function submitSearch(page: Page, beach: typeof BEACH, date: string) {
@@ -273,46 +274,75 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   await assertNoOverflow(page);
 });
 
-// Expects a disposable stack with no other published media.
+// Safe on a reused disposable stack. Its six cards use the latest capture date the database
+// accepts (UTC tomorrow) and the latest publication times, so earlier rows cannot displace
+// them. Nothing else may publish while it runs.
 test("HERO-2: the landing page shows the six newest public captures and defers media", { timeout: 60_000 }, async (t) => {
   const appUrl = localUrl("APP_URL");
   const supabaseUrl = localUrl("NEXT_PUBLIC_SUPABASE_URL");
   const browser = await launchTestBrowser(t);
-  const older = await publishFixtures(t, supabaseUrl);
-  const newer = await publishLandingPhotos(t, supabaseUrl);
+  const today = new Date().toISOString().slice(0, 10);
+  const newest = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
+  const add = await landingPhotographer(t, supabaseUrl, appUrl);
+  const seventh = await add(newest);
+  const fixtures = await publishFixtures(t, supabaseUrl, newest);
+  const latestFour: string[] = [];
+  for (let i = 0; i < 4; i++) latestFour.unshift(await add(newest));
+  const olderDate = await add(today);
+  const draft = await add(newest, "draft");
+  const deleting = await add(newest, "deleting");
+
   const page = await newMobilePage(browser, VIEWPORT);
   const requested: string[] = [];
   page.on("request", (request) => {
-    const match = /\/api\/media\/([0-9a-f-]+)/.exec(request.url());
-    if (match) requested.push(match[1]);
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/media/")) requested.push(url.pathname.slice("/api/media/".length) + url.search);
   });
 
+  const leadResponse = page.waitForResponse((response) => response.url().endsWith(`/api/media/${latestFour[0]}?preview=lead`));
   await page.goto(`${appUrl}/`, { waitUntil: "networkidle" });
   await assertGuest(page);
+  const lead = await leadResponse;
+  assert.equal(lead.headers()["content-type"], "image/webp");
+  assert.match(lead.headers()["cache-control"], /private, no-store/);
+  assert.ok((await lead.body()).length <= 220_000);
+
   const feed = page.getByRole("region", { name: "Latest captures", exact: true });
   const cards = feed.getByRole("listitem").getByRole("link");
   assert.equal(await cards.count(), 6);
-  const hrefs = await cards.evaluateAll((links) => links.map((link) => link.getAttribute("href")));
-  assert.deepEqual(hrefs.slice(0, 5), newer.listed.map((id) => `/media/${id}`),
-    "Newest capture date first, then newest publication; drafts and items being deleted are excluded");
-  const clipCard = cards.nth(5);
-  assert.match(await clipCard.innerText(), new RegExp(`Tap to watch clip[\\s\\S]*Clip[\\s\\S]*Pavones[\\s\\S]*Feb 29, 2000[\\s\\S]*${older.clip}`));
-  assert.match(await cards.first().innerText(), /Photo[\s\S]*Playa Dominical[\s\S]*Jan 4, 2001/);
+  const hrefs = await cards.evaluateAll((links) => links.map((link) => link.getAttribute("href")!));
+  assert.deepEqual(hrefs.slice(0, 4), latestFour.map((id) => `/media/${id}`), "Same capture date: newest publication first");
+  const [clipCard, photoCard] = [cards.nth(4), cards.nth(5)];
+  assert.match(await clipCard.innerText(), new RegExp(`Tap to watch clip[\\s\\S]*Clip[\\s\\S]*Pavones[\\s\\S]*${fixtures.clip}`));
+  assert.match(await photoCard.innerText(), new RegExp(`Photo[\\s\\S]*Pavones[\\s\\S]*${fixtures.photo}`));
+  assert.ok((await cards.first().innerText()).includes(formatDate(newest)));
+  for (const excluded of [seventh, olderDate, draft, deleting]) {
+    assert.ok(!hrefs.includes(`/media/${excluded}`),
+      "The limit, an older capture date, drafts and items being deleted keep rows out");
+  }
   await assertDecodedFixturePhoto(cards.first().locator("img"));
   assert.equal(await page.locator("video").count(), 0);
-  const clipId = hrefs[5]!.split("/").at(-1)!;
-  assert.ok(!requested.includes(clipId), "The landing page must not request clip bytes");
-  assert.ok(!requested.includes(newer.listed[4]), "An off-screen photo must wait until it is scrolled into view");
+  const [clipId, photoId] = [hrefs[4], hrefs[5]].map((href) => href.split("/").at(-1)!);
+  assert.ok(requested.every((request) => /\?preview=(lead|card)$/.test(request)), "The landing page never requests originals");
+  assert.ok(!requested.some((request) => request.startsWith(clipId)), "The landing page must not request clip bytes");
+  assert.ok(!requested.some((request) => request.startsWith(photoId)), "An off-screen photo must wait until scrolled into view");
   await assertNoOverflow(page);
 
-  await cards.nth(4).scrollIntoViewIfNeeded();
-  await assertDecodedFixturePhoto(cards.nth(4).locator("img"));
+  await photoCard.scrollIntoViewIfNeeded();
+  await assertDecodedFixturePhoto(photoCard.locator("img"));
+  assert.ok(requested.includes(`${photoId}?preview=card`));
   await clipCard.tap();
-  await page.waitForURL(`${appUrl}${hrefs[5]}`);
-  await assertGuestMedia(page, older.clip);
+  await page.waitForURL(`${appUrl}${hrefs[4]}`);
+  await assertGuestMedia(page, fixtures.clip);
 
-  await page.route(`**/api/media/${newer.listed[0]}`, (route) => route.abort());
+  await page.goto(`${appUrl}/`);
+  await cards.first().tap();
+  await page.waitForURL(`${appUrl}/media/${latestFour[0]}`);
+  assert.equal(await page.getByRole("main").locator("img[src^='/api/media/']").getAttribute("src"),
+    `/api/media/${latestFour[0]}`, "Detail keeps the original");
+
+  await page.route(new RegExp(`/api/media/${latestFour[0]}\\?preview=`), (route) => route.abort());
   await page.goto(`${appUrl}/`);
   await cards.first().getByText("Photo preview unavailable. Open details.", { exact: true }).waitFor();
-  assert.equal(await cards.first().getAttribute("href"), `/media/${newer.listed[0]}`);
+  assert.equal(await cards.first().getAttribute("href"), `/media/${latestFour[0]}`);
 });

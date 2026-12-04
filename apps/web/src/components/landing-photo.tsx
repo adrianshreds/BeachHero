@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
- * There are no thumbnails: each photo is the full upload. Only the lead is requested
+ * Shows a small authorized rendition in a fixed-ratio frame. Only the lead is requested
  * with the page; the others wait until they are on screen.
  */
 export function LandingPhoto({ src, lead }: { src: string; lead: boolean }) {
