@@ -9,10 +9,19 @@ if (!fixture) throw new Error("The Shaka test preload needs a private fixture pa
 const origin = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const readRpc = `${origin}/rest/v1/rpc/capture_shakas`;
 const writeRpc = `${origin}/rest/v1/rpc/set_capture_shaka`;
+// HERO-5's map highlight is a public read, selected by beach rather than actor.
+const highlightRpc = `${origin}/rest/v1/rpc/beach_shaka_highlight`;
 const fetchUpstream = globalThis.fetch;
 
 globalThis.fetch = async (input, init) => {
   const url = input instanceof Request ? input.url : String(input);
+  if (url === highlightRpc && init?.method === "POST" && typeof init.body === "string") {
+    const selected = JSON.parse(await readFile(fixture, "utf8"))?.highlightBeach;
+    if (selected && JSON.parse(init.body).p_beach_id === selected) {
+      await appendFile(`${fixture}.log`, "highlight\n", { mode: 0o600 });
+      return Response.json({ message: "Synthetic Shaka highlight failure" }, { status: 503 });
+    }
+  }
   if ((url !== readRpc && url !== writeRpc) || init?.method !== "POST" || typeof init.body !== "string") {
     return fetchUpstream(input, init);
   }
