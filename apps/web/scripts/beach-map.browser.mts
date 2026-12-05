@@ -30,7 +30,7 @@ const MAPS = "https://maps.googleapis.com/**";
 // Just enough of the Maps API: each marker is a focusable button, and every
 // value the page hands to Google is recorded.
 const FAKE_GOOGLE = `
-  window.__maps = { markers: [], pans: [], centers: [] };
+  window.__maps = { anchors: [], markers: [], pans: [], centers: [] };
   class FakeMap {
     constructor(element, options) { this.element = element; window.__maps.centers.push(options.center); }
     fitBounds(bounds) { window.__maps.bounds = bounds; }
@@ -40,6 +40,7 @@ const FAKE_GOOGLE = `
     constructor(options) {
       Object.assign(this, options);
       window.__maps.markers.push({ title: options.title, position: options.position });
+      window.__maps.anchors.push(options.title + " " + options.anchorLeft + " " + options.anchorTop);
       this.button = document.createElement("button");
       this.button.type = "button";
       this.button.setAttribute("aria-label", options.title);
@@ -183,6 +184,9 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   assert.deepEqual(maps.markers, BEACHES.map((title, index) => ({ title, position: BEACH_PLACES[ids[index]].position })));
   assert.equal(requests.length, 1);
   assert.equal(requests[0].searchParams.get("key"), "synthetic-maps-test-key");
+  // The two beaches that nearly coincide hang their labels on different sides.
+  assert.deepEqual(await page.evaluate(() => (window as unknown as { __maps: { anchors: string[] } }).__maps.anchors
+    .filter((entry) => /Dominical|Uvita/.test(entry))), ["Playa Dominical -50% -100%", "Playa Uvita 0% 0%"]);
 
   await pin(page, "Playa Dominical").focus();
   await page.keyboard.press("Enter");

@@ -7,9 +7,19 @@ import styles from "./map.module.css";
 
 export type MapPin = { id: string; name: string; position: { lat: number; lng: number } };
 
-function pinContent(name: string, selected: boolean) {
+// Which side of its point each label takes, as Google's anchorLeft and
+// anchorTop. At coast zoom the beaches sit close together (Dominical and Uvita
+// are a few pixels apart on a phone), so labels fan out from their points.
+type Side = "above" | "belowLeft" | "belowRight";
+const ANCHORS: Record<Side, [string, string]> = {
+  above: ["-50%", "-100%"], belowLeft: ["-100%", "0%"], belowRight: ["0%", "0%"],
+};
+const SIDES: Record<string, Side> = { pavones: "belowLeft", uvita: "belowRight", "santa-teresa": "belowLeft" };
+
+function pinContent(name: string, selected: boolean, side: Side) {
   const element = document.createElement("div");
   element.className = styles.pin;
+  element.dataset.side = side;
   element.dataset.selected = String(selected);
   element.textContent = name;
   return element;
@@ -44,9 +54,11 @@ export function BeachMap({ apiKey, pins, selected }: { apiKey: string | null; pi
       map.fitBounds(bounds, 48);
       for (const pin of list) {
         const isSelected = pin.id === latest.current;
+        const side = SIDES[pin.id] ?? "above";
+        const [anchorLeft, anchorTop] = ANCHORS[side];
         const marker = new AdvancedMarkerElement({
-          map, position: pin.position, title: pin.name, gmpClickable: true,
-          content: pinContent(pin.name, isSelected), zIndex: isSelected ? 1 : 0,
+          map, position: pin.position, title: pin.name, gmpClickable: true, anchorLeft, anchorTop,
+          content: pinContent(pin.name, isSelected, side), zIndex: isSelected ? 1 : 0,
         });
         marker.addEventListener("gmp-click", () => router.replace(`/map?beach=${pin.id}`, { scroll: false }));
         created.set(pin.id, marker);

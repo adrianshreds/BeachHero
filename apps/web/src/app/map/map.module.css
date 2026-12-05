@@ -22,6 +22,21 @@
   font: 600 13px/1.2 Geist, system-ui, sans-serif;
   box-shadow: var(--coastal-shadow);
 }
+/* The dot is the beach's exact point; the label hangs from it. */
+.pin { position: relative; }
+.pin::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--coastal-ink);
+  pointer-events: none;
+}
+.pin[data-side="above"]::after { left: 50%; top: 100%; transform: translate(-50%, -50%); }
+.pin[data-side="belowLeft"]::after { left: 100%; top: 0; transform: translate(-50%, -50%); }
+.pin[data-side="belowRight"]::after { left: 0; top: 0; transform: translate(-50%, -50%); }
 .pin[data-selected="true"] { border: 3px solid var(--coastal-coral); background: var(--coastal-ink); color: #fff; }
 
 /* Two columns on phones keep the quick view close to the map. */
