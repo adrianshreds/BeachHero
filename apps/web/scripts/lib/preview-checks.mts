@@ -99,7 +99,21 @@ export async function runAppChecks(options: AppChecks) {
     BEACHHERO_READER_CLIENT_ID: appConfig.BEACHHERO_READER_CLIENT_ID,
     BEACHHERO_READER_CLIENT_SECRET: appConfig.BEACHHERO_READER_CLIENT_SECRET,
   });
+  const browserEnv = { ...browser, BEACHHERO_TEST_SHAKA_FAULT: options.shakaFault };
   await runCheck("Mobile browser tests", process.execPath,
-    [...script("require-all-tests.mts"), "test:browser"], web,
-    { ...browser, BEACHHERO_TEST_SHAKA_FAULT: options.shakaFault }, signal);
+    [...script("require-all-tests.mts"), "test:browser"], web, browserEnv, signal);
+
+  // The suites above use the whole local mail allowance. This runner created the
+  // disposable stack and nothing else is running its suites, so it alone starts
+  // a new allowance between phases. Tests never edit counters, and the limits
+  // the app enforces are unchanged.
+  const auth = new URL(appConfig.BEACHHERO_AUTH_DB_URL ?? "");
+  await runCheck("New mail allowance for the beach map tests", "psql",
+    ["--no-psqlrc", "--no-password", "--set=ON_ERROR_STOP=1", "--command=delete from better_auth.auth_budget"], "/",
+    childEnvironment("sql", {
+      PGHOST: auth.hostname, PGPORT: auth.port, PGDATABASE: "postgres",
+      PGUSER: decodeURIComponent(auth.username), PGPASSWORD: decodeURIComponent(auth.password),
+    }, path), signal);
+  await runCheck("Beach map browser tests", process.execPath,
+    [...script("require-all-tests.mts"), "test:browser:beach"], web, browserEnv, signal);
 }

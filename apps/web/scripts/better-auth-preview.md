@@ -30,6 +30,8 @@ Hosted operation needs a trusted proxy that strips incoming client-address heade
 
 The interactive map needs `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` in the launcher's environment, supplied by a secret store. A Google Maps demo key is enough for testing. The launcher passes it only to the app process. It is a browser key, so every visitor's browser can read it: restrict it in Google's console before any wider use. Google receives the public beach positions and the map area on screen. Without the key, or when Google fails, the beach list and every action still work. `--checks` ignores a real key and stands in for Google.
 
+`--checks` runs the beach map browser tests (`test:browser:beach`) last. The earlier suites use the whole local mail allowance, so the runner clears the allowance counters of its own disposable stack between the two. The tests themselves never edit them.
+
 ## One-shot verification (CI and local)
 
 `--checks` uses the same disposable project to run the SQL policy tests, the lifecycle suite and the mobile browser suite once, then removes it. It exits non-zero if any step fails, any test is skipped or the run is interrupted. Each process receives only its own generated credentials. It also needs `psql`, FFmpeg, bubblewrap, `prlimit` and Playwright's Chromium.

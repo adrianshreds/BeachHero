@@ -1,21 +1,22 @@
 // HERO-5 map and check-ins. Google is always stood in for here: these checks
 // prove the page's own behaviour, not that Google draws a real map.
 // Writes are limited to accounts and captures made here, and totals are compared
-// with what was there before, so other rows in the database are left alone.
+// with what was there before, so other rows in the database are left alone. No
+// test edits a rate-limit counter: --checks gives this file its own allowance.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { after, test, type TestContext } from "node:test";
 import { createClient } from "@supabase/supabase-js";
-import { Pool } from "pg";
 import type { Browser, Page } from "playwright";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { storagePathFor } from "../src/lib/media/rules.ts";
-import { betterAuthDatabaseUrl, fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
+import { fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
+import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
 import { HERO_6_INCLUDED, requireHighlightRows } from "./lib/shaka-expectation.mts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
@@ -97,51 +98,22 @@ function duration(minutes: number) {
 // One emailed link for the whole file; later tests reuse the signed-in cookies.
 type Session = { accountId: string; state: Awaited<ReturnType<ReturnType<Page["context"]>["storageState"]>> };
 let session: Session | undefined;
-let signInEmail: string | undefined;
 const accountFor = (email: string) => fixtures().sql(`select i.account_id from beachhero_private.better_auth_identities i
   join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
-after(async () => {
-  const accountId = signInEmail ? accountFor(signInEmail) : "";
-  if (accountId) await deleteAccountAndMedia(fixtures().admin, accountId);
-});
-
-// The sign-in email counts against allowances the whole stack shares, and the
-// older tests use all of them. Give back exactly this file's one request: only a
-// mail counter that rose by exactly one, and only if it has not moved since.
-async function returningMailAllowance(send: () => Promise<void>) {
-  const url = process.env.BEACHHERO_AUTH_DB_URL;
-  if (!url) return send();
-  const db = new Pool({ connectionString: betterAuthDatabaseUrl(url).href, max: 1 });
-  try {
-    const read = async () => new Map((await db.query<{ bucket: string; count: number }>(
-      "select bucket, count from better_auth.auth_budget where bucket like 'mail:%'")).rows.map((row) => [row.bucket, row.count]));
-    const before = await read();
-    await send();
-    for (const [bucket, count] of await read()) {
-      if (count - (before.get(bucket) ?? 0) !== 1) continue;
-      await db.query(count === 1
-        ? "delete from better_auth.auth_budget where bucket = $1 and count = $2"
-        : "update better_auth.auth_budget set count = count - 1 where bucket = $1 and count = $2", [bucket, count]);
-    }
-  } finally {
-    await db.end();
-  }
-}
+const mailboxes = fixtureMailboxes(accountFor, (accountId) => deleteAccountAndMedia(fixtures().admin, accountId));
+after(() => mailboxes.cleanUp());
 
 async function signedInPage(browser: Browser, init?: () => void) {
   const app = localUrl("APP_URL");
   if (!session) {
     const mail = localUrl("MAILPIT_URL");
-    const email = `hero-5-${randomUUID()}@example.test`;
-    signInEmail = email;
+    const email = mailboxes.next("hero-5");
     const first = await newMobilePage(browser, VIEWPORT);
     await fakeGoogle(first);
     await first.goto(`${app}/map?beach=dominical`);
     await first.getByRole("link", { name: "Sign in to check in", exact: true }).tap();
     await first.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/map?beach=dominical");
-    await returningMailAllowance(async () => {
-      await requestLink(first, email);
-    });
+    await requestLink(first, email);
     await redeem(first, (await mailLink(mail, app, email)).link, "/map?beach=dominical");
     await first.waitForURL((url) => url.pathname === "/map");
     await selectedHeading(first, "Playa Dominical").waitFor();
