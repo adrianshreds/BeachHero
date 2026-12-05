@@ -168,8 +168,10 @@ function fixtureAccounts() {
 
 function assertSpanishMail(message: Awaited<ReturnType<typeof mailLink>>) {
   assert.equal(message.subject, "Su enlace para ingresar a BeachHero");
-  assert.match(message.text, /Abra este enlace para continuar a BeachHero/);
-  assert.match(message.html, />Continuar a BeachHero<\/a>/);
+  assert.ok(message.text.includes("Abra este enlace para continuar a BeachHero"),
+    "Spanish sign-in email is missing its text introduction.");
+  assert.ok(message.html.includes(">Continuar a BeachHero</a>"),
+    "Spanish sign-in email is missing its button label.");
 }
 
 test("HERO-7: one account, bilingual emails, retained forms and a single mid-switch upload", { timeout: 150_000 }, async (t) => {
@@ -320,7 +322,8 @@ test("HERO-7: one account, bilingual emails, retained forms and a single mid-swi
   await requestLink(viewer, nativeEmail);
   const english = await mailLink(inbox, app, nativeEmail);
   assert.equal(english.subject, "Your BeachHero sign-in link");
-  assert.match(english.html, />Continue to BeachHero<\/a>/);
+  assert.ok(english.html.includes(">Continue to BeachHero</a>"),
+    "English sign-in email is missing its button label.");
   await redeem(viewer, english.link, "/auth/link-existing");
   await viewer.getByRole("heading", { name: "Link your existing BeachHero account" }).waitFor();
   await choose(viewer, "es-CR");
