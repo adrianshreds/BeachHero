@@ -12,6 +12,14 @@ export function parseLocale(value: unknown): Locale {
   return isLocale(value) ? value : DEFAULT_LOCALE;
 }
 
+export function readLocaleCookie() {
+  try {
+    return document.cookie.split(/;\s*/).find((cookie) => cookie.startsWith(`${LOCALE_COOKIE}=`))?.slice(LOCALE_COOKIE.length + 1);
+  } catch {
+    return undefined;
+  }
+}
+
 // English keeps the product's existing number and date conventions.
 export function intlLocale(locale: Locale) {
   return locale === SPANISH_LOCALE ? SPANISH_LOCALE : "en-US";

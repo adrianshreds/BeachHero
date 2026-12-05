@@ -2,8 +2,8 @@
 
 import { startTransition, useRef, useState } from "react";
 import { refreshLocale } from "@/app/actions/locale";
-import { readLocaleCookie, useLocale, useTranslations } from "@/lib/i18n/client";
-import { DEFAULT_LOCALE, LOCALE_COOKIE, LOCALE_MAX_AGE, parseLocale, SPANISH_LOCALE, type Locale } from "@/lib/i18n/locale";
+import { useLocale, useTranslations } from "@/lib/i18n/client";
+import { DEFAULT_LOCALE, LOCALE_COOKIE, LOCALE_MAX_AGE, parseLocale, readLocaleCookie, SPANISH_LOCALE, type Locale } from "@/lib/i18n/locale";
 
 const OPTIONS = [
   { locale: DEFAULT_LOCALE, label: "English" },

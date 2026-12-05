@@ -29,8 +29,11 @@ test("capture dates, lists, durations and plurals follow the selected locale", (
   assert.equal(formatList("es-CR", ["Pavones", "Uvita"]), "Pavones y Uvita");
   assert.deepEqual([0, 1, 2].map((n) => plural("en", n, "resultOne", "resultOther")), ["0 results", "1 result", "2 results"]);
   assert.deepEqual([0, 1, 2].map((n) => plural("es-CR", n, "shakaOne", "shakaOther")), ["0 Shakas", "1 Shaka", "2 Shakas"]);
-  assert.deepEqual([0, 1, 2, 60, 120].map((n) => formatDuration("es-CR", n)), [
-    "0 horas", "1 minuto", "2 minutos", "1 hora", "2 horas",
+  assert.deepEqual([0, 1, 2, 60, 90, 120].map((n) => formatDuration("es-CR", n)), [
+    "0 minutos", "1 minuto", "2 minutos", "1 hora", "90 minutos", "2 horas",
+  ]);
+  assert.deepEqual([0, 1, 2, 60, 90, 120].map((n) => formatDuration("en", n)), [
+    "0 minutes", "1 minute", "2 minutes", "1 hour", "90 minutes", "2 hours",
   ]);
 });
 

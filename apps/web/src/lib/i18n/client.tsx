@@ -2,18 +2,10 @@
 
 import { createContext, startTransition, useContext, useEffect, type ReactNode } from "react";
 import { refreshLocale } from "@/app/actions/locale";
-import { DEFAULT_LOCALE, LOCALE_COOKIE, parseLocale, type Locale } from "./locale";
+import { DEFAULT_LOCALE, parseLocale, readLocaleCookie, type Locale } from "./locale";
 import { translations } from "./messages";
 
 const LocaleContext = createContext<Locale>(DEFAULT_LOCALE);
-
-export function readLocaleCookie() {
-  try {
-    return document.cookie.split("; ").find((cookie) => cookie.startsWith(`${LOCALE_COOKIE}=`))?.slice(LOCALE_COOKIE.length + 1);
-  } catch {
-    return undefined;
-  }
-}
 
 export function LocaleProvider({ locale, children }: { locale: Locale; children: ReactNode }) {
   useEffect(() => {

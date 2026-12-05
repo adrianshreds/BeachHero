@@ -42,6 +42,9 @@ export const messages = {
   statusBeingDeleted: ["being deleted by the owner", "en proceso de eliminación por la persona que la publicó"],
   captureUnavailable: ["Capture unavailable", "Captura no disponible"],
   captureUnavailableHelp: ["This photo or clip isn't available. Try another beach or date.", "Esta foto o video no está disponible. Pruebe con otra playa o fecha."],
+  pageNotFound: ["Page not found", "Página no encontrada"],
+  pageNotFoundHelp: ["Check the address or return to the homepage.", "Revise la dirección o vuelva a la página de inicio."],
+  backHome: ["Back to home", "Volver al inicio"],
   unexpectedError: ["Something went wrong", "Algo salió mal"],
   unexpectedErrorHelp: ["Could not load this page. Try again.", "No se pudo cargar esta página. Intente de nuevo."],
 
@@ -341,7 +344,7 @@ export function plural(locale: Locale, count: number, one: MessageKey, other: Me
 
 export function formatDuration(locale: Locale, minutes: number) {
   const hours = minutes / 60;
-  return Number.isInteger(hours)
+  return minutes !== 0 && Number.isInteger(hours)
     ? plural(locale, hours, "hourOne", "hourOther")
     : plural(locale, minutes, "minuteOne", "minuteOther");
 }

@@ -83,6 +83,19 @@ test("HERO-7: first paint, keyboard, mobile routes, history and connection failu
     }
   }
 
+  for (const [path, english, spanish, recovery] of [
+    ["/map/xyz", "Page not found", "Página no encontrada", "/"],
+    ["/media/not-found", "Capture unavailable", "Captura no disponible", "/gallery"],
+    ["/media/00000000-0000-4000-8000-000000000000", "Capture unavailable", "Captura no disponible", "/gallery"],
+  ]) {
+    await page.goto(app + path);
+    await page.getByRole("heading", { level: 1, name: spanish }).waitFor();
+    await choose(page, "en");
+    await page.getByRole("heading", { level: 1, name: english }).waitFor();
+    assert.equal(await page.getByRole("main").locator("a").getAttribute("href"), recovery);
+    await choose(page, "es-CR");
+  }
+
   const gallery = "/gallery?beach=pavones&date=2000-03-01&edit=1#coastal-content";
   await page.goto(app + gallery);
   await page.locator("select[name='beach']").selectOption("tamarindo");

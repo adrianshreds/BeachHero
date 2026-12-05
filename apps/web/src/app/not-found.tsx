@@ -6,10 +6,10 @@ export default async function NotFound() {
   return (
     <section className="panel account-sheet" aria-labelledby="missing-heading">
       <div className="workspace-heading">
-        <h1 id="missing-heading">{t("captureUnavailable")}</h1>
-        <p className="muted">{t("captureUnavailableHelp")}</p>
+        <h1 id="missing-heading">{t("pageNotFound")}</h1>
+        <p className="muted">{t("pageNotFoundHelp")}</p>
       </div>
-      <Link className="button" href="/gallery">{t("findFootage")}</Link>
+      <Link className="button" href="/">{t("backHome")}</Link>
     </section>
   );
 }
