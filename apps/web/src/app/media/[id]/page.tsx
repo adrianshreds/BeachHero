@@ -1,4 +1,6 @@
 /* eslint-disable @next/next/no-img-element -- bytes come from our authorized media route */
+import { getLocale } from "@/lib/i18n/server";
+import { mediaStatuses, messageForCode, messageParts, reportReasons, translations, type MessageKey } from "@/lib/i18n/messages";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { deleteMediaAction, publishFormAction, updateCaptionAction } from "@/app/actions/media";
@@ -10,6 +12,7 @@ import { HideForm } from "@/components/hide-form";
 import { getViewer } from "@/lib/auth";
 import { loginPath } from "@/lib/auth-links";
 import { formatDate } from "@/lib/beaches";
+import { mediaUrlError } from "@/lib/media/errors";
 import { MAX_CAPTION, REPORT_REASONS, isUuid } from "@/lib/media/rules";
 
 type Props = {
@@ -29,24 +32,26 @@ type Row = {
   deleting_at?: string | null;
 };
 
-const REPORT_MESSAGES: Record<string, { text: string; error?: boolean }> = {
-  sent: { text: "Thanks. A moderator will review it." },
-  failed: { text: "Could not send the report. Try again.", error: true },
-  invalid: { text: "Choose a reason for the report.", error: true },
+const REPORT_MESSAGES: Record<string, { key: MessageKey; error?: boolean }> = {
+  sent: { key: "reportSent" },
+  failed: { key: "reportFailed", error: true },
+  invalid: { key: "reportInvalid", error: true },
 };
 
-const MOD_MESSAGES: Record<string, { text: string; error?: boolean }> = {
-  hidden: { text: "Media hidden from visitors and the original storage path cleared. Earlier Storage links may still work from cache." },
+const MOD_MESSAGES: Record<string, { key: MessageKey; error?: boolean }> = {
+  hidden: { key: "modHiddenDetail" },
   revoke_pending: {
-    text: "Media hidden from visitors in BeachHero. Earlier Storage links may still work while the file is at its original path. Retry from Reports.",
+    key: "modPendingDetail",
     error: true,
   },
-  reason: { text: "Give a reason of at least 3 characters.", error: true },
-  forbidden: { text: "Only moderators can hide media.", error: true },
-  failed: { text: "Could not hide it. Try again.", error: true },
+  reason: { key: "modReason", error: true },
+  forbidden: { key: "modForbiddenHide", error: true },
+  failed: { key: "modHideFailed", error: true },
 };
 
 export default async function MediaPage({ params, searchParams }: Props) {
+  const locale = await getLocale();
+  const t = translations(locale);
   const { id } = await params;
   const query = await searchParams;
   if (!isUuid(id)) notFound();
@@ -82,9 +87,9 @@ export default async function MediaPage({ params, searchParams }: Props) {
   }
 
   const src = `/api/media/${id}`;
-  const title = item.caption ?? (item.kind === "clip" ? "Surf clip" : "Surf photo");
-  const reportMsg = query.report ? REPORT_MESSAGES[query.report] : undefined;
-  const modMsg = query.mod ? MOD_MESSAGES[query.mod] : undefined;
+  const title = item.caption ?? (item.kind === "clip" ? t("surfClip") : t("surfPhoto"));
+  const reportMsg = messageForCode(REPORT_MESSAGES, query.report);
+  const modMsg = messageForCode(MOD_MESSAGES, query.mod);
   const gallery = `/gallery?beach=${encodeURIComponent(item.beach_id)}&date=${item.captured_on}`;
   const beachName = beach?.name ?? item.beach_id;
   const preview = !deleting && (item.status !== "hidden" || isModerator) ? (
@@ -101,29 +106,31 @@ export default async function MediaPage({ params, searchParams }: Props) {
     return (
       <CoastalShell active="detail" guest returnTo={`/media/${id}`}>
         <div className="coastal-heading">
-          <h1>Footage detail</h1>
-          <p>{item.kind === "clip" ? "Published clip" : "Published photo"}</p>
+          <h1>{t("footageDetail")}</h1>
+          <p>{item.kind === "clip" ? t("publishedClip") : t("publishedPhoto")}</p>
         </div>
         <div className="coastal-columns">
           <section className="coastal-detail" aria-labelledby="footage-title">
             {preview}
             <div>
               <h2 id="footage-title">{title}</h2>
-              <p>{beachName} · {formatDate(item.captured_on)}</p>
+              <p>{beachName} · {formatDate(item.captured_on, locale)}</p>
             </div>
             {shaka}
           </section>
           <div className="coastal-side-stack">
             <Link className="button coastal-button" href={loginPath(`/media/${id}`)} prefetch={false}>
-              Sign in to download
+              {t("downloadSignIn")}
             </Link>
-            <Link className="button secondary coastal-button" href={gallery}>Back to results</Link>
+            <Link className="button secondary coastal-button" href={gallery}>{t("backToResults")}</Link>
             <section className="panel coastal-help coastal-report" aria-labelledby="guest-report-heading">
-              <h2 id="guest-report-heading">Report</h2>
+              <h2 id="guest-report-heading">{t("report")}</h2>
               {reportMsg ? (
-                <p className={reportMsg.error ? "error" : "ok"} role="status">{reportMsg.text}</p>
+                <p className={reportMsg.error ? "error" : "ok"} role="status">{t(reportMsg.key)}</p>
               ) : null}
-              <p><Link href={`/login?next=/media/${id}`}>Sign in</Link> to report this.</p>
+              <p>{messageParts(t("reportSignIn"), {
+                signIn: <Link key="signIn" href={loginPath(`/media/${id}`)}>{t("signIn")}</Link>,
+              })}</p>
             </section>
           </div>
         </div>
@@ -135,25 +142,25 @@ export default async function MediaPage({ params, searchParams }: Props) {
     <CoastalShell active="detail" guest={false} returnTo={`/media/${id}`}>
       <header className="coastal-heading">
         <h1>{title}</h1>
-        <p>{item.kind === "clip" ? "Clip" : "Photo"} · {beachName} · {formatDate(item.captured_on)}</p>
+        <p>{item.kind === "clip" ? t("clip") : t("photo")} · {beachName} · {formatDate(item.captured_on, locale)}</p>
       </header>
       <div className="coastal-columns">
         <div className="coastal-detail">
           {query.error ? (
             <p className="error" role="alert">
-              {query.error.slice(0, 200)}
+              {mediaUrlError(t, query.error)}
             </p>
           ) : null}
 
           {deleting ? (
             <section className="panel error" role="status" aria-labelledby="deleting-heading">
-              <h2 id="deleting-heading">Deletion not finished</h2>
-              <p>This item is hidden from everyone while it is being deleted.</p>
+              <h2 id="deleting-heading">{t("deletionPending")}</h2>
+              <p>{t("deletingHelp")}</p>
               {isOwner ? (
                 <form action={deleteMediaAction}>
                   <input type="hidden" name="id" value={id} />
                   <button type="submit" className="danger">
-                    Finish deleting
+                    {t("finishDeleting")}
                   </button>
                 </form>
               ) : null}
@@ -161,51 +168,51 @@ export default async function MediaPage({ params, searchParams }: Props) {
           ) : null}
 
           {item.status === "draft" && !deleting ? (
-            <p className="notice">Not published yet. Visible to the owner and BeachHero moderators.</p>
+            <p className="notice">{t("draftVisibility")}</p>
           ) : null}
           {item.status === "hidden" ? (
             <p className="panel error" role="status">
-              Hidden by a moderator{item.hidden_reason ? `: ${item.hidden_reason}` : "."}
+              {item.hidden_reason ? t("hiddenWithReason", { reason: item.hidden_reason }) : t("hiddenNoReason")}
             </p>
           ) : null}
 
           {preview}
           {shaka}
-          <Link className="button secondary coastal-button" href={gallery}>Back to results</Link>
+          <Link className="button secondary coastal-button" href={gallery}>{t("backToResults")}</Link>
         </div>
         <div className="coastal-side-stack">
           {item.status === "published" && !deleting ? (
-            <a className="button coastal-button" href={`${src}?download=1`}>Download {item.kind}</a>
+            <a className="button coastal-button" href={`${src}?download=1`}>{t(item.kind === "photo" ? "downloadPhoto" : "downloadClip")}</a>
           ) : null}
 
           {isOwner && item.status === "draft" && !deleting ? (
             <form action={publishFormAction} className="panel">
               <input type="hidden" name="id" value={id} />
-              <button type="submit">Publish</button>
+              <button type="submit">{t("publish")}</button>
             </form>
           ) : null}
 
           {isOwner && !deleting ? (
             <section className="panel" aria-labelledby="owner-heading">
-              <h2 id="owner-heading">Your upload</h2>
+              <h2 id="owner-heading">{t("yourUpload")}</h2>
               {item.status !== "hidden" ? (
                 <form className="stack" action={updateCaptionAction}>
                   <input type="hidden" name="id" value={id} />
                   <label>
-                    Caption
+                    {t("caption")}
                     <textarea name="caption" defaultValue={item.caption ?? ""} maxLength={MAX_CAPTION} />
                   </label>
                   <button type="submit" className="secondary">
-                    Save caption
+                    {t("saveCaption")}
                   </button>
                 </form>
               ) : (
-                <p className="muted">Hidden items can&apos;t be edited or republished, but you can delete them.</p>
+                <p className="muted">{t("hiddenOwnerHelp")}</p>
               )}
               <form action={deleteMediaAction}>
                 <input type="hidden" name="id" value={id} />
                 <button type="submit" className="danger">
-                  Delete permanently
+                  {t("deletePermanently")}
                 </button>
               </form>
             </section>
@@ -213,36 +220,36 @@ export default async function MediaPage({ params, searchParams }: Props) {
 
           {item.status === "published" && !isOwner ? (
             <section className="panel" aria-labelledby="report-heading">
-              <h2 id="report-heading">Report</h2>
+              <h2 id="report-heading">{t("report")}</h2>
               {reportMsg ? (
                 <p className={reportMsg.error ? "error" : "ok"} role="status">
-                  {reportMsg.text}
+                  {t(reportMsg.key)}
                 </p>
               ) : null}
               {alreadyReported ? (
-                <p className="muted">You reported this. A moderator will review it.</p>
+                <p className="muted">{t("alreadyReported")}</p>
               ) : (
                 <form className="stack" action={reportMediaAction}>
                   <input type="hidden" name="media_id" value={id} />
                   <label>
-                    Reason
+                    {t("reason")}
                     <select name="reason" defaultValue="" required>
                       <option value="" disabled>
-                        Choose a reason
+                        {t("chooseReason")}
                       </option>
                       {REPORT_REASONS.map((r) => (
-                        <option key={r.value} value={r.value}>
-                          {r.label}
+                        <option key={r} value={r}>
+                          {t(reportReasons[r])}
                         </option>
                       ))}
                     </select>
                   </label>
                   <label>
-                    Details (optional)
+                    {t("optionalDetails")}
                     <textarea name="details" maxLength={500} />
                   </label>
                   <button type="submit" className="secondary">
-                    Send report
+                    {t("sendReport")}
                   </button>
                 </form>
               )}
@@ -251,16 +258,16 @@ export default async function MediaPage({ params, searchParams }: Props) {
 
           {isModerator ? (
             <section className="panel" aria-labelledby="mod-heading">
-              <h2 id="mod-heading">Moderation</h2>
+              <h2 id="mod-heading">{t("moderation")}</h2>
               {modMsg ? (
                 <p className={modMsg.error ? "error" : "ok"} role="status">
-                  {modMsg.text}
+                  {t(modMsg.key)}
                 </p>
               ) : null}
               {item.status === "published" && !deleting ? (
                 <HideForm mediaId={id} back="media" />
               ) : (
-                <p className="muted">Status: {deleting ? "being deleted by the owner" : item.status}</p>
+                <p className="muted">{t("moderationStatus", { status: t(deleting ? "statusBeingDeleted" : mediaStatuses[item.status]) })}</p>
               )}
             </section>
           ) : null}

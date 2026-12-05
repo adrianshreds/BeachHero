@@ -12,7 +12,7 @@ export type ShakaSummary = {
   viewer_has_shaka: boolean;
 };
 
-type ShakaActionState = { message?: string };
+type ShakaActionState = { message?: "shakaFailed" };
 
 export async function setShakaAction(
   mediaId: string,
@@ -28,7 +28,7 @@ export async function setShakaAction(
     return {};
   }
   if (active !== "true" && active !== "false") {
-    return { message: "Could not update your Shaka. Try again." };
+    return { message: "shakaFailed" };
   }
 
   const supabase = await createClient();
@@ -39,5 +39,5 @@ export async function setShakaAction(
   // Read the current summary on the page, including when a write's outcome
   // is uncertain. A previous action result never wins over a refreshed read.
   refresh();
-  return error ? { message: "Could not update your Shaka. Try again." } : {};
+  return error ? { message: "shakaFailed" } : {};
 }

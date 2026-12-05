@@ -738,3 +738,68 @@ test("HERO-5: keyboard focus survives location, check-in and checkout without du
   await expectFocus(/^(Check in at Tamarindo|Update or renew at Tamarindo)$/);
   assert.equal(rows(), "");
 });
+
+test("HERO-7: a language switch preserves the live map, location lookup and check-in", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const { page, rows } = await signedInPage(browser, holdLocation);
+  const geo = delayed(page);
+  const requests: URL[] = [];
+  await fakeGoogle(page, requests);
+  const route = app + "/map?beach=dominical#beach-quick-view";
+  await page.goto(route);
+  const region = page.getByRole("region", { name: "Map of beaches" });
+  await region.waitFor();
+  await pin(page, "Tamarindo").waitFor();
+  const map = await region.elementHandle();
+  assert.equal(requests[0]?.searchParams.get("language"), "en");
+  assert.equal(requests[0]?.searchParams.get("region"), "CR");
+
+  await page.getByRole("radio", { name: "Behind a camera", exact: true }).check();
+  await page.getByRole("button", { name: "Use my location to suggest a beach" }).click();
+  await page.getByText("Checking your location on this device…").waitFor();
+  const toggle = (name: string) => page.getByRole("button", { name, exact: true });
+  await toggle("Español").click();
+  await page.getByText("Buscando su ubicación en este dispositivo…").waitFor();
+  assert.equal(await geo.lookups(), 1);
+  assert.equal(await map?.evaluate((element) => element.isConnected), true);
+  await page.getByRole("region", { name: "Mapa de playas" }).waitFor();
+  assert.equal(requests.length, 1);
+  assert.equal(page.url(), route);
+  assert.equal(await page.getByRole("radio", { name: "Con cámara", exact: true }).isChecked(), true);
+  await geo.answer();
+  await page.getByRole("button", { name: "Mostrar Tamarindo" }).waitFor();
+  await toggle("English").click();
+  await page.getByRole("button", { name: "Show Tamarindo" }).waitFor();
+  assert.equal(await geo.lookups(), 1);
+  assert.equal(await page.getByRole("radio", { name: "Behind a camera", exact: true }).isChecked(), true);
+
+  let actionRequests = 0;
+  const hold = Promise.withResolvers<void>();
+  await page.route(`${app}/map**`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    actionRequests++;
+    if (actionRequests === 1) await hold.promise;
+    return route.continue();
+  });
+  const outgoing = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/map");
+  await page.getByRole("button", { name: /^(Check in at|Move to|Update or renew at) Playa Dominical$/ }).click();
+  try {
+    await outgoing;
+    await page.getByRole("button", { name: "Saving…" }).waitFor();
+    await toggle("Español").click();
+  } finally {
+    hold.resolve();
+  }
+  await page.getByRole("status").filter({ hasText: /Su presencia en Playa Dominical está registrada como «con cámara»/ }).waitFor();
+  assert.equal(actionRequests, 2, "one check-in and one locale update");
+  assert.equal(rows(), "dominical:filming");
+  assert.equal(await geo.lookups(), 1);
+  assert.equal(await map?.evaluate((element) => element.isConnected), true);
+  assert.equal(page.url(), route);
+
+  await page.reload();
+  await page.getByRole("region", { name: "Mapa de playas" }).getByRole("button", { name: "Tamarindo", exact: true }).waitFor();
+  assert.equal(requests.at(-1)?.searchParams.get("language"), "es");
+  assert.equal(requests.at(-1)?.searchParams.get("region"), "CR");
+});

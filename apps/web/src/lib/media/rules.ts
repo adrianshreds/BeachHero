@@ -66,28 +66,24 @@ export function normalizeCaption(value: unknown): string | null {
 
 export type UploadCheck =
   | { ok: true; kind: MediaKind; ext: string }
-  | { ok: false; message: string };
+  | { ok: false; message: "uploadType" | "uploadEmpty" | "uploadSize" };
 
 export function checkUpload(file: { type: string; size: number }): UploadCheck {
   const info = mediaTypeInfo(file.type);
-  if (!info) return { ok: false, message: "Use a JPEG, PNG or WebP photo, or an MP4, WebM or MOV clip." };
-  if (file.size <= 0) return { ok: false, message: "That file is empty." };
-  if (file.size > MAX_UPLOAD_BYTES) return { ok: false, message: "Files must be 50 MB or smaller." };
+  if (!info) return { ok: false, message: "uploadType" };
+  if (file.size <= 0) return { ok: false, message: "uploadEmpty" };
+  if (file.size > MAX_UPLOAD_BYTES) return { ok: false, message: "uploadSize" };
   return { ok: true, ...info };
 }
 
 export const REPORT_REASONS = [
-  { value: "not_surf", label: "Not surf photo or clip" },
-  { value: "privacy", label: "Privacy concern" },
-  { value: "inappropriate", label: "Inappropriate" },
-  { value: "spam", label: "Spam" },
-  { value: "other", label: "Something else" },
+  "not_surf", "privacy", "inappropriate", "spam", "other",
 ] as const;
 
-export type ReportReason = (typeof REPORT_REASONS)[number]["value"];
+export type ReportReason = (typeof REPORT_REASONS)[number];
 
 export function isReportReason(value: unknown): value is ReportReason {
-  return REPORT_REASONS.some((r) => r.value === value);
+  return REPORT_REASONS.some((reason) => reason === value);
 }
 
 /** Only same-site relative paths are allowed as post-sign-in destinations. */

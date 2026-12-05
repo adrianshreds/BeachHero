@@ -6,6 +6,8 @@ import { nextCookies } from "better-auth/next-js";
 import { jwt, magicLink } from "better-auth/plugins";
 import { createTransport } from "nodemailer";
 import { Pool } from "pg";
+import { parseLocale } from "../i18n/locale.ts";
+import { translations } from "../i18n/messages.ts";
 import { betterAuthDatabaseUrl, loopbackOrigin } from "../loopback-policy.ts";
 
 export const IDENTITY_REALM = "urn:beachhero:identity:better-auth:primary";
@@ -106,10 +108,11 @@ export function buildConfig(provisionReader = false) {
             link.searchParams.set("settings", subject);
             link.searchParams.set("proof", proofSignature("settings-link", subject, token));
           }
+          const t = translations(parseLocale(metadata.locale));
           await mail.sendMail({ from: "BeachHero preview <signin@example.test>", to: email,
-            subject: "Your BeachHero sign-in link",
-            text: `Open this link to continue to BeachHero:\n\n${link.href}\n`,
-            html: `<p><a href="${link.href.replaceAll("&", "&amp;")}">Continue to BeachHero</a></p>`,
+            subject: t("emailSubject"),
+            text: `${t("emailIntro")}\n\n${link.href}\n`,
+            html: `<p><a href="${link.href.replaceAll("&", "&amp;")}">${t("emailButton")}</a></p>`,
           });
         },
       }),

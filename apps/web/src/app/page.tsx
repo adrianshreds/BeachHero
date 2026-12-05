@@ -1,3 +1,5 @@
+import { getLocale } from "@/lib/i18n/server";
+import { translations } from "@/lib/i18n/messages";
 import Link from "next/link";
 import { LandingHeroPhoto } from "@/components/landing-hero-photo";
 import { LandingPhoto } from "@/components/landing-photo";
@@ -7,6 +9,8 @@ import { createClient } from "@/lib/supabase/server";
 import "./landing.css";
 
 export default async function Home() {
+  const locale = await getLocale();
+  const t = translations(locale);
   const { captures, failed, heroPhoto } = await latestCaptures(await createClient());
 
   return (
@@ -14,19 +18,19 @@ export default async function Home() {
       <div className="landing-width landing-content">
         <section className="landing-hero" id="landing-hero" aria-labelledby="landing-title" tabIndex={-1}>
           <div className="landing-hero-copy">
-            <h1 id="landing-title"><span>See your wave</span> <span>again.</span></h1>
-            <p>Pick your beach and the day you surfed. See the photos and clips people shared from that session.</p>
+            <h1 id="landing-title"><span>{t("heroFirst")}</span> <span>{t("heroSecond")}</span></h1>
+            <p>{t("heroHelp")}</p>
             <Link className="landing-open-app" href="/gallery">
-              Find my footage <span aria-hidden="true">→</span>
+              {t("heroAction")} <span aria-hidden="true">→</span>
             </Link>
-            <p className="landing-guest-note">Browse without signing in.</p>
+            <p className="landing-guest-note">{t("guestBrowse")}</p>
           </div>
           <LandingHeroPhoto
             key={heroPhoto?.id ?? "editorial"}
             capture={heroPhoto ? {
               src: `/api/media/${heroPhoto.id}?preview=lead`,
               beach: heroPhoto.beaches.name,
-              date: formatDate(heroPhoto.captured_on),
+              date: formatDate(heroPhoto.captured_on, locale),
               capturedOn: heroPhoto.captured_on,
               caption: heroPhoto.caption,
             } : undefined}
@@ -34,17 +38,17 @@ export default async function Home() {
         </section>
 
         <section className="landing-latest" aria-labelledby="latest-heading">
-          <h2 id="latest-heading">Latest captures</h2>
+          <h2 id="latest-heading">{t("latestCaptures")}</h2>
           {failed ? (
             <div className="landing-message">
-              <p role="alert">Could not load the latest footage.</p>
+              <p role="alert">{t("latestFailed")}</p>
               {/* A full document request, so the retry always queries again. */}
               {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-              <a href="/">Try again</a>
+              <a href="/">{t("tryAgain")}</a>
             </div>
           ) : captures.length === 0 ? (
             <div className="landing-message">
-              <p>No footage published yet. Check back after your next surf.</p>
+              <p>{t("latestEmpty")}</p>
             </div>
           ) : (
             <ul className="coastal-captures">
@@ -57,13 +61,13 @@ export default async function Home() {
                       // Wait until the visitor opens the clip before requesting any video bytes.
                       <span className="coastal-capture-media coastal-capture-clip">
                         <span className="coastal-play" aria-hidden="true" />
-                        <span className="coastal-capture-status">Watch clip</span>
+                        <span className="coastal-capture-status">{t("watchClip")}</span>
                       </span>
                     )}
                     <div className="coastal-capture-text">
-                      <span className="coastal-media-kind">{capture.kind === "clip" ? "Clip" : "Photo"}</span>
+                      <span className="coastal-media-kind">{capture.kind === "clip" ? t("clip") : t("photo")}</span>
                       <h3>{capture.beaches.name}</h3>
-                      <time dateTime={capture.captured_on}>{formatDate(capture.captured_on)}</time>
+                      <time dateTime={capture.captured_on}>{formatDate(capture.captured_on, locale)}</time>
                       {capture.caption ? <span className="coastal-capture-caption">{capture.caption}</span> : null}
                     </div>
                   </Link>
@@ -75,10 +79,10 @@ export default async function Home() {
 
         <section className="panel landing-publish" aria-labelledby="landing-publish-title">
           <div className="workspace-heading">
-            <h2 id="landing-publish-title">Shot the session?</h2>
-            <p>Publish your photos or clips with the beach and date so the surfers you shot can find them.</p>
+            <h2 id="landing-publish-title">{t("shotSession")}</h2>
+            <p>{t("shotSessionHelp")}</p>
           </div>
-          <Link className="button secondary" href="/upload" prefetch={false}>Publish a capture</Link>
+          <Link className="button secondary" href="/upload" prefetch={false}>{t("publishCapture")}</Link>
         </section>
       </div>
     </div>

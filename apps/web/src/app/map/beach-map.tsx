@@ -1,5 +1,6 @@
 "use client";
 
+import { useLocale, useTranslations } from "@/lib/i18n/client";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { loadGoogleMaps, type MapMarker } from "./google-maps";
@@ -28,6 +29,10 @@ function pinContent(name: string, selected: boolean, side: Side) {
 // Google receives only the public beach coordinates and the area on screen.
 // The visitor's own location is never given to the map.
 export function BeachMap({ apiKey, pins, selected }: { apiKey: string | null; pins: MapPin[]; selected: string }) {
+  const t = useTranslations();
+  // The Maps script takes its language on its first load. The app's labels
+  // may change later, without reconstructing the map or its markers.
+  const [scriptLocale] = useState(useLocale());
   const router = useRouter();
   const container = useRef<HTMLDivElement>(null);
   const show = useRef<(id: string, pan: boolean) => void>(() => undefined);
@@ -41,7 +46,7 @@ export function BeachMap({ apiKey, pins, selected }: { apiKey: string | null; pi
     let cancelled = false;
     const created = new Map<string, MapMarker>();
     const list = JSON.parse(places) as MapPin[];
-    loadGoogleMaps(apiKey, () => setStatus("failed")).then(({ Map: GoogleMap, AdvancedMarkerElement }) => {
+    loadGoogleMaps(apiKey, scriptLocale, () => setStatus("failed")).then(({ Map: GoogleMap, AdvancedMarkerElement }) => {
       if (cancelled || !container.current) return;
       const start = list.find((pin) => pin.id === latest.current) ?? list[0];
       const map = new GoogleMap(container.current, {
@@ -82,7 +87,7 @@ export function BeachMap({ apiKey, pins, selected }: { apiKey: string | null; pi
       for (const marker of created.values()) marker.map = null;
       created.clear();
     };
-  }, [apiKey, places, router]);
+  }, [apiKey, places, router, scriptLocale]);
 
   useEffect(() => {
     const changed = latest.current !== selected;
@@ -95,12 +100,12 @@ export function BeachMap({ apiKey, pins, selected }: { apiKey: string | null; pi
     <div className={styles.mapArea}>
       {unavailable ? (
         <p className={`panel ${styles.mapNotice}`} role="status">
-          The map is not available right now. Choose a beach from the list; everything else still works.
+          {t("mapUnavailable")}
         </p>
       ) : (
         <>
-          <div ref={container} className={styles.map} role="region" aria-label="Map of beaches" aria-busy={status === "loading"} />
-          {status === "loading" ? <p className="muted" role="status">Loading the map…</p> : null}
+          <div ref={container} className={styles.map} role="region" aria-label={t("mapRegion")} aria-busy={status === "loading"} />
+          {status === "loading" ? <p className="muted" role="status">{t("mapLoading")}</p> : null}
         </>
       )}
     </div>

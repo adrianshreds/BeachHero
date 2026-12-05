@@ -252,3 +252,41 @@ button:disabled { background: var(--coastal-surface); border-color: var(--coasta
   :focus-visible { outline-color: Highlight; }
   button, .button { border-color: ButtonText; }
 }
+
+.site-brand-row,
+.coastal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 2vw, 18px);
+}
+
+.language-switch { position: relative; }
+.language-options { display: flex; align-items: center; gap: 2px; }
+.language-options button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--coastal-ink);
+  font-size: .8125rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.language-options button:hover { background: var(--coastal-surface); }
+.language-options button[aria-pressed="true"] {
+  background: var(--coastal-surface);
+  border-color: var(--coastal-control);
+}
+.language-status {
+  position: absolute;
+  z-index: 3;
+  inset-inline-end: 0;
+  width: min(220px, 60vw);
+  padding: 8px 10px;
+  border: 1px solid var(--coastal-line);
+  border-radius: 10px;
+  background: var(--coastal-paper);
+  font-size: .875rem;
+}

@@ -1,45 +1,51 @@
 /* eslint-disable @next/next/no-img-element -- these local assets retain their Figma dimensions */
+import { getTranslations } from "@/lib/i18n/server";
 import Link from "next/link";
+import { LanguageSwitch } from "@/components/language-switch";
 import type { ReactNode } from "react";
 import { loginPath } from "@/lib/auth-links";
 
-export function CoastalShell({ active, guest, returnTo, children }: {
+export async function CoastalShell({ active, guest, returnTo, children }: {
   active: "gallery" | "detail" | "map";
   guest: boolean;
   returnTo: string;
   children: ReactNode;
 }) {
   const signIn = loginPath(returnTo);
+  const t = await getTranslations();
   return (
     <div className="coastal" data-guest={guest || undefined}>
       {guest ? (
         <>
-          <a className="coastal-skip" href="#coastal-content">Skip to content</a>
+          <a className="coastal-skip" href="#coastal-content">{t("skip")}</a>
           <header className="coastal-header">
             <Link href="/" className="coastal-brand">
               <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
             </Link>
-            <Link href={signIn} className="coastal-account" aria-label="BeachHero account sign in">
-              <img src="/coastal/account.svg" alt="" />
-              <span>Account</span>
-            </Link>
+            <div className="coastal-header-actions">
+              <LanguageSwitch />
+              <Link href={signIn} className="coastal-account" aria-label={t("accountSignIn")}>
+                <img src="/coastal/account.svg" alt="" />
+                <span>{t("account")}</span>
+              </Link>
+            </div>
           </header>
-          <nav className="coastal-navigation" aria-label="Main">
+          <nav className="coastal-navigation" aria-label={t("mainNav")}>
             <Link href="/">
               <img src="/coastal/home.svg" alt="" />
-              <span>Home</span>
+              <span>{t("home")}</span>
             </Link>
             <Link href="/gallery" aria-current={active === "gallery" ? "page" : active === "detail" ? "location" : undefined}>
               <img src={active === "map" ? "/coastal/footage.svg" : "/coastal/footage-selected.svg"} alt="" />
-              <span>Footage</span>
+              <span>{t("footage")}</span>
             </Link>
             <Link href="/map" aria-current={active === "map" ? "page" : undefined}>
               <img src={active === "map" ? "/coastal/map-selected.svg" : "/coastal/map.svg"} alt="" />
-              <span>Beaches</span>
+              <span>{t("beaches")}</span>
             </Link>
             <Link href={signIn}>
               <img src="/coastal/profile.svg" alt="" />
-              <span>Sign in</span>
+              <span>{t("navSignIn")}</span>
             </Link>
           </nav>
         </>

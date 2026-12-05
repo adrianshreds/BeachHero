@@ -5,6 +5,8 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { appOrigin, AUTH_RETURN_COOKIE, authReturnPath } from "@/lib/auth-links";
 import { signUpPasswordError } from "@/lib/auth-password";
+import type { MessageKey } from "@/lib/i18n/messages";
+import { getLocale } from "@/lib/i18n/server";
 import { betterAuthRuntime, isPreviewMailbox, proofSignature, replacePassword } from "@/lib/better-auth/config";
 import { authSession, currentAccount } from "@/lib/better-auth/viewer";
 import { betterAccount, withActiveMailbox } from "@/lib/better-auth/account";
@@ -12,10 +14,10 @@ import { takeAuthBudget } from "@/lib/better-auth/throttle";
 import { LEGACY_CALLBACK, LEGACY_INTENT_COOKIE, nativeLinkClient, saveNativeChallenge } from "@/lib/better-auth/legacy-link";
 import { SETTINGS_PROOF_COOKIE, checkSettingsProof } from "@/lib/better-auth/settings-proof";
 
-export type AuthState = { error?: string; info?: string };
-const LINK_NOTICE = "Check your email for a sign-in link. Open it in this browser. If it doesn’t arrive, check spam or try again in a few minutes.";
-const NATIVE_LINK_NOTICE = "Check your email for a link to confirm your existing account. Open it in this browser.";
-const PASSWORD_ERROR = "Could not sign in with that password. Use an email link to sign in.";
+export type AuthState = { error?: MessageKey; info?: MessageKey };
+const LINK_NOTICE = "linkNotice" as const;
+const NATIVE_LINK_NOTICE = "nativeLinkNotice" as const;
+const PASSWORD_ERROR = "passwordError" as const;
 
 function emailAddress(formData: FormData) {
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
@@ -26,6 +28,7 @@ async function sendLink(email: string, next: string, settingsSubject?: string, l
   const { auth } = betterAuthRuntime();
   const browser = Buffer.from(JSON.stringify([randomBytes(32).toString("base64url"), email])).toString("base64url");
   const store = await cookies();
+  const locale = await getLocale();
   const cookieOptions = { httpOnly: true, secure: appOrigin().startsWith("https:"),
     sameSite: "lax" as const, path: "/auth/callback", maxAge: 600 };
   store.set("bh-link-intent", browser, cookieOptions);
@@ -35,7 +38,7 @@ async function sendLink(email: string, next: string, settingsSubject?: string, l
       await withActiveMailbox(email, async () => {
         await auth.api.signInMagicLink({
           headers: await headers(),
-          body: { email, metadata: { browser, settingsSubject, linkExisting } },
+          body: { email, metadata: { browser, settingsSubject, linkExisting, locale } },
         });
       });
     }
@@ -47,7 +50,7 @@ async function sendLink(email: string, next: string, settingsSubject?: string, l
 
 export async function emailLinkAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
   const email = emailAddress(formData);
-  if (!email) return { error: "Enter a valid email address." };
+  if (!email) return { error: "emailInvalid" };
   return sendLink(email, authReturnPath(formData.get("next")), undefined, formData.get("linkExisting") === "yes");
 }
 
@@ -83,9 +86,9 @@ export async function setPasswordAction(_prev: AuthState, formData: FormData): P
   const password = String(formData.get("password") ?? "");
   const passwordError = signUpPasswordError(password);
   if (passwordError) return { error: passwordError };
-  if (password !== formData.get("confirm")) return { error: "Enter the same password in both fields." };
+  if (password !== formData.get("confirm")) return { error: "passwordMismatch" };
   if (!await checkSettingsProof(session.user.id, session.session.token, true)) {
-    return { error: "Verify your email from Settings before saving a password." };
+    return { error: "verifyBeforeSaving" };
   }
 
   (await cookies()).delete(SETTINGS_PROOF_COOKIE);
@@ -101,7 +104,7 @@ export async function setPasswordAction(_prev: AuthState, formData: FormData): P
     });
     if (!saved) throw new Error("Account is unavailable");
   } catch {
-    return { error: "Could not set your password. Verify your email again to retry." };
+    return { error: "passwordSaveFailed" };
   }
 
   if (replaced) redirect("/login?next=%2Fsettings");

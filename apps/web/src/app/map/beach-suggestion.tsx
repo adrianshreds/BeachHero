@@ -1,26 +1,29 @@
 "use client";
 
+import { useLocale, useTranslations } from "@/lib/i18n/client";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { formatList, type MessageKey } from "@/lib/i18n/messages";
 import { detectBeach } from "@/lib/beach-detect";
 import { BEACH_PLACES } from "@/lib/beach-geography";
 import styles from "./map.module.css";
 import { useFocusHandoff } from "./use-focus-handoff";
 
-const MANUAL = "Choose your beach from the list.";
 const NO_MATCH = {
-  imprecise: `Your location is not precise enough to suggest a beach. ${MANUAL}`,
-  overlap: `Your location is near more than one beach. ${MANUAL}`,
-  none: `You do not appear to be at a beach we can detect. ${MANUAL}`,
-};
+  imprecise: "locationImprecise",
+  overlap: "locationOverlap",
+  none: "locationNoMatch",
+} as const;
 
-type View = { looking?: boolean; message?: string; found?: string };
+type View = { looking?: boolean; message?: MessageKey; found?: string };
 
 // One foreground reading, on request. No watching and no background use. A
 // result is only offered here: the address and the map change, and Google
 // learns which beach, only if the person chooses to show it. Nothing is
 // counted until they check in.
 export function BeachSuggestion({ names, selected }: { names: Record<string, string>; selected: string }) {
+  const t = useTranslations();
+  const locale = useLocale();
   const router = useRouter();
   const [view, setView] = useState<View>({});
   const [shownFor, setShownFor] = useState(selected);
@@ -69,12 +72,12 @@ export function BeachSuggestion({ names, selected }: { names: Record<string, str
 
   const locate = useCallback(() => {
     if (!navigator.geolocation) {
-      setView({ message: `This browser cannot share a location. ${MANUAL}` });
+      setView({ message: "locationUnsupported" });
       return;
     }
     const mine = ++run.current;
     const current = () => mine === run.current && document.visibilityState === "visible";
-    setView({ looking: true, message: "Checking your location on this device…" });
+    setView({ looking: true, message: "locationLooking" });
     navigator.geolocation.getCurrentPosition(({ coords }) => {
       if (!current()) return;
       const result = detectBeach(coords, BEACH_PLACES);
@@ -83,8 +86,8 @@ export function BeachSuggestion({ names, selected }: { names: Record<string, str
       if (!current()) return;
       setView({
         message: error.code === error.PERMISSION_DENIED
-          ? `Location access is off. ${MANUAL}`
-          : `Your location is unavailable right now. ${MANUAL}`,
+          ? "locationDenied"
+          : "locationFailed",
       });
     }, { enableHighAccuracy: true, maximumAge: 0, timeout: 10_000 });
   }, []);
@@ -118,21 +121,21 @@ export function BeachSuggestion({ names, selected }: { names: Record<string, str
         onClick={() => {
           if (!view.looking) locate();
         }}>
-        Use my location to suggest a beach
+        {t("useLocation")}
       </button>
       <p className="muted">
-        Your position stays on this device and is not saved.
-        {manual.length ? ` ${manual.join(" and ")} can only be chosen by hand.` : ""}
+        {t("locationPrivacy")}
+        {manual.length ? <> {t("manualBeaches", { beaches: formatList(locale, manual) })}</> : ""}
       </p>
       <p role="status">
-        {found ? `You appear to be at ${names[found]}. This is an estimate: nothing is counted until you check in.` : view.message}
+        {found ? t("locationFound", { beach: names[found] }) : view.message && t(view.message)}
       </p>
       {found && found !== selected ? (
         <button ref={showButton} type="button" className="coastal-button" onClick={(event) => {
           handoff.arm(event.currentTarget);
           router.replace(`/map?beach=${found}`, { scroll: false });
         }}>
-          Show {names[found]}
+          {t("showBeach", { beach: names[found] })}
         </button>
       ) : null}
     </div>

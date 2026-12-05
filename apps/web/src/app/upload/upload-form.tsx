@@ -1,15 +1,17 @@
 "use client";
 
+import { useTranslations } from "@/lib/i18n/client";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { createDraftAction, publishAction } from "@/app/actions/media";
+import type { MessageKey } from "@/lib/i18n/messages";
 import type { Beach } from "@/lib/beaches";
 import { ACCEPTED_TYPES, MAX_CAPTION, MAX_CLIP_SECONDS, checkUpload, todayLocalIso } from "@/lib/media/rules";
 
 type Phase =
   | { step: "idle" }
-  | { step: "working"; label: string }
-  | { step: "error"; message: string }
+  | { step: "working"; label: MessageKey }
+  | { step: "error"; message: MessageKey }
   | { step: "done"; id: string; already: boolean };
 
 function clipSeconds(file: File): Promise<number> {
@@ -33,6 +35,7 @@ function clipSeconds(file: File): Promise<number> {
 }
 
 export function UploadForm({ beaches }: { beaches: Beach[] }) {
+  const t = useTranslations();
   const [phase, setPhase] = useState<Phase>({ step: "idle" });
   // One id per chosen file, so every retry targets the same record.
   const pendingId = useRef<string | null>(null);
@@ -42,7 +45,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
     const data = new FormData(form);
     const file = data.get("file");
     if (!(file instanceof File) || file.size === 0) {
-      setPhase({ step: "error", message: "Choose a photo or clip." });
+      setPhase({ step: "error", message: "choosePhotoClip" });
       return;
     }
     const check = checkUpload(file);
@@ -51,10 +54,10 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
       return;
     }
     if (check.kind === "clip") {
-      setPhase({ step: "working", label: "Checking clip…" });
+      setPhase({ step: "working", label: "checkingClip" });
       const seconds = await clipSeconds(file);
       if (Number.isFinite(seconds) && seconds > MAX_CLIP_SECONDS) {
-        setPhase({ step: "error", message: `Clips must be ${MAX_CLIP_SECONDS} seconds or shorter.` });
+        setPhase({ step: "error", message: "clipTooLong" });
         return;
       }
     }
@@ -62,7 +65,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
     const id = pendingId.current ?? crypto.randomUUID();
     pendingId.current = id;
 
-    setPhase({ step: "working", label: "Saving details…" });
+    setPhase({ step: "working", label: "savingDetails" });
     const draft = await createDraftAction({
       id,
       beachId: String(data.get("beach") ?? ""),
@@ -77,19 +80,19 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
     }
 
     if (draft.status === "draft") {
-      setPhase({ step: "working", label: "Uploading…" });
+      setPhase({ step: "working", label: "uploading" });
       try {
         const response = await fetch(`/api/upload/${id}`, {
           method: "PUT", headers: { "Content-Type": file.type }, body: file,
         });
         if (!response.ok && response.status !== 409) throw new Error("Upload failed");
       } catch {
-        setPhase({ step: "error", message: "Upload failed. Check your connection and try again." });
+        setPhase({ step: "error", message: "uploadNetworkFailed" });
         return;
       }
     }
 
-    setPhase({ step: "working", label: "Publishing…" });
+    setPhase({ step: "working", label: "publishing" });
     const published = await publishAction(id);
     if (!published.ok) {
       setPhase({ step: "error", message: published.error });
@@ -112,7 +115,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
       aria-describedby="upload-status"
     >
       <label>
-        Photo or short clip
+        {t("fileLabel")}
         <input
           type="file"
           name="file"
@@ -126,10 +129,10 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
         />
       </label>
       <label>
-        Beach
+        {t("beach")}
         <select name="beach" defaultValue="" required>
           <option value="" disabled>
-            Choose a beach
+            {t("chooseBeach")}
           </option>
           {beaches.map((b) => (
             <option key={b.id} value={b.id}>
@@ -139,27 +142,27 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
         </select>
       </label>
       <label>
-        Date you shot it
+        {t("captureDate")}
         <input type="date" name="date" defaultValue={today} max={today} required />
       </label>
       <label>
-        Caption (optional)
+        {t("optionalCaption")}
         <textarea name="caption" maxLength={MAX_CAPTION} />
       </label>
       <button type="submit" disabled={busy}>
-        {phase.step === "error" ? "Try again" : "Upload and publish"}
+        {phase.step === "error" ? t("tryAgain") : t("uploadPublish")}
       </button>
       <div id="upload-status" role="status" aria-live="polite">
         {phase.step === "working" ? (
           <div className="notice upload-progress">
-            <p>{phase.label}</p>
-            <progress aria-label={phase.label} />
+            <p>{t(phase.label)}</p>
+            <progress aria-label={t(phase.label)} />
           </div>
         ) : null}
-        {phase.step === "error" ? <p className="error">{phase.message}</p> : null}
+        {phase.step === "error" ? <p className="error">{t(phase.message, { seconds: MAX_CLIP_SECONDS })}</p> : null}
         {phase.step === "done" ? (
           <p className="ok">
-            {phase.already ? "Already published." : "Published."} <Link href={`/media/${phase.id}`}>View it</Link>
+            {phase.already ? t("alreadyPublished") : t("publishedNotice")} <Link href={`/media/${phase.id}`}>{t("viewPublished")}</Link>
           </p>
         ) : null}
       </div>

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deleteMediaFlow, RETRY_MESSAGE, type DeleteClient } from "../src/lib/media/delete.ts";
+import { deleteMediaFlow, DELETE_RETRY, type DeleteClient } from "../src/lib/media/delete.ts";
 
 type Step = { data: unknown; error: { code?: string; message?: string } | null };
 
@@ -51,7 +51,7 @@ test("storage failure never reports success and never finishes", async () => {
     begin: { data: PATH, error: null },
     remove: { data: null, error: { message: "network" } },
   });
-  assert.deepEqual(await deleteMediaFlow(client, ID), { ok: false, stage: "storage", error: RETRY_MESSAGE });
+  assert.deepEqual(await deleteMediaFlow(client, ID), { ok: false, stage: "storage", error: DELETE_RETRY });
   assert.ok(!calls.some((c) => c.startsWith("finish")));
 });
 
@@ -61,7 +61,7 @@ test("finish refusing (bytes still there) is a failure with a retry message", as
     remove: { data: [], error: null },
     finish: [{ data: null, error: { code: "55000", message: "the stored file still exists" } }],
   });
-  assert.deepEqual(await deleteMediaFlow(client, ID), { ok: false, stage: "finish", error: RETRY_MESSAGE });
+  assert.deepEqual(await deleteMediaFlow(client, ID), { ok: false, stage: "finish", error: DELETE_RETRY });
 });
 
 test("unexpected finish result is not treated as success", async () => {
@@ -87,7 +87,7 @@ test("someone else's media: refused, nothing removed", async () => {
     begin: { data: null, error: { code: "P0002" } },
     finish: [{ data: null, error: { code: "P0002" } }],
   });
-  assert.deepEqual(await deleteMediaFlow(client, ID), { ok: false, stage: "begin", error: "That item can't be deleted." });
+  assert.deepEqual(await deleteMediaFlow(client, ID), { ok: false, stage: "begin", error: "deleteRefused" });
   assert.ok(!calls.some((c) => c.startsWith("remove")));
 });
 

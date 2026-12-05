@@ -1,3 +1,5 @@
+import { getLocale } from "@/lib/i18n/server";
+import { plural, translations } from "@/lib/i18n/messages";
 import Link from "next/link";
 import { CoastalShell } from "@/components/coastal-shell";
 import { MediaCard, type PublicMedia } from "@/components/media-card";
@@ -9,6 +11,8 @@ import { isBeachId, parseCaptureDate } from "@/lib/media/rules";
 type Props = { searchParams: Promise<{ beach?: string | string[]; date?: string | string[]; edit?: string }> };
 
 export default async function GalleryPage({ searchParams }: Props) {
+  const locale = await getLocale();
+  const t = translations(locale);
   const params = await searchParams;
   const { supabase, user } = await getViewer();
   const beaches = await listBeaches(supabase);
@@ -26,21 +30,21 @@ export default async function GalleryPage({ searchParams }: Props) {
     return (
       <CoastalShell active="gallery" guest={!user} returnTo={resultUrl}>
         <div className="coastal-heading">
-          <h1>Find your footage</h1>
-          <p>Choose where and when you surfed.</p>
+          <h1>{t("galleryTitle")}</h1>
+          <p>{t("galleryHelp")}</p>
         </div>
         <div className="coastal-columns">
           <div>
             {submitted ? (
               <p className="error" role="alert">
-                {!beach ? "Choose a beach from the list." : "Choose a valid date that is not in the future."}
+                {!beach ? t("beachFromList") : t("galleryInvalidDate")}
               </p>
             ) : null}
             <SearchForm beaches={beaches} beach={beach?.id} date={typeof params.date === "string" ? params.date : undefined} />
           </div>
           <aside className="panel coastal-help">
-            <h2>Published footage</h2>
-            <p>Choose a beach and surf date to find published photos and clips. You can view them without signing in.</p>
+            <h2>{t("publishedFootage")}</h2>
+            <p>{t("guestGalleryHelp")}</p>
           </aside>
         </div>
       </CoastalShell>
@@ -62,39 +66,39 @@ export default async function GalleryPage({ searchParams }: Props) {
   return (
     <CoastalShell active="gallery" guest={!user} returnTo={resultUrl}>
       <div className="coastal-heading">
-        <h1>{!error && items.length === 0 ? "No footage yet" : "Your footage"}</h1>
-        <p>Published photos and clips</p>
+        <h1>{!error && items.length === 0 ? t("galleryNoFootage") : t("galleryYourFootage")}</h1>
+        <p>{t("galleryPublished")}</p>
       </div>
       <div className="coastal-columns coastal-results">
         <div className="coastal-results-context">
           <dl className="coastal-summary">
-            <div><dt>Beach</dt><dd>{beach.name}</dd></div>
-            <div><dt>Date</dt><dd>{formatDate(date)}</dd></div>
+            <div><dt>{t("beach")}</dt><dd>{beach.name}</dd></div>
+            <div><dt>{t("date")}</dt><dd>{formatDate(date, locale)}</dd></div>
           </dl>
           {items.length > 0 && !error ? (
-            <Link className="button secondary coastal-button" href={editUrl}>Change search</Link>
+            <Link className="button secondary coastal-button" href={editUrl}>{t("changeSearch")}</Link>
           ) : null}
         </div>
         <div className="coastal-results-list">
           {error ? (
             <>
-              <p className="error" role="alert">Could not load media right now. Try again.</p>
-              <a className="button coastal-button" href={resultUrl}>Try again</a>
-              <Link className="button secondary coastal-button" href={editUrl}>Change search</Link>
+              <p className="error" role="alert">{t("galleryFailed")}</p>
+              <a className="button coastal-button" href={resultUrl}>{t("tryAgain")}</a>
+              <Link className="button secondary coastal-button" href={editUrl}>{t("changeSearch")}</Link>
             </>
           ) : items.length === 0 ? (
             <>
               <section className="panel coastal-note coastal-empty">
-                <h2>No captures from this beach on that date.</h2>
-                <p>Try another date or beach.</p>
+                <h2>{t("galleryEmpty")}</h2>
+                <p>{t("tryDifferentBeachDate")}</p>
               </section>
-              <Link className="button coastal-button" href={editUrl}>Change search</Link>
-              <Link className="button secondary coastal-button" href="/gallery">Back to footage</Link>
+              <Link className="button coastal-button" href={editUrl}>{t("changeSearch")}</Link>
+              <Link className="button secondary coastal-button" href="/gallery">{t("backToFootage")}</Link>
             </>
           ) : (
             <>
-              <p className="coastal-count">{items.length} {items.length === 1 ? "result" : "results"}</p>
-              <ul className="coastal-gallery" aria-label="Published media">
+              <p className="coastal-count">{plural(locale, items.length, "resultOne", "resultOther")}</p>
+              <ul className="coastal-gallery" aria-label={t("publishedMedia")}>
                 {items.map((item) => <MediaCard key={item.id} item={item} beach={beach.name} />)}
               </ul>
             </>

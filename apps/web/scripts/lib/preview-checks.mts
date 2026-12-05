@@ -103,17 +103,19 @@ export async function runAppChecks(options: AppChecks) {
   await runCheck("Mobile browser tests", process.execPath,
     [...script("require-all-tests.mts"), "test:browser"], web, browserEnv, signal);
 
-  // The suites above use the whole local mail allowance. This runner created the
-  // disposable stack and nothing else is running its suites, so it alone starts
-  // a new allowance between phases. Tests never edit counters, and the limits
-  // the app enforces are unchanged.
+  // Only this runner owns the disposable project and its mail counters.
+  // Give each suite an independent allowance without changing app limits.
   const auth = new URL(appConfig.BEACHHERO_AUTH_DB_URL ?? "");
-  await runCheck("New mail allowance for the beach map tests", "psql",
+  const renewMailAllowance = () => runCheck("New mail allowance", "psql",
     ["--no-psqlrc", "--no-password", "--set=ON_ERROR_STOP=1", "--command=delete from better_auth.auth_budget"], "/",
     childEnvironment("sql", {
       PGHOST: auth.hostname, PGPORT: auth.port, PGDATABASE: "postgres",
       PGUSER: decodeURIComponent(auth.username), PGPASSWORD: decodeURIComponent(auth.password),
     }, path), signal);
+  await renewMailAllowance();
   await runCheck("Beach map browser tests", process.execPath,
     [...script("require-all-tests.mts"), "test:browser:beach"], web, browserEnv, signal);
+  await renewMailAllowance();
+  await runCheck("Language browser tests", process.execPath,
+    [...script("require-all-tests.mts"), "test:browser:language"], web, browserEnv, signal);
 }

@@ -1,9 +1,11 @@
+import { getLocale } from "@/lib/i18n/server";
+import { mediaStatuses, messageForCode, reportReasons, translations, type MessageKey } from "@/lib/i18n/messages";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { dismissReportAction, retryRevokeLinksAction } from "@/app/actions/moderation";
 import { HideForm } from "@/components/hide-form";
 import { getViewer } from "@/lib/auth";
-import { REPORT_REASONS } from "@/lib/media/rules";
+import { intlLocale } from "@/lib/i18n/locale";
 
 type Props = { searchParams: Promise<{ mod?: string | string[]; before?: string | string[] }> };
 
@@ -21,31 +23,36 @@ type HiddenRow = { id: string; kind: string; caption: string | null; hidden_at: 
 type ActionRow = { id: number; media_id: string | null; action: string; reason: string | null; created_at: string };
 
 const PAGE_SIZE = 50;
+const MOD_ACTIONS: Record<string, MessageKey> = {
+  hide_media: "actionHideMedia", dismiss_report: "actionDismissReport",
+};
 const HIDE_CURSOR = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))\|([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
-const MESSAGES: Record<string, { text: string; error?: boolean }> = {
-  hidden: { text: "Media hidden from visitors, open reports closed, and the original storage path cleared. Earlier Storage links may still work from cache." },
-  revoked: { text: "Original storage path cleared. Earlier Storage links may still work from cache." },
+const MESSAGES: Record<string, { key: MessageKey; error?: boolean }> = {
+  hidden: { key: "modHiddenQueue" },
+  revoked: { key: "modRevoked" },
   revoke_pending: {
-    text: "Media hidden from visitors in BeachHero. Earlier Storage links may still work while the file is at its original path. Use Finish file move below to retry.",
+    key: "modPendingQueue",
     error: true,
   },
-  dismissed: { text: "Report dismissed. The media stays public." },
-  reason: { text: "Give a reason of at least 3 characters.", error: true },
-  forbidden: { text: "Only moderators can do that.", error: true },
-  failed: { text: "That didn't work. Try again.", error: true },
+  dismissed: { key: "modDismissed" },
+  reason: { key: "modReason", error: true },
+  forbidden: { key: "modForbidden", error: true },
+  failed: { key: "modFailed", error: true },
 };
 
 export default async function ModerationPage({ searchParams }: Props) {
+  const locale = await getLocale();
+  const t = translations(locale);
   const query = await searchParams;
   const { supabase, user, isModerator } = await getViewer();
   if (!user) redirect("/login?next=/mod");
   if (!isModerator) {
     return (
       <section className="stack" aria-labelledby="reports-heading">
-        <h1 id="reports-heading">Reports</h1>
+        <h1 id="reports-heading">{t("reports")}</h1>
         <p className="error" role="alert">
-          Only moderators can review reports.
+          {t("modGate")}
         </p>
       </section>
     );
@@ -84,41 +91,41 @@ export default async function ModerationPage({ searchParams }: Props) {
     : null;
   const open = (reports ?? []) as unknown as ReportRow[];
   const log = (actions ?? []) as ActionRow[];
-  const msg = typeof query.mod === "string" ? MESSAGES[query.mod] : undefined;
+  const msg = messageForCode(MESSAGES, query.mod);
 
   return (
     <div className="stack">
       <section className="workspace-section" aria-labelledby="open-reports">
-        <h1 id="open-reports">Open reports</h1>
+        <h1 id="open-reports">{t("openReports")}</h1>
         {msg ? (
           <p className={msg.error ? "error" : "ok"} role="status">
-            {msg.text}
+            {t(msg.key)}
           </p>
         ) : null}
         {reportsError ? (
-          <p className="error" role="alert">Couldn’t load open reports. Reload this page to try again.</p>
+          <p className="error" role="alert">{t("openReportsFailed")}</p>
         ) : open.length === 0 ? (
-          <p className="panel coastal-note">No open reports.</p>
+          <p className="panel coastal-note">{t("openReportsEmpty")}</p>
         ) : (
           <ul className="record-list">
             {open.map((r) => (
               <li key={r.id} className="panel">
                 <p>
                   <Link href={`/media/${r.media_id}`}>
-                    {r.media?.caption ?? (r.media?.kind === "clip" ? "Clip" : "Photo")}
+                    {r.media?.caption ?? (r.media?.kind === "clip" ? t("clip") : t("photo"))}
                   </Link>{" "}
-                  <span className="badge">{r.media?.status ?? "unknown"}</span>
+                  <span className="badge">{t(messageForCode(mediaStatuses, r.media?.status) ?? "unknown")}</span>
                 </p>
                 <p>
-                  <strong>{REPORT_REASONS.find(({ value }) => value === r.reason)?.label ?? r.reason}</strong>
+                  <strong>{t(messageForCode(reportReasons, r.reason) ?? "unknown")}</strong>
                   {r.details ? `: ${r.details}` : ""}{" "}
-                  <span className="muted">({new Date(r.created_at).toLocaleString("en-US")})</span>
+                  <span className="muted">({new Date(r.created_at).toLocaleString(intlLocale(locale))})</span>
                 </p>
                 {r.media?.status === "published" ? <HideForm mediaId={r.media_id} back="mod" /> : null}
                 <form action={dismissReportAction}>
                   <input type="hidden" name="report_id" value={r.id} />
                   <button type="submit" className="secondary">
-                    Dismiss report
+                    {t("dismissReport")}
                   </button>
                 </form>
               </li>
@@ -128,22 +135,22 @@ export default async function ModerationPage({ searchParams }: Props) {
       </section>
 
       <section className="workspace-section" aria-labelledby="unfinished-hides">
-        <h2 id="unfinished-hides">Hides not finished</h2>
+        <h2 id="unfinished-hides">{t("unfinishedHides")}</h2>
         {pendingError ? (
-          <p className="error" role="alert">Couldn’t load unfinished hides. Reload this page to try again.</p>
+          <p className="error" role="alert">{t("unfinishedHidesFailed")}</p>
         ) : unrevoked.length === 0 ? (
-          <p className="muted">{validCursor ? "No older unfinished hides." : "No unfinished hides."}</p>
+          <p className="muted">{validCursor ? t("olderHidesEmpty") : t("unfinishedHidesEmpty")}</p>
         ) : (
           <>
-            <p className="muted">Visitors can no longer view these items in BeachHero. Earlier Storage links may still work, including from cache after the file moves.</p>
+            <p className="muted">{t("unfinishedHidesHelp")}</p>
             <ul className="record-list">
               {unrevoked.map((m) => (
                 <li key={m.id} className="panel">
-                  <Link href={`/media/${m.id}`}>{m.caption ?? (m.kind === "clip" ? "Clip" : "Photo")}</Link>
+                  <Link href={`/media/${m.id}`}>{m.caption ?? (m.kind === "clip" ? t("clip") : t("photo"))}</Link>
                   <form action={retryRevokeLinksAction}>
                     <input type="hidden" name="media_id" value={m.id} />
                     {validCursor ? <input type="hidden" name="before" value={before} /> : null}
-                    <button type="submit">Finish file move</button>
+                    <button type="submit">{t("finishFileMove")}</button>
                   </form>
                 </li>
               ))}
@@ -151,38 +158,38 @@ export default async function ModerationPage({ searchParams }: Props) {
           </>
         )}
         {validCursor || older ? (
-          <nav aria-label="Unfinished hides pages" className="action-row">
-            {validCursor ? <Link href="/mod#unfinished-hides">Newest unfinished hides</Link> : null}
-            {older ? <Link href={older}>Older unfinished hides</Link> : null}
+          <nav aria-label={t("unfinishedHidesPages")} className="action-row">
+            {validCursor ? <Link href="/mod#unfinished-hides">{t("newestHides")}</Link> : null}
+            {older ? <Link href={older}>{t("olderHides")}</Link> : null}
           </nav>
         ) : null}
       </section>
 
       <section className="workspace-section" aria-labelledby="moderation-log">
-        <h2 id="moderation-log">Recent moderation log</h2>
+        <h2 id="moderation-log">{t("recentModLog")}</h2>
         {actionsError ? (
-          <p className="error" role="alert">Couldn’t load the moderation log. Reload this page to try again.</p>
+          <p className="error" role="alert">{t("modLogFailed")}</p>
         ) : log.length === 0 ? (
-          <p className="panel">No actions yet.</p>
+          <p className="panel">{t("noModActions")}</p>
         ) : (
           <table className="data-table">
             <thead>
               <tr>
-                <th scope="col">When</th>
-                <th scope="col">Action</th>
-                <th scope="col">Reason</th>
+                <th scope="col">{t("when")}</th>
+                <th scope="col">{t("action")}</th>
+                <th scope="col">{t("reason")}</th>
               </tr>
             </thead>
             <tbody>
               {log.map((a) => (
                 <tr key={a.id}>
-                  <td>{new Date(a.created_at).toLocaleString("en-US")}</td>
+                  <td>{new Date(a.created_at).toLocaleString(intlLocale(locale))}</td>
                   <td>
-                    {a.action}
+                    {t(messageForCode(MOD_ACTIONS, a.action) ?? "unknown")}
                     {a.media_id ? (
                       <>
                         {" "}
-                        <Link href={`/media/${a.media_id}`}>item</Link>
+                        <Link href={`/media/${a.media_id}`}>{t("modItem")}</Link>
                       </>
                     ) : null}
                   </td>

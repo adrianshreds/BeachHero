@@ -20,10 +20,9 @@ export type DeleteClient = {
 
 export type DeleteOutcome =
   | { ok: true; result: "deleted" | "already_deleted" }
-  | { ok: false; stage: "begin" | "storage" | "finish"; error: string };
+  | { ok: false; stage: "begin" | "storage" | "finish"; error: "deleteRefused" | "deleteFailed" | typeof DELETE_RETRY };
 
-export const RETRY_MESSAGE =
-  "Deletion didn't finish. The item is hidden from everyone; open it from My uploads and choose Finish deleting.";
+export const DELETE_RETRY = "deleteRetry";
 
 export async function deleteMediaFlow(client: DeleteClient, mediaId: string): Promise<DeleteOutcome> {
   const begin = await client.rpc("begin_media_deletion", { p_media_id: mediaId });
@@ -32,20 +31,20 @@ export async function deleteMediaFlow(client: DeleteClient, mediaId: string): Pr
       // Either not ours, or a previous attempt already finished.
       const again = await client.rpc("finish_media_deletion", { p_media_id: mediaId });
       if (!again.error && again.data === "already_deleted") return { ok: true, result: "already_deleted" };
-      return { ok: false, stage: "begin", error: "That item can't be deleted." };
+      return { ok: false, stage: "begin", error: "deleteRefused" };
     }
-    return { ok: false, stage: "begin", error: "Could not delete. Try again." };
+    return { ok: false, stage: "begin", error: "deleteFailed" };
   }
   const path = typeof begin.data === "string" ? begin.data : "";
-  if (!path) return { ok: false, stage: "begin", error: RETRY_MESSAGE };
+  if (!path) return { ok: false, stage: "begin", error: DELETE_RETRY };
 
   const removed = await client.storage.from("media").remove([path]);
-  if (removed.error) return { ok: false, stage: "storage", error: RETRY_MESSAGE };
+  if (removed.error) return { ok: false, stage: "storage", error: DELETE_RETRY };
 
   const finish = await client.rpc("finish_media_deletion", { p_media_id: mediaId });
-  if (finish.error) return { ok: false, stage: "finish", error: RETRY_MESSAGE };
+  if (finish.error) return { ok: false, stage: "finish", error: DELETE_RETRY };
   if (finish.data === "deleted" || finish.data === "already_deleted") {
     return { ok: true, result: finish.data };
   }
-  return { ok: false, stage: "finish", error: RETRY_MESSAGE };
+  return { ok: false, stage: "finish", error: DELETE_RETRY };
 }

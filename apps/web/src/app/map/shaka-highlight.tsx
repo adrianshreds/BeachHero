@@ -1,4 +1,6 @@
 /* eslint-disable @next/next/no-img-element -- bytes come from our authorized media route */
+import { plural, translations } from "@/lib/i18n/messages";
+import { getLocale } from "@/lib/i18n/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import Link from "next/link";
 import styles from "./map.module.css";
@@ -22,27 +24,31 @@ async function highlight(supabase: SupabaseClient, beachId: string): Promise<Hig
 // A photo shows its small rendition. Clips have none, so they get a labelled
 // tile: the original is fetched only on the capture's own page.
 export async function ShakaHighlight({ supabase, beachId }: { supabase: SupabaseClient; beachId: string }) {
+  const locale = await getLocale();
+  const t = translations(locale);
   const item = await highlight(supabase, beachId);
   return (
     <section className={`panel ${styles.highlight}`} aria-labelledby="highlight-heading">
-      <h3 id="highlight-heading">Most shakas · Last 12 hours</h3>
+      <h3 id="highlight-heading">{t("mostShakas")}</h3>
       {item === "error" ? (
         <>
-          <p className="error" role="alert">Could not load the shaka highlight.</p>
-          <a href={`/map?beach=${beachId}`}>Try again</a>
+          <p className="error" role="alert">{t("highlightFailed")}</p>
+          <a href={`/map?beach=${beachId}`}>{t("tryAgain")}</a>
         </>
       ) : item === null ? (
-        <p>No shakas here in the last 12 hours.</p>
+        <p>{t("highlightEmpty")}</p>
       ) : (
         <Link href={`/media/${item.id}`} className={styles.highlightLink}>
           <span className={styles.thumb}>
             {item.kind === "photo"
               ? <img src={`/api/media/${item.id}?preview=card`} alt="" />
-              : <span className={styles.clipTile}><span aria-hidden="true">▶</span> Clip</span>}
+              : <span className={styles.clipTile}><span aria-hidden="true">▶</span> {t("clip")}</span>}
           </span>
           <span>
-            <strong>{item.caption ?? (item.kind === "clip" ? "Surf clip" : "Surf photo")}</strong>
-            <span>{item.shakas} {item.shakas === 1 ? "shaka" : "shakas"} · View {item.kind}</span>
+            <strong>{item.caption ?? (item.kind === "clip" ? t("surfClip") : t("surfPhoto"))}</strong>
+            <span>{item.kind === "photo"
+              ? plural(locale, item.shakas, "highlightPhotoOne", "highlightPhotoOther")
+              : plural(locale, item.shakas, "highlightClipOne", "highlightClipOther")}</span>
           </span>
         </Link>
       )}

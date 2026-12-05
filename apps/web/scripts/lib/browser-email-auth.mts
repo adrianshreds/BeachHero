@@ -18,7 +18,7 @@ export async function mailLink(mailUrl: string, appUrl: string, email: string, p
     if (message && message.ID !== previous) {
       const detail = await pinnedFetch(mailUrl)(new URL(`/api/v1/message/${message.ID}`, mailUrl));
       assert.equal(detail.status, 200, "Mailpit lookup failed");
-      const { Text, HTML } = await detail.json() as { Text: string; HTML: string };
+      const { Subject, Text, HTML } = await detail.json() as { Subject: string; Text: string; HTML: string };
       const href = (native
         ? Text.match(/https?:\/\/\S+\/auth\/v1\/verify\?\S+/)
         : Text.match(/https?:\/\/\S+\/auth\/callback\?\S+/))?.[0];
@@ -32,7 +32,7 @@ export async function mailLink(mailUrl: string, appUrl: string, email: string, p
         assert.equal(redirect.origin, localUrl("APP_URL"));
         assert.equal(redirect.pathname, "/auth/link-existing/callback");
       }
-      return { id: message.ID, link };
+      return { id: message.ID, link, subject: Subject, text: Text, html: HTML };
     }
     await setTimeout(250);
   }

@@ -27,7 +27,7 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: clamp(8px, 3vw, 16px);
   padding: 8px 16px;
   border-bottom: 1px solid var(--coastal-line);
   background: var(--coastal-paper);

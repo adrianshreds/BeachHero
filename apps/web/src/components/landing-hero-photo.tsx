@@ -1,11 +1,13 @@
 /* eslint-disable @next/next/no-img-element -- use an authorized rendition or a local responsive image */
 "use client";
 
+import { useTranslations } from "@/lib/i18n/client";
 import { useCallback, useState } from "react";
 
 type HeroCapture = { src: string; beach: string; date: string; capturedOn: string; caption: string | null };
 
 export function LandingHeroPhoto({ capture }: { capture?: HeroCapture }) {
+  const t = useTranslations();
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const settled = useCallback((image: HTMLImageElement | null) => {
     if (image?.complete) setState(image.naturalWidth > 0 ? "ready" : "failed");
@@ -30,7 +32,7 @@ export function LandingHeroPhoto({ capture }: { capture?: HeroCapture }) {
           sizes="(min-width: 760px) 72vw, 100vw"
           width="1280"
           height="853"
-          alt="A surfer riding inside a breaking wave"
+          alt={t("heroEditorialAlt")}
           fetchPriority="high"
         />
       )}
@@ -43,7 +45,7 @@ export function LandingHeroPhoto({ capture }: { capture?: HeroCapture }) {
           </figcaption>
         )
       ) : (
-        <figcaption>Editorial photo · Austin Neill</figcaption>
+        <figcaption>{t("heroEditorialCredit")}</figcaption>
       )}
     </figure>
   );

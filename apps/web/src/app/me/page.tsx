@@ -1,8 +1,11 @@
+import { getLocale } from "@/lib/i18n/server";
+import { mediaStatuses, translations } from "@/lib/i18n/messages";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { deleteMediaAction, publishFormAction } from "@/app/actions/media";
 import { getViewer } from "@/lib/auth";
 import { formatDate } from "@/lib/beaches";
+import { mediaUrlError } from "@/lib/media/errors";
 
 type Props = { searchParams: Promise<{ error?: string; deleted?: string }> };
 
@@ -18,6 +21,8 @@ type Row = {
 };
 
 export default async function MyUploadsPage({ searchParams }: Props) {
+  const locale = await getLocale();
+  const t = translations(locale);
   const query = await searchParams;
   const { supabase, user } = await getViewer();
   if (!user) redirect("/login?next=/me");
@@ -33,51 +38,51 @@ export default async function MyUploadsPage({ searchParams }: Props) {
     <section className="stack" aria-labelledby="uploads-heading">
       <div className="workspace-header">
         <div className="workspace-heading">
-          <h1 id="uploads-heading">My uploads</h1>
-          <p className="muted">Review your published captures and manage your drafts.</p>
+          <h1 id="uploads-heading">{t("myUploads")}</h1>
+          <p className="muted">{t("myUploadsHelp")}</p>
         </div>
-        <Link className="button" href="/upload">Publish a capture</Link>
+        <Link className="button" href="/upload">{t("publishCapture")}</Link>
       </div>
       {query.error ? (
         <p className="error" role="alert">
-          {query.error.slice(0, 200)}
+          {mediaUrlError(t, query.error)}
         </p>
       ) : null}
       {query.deleted ? (
         <p className="ok" role="status">
-          Deleted.
+          {t("deleted")}
         </p>
       ) : null}
       {error ? (
-        <p className="error" role="alert">Couldn’t load your uploads. Reload this page to try again.</p>
+        <p className="error" role="alert">{t("uploadsFailed")}</p>
       ) : rows.length === 0 ? (
-        <div className="panel coastal-note"><p>No uploads yet. Publish a photo or clip to see it here.</p></div>
+        <div className="panel coastal-note"><p>{t("uploadsEmpty")}</p></div>
       ) : (
-        <ul className="record-list" aria-label="Your captures">
+        <ul className="record-list" aria-label={t("yourCaptures")}>
           {rows.map((r) => (
             <li key={r.id} className="panel upload-record">
               <div className="upload-record-description">
-                <h2><Link href={`/media/${r.id}`}>{r.caption ?? (r.kind === "clip" ? "Surf clip" : "Surf photo")}</Link></h2>
+                <h2><Link href={`/media/${r.id}`}>{r.caption ?? (r.kind === "clip" ? t("surfClip") : t("surfPhoto"))}</Link></h2>
                 <p className="muted">
-                  {r.beaches?.name ?? r.beach_id} · <time dateTime={r.captured_on}>{formatDate(r.captured_on)}</time>
+                  {r.beaches?.name ?? r.beach_id} · <time dateTime={r.captured_on}>{formatDate(r.captured_on, locale)}</time>
                 </p>
               </div>
               <div className="action-row">
                 {r.deleting_at ? (
                   <>
-                    <span className="badge hidden">Deletion not finished</span>
+                    <span className="badge hidden">{t("deletionPending")}</span>
                     <form action={deleteMediaAction}>
                       <input type="hidden" name="id" value={r.id} />
-                      <button type="submit" className="danger">Finish deleting</button>
+                      <button type="submit" className="danger">{t("finishDeleting")}</button>
                     </form>
                   </>
                 ) : (
-                  <span className={`badge ${r.status}`}>{r.status}</span>
+                  <span className={`badge ${r.status}`}>{t(mediaStatuses[r.status])}</span>
                 )}
                 {r.status === "draft" && !r.deleting_at ? (
                   <form action={publishFormAction}>
                     <input type="hidden" name="id" value={r.id} />
-                    <button type="submit" className="secondary">Publish</button>
+                    <button type="submit" className="secondary">{t("publish")}</button>
                   </form>
                 ) : null}
               </div>

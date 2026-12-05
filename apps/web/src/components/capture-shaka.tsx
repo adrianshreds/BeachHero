@@ -1,8 +1,10 @@
 "use client";
 
+import { useLocale, useTranslations } from "@/lib/i18n/client";
 import { useActionState, useLayoutEffect, useRef, type SubmitEvent } from "react";
 import Link from "next/link";
 import { setShakaAction, type ShakaSummary } from "@/app/actions/shakas";
+import { plural } from "@/lib/i18n/messages";
 import { loginPath } from "@/lib/auth-links";
 
 type Props = {
@@ -12,6 +14,8 @@ type Props = {
 };
 
 export function CaptureShaka({ mediaId, guest, summary }: Props) {
+  const t = useTranslations();
+  const locale = useLocale();
   const [state, action, pending] = useActionState(
     setShakaAction.bind(null, mediaId),
     {},
@@ -35,21 +39,21 @@ export function CaptureShaka({ mediaId, guest, summary }: Props) {
     <div className="capture-shaka">
       {guest ? (
         <Link className="button secondary" href={loginPath(`/media/${mediaId}`)} prefetch={false}>
-          <span aria-hidden="true">🤙</span> Sign in to give a Shaka
+          <span aria-hidden="true">🤙</span> {t("shakaSignIn")}
         </Link>
       ) : (
         <form action={action} onSubmit={guardSubmit}>
           <input type="hidden" name="active" value={active === undefined ? "retry" : String(!active)} />
           <button type="submit" className="secondary" aria-pressed={active} aria-disabled={pending} aria-busy={pending}>
-            <span aria-hidden="true">🤙</span> {active === undefined ? "Retry Shaka count" : "Shaka"}
+            <span aria-hidden="true">🤙</span> {active === undefined ? t("shakaRetry") : t("shaka")}
             {active ? <span aria-hidden="true">✓</span> : null}
           </button>
         </form>
       )}
       <span role="status" className="muted">
-        {count === undefined ? "Shaka count unavailable" : `${count} ${count === 1 ? "Shaka" : "Shakas"}`}
+        {count === undefined ? t("shakaCountFailed") : plural(locale, count, "shakaOne", "shakaOther")}
       </span>
-      {state.message ? <p className="error" role="alert">{state.message}</p> : null}
+      {state.message ? <p className="error" role="alert">{t(state.message)}</p> : null}
     </div>
   );
 }

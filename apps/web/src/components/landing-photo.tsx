@@ -1,12 +1,14 @@
 /* eslint-disable @next/next/no-img-element -- bytes come from our authorized media route */
 "use client";
 
+import { useTranslations } from "@/lib/i18n/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
  * The authorized card rendition is requested when its fixed-ratio frame enters view.
  */
 export function LandingPhoto({ src }: { src: string }) {
+  const t = useTranslations();
   const frame = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
@@ -28,7 +30,7 @@ export function LandingPhoto({ src }: { src: string }) {
     <span className="coastal-capture-media" data-state={state} ref={frame}>
       {state !== "ready" ? (
         <span className="coastal-capture-status">
-          {state === "failed" ? "Photo preview unavailable. Open details." : "Photo preview loading"}
+          {state === "failed" ? t("previewUnavailable") : t("previewLoading")}
         </span>
       ) : null}
       {visible && state !== "failed" ? (

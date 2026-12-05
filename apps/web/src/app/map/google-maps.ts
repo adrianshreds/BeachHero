@@ -1,3 +1,5 @@
+import type { Locale } from "@/lib/i18n/locale";
+
 // The few parts of the Maps JavaScript API this page uses.
 export type MapMarker = {
   map: unknown;
@@ -29,7 +31,7 @@ let script: Promise<void> | undefined;
 let rejected = false;
 const failures = new Set<() => void>();
 
-function loadScript(apiKey: string) {
+function loadScript(apiKey: string, locale: Locale) {
   script ??= new Promise<void>((resolve, reject) => {
     const element = document.createElement("script");
     const fail = () => {
@@ -52,6 +54,7 @@ function loadScript(apiKey: string) {
     element.async = true;
     element.src = `https://maps.googleapis.com/maps/api/js?${new URLSearchParams({
       key: apiKey, v: "weekly", loading: "async", callback: "beachheroMapsReady",
+      language: locale === "es-CR" ? "es" : "en", region: "CR",
     })}`;
     element.addEventListener("error", fail);
     document.head.append(element);
@@ -59,10 +62,10 @@ function loadScript(apiKey: string) {
   return script;
 }
 
-export async function loadGoogleMaps(apiKey: string, onRefused: () => void): Promise<Libraries> {
+export async function loadGoogleMaps(apiKey: string, locale: Locale, onRefused: () => void): Promise<Libraries> {
   failures.add(onRefused);
   if (rejected) onRefused();
-  await loadScript(apiKey);
+  await loadScript(apiKey, locale);
   const load = window.google?.maps?.importLibrary;
   if (!load) throw new Error("Google Maps could not load");
   const [maps, marker] = await Promise.all([load("maps"), load("marker")]);
