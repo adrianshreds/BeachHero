@@ -579,26 +579,31 @@ test("HERO-8 follow-up: a save with nothing to save and a save that cannot be re
   await page.getByRole("status").filter({ hasText: "No hay cambios que guardar." }).waitFor();
   await choose(page, "en");
 
-  // The write goes through but the saved profile cannot be read back.
-  sql("revoke execute on function public.own_public_profile() from authenticated;", {});
-  await field("bio").fill("Bio saved without a readback");
-  await field("instagram").fill("@still.typing");
-  await page.getByRole("button", { name: "Save profile", exact: true }).click();
-  const unconfirmed = "Saved. We couldn’t reload your profile to confirm it, so refresh the page to check.";
-  await page.getByRole("status").filter({ hasText: unconfirmed }).waitFor();
-  assert.deepEqual(JSON.parse(saves.at(-1) ?? "{}"), { bio: "Bio saved without a readback", instagram: "still.typing" });
-  assert.equal(await field("username").inputValue(), name, "The username is not shown as removed");
-  assert.equal(await field("bio").inputValue(), "Bio saved without a readback");
-  assert.equal(await field("instagram").inputValue(), "still.typing", "What was typed stays in the form");
-  await page.getByRole("button", { name: "Remove Instagram handle", exact: true }).waitFor();
-  await choose(page, "es-CR");
-  await page.getByRole("status").filter({ hasText: "Se guardó. No pudimos volver a cargar su perfil para confirmarlo; actualice la página para verificar." }).waitFor();
-  await choose(page, "en");
-
-  // The page can be refreshed to verify once reading works again.
-  sql("grant execute on function public.own_public_profile() to authenticated;", {});
-  await page.reload();
-  assert.equal(await field("username").inputValue(), name);
-  assert.equal(await field("bio").inputValue(), "Bio saved without a readback");
-  assert.equal(await field("instagram").inputValue(), "still.typing");
+  // The write goes through but the saved profile cannot be read back (checked in both languages;
+  // the language is chosen first because the settings page itself cannot load while reading fails).
+  const rounds = [
+    { locale: "en", save: "Save profile", bio: "Bio saved without a readback", handle: "@still.typing", typed: "still.typing",
+      message: "Saved. We couldn’t reload your profile to confirm it, so refresh the page to check.", remove: "Remove Instagram handle" },
+    { locale: "es-CR", save: "Guardar perfil", bio: "Biografía guardada sin lectura", handle: "@sigue.aqui", typed: "sigue.aqui",
+      message: "Se guardó. No pudimos volver a cargar su perfil para confirmarlo; actualice la página para verificar.", remove: "Quitar usuario de Instagram" },
+  ] as const;
+  for (const round of rounds) {
+    await choose(page, round.locale);
+    sql("revoke execute on function public.own_public_profile() from authenticated;", {});
+    await field("bio").fill(round.bio);
+    await field("instagram").fill(round.handle);
+    await page.getByRole("button", { name: round.save, exact: true }).click();
+    await page.getByRole("status").filter({ hasText: round.message }).waitFor();
+    assert.deepEqual(JSON.parse(saves.at(-1) ?? "{}"), { bio: round.bio, instagram: round.typed });
+    assert.equal(await field("username").inputValue(), name, "The username is not shown as removed");
+    assert.equal(await field("bio").inputValue(), round.bio);
+    assert.equal(await field("instagram").inputValue(), round.typed, "What was typed stays in the form");
+    await page.getByRole("button", { name: round.remove, exact: true }).waitFor();
+    // Reading works again: a refresh verifies what was saved.
+    sql("grant execute on function public.own_public_profile() to authenticated;", {});
+    await page.reload();
+    assert.equal(await field("username").inputValue(), name);
+    assert.equal(await field("bio").inputValue(), round.bio);
+    assert.equal(await field("instagram").inputValue(), round.typed);
+  }
 });
