@@ -87,6 +87,13 @@ const prepared = (id: string) => {
   return copy;
 };
 
+// Signed-in sessions and the service role no longer read these columns, so the evidence is read
+// straight from the disposable database.
+const storedPaths = (id: string) => JSON.parse(fixtureSql(
+  "select row_to_json(t) from (select storage_path, quarantine_path from public.media where id = :'id') t;", { id }));
+const ownedRows = (owner: string): { id: string; storage_path: string; status: string }[] => JSON.parse(fixtureSql(
+  "select coalesce(json_agg(row_to_json(t)), '[]'::json) from (select id, storage_path, status from public.media where owner_id = :'owner' order by id) t;", { owner }));
+
 const mediaToolEnv = { PATH: process.env.PATH };
 const hasTool = (bin: string) => spawnSync(bin, ["-version"], { stdio: "ignore", env: mediaToolEnv }).status === 0;
 const mediaTools = hasTool("ffprobe") && hasTool("ffmpeg");
@@ -471,7 +478,7 @@ test("TES-3: only moderators hide, with a reason, idempotently, and the original
   ]);
   const rep = await m.from("reports").select("status").eq("media_id", photo.id);
   assert.deepEqual(rep.data, [{ status: "actioned" }]);
-  const row = await m.from("media").select("storage_path, quarantine_path").eq("id", photo.id).single();
+  const row = { data: storedPaths(photo.id) };
   assert.deepEqual(row.data, { storage_path: hiddenPath(photo), quarantine_path: hiddenPath(photo) });
 
   const original = await admin.storage.from("media").list(actors.photographer.id, { search: `${photo.id}.${photo.ext}` });
@@ -689,7 +696,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 test("TES-3: account cleanup racing the owner's own uploads settles to zero; another owner keeps their media", async (t) => {
   const control = await makeUser("control");
   assert.equal(await uploadOnce(control), "published");
-  const controlBefore = (await control.client.from("media").select("id, storage_path, status").eq("owner_id", control.id)).data ?? [];
+  const controlBefore = ownedRows(control.id);
   assert.equal(controlBefore.length, 1);
 
   // Several rounds, each starting the cleanup at a different point of an
@@ -745,7 +752,7 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
   }
 
   // The control owner's media is intact: same rows, published, bytes readable.
-  const controlAfter = (await control.client.from("media").select("id, storage_path, status").eq("owner_id", control.id)).data ?? [];
+  const controlAfter = ownedRows(control.id);
   assert.equal(controlAfter.length, 1 + delays.length, "control owner keeps the item from before and one per round");
   for (const row of controlAfter) {
     assert.equal(row.status, "published");
@@ -873,7 +880,7 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     const after = await (await moderatorFetch(target)).text();
     assert.match(after, /Original storage path cleared\. Earlier Storage links may still work from cache\./);
     assert.ok(!after.includes(`name="media_id" value="${id}"`), "finished hide still has a retry form");
-    const row = await moderator.from("media").select("storage_path, quarantine_path").eq("id", id).single();
+    const row = { data: storedPaths(id) };
     const destination = hiddenPath({ id, ext: "jpg" });
     assert.deepEqual(row.data, { storage_path: destination, quarantine_path: destination });
     const bytes = await moderator.storage.from("media").download(destination);
@@ -973,10 +980,11 @@ test("HERO-2: restricted captures cannot be downloaded as attachments", { skip: 
     await prepare(actors.photographer, id);
   }
 
-  async function assertInlinePhoto(id: string, headers: HeadersInit) {
+  // A draft is read from its stored file; a published capture is always its public rendition.
+  async function assertInlinePhoto(id: string, headers: HeadersInit, expected: Buffer = photo.bytes) {
     const response = await appFetch(`/api/media/${id}`, { headers });
     assert.equal(response.status, 200);
-    assert.deepEqual(Buffer.from(await response.arrayBuffer()), photo.bytes);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected);
   }
 
   async function assertDownloadDenied(id: string, headers: HeadersInit) {
@@ -1003,7 +1011,7 @@ test("HERO-2: restricted captures cannot be downloaded as attachments", { skip: 
   await t.test("starting deletion revokes the attachment while the published row still exists", async () => {
     const id = await uploadDraft();
     await publish(id);
-    await assertInlinePhoto(id, ownerHeaders);
+    await assertInlinePhoto(id, ownerHeaders, prepared(id).bytes);
     const begun = await owner.rpc("begin_media_deletion", { p_media_id: id });
     assert.ifError(begun.error);
     assert.equal(begun.data, path({ id, ext: photo.ext }));
