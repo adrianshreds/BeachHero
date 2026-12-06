@@ -7,6 +7,8 @@ import { deleteMediaAction, publishFormAction, updateCaptionAction } from "@/app
 import { reportMediaAction } from "@/app/actions/reports";
 import type { ShakaSummary } from "@/app/actions/shakas";
 import { CaptureShaka } from "@/components/capture-shaka";
+import { PublisherCredit } from "@/components/publisher-credit";
+import { captureProfileCredit } from "@/lib/profile/data";
 import { CoastalShell } from "@/components/coastal-shell";
 import { HideForm } from "@/components/hide-form";
 import { getViewer } from "@/lib/auth";
@@ -64,9 +66,12 @@ export default async function MediaPage({ params, searchParams }: Props) {
   if (!data) notFound();
   const item = data as unknown as Row;
 
-  const { data: beach } = await supabase.from("beaches").select("name").eq("id", item.beach_id).maybeSingle();
   const isOwner = Boolean(user && item.owner_id === user.id);
   const deleting = Boolean(item.deleting_at);
+  const [{ data: beach }, credit] = await Promise.all([
+    supabase.from("beaches").select("name").eq("id", item.beach_id).maybeSingle(),
+    item.status === "published" && !deleting ? captureProfileCredit(supabase, id) : null,
+  ]);
   let alreadyReported = false;
   if (user && !isOwner && item.status === "published") {
     const { data: mine } = await supabase
@@ -116,6 +121,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
               <h2 id="footage-title">{title}</h2>
               <p>{beachName} · {formatDate(item.captured_on, locale)}</p>
             </div>
+            {credit ? <PublisherCredit credit={credit} /> : null}
             {shaka}
           </section>
           <div className="coastal-side-stack">
@@ -177,6 +183,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
           ) : null}
 
           {preview}
+          {credit ? <PublisherCredit credit={credit} /> : null}
           {shaka}
           <Link className="button secondary coastal-button" href={gallery}>{t("backToResults")}</Link>
         </div>

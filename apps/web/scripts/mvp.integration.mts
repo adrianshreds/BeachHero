@@ -146,9 +146,11 @@ after(async () => {
 
 test("signup creates a non-moderator profile", async () => {
   const { id, client } = actors.photographer;
-  const { data, error } = await client.from("profiles").select("id, is_moderator").eq("id", id).single();
+  const { data, error } = await client.from("profiles").select("id, is_moderator, username, bio").eq("id", id).single();
   assert.equal(error, null, error?.message);
   assert.equal(data?.is_moderator, false);
+  assert.equal(data?.username, null);
+  assert.equal(data?.bio, null);
 });
 
 test("TES-1: photographer uploads a photo and a clip as private drafts", async () => {

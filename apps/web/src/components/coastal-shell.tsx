@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { loginPath } from "@/lib/auth-links";
 
 export async function CoastalShell({ active, guest, returnTo, children }: {
-  active: "gallery" | "detail" | "map";
+  active: "gallery" | "detail" | "map" | "profile";
   guest: boolean;
   returnTo: string;
   children: ReactNode;
@@ -36,7 +36,7 @@ export async function CoastalShell({ active, guest, returnTo, children }: {
               <span>{t("home")}</span>
             </Link>
             <Link href="/gallery" aria-current={active === "gallery" ? "page" : active === "detail" ? "location" : undefined}>
-              <img src={active === "map" ? "/coastal/footage.svg" : "/coastal/footage-selected.svg"} alt="" />
+              <img src={active === "map" || active === "profile" ? "/coastal/footage.svg" : "/coastal/footage-selected.svg"} alt="" />
               <span>{t("footage")}</span>
             </Link>
             <Link href="/map" aria-current={active === "map" ? "page" : undefined}>

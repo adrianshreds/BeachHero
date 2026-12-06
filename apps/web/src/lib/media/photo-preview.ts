@@ -3,6 +3,7 @@
  * memory. Callers MUST authorize the visitor before every call, including cache hits.
  */
 import sharp from "sharp";
+import { openPhotoInput } from "./photo-input.ts";
 
 export const PREVIEW_SIZES = {
   card: { edge: 720, maxBytes: 100_000 },
@@ -17,31 +18,13 @@ export function isPreviewSize(value: string): value is PreviewSize {
 /** Covers 48 MP camera files; larger images are refused before decoding. */
 export const MAX_INPUT_PIXELS = 64_000_000;
 
-// One decode per rendition at a time, without libvips keeping decoded pixels around.
-sharp.concurrency(1);
-sharp.cache(false);
-
-// libvips picks a decoder from the bytes, so only the three upload formats stay loadable.
-// This is process-wide and limited to in-memory input.
-sharp.block({ operation: ["VipsForeignLoad"] });
-sharp.unblock({
-  operation: ["VipsForeignLoadJpegBuffer", "VipsForeignLoadPngBuffer", "VipsForeignLoadWebpBuffer"],
-});
-
-const FORMATS = new Map([["image/jpeg", "jpeg"], ["image/png", "png"], ["image/webp", "webp"]]);
-
 /**
  * Returns WebP no larger than the size's edge and byte bounds, with orientation applied and metadata removed.
  * Throws unless the bytes are a JPEG, PNG or WebP that matches the stored content type.
  */
 export async function renderPreview(source: Uint8Array, size: PreviewSize, contentType: string): Promise<Buffer> {
   const { edge, maxBytes } = PREVIEW_SIZES[size];
-  const expected = FORMATS.get(contentType);
-  if (!expected) throw new Error("Unsupported photo content type");
-  const image = sharp(source, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", sequentialRead: true });
-  // Reads the header only, before any pixels are decoded.
-  const { format } = await image.metadata();
-  if (format !== expected) throw new Error("Photo bytes do not match the stored content type");
+  const image = await openPhotoInput(source, contentType, MAX_INPUT_PIXELS);
   const { data, info } = await image
     .rotate()
     .resize(edge, edge, { fit: "inside", withoutEnlargement: true })

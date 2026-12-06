@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createClient } from "@supabase/supabase-js";
+import type { Page } from "playwright";
+import { pinnedFetch } from "../src/lib/loopback-policy.ts";
+import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
+import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
+import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
+import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
+import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+
+const PHOTO = fileURLToPath(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
+
+async function choose(page: Page, locale: "es-CR" | "en") {
+  const label = locale === "es-CR" ? "Español" : "English";
+  await page.getByRole("button", { name: label, exact: true }).click();
+  await page.waitForFunction((language) => document.documentElement.lang === language, locale);
+  await page.getByRole("button", { name: label, pressed: true, exact: true }).waitFor();
+}
+
+test("HERO-8: account settings and capture credits lead to a bilingual public profile", { timeout: 100_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const inbox = localUrl("MAILPIT_URL");
+  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  assert.ok(key);
+  const admin = createClient(api, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: pinnedFetch(api) },
+  });
+  const sql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
+  const accountFor = (email: string) => sql(`select i.account_id from beachhero_private.better_auth_identities i
+    join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
+  const mailboxes = fixtureMailboxes(accountFor, (id) => deleteAccountAndMedia(admin, id));
+  t.after(() => mailboxes.cleanUp());
+  const email = mailboxes.next("hero8-browser");
+  const browser = await launchTestBrowser(t);
+  const owner = await newMobilePage(browser, { width: 375, height: 844 });
+  const guest = await newMobilePage(browser, { width: 390, height: 844 });
+  const other = await newMobilePage(browser, { width: 390, height: 844 });
+
+  async function signIn(page: Page, mailbox: string, next: string) {
+    await page.goto(app + "/login?next=" + encodeURIComponent(next));
+    await requestLink(page, mailbox);
+    const message = await mailLink(inbox, app, mailbox);
+    await redeem(page, message.link, next);
+    return message.id;
+  }
+
+  const firstMail = await signIn(owner, email, "/settings");
+  await owner.getByRole("heading", { name: "Public profile" }).waitFor();
+  await owner.getByText("Your username, profile photo and bio are public.", { exact: false }).waitFor();
+  await owner.getByRole("heading", { name: "Password sign-in" }).waitFor();
+  assert.equal(await owner.locator("[name=username]").inputValue(), "");
+  assert.equal(await owner.getByRole("link", { name: "View public profile" }).count(), 0);
+  const accountId = accountFor(email);
+  assert.ok(accountId);
+
+  // A legacy account can still publish before choosing to have a profile.
+  await owner.goto(app + "/upload");
+  await owner.locator("input[type=file]").setInputFiles(PHOTO);
+  await owner.locator("select[name=beach]").selectOption("pavones");
+  await owner.locator("input[name=date]").fill("2026-11-20");
+  await owner.locator("textarea[name=caption]").fill("HERO-8 synthetic published photo");
+  await owner.getByRole("button", { name: "Upload and publish" }).click();
+  const item = owner.getByRole("link", { name: "View it" });
+  await item.waitFor();
+  const detail = (await item.getAttribute("href"))!;
+  assert.match(detail, /^\/media\//);
+  await guest.goto(app + detail);
+  await guest.getByRole("heading", { name: "HERO-8 synthetic published photo" }).waitFor();
+  assert.equal(await guest.getByRole("link", { name: /Published by/ }).count(), 0);
+
+  await owner.goto(app + "/settings");
+  const username = `surf${randomUUID().replaceAll("-", "").slice(0, 26)}`;
+  const bio = "<b>Plain text</b>\n" + "w".repeat(258);
+  assert.equal(bio.length, 276);
+  await owner.locator("[name=username]").fill(username.toUpperCase());
+  await owner.locator("[name=bio]").fill(bio);
+  await choose(owner, "es-CR");
+  assert.equal(await owner.locator("[name=username]").inputValue(), username.toUpperCase());
+  assert.equal(await owner.locator("[name=bio]").inputValue(), bio);
+  await owner.getByRole("button", { name: "Guardar perfil", exact: true }).press("Enter");
+  await owner.getByRole("status").filter({ hasText: "Se guardó el perfil." }).waitFor();
+  assert.equal(await owner.locator("[name=username]").inputValue(), username);
+  await owner.getByRole("link", { name: "Ver perfil público" }).waitFor();
+  await assertNoOverflow(owner);
+
+  // The setter retains the selected file and dirty text across a language switch.
+  const file = owner.locator("input[name=avatar]");
+  await file.setInputFiles(PHOTO);
+  await owner.locator("[name=bio]").fill(bio + "!");
+  await choose(owner, "en");
+  assert.equal(await file.evaluate((input: HTMLInputElement) => input.files?.[0]?.name), "synthetic-photo.jpg");
+  assert.equal(await owner.locator("[name=bio]").inputValue(), bio + "!");
+  await owner.getByRole("button", { name: "Upload photo", exact: true }).press("Enter");
+  await owner.getByRole("status").filter({ hasText: "Profile photo saved." }).waitFor();
+  await owner.reload();
+  assert.equal(await owner.locator("[name=bio]").inputValue(), bio);
+  const avatar = owner.locator(".profile-photo-editor .profile-avatar img:not(.profile-avatar-placeholder)");
+  await avatar.waitFor();
+  const currentPhoto = await avatar.getAttribute("src");
+
+  await guest.goto(app + detail);
+  const profilePayload = guest.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/u/${username}` &&
+    Boolean(response.headers()["content-type"]?.includes("text/x-component")));
+  await guest.getByRole("link", { name: `Published by @${username}` }).click();
+  const wire = await (await profilePayload).text();
+  assert.ok(wire.includes(username) && !wire.includes(accountId) && !wire.includes(email),
+    "The React Server Component response included private identity data");
+  await guest.waitForURL(app + `/u/${username}`);
+  await guest.getByRole("heading", { name: `@${username}` }).waitFor();
+  assert.equal(await guest.locator(".profile-bio").textContent(), bio);
+  assert.equal(await guest.locator(".profile-bio b").count(), 0);
+  await assertNoOverflow(guest);
+  assert.equal(await guest.locator(".public-profile .profile-avatar img").getAttribute("alt"), "");
+  const avatarRequest = "**/api/profile/avatar/**";
+  let failedImageRequests = 0;
+  await guest.route(avatarRequest, (route) => {
+    failedImageRequests++;
+    return route.fulfill({ status: 503 });
+  });
+  await guest.reload();
+  await guest.locator(".public-profile .profile-avatar img.profile-avatar-placeholder").waitFor();
+  assert.equal(failedImageRequests, 1);
+  await guest.unroute(avatarRequest);
+  await choose(guest, "es-CR");
+  await guest.getByRole("heading", { name: "Capturas publicadas" }).waitFor();
+  await assertNoOverflow(guest);
+  await guest.getByRole("link", { name: /HERO-8 synthetic published photo/ }).click();
+  await guest.getByRole("link", { name: `Publicado por @${username}` }).waitFor();
+  await guest.goto(app + `/u/${username.toUpperCase()}`);
+  assert.equal(guest.url(), app + `/u/${username}`);
+
+  await signIn(other, mailboxes.next("hero8-other"), "/settings");
+  await other.locator("[name=username]").fill(username.toUpperCase());
+  await other.locator("[name=bio]").fill("This stays after a failed save.");
+  await other.getByRole("button", { name: "Save profile", exact: true }).click();
+  await other.getByRole("alert").filter({ hasText: "That username is taken." }).waitFor();
+  assert.equal(await other.locator("[name=username]").inputValue(), username.toUpperCase());
+  assert.equal(await other.locator("[name=username]").getAttribute("aria-invalid"), "true");
+  assert.equal(await other.locator("[name=bio]").inputValue(), "This stays after a failed save.");
+
+  // Invalid replacement leaves the existing avatar and the failed selection intact.
+  await file.setInputFiles({ name: "unreadable.jpg", mimeType: "image/jpeg", buffer: Buffer.from("not an image") });
+  await owner.getByRole("button", { name: "Replace photo", exact: true }).click();
+  await owner.getByRole("alert").filter({ hasText: "Could not read this image." }).waitFor();
+  assert.equal(await file.evaluate((input: HTMLInputElement) => input.files?.[0]?.name), "unreadable.jpg");
+  assert.equal(await avatar.getAttribute("src"), currentPhoto);
+  await choose(owner, "es-CR");
+  await owner.getByRole("alert").filter({ hasText: "No se pudo leer la imagen." }).waitFor();
+  await owner.getByRole("button", { name: "Quitar foto", exact: true }).press("Enter");
+  await owner.getByRole("status").filter({ hasText: "Se quitó la foto de perfil." }).waitFor();
+  await owner.waitForFunction(() => document.activeElement?.getAttribute("name") === "avatar");
+
+  await owner.locator("[name=username]").fill("admin");
+  await owner.getByRole("button", { name: "Guardar perfil", exact: true }).click();
+  await owner.getByRole("alert").filter({ hasText: "Ese nombre de usuario está reservado." }).waitFor();
+  const renamed = "wave_" + username.slice(5);
+  await owner.locator("[name=username]").fill(renamed);
+  await owner.locator("[name=bio]").fill(" ");
+  await owner.getByRole("button", { name: "Guardar perfil", exact: true }).click();
+  await owner.getByRole("status").filter({ hasText: "Se guardó el perfil." }).waitFor();
+  assert.equal((await guest.goto(app + `/u/${username}`))?.status(), 404);
+  await guest.getByRole("heading", { name: "Perfil no disponible" }).waitFor();
+
+  await other.locator("[name=username]").fill(username);
+  await other.getByRole("button", { name: "Save profile", exact: true }).click();
+  await other.getByRole("status").filter({ hasText: "Profile saved." }).waitFor();
+  await guest.goto(app + `/u/${username}`);
+  await guest.getByText("Aún no hay capturas publicadas.", { exact: true }).waitFor();
+  await guest.goto(app + detail);
+  await guest.getByRole("link", { name: `Publicado por @${renamed}` }).waitFor();
+
+  await owner.getByRole("button", { name: "Cerrar sesión", exact: true }).click();
+  await owner.waitForURL(app + "/");
+  await choose(owner, "en");
+  await owner.goto(app + "/settings");
+  await requestLink(owner, email);
+  await redeem(owner, (await mailLink(inbox, app, email, firstMail)).link, "/settings");
+  assert.equal(await owner.locator("[name=username]").inputValue(), renamed);
+  assert.equal(await owner.locator("[name=bio]").inputValue(), "");
+  assert.equal(await owner.locator(".profile-avatar img.profile-avatar-placeholder").count(), 1);
+  const expiredHandle = `expired_${randomUUID().slice(0, 8)}`;
+  await owner.locator("[name=username]").fill(expiredHandle);
+  await owner.context().clearCookies();
+  await owner.getByRole("button", { name: "Save profile", exact: true }).click();
+  await owner.waitForURL((next) => next.pathname === "/login" && next.searchParams.get("next") === "/settings");
+  assert.equal((await guest.request.get(app + `/u/${expiredHandle}`)).status(), 404);
+});

@@ -118,4 +118,7 @@ export async function runAppChecks(options: AppChecks) {
   await renewMailAllowance();
   await runCheck("Language browser tests", process.execPath,
     [...script("require-all-tests.mts"), "test:browser:language"], web, browserEnv, signal);
+  await renewMailAllowance();
+  await runCheck("Public profile browser tests", process.execPath,
+    [...script("require-all-tests.mts"), "test:browser:profiles"], web, browserEnv, signal);
 }

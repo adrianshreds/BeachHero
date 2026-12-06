@@ -34,7 +34,7 @@ const connection = await operator.connect();
 try {
   await connection.query("begin");
   await connection.query(`create role bh_better_auth_app login nobypassrls password '${rolePassword}'`);
-  await connection.query("grant beachhero_identity_bridge, beachhero_clip_verifier to bh_better_auth_app");
+  await connection.query("grant beachhero_identity_bridge, beachhero_clip_verifier, beachhero_profile_avatar_writer to bh_better_auth_app");
   await connection.query("create schema better_auth");
   await connection.query("grant usage, create on schema better_auth to bh_better_auth_app");
   await connection.query("commit");

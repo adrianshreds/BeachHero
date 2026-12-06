@@ -332,3 +332,23 @@ reaction data in place.
 - Signed-in users can read `owner_id` on published media. Anonymous visitors cannot.
 - While a deletion is pending, the app hides the item, and Storage still permits its authorized deletion.
 - Account deletion is an operator script, not a button in the app.
+
+## Public profiles
+
+Accounts opt in under **Settings → Public profile**. Public profiles use a
+username chosen by the account holder. Renaming a profile releases the old
+username, and capture credits follow the publisher's current username. Only
+publicly available captures appear on the profile.
+
+Apply `20261204120000_public_profiles.sql` before running an app build with
+public profiles. It is additive and requires no backfill. The app's restricted
+database login needs membership in `beachhero_profile_avatar_writer` to save
+processed avatars. The migration grants it to an existing preview login and
+the preview bootstrap grants it on fresh stacks. The avatar role has no
+direct table or Storage grants. The existing account deletion workflow
+hides the public profile as soon as deletion begins, then removes the profile
+and its avatar when the account deletion finishes.
+
+To roll back the app, use the prior build and leave the migration in place
+so any saved profiles and avatars are retained. The private avatar rows
+belong to their canonical accounts and need no separate file cleanup.
