@@ -22,6 +22,7 @@ from (values
   ('61200000-0000-4000-8001-000000000004', 'test-shaka', 'photo', 'draft', null),
   ('61200000-0000-4000-8001-000000000005', 'uvita',      'photo', 'published', now() - interval '1 day')
 ) as fixtures(id, beach, kind, state, published_at);
+select pg_temp.bh_ready(id) from public.media where status = 'published' and deleting_at is null and id::text like '6120000%';
 
 set local role anon;
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
@@ -140,6 +141,14 @@ do $$ begin
     raise exception 'FAIL: mutation returns reaction state for a deleting capture';
   end if;
 end $$;
+-- The stored copies must be gone before deletion can finish; the public copy is removed first.
+reset role;
+select set_config('storage.allow_delete_query', 'true', true);
+delete from storage.objects where bucket_id = 'media' and id =
+  (select object_id from beachhero_private.media_renditions where media_id = '61200000-0000-4000-8001-000000000003');
+select set_config('storage.allow_delete_query', 'false', true);
+set local role authenticated;
+select set_config('request.jwt.claims', '{"role":"authenticated","sub":"61200000-0000-4000-8000-000000000001"}', true);
 select public.finish_media_deletion('61200000-0000-4000-8001-000000000003');
 
 reset role;

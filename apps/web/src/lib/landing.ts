@@ -12,27 +12,22 @@ export type LandingCapture = {
   beaches: { name: string };
 };
 
-/**
- * The newest public captures. The filters are explicit because owners and moderators
- * can read drafts and hidden rows through their own session.
- */
-function publicCaptures(supabase: SupabaseClient) {
-  return supabase
-    .from("media")
-    .select("id, kind, caption, captured_on, beaches!inner(name)")
-    .eq("status", "published")
-    .is("deleting_at", null)
-    .order("captured_on", { ascending: false })
-    .order("published_at", { ascending: false })
-    .order("id", { ascending: false });
-}
+type LatestRow = { id: string; kind: "photo" | "clip"; caption: string | null; captured_on: string; beach_name: string };
 
+/**
+ * The newest public captures. The list comes from a function that keeps only
+ * published captures with a validated public rendition before it orders and
+ * limits, the same for guests, owners and moderators.
+ */
 export async function latestCaptures(supabase: SupabaseClient) {
   // Keep the gallery entry usable even when the discovery upstream hangs.
   const deadline = AbortSignal.timeout(4_000);
-  const { data, error } = await publicCaptures(supabase).limit(LANDING_LIMIT).abortSignal(deadline);
+  const { data, error } = await supabase.rpc("latest_public_captures", { p_limit: LANDING_LIMIT }).abortSignal(deadline);
   if (error) return { captures: [], failed: true };
-  return { captures: (data ?? []) as unknown as LandingCapture[], failed: false };
+  const captures = ((data ?? []) as LatestRow[]).map((row): LandingCapture => ({
+    id: row.id, kind: row.kind, caption: row.caption, captured_on: row.captured_on, beaches: { name: row.beach_name },
+  }));
+  return { captures, failed: false };
 }
 
 export type LandingBeach = {

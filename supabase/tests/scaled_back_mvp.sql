@@ -1165,13 +1165,20 @@ values ('a0430000-0000-4000-8000-000000000001', 'ad2509e7-93aa-40d0-9f2f-9dd1d95
 set local role anon;
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 do $$ begin
-  if not exists (select 1 from public.media where id = 'a0430000-0000-4000-8000-000000000001') then
-    raise exception 'FAIL: legacy clip became private';
+  -- Without a validated public copy the row is not listed to guests, but the id answers "preparing".
+  if exists (select 1 from public.media where id = 'a0430000-0000-4000-8000-000000000001') then
+    raise exception 'FAIL: legacy clip without a public copy is listed to guests';
+  end if;
+  if (select state from public.media_delivery_target('a0430000-0000-4000-8000-000000000001')) is distinct from 'preparing' then
+    raise exception 'FAIL: legacy clip does not answer preparing';
   end if;
 end $$;
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","role":"authenticated"}', true);
 do $$ begin
+  if not exists (select 1 from public.media where id = 'a0430000-0000-4000-8000-000000000001') then
+    raise exception 'FAIL: legacy clip became private to its owner';
+  end if;
   begin
     perform public.publish_media('a0430000-0000-4000-8000-000000000001');
     raise exception 'FAIL: legacy publication with no original was treated as ready';
@@ -1181,6 +1188,8 @@ select 'clip duration policy: all checks passed' as result;
 
 rollback;
 
+\ir ready_fixture.sql
+
 \ir shaka_reactions.sql
 
 \ir public_profiles.sql
@@ -1188,3 +1197,5 @@ rollback;
 \ir profile_name_policy.sql
 
 \ir read_side_delivery.sql
+
+\ir public_copy_readiness.sql

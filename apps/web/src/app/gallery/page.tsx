@@ -51,15 +51,8 @@ export default async function GalleryPage({ searchParams }: Props) {
     );
   }
 
-  const { data, error } = await supabase
-    .from("media")
-    .select("id, kind, caption")
-    .eq("status", "published")
-    .is("deleting_at", null)
-    .eq("beach_id", beach.id)
-    .eq("captured_on", date)
-    .order("published_at", { ascending: false })
-    .limit(200);
+  // Only captures with a validated public rendition are listed, before the limit applies.
+  const { data, error } = await supabase.rpc("public_gallery", { p_beach_id: beach.id, p_date: date, p_limit: 200 });
   const items = (data ?? []) as PublicMedia[];
   const editUrl = `${resultUrl}&edit=1`;
 

@@ -473,6 +473,92 @@ async function hold(path: string) {
   return { abort: () => { controller.abort(); reader.cancel().catch(() => undefined); } };
 }
 
+test("lists, rankings and links fall back for a capture without a validated public copy", { skip, timeout: 180_000 }, async () => {
+  const { photo, clip, legacy, legacyClip, visiblePhoto } = ready;
+  const owner = actors.owner;
+  const waiting = [legacy.id, legacyClip.id];
+  const html = async (path: string, as?: Actor, locale?: string) => {
+    const cookie = [as?.cookie, locale].filter(Boolean).join("; ");
+    const response = await getApp(path, { headers: cookie ? { cookie } : {} });
+    assert.equal(response.status, 200, path);
+    return response.text();
+  };
+
+  // A damaged copy: the rendition object's revision changed after validation. It is treated like a legacy capture.
+  const damaged = await addRendition(await addMedia(owner, "photo", "published", photoOriginal, `Synthetic damaged ${run}`), renditionPhoto);
+  assert.equal((await getApp(media(damaged))).status, 200);
+  fixtureSql(`update storage.objects set version = 'replaced-' || :'run' where bucket_id = 'media' and name = :'path' returning id;`,
+    { run, path: damaged.rendition!.path });
+  waiting.push(damaged.id);
+
+  // Reactions: the not-ready clip outranks the ready one, for the week and for the 12-hour highlight.
+  for (const voter of [actors.other, actors.visible, actors.moderator]) {
+    assert.equal((await voter.client.rpc("set_capture_shaka", { p_media_id: legacyClip.id, p_active: true })).error, null);
+  }
+  assert.equal((await owner.client.rpc("set_capture_shaka", { p_media_id: clip.id, p_active: true })).error, null);
+
+  // Gallery list and count, the homepage and the ranking never offer a waiting capture.
+  const listAudiences: (Actor | undefined)[] = [undefined, actors.other, owner, actors.moderator];
+  for (const as of listAudiences) {
+    const gallery = await html(`/gallery?beach=${BEACH}&date=${DATE}`, as);
+    for (const id of waiting) assert.ok(!gallery.includes(id), `gallery lists a waiting capture to ${as ? "a signed-in viewer" : "a guest"}`);
+    for (const m of [photo, clip, visiblePhoto, ready.big]) assert.ok(gallery.includes(`/media/${m.id}`), "a ready capture is missing from the gallery");
+    const home = await html("/", as);
+    for (const id of waiting) assert.ok(!home.includes(id), "the homepage offers a waiting capture");
+  }
+  const listed = (await guest.rpc("public_gallery", { p_beach_id: BEACH, p_date: DATE, p_limit: 200 })).data as { id: string }[];
+  assert.ok(listed.length >= 4 && waiting.every((id) => !listed.some((row) => row.id === id)));
+  const latest = (await guest.rpc("latest_public_captures", { p_limit: 50 })).data as { id: string }[];
+  assert.ok(waiting.every((id) => !latest.some((row) => row.id === id)));
+  const weekly = (await guest.rpc("landing_weekly_clips")).data as { beach_id: string; media_id: string; shaka_count: number }[];
+  assert.equal(weekly.find((row) => row.beach_id === BEACH)?.media_id, clip.id);
+  const highlight = (await guest.rpc("beach_shaka_highlight", { p_beach_id: BEACH })).data as { media_id: string }[];
+  assert.equal(highlight[0]?.media_id, clip.id);
+  // Public credit survives for the ready capture of a visible profile; a waiting one shows none.
+  const waitingCredited = await addMedia(actors.visible, "photo", "published", photoOriginal, `Synthetic credited waiting ${run}`);
+  assert.deepEqual((await guest.rpc("capture_profile_credit", { p_media_id: waitingCredited.id }).maybeSingle()).data, null);
+  const profile = (await guest.rpc("public_profile", { p_username: handle }).maybeSingle<{ captures: { id: string }[] }>()).data;
+  assert.deepEqual(profile?.captures.map((c) => c.id), [visiblePhoto.id]);
+  const profilePage = await html(`/u/${handle}`);
+  assert.ok(profilePage.includes(visiblePhoto.id) && !profilePage.includes(waitingCredited.id));
+  assert.ok((await html(`/media/${visiblePhoto.id}`)).includes(handle));
+
+  // The saved link: accessible EN and es-CR notice, no player, image, download, credit or reaction controls,
+  // and nothing that discloses the owner, a path or why the copy is missing.
+  for (const as of [undefined, actors.other, owner, actors.moderator]) {
+    for (const id of waiting) {
+      for (const [locale, text] of [[undefined, "being prepared"], ["bh-locale=es-CR", "se está preparando"]] as const) {
+        const body = await html(`/media/${id}`, as, locale);
+        assert.ok(body.toLowerCase().includes(text), `${id} lacks the preparing notice (${text})`);
+        assert.match(body, /role="status"/);
+        assert.ok(!/<(img|video|source)\b[^>]*(api\/media|landing-clip)/.test(body), "a broken player or image is rendered");
+        assert.ok(!body.includes(`/api/media/${id}`) && !body.includes("download=1"), "a download or media link is rendered");
+        assert.ok(!body.includes(owner.id) && !body.includes(legacy.path) && !body.includes(damaged.rendition!.path), "owner or path disclosed");
+        assert.ok(!body.includes("replaced-"), "the reason is disclosed");
+      }
+    }
+  }
+  // Hidden, deleting and unknown ids remain plain 404s for guests and non-owners.
+  const hidden = await addRendition(await addMedia(owner, "photo", "published", photoOriginal, `Synthetic hidden link ${run}`), renditionPhoto);
+  assert.deepEqual(await hideMediaFlow(actors.moderator.client, hidden.id, "Synthetic hide"), { ok: true, result: "hidden" });
+  for (const as of [undefined, actors.other]) {
+    const unknown = (await getApp(`/media/${randomUUID()}`, { as })).status;
+    assert.equal(unknown, 404);
+    assert.equal((await getApp(`/media/${hidden.id}`, { as })).status, unknown);
+  }
+  // Private recovery: the owner still sees their waiting captures with their own controls.
+  const mine = await html("/me", owner);
+  for (const id of waiting) assert.ok(mine.includes(id), "the owner lost a waiting capture");
+
+  // Preparing the public copy makes the same link, lists and ranking eligible at once.
+  await addRendition(legacyClip, clipRendition);
+  assert.equal((await getApp(media(legacyClip))).status, 200);
+  assert.ok((await html(`/media/${legacyClip.id}`)).includes(`/api/media/${legacyClip.id}`));
+  assert.ok((await html(`/gallery?beach=${BEACH}&date=${DATE}`)).includes(`/media/${legacyClip.id}`));
+  const after = (await guest.rpc("landing_weekly_clips")).data as { beach_id: string; media_id: string }[];
+  assert.equal(after.find((row) => row.beach_id === BEACH)?.media_id, legacyClip.id);
+});
+
 test("concurrent transfers are bounded across both routes and released on cancel", { skip, timeout: 180_000 }, async () => {
   const { big, clip } = ready;
   const held: { abort(): void }[] = [];

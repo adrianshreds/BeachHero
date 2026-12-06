@@ -207,6 +207,8 @@ export const messages = {
   storedUploadSize: ["The stored file is over the size limit. Choose a smaller file.", "El archivo supera el límite de tamaño. Elija uno más pequeño."],
   publicCopyNotice: ["BeachHero removes embedded information like camera location from the copy people view and download. Your original stays private. The beach, date and caption you enter appear with the capture.", "BeachHero elimina información incrustada, como la ubicación de la cámara, de la copia que otras personas ven y descargan. El archivo original se mantiene privado. La playa, la fecha y la descripción que indique se muestran con la publicación."],
   preparePublicCopy: ["Prepare public copy", "Preparar copia pública"],
+  publicCopyPreparingTitle: ["Public copy not available yet", "La copia pública aún no está disponible"],
+  publicCopyPreparingHelp: ["A public copy of this capture is being prepared. Please check back later.", "Se está preparando una copia pública de esta captura. Vuelva a consultar más tarde."],
   publicCopyRetry: ["Could not prepare the public copy. Try again from My uploads.", "No se pudo preparar la copia pública. Inténtelo de nuevo desde Mis publicaciones."],
   photoPublishUnreadable: ["Could not read the photo. Choose a readable JPEG, PNG or WebP.", "No se pudo leer la foto. Elija un archivo JPEG, PNG o WebP que se pueda abrir."],
   photoPublishResolution: ["Choose a photo with a resolution of 64 megapixels or less.", "Elija una foto con una resolución máxima de 64 megapíxeles."],

@@ -23,6 +23,7 @@ from (values
   ('60900000-0000-4000-8001-000000000007', 'weekly-test', 'clip', 'published', now() - interval '1 day', true),
   ('60900000-0000-4000-8001-000000000008', 'weekly-empty','clip', 'published', now() - interval '1 day', false)
 ) as fixtures(id, beach, kind, state, published_at, deleting);
+select pg_temp.bh_ready(id) from public.media where status = 'published' and deleting_at is null and id::text like '6090000%';
 
 do $$
 declare

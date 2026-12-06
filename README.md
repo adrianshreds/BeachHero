@@ -242,15 +242,25 @@ deleted, and nothing else.
 - A range request asks Storage for exactly those bytes and streams the answer; the app never holds
   the file. `200` streams the whole object, `206` carries `Content-Range`, and an unsatisfiable range
   is `416` with `Content-Range: bytes */length` without contacting Storage. Malformed, reversed,
-  multi-range and `If-Range` requests get the full `200`. A 100 byte range of a 150 MB object moves
-  about 100 bytes.
+  and multi-range requests get the full `200`. A 100 byte range of a 150 MB object moves about 100
+  bytes.
+- Downloads resume. Every response carries an opaque strong `ETag` derived from the rendition's key,
+  revision and length (a hash, so it reveals neither the revision nor a path or owner). `Range`
+  with `If-Range` and that `ETag` returns the remaining bytes as `206`; a stale or weak validator
+  returns the full `200`, so a replaced rendition never splices two versions.
 - Storage must answer with the requested range, length and encoding. Otherwise the app answers
   `502` instead of buffering or overfetching, and a missing object is `404`.
 - One limiter per server process, shared by both routes, allows 8 transfers and a 96 MiB budget.
   A transfer is charged its length, at most 16 MiB, and a lone transfer is always admitted. A
   refused request gets `503` with `Retry-After: 1`. The slot is held until the stream ends, is
-  cancelled or fails, and is also freed when the client disconnects or after 5 minutes. One retry is
-  made only for a transient Storage failure before any byte is sent.
+  cancelled or fails, and is also freed when the client disconnects. The 15 second opening timeout
+  ends when Storage's headers arrive. A transfer has a deadline of one minute plus one second per
+  256 KiB (about 10.5 minutes for 150 MB, never more than 15 minutes); at the deadline the app
+  cancels Storage, ends the response and frees the slot once, even if the client never reads
+  again. A client that stops reading for 30 seconds is cut the same way. A slower client resumes
+  with `Range` and `If-Range`. Remaining limit: eight clients that read slowly but steadily can
+  still hold all eight slots until their deadline, and there is no per-address limit. One retry
+  is made only for a transient Storage failure before any byte is sent.
 - A photo preview reads its source rendition through the same limiter (at most 50 MiB) and is cached
   in memory under the rendition's key and revision, never an owner or path.
 - Raise the upload limit above 50 MB only on a build with this streaming. A test fails if the
@@ -267,6 +277,17 @@ rendition's authorization follows publication, but a Smart CDN can keep serving 
 until its own expiry, and this repository cannot test that. Verify it on the hosted project
 before relying on a hide to revoke previously served media, and purge nothing live without
 approval. Original files are never deleted by this change.
+
+Public copy readiness: a published capture is listed, counted and ranked for guests only while it
+has a validated public rendition (`media_public_ready(id)`, the same check public delivery uses).
+Gallery and homepage lists, the seven-day winner, the 12-hour highlight and a profile's captures
+are filtered before ordering, limits and cursors, for every audience including owners and
+moderators, and the public credit and reaction summary follow. A legacy or damaged capture (missing,
+resized or replaced rendition object) is treated the same way. Its id and date stay: the saved
+`/media/[id]` link shows "public copy is being prepared" in English and Spanish, with no player,
+image, download, credit or reason, and hidden, deleted and unknown ids stay a plain `404`. Owners
+and moderators still read the row (their own policies), so `My uploads` keeps it for recovery.
+Nothing is deleted or rewritten: once a rendition validates, the capture is eligible everywhere.
 
 Hidden attribution: signed-in visitors read only the public `media` columns. `owner_id`,
 `storage_path`, `quarantine_path`, `hidden_by` and the moderation reason are not readable, and

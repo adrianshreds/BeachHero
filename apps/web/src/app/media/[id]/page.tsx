@@ -61,7 +61,30 @@ export default async function MediaPage({ params, searchParams }: Props) {
   const { supabase, user, isModerator } = await getViewer();
   const { data } = await supabase.from("media")
     .select("id, beach_id, captured_on, kind, caption, status, deleting_at").eq("id", id).maybeSingle();
-  if (!data) notFound();
+  // A published capture without a validated public rendition is not readable as a
+  // row by visitors. Its id still answers with the same "being prepared" notice
+  // for everyone, while hidden, deleted and unknown ids stay a plain 404.
+  const awaitingCopy = async () => {
+    const { data: target } = await supabase.rpc("media_delivery_target", { p_media_id: id })
+      .maybeSingle<{ state: string; audience: string }>();
+    return target?.state === "preparing" && target.audience === "public";
+  };
+  if (!data) {
+    if (await awaitingCopy()) {
+      return (
+        <CoastalShell active="detail" guest={!user} returnTo={`/media/${id}`}>
+          <header className="coastal-heading">
+            <h1>{t("publicCopyPreparingTitle")}</h1>
+          </header>
+          <div className="coastal-detail">
+            <p className="panel" role="status">{t("publicCopyPreparingHelp")}</p>
+            <Link className="button secondary coastal-button" href="/gallery">{t("backToFootage")}</Link>
+          </div>
+        </CoastalShell>
+      );
+    }
+    notFound();
+  }
   const item = data as unknown as Row;
   // Ownership and the moderation reason come from a function: owner_id is not a
   // readable column for signed-in visitors.
@@ -74,9 +97,12 @@ export default async function MediaPage({ params, searchParams }: Props) {
 
   const isOwner = Boolean(user && item.is_owner);
   const deleting = Boolean(item.deleting_at);
+  // Only owners and moderators can read such a row; they see the notice too, and
+  // keep their own controls, but no player, image, download, credit or reactions.
+  const preparing = Boolean(user && item.status === "published" && !deleting && await awaitingCopy());
   const [{ data: beach }, credit] = await Promise.all([
     supabase.from("beaches").select("name").eq("id", item.beach_id).maybeSingle(),
-    item.status === "published" && !deleting ? captureProfileCredit(supabase, id) : null,
+    item.status === "published" && !deleting && !preparing ? captureProfileCredit(supabase, id) : null,
   ]);
   let alreadyReported = false;
   if (user && !isOwner && item.status === "published") {
@@ -90,7 +116,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
   }
 
   let shaka = null;
-  if (item.status === "published" && !deleting) {
+  if (item.status === "published" && !deleting && !preparing) {
     const { data: summary, error } = await supabase
       .rpc("capture_shakas", { p_media_id: id })
       .maybeSingle<ShakaSummary>();
@@ -103,7 +129,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
   const modMsg = messageForCode(MOD_MESSAGES, query.mod);
   const gallery = `/gallery?beach=${encodeURIComponent(item.beach_id)}&date=${item.captured_on}`;
   const beachName = beach?.name ?? item.beach_id;
-  const preview = !deleting && (item.status !== "hidden" || isModerator) ? (
+  const preview = !deleting && !preparing && (item.status !== "hidden" || isModerator) ? (
     <div className="viewer">
       {item.kind === "photo" ? (
         <img src={src} alt={title} />
@@ -188,13 +214,19 @@ export default async function MediaPage({ params, searchParams }: Props) {
             </p>
           ) : null}
 
+          {preparing ? (
+            <section className="panel" role="status" aria-labelledby="preparing-heading">
+              <h2 id="preparing-heading">{t("publicCopyPreparingTitle")}</h2>
+              <p>{t("publicCopyPreparingHelp")}</p>
+            </section>
+          ) : null}
           {preview}
           {credit ? <PublisherCredit credit={credit} captureId={id} /> : null}
           {shaka}
           <Link className="button secondary coastal-button" href={gallery}>{t("backToResults")}</Link>
         </div>
         <div className="coastal-side-stack">
-          {item.status === "published" && !deleting ? (
+          {item.status === "published" && !deleting && !preparing ? (
             <a className="button coastal-button" href={`${src}?download=1`}>{t(item.kind === "photo" ? "downloadPhoto" : "downloadClip")}</a>
           ) : null}
 
@@ -231,7 +263,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
             </section>
           ) : null}
 
-          {item.status === "published" && !isOwner ? (
+          {item.status === "published" && !isOwner && !preparing ? (
             <section className="panel" aria-labelledby="report-heading">
               <h2 id="report-heading">{t("report")}</h2>
               {reportMsg ? (

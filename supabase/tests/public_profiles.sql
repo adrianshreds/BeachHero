@@ -57,6 +57,7 @@ select id, '61208000-0000-4000-8000-000000000001', 'pavones', '2026-12-01', 'pho
   case when n = 27 then 'Synthetic moderation' end, case when n = 28 then now() end
 from (select n, ('61208100-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid as id
       from generate_series(1, 28) n) fixtures;
+select pg_temp.bh_ready(id) from public.media where status = 'published' and deleting_at is null and id::text like '612081%';
 
 set local role anon;
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
