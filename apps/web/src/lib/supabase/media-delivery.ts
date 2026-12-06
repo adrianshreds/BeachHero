@@ -2,6 +2,7 @@ import "server-only";
 import { createClient as createSupabaseClient, type SupabaseClient } from "@supabase/supabase-js";
 import { pinnedFetch } from "../loopback-policy";
 import { storageObject, untilAborted } from "../media/storage-object";
+import { renditionValidator } from "../media/validator";
 import type { DeliveryObject } from "../media/stream-delivery";
 import { getPublicSupabaseKey, getPublicSupabaseUrl } from "./env";
 import { getPublishedMediaReader } from "./media-reader";
@@ -68,6 +69,7 @@ async function lookupDelivery(visitor: SupabaseClient, id: string, signal: Abort
     return { ...base, object: storageObject({
       origin: getPublicSupabaseUrl(), apiKey: getPublicSupabaseKey(), token: async () => token,
       path: target.private_path, contentType: target.content_type, length, revision: target.revision,
+      validator: renditionValidator(target.delivery_key, target.revision, length),
     }) };
   }
 
@@ -86,5 +88,6 @@ async function lookupDelivery(visitor: SupabaseClient, id: string, signal: Abort
   return { ...base, object: storageObject({
     origin: reader.origin, apiKey: reader.apiKey, token: reader.token, path: found.data.storage_path,
     contentType: found.data.content_type, length: size, revision: found.data.revision,
+    validator: renditionValidator(target.delivery_key, found.data.revision, size),
   }) };
 }

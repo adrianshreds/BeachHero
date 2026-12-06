@@ -10,6 +10,8 @@ export type DeliveryObject = {
   length: number;
   /** Strong validator of the validated revision, quoted, when one was recorded. */
   etag?: string;
+  /** Opaque client-facing validator (ETag, If-Range). Never the source revision or path. */
+  validator?: string;
   /**
    * Opens the upstream byte range [start, end] inclusive, or the whole object.
    * The signal stays attached to the response body: aborting it cancels the read.
@@ -31,11 +33,25 @@ export type DeliveryOptions = {
   headers?: Record<string, string>;
   /** Time allowed until Storage sends response headers. It ends when they arrive. */
   openTimeoutMs?: number;
-  /** Longest a transfer may hold its slot, from admission until its last byte. */
+  /** Longest a transfer may hold its slot. Defaults to transferDeadlineMs(bytes). */
   maxTransferMs?: number;
+  /** Longest the client may leave the response unread before the transfer is cut. */
+  idleTimeoutMs?: number;
   retryDelayMs?: number;
   schedule?: Scheduler;
 };
+
+const MIN_RATE_BYTES_PER_SECOND = 256 * 1024;
+
+/**
+ * How long one transfer may hold an admission slot: a minute plus the time the
+ * bytes take at a floor of 256 KiB/s, at most 15 minutes. A 100 byte range gets
+ * about a minute, a full 150 MB clip about 10.5 minutes. A slower client is cut
+ * and resumes with Range and If-Range.
+ */
+export function transferDeadlineMs(bytes: number): number {
+  return Math.min(900_000, 60_000 + Math.ceil(bytes / MIN_RATE_BYTES_PER_SECOND) * 1000);
+}
 
 const failure = (status: number, extra: Record<string, string> = {}) =>
   new Response(status === 404 ? null : "Media temporarily unavailable", { status, headers: { ...NO_STORE, ...extra } });
@@ -126,8 +142,9 @@ async function openUpstream(
  */
 export async function deliverObject(request: Request, object: DeliveryObject, options: DeliveryOptions): Promise<Response> {
   const schedule = options.schedule ?? realScheduler;
-  const range = resolveRange(request, object.length);
+  const range = resolveRange(request, object.length, object.validator);
   const headers = mediaHeaders(object.contentType, object.length);
+  if (object.validator) headers.set("ETag", object.validator);
   for (const [name, value] of Object.entries(options.headers ?? {})) headers.set(name, value);
   if (range.kind === "unsatisfiable") return unsatisfiableResponse(headers, object.length);
 
@@ -146,7 +163,7 @@ export async function deliverObject(request: Request, object: DeliveryObject, op
   const onAbort = () => transfer.fail(request.signal.reason ?? new Error("Client disconnected"));
   request.signal.addEventListener("abort", onAbort, { once: true });
   transfer.onEnd(() => request.signal.removeEventListener("abort", onAbort));
-  transfer.onEnd(schedule(() => { transfer.expired = true; transfer.fail(new Error("Transfer took too long")); }, options.maxTransferMs ?? 300_000));
+  transfer.onEnd(schedule(() => { transfer.expired = true; transfer.fail(new Error("Transfer took too long")); }, options.maxTransferMs ?? transferDeadlineMs(count)));
   if (request.signal.aborted) {
     onAbort();
     return failure(499);
@@ -184,9 +201,18 @@ export async function deliverObject(request: Request, object: DeliveryObject, op
   const reader = upstream.body.getReader();
   let sent = 0;
   transfer.bind(reader);
+  // A client that stops reading is not served for the whole deadline: the clock below runs
+  // only while a chunk waits for the client, and a player that pauses simply reconnects.
+  let stopIdle = () => undefined as void;
+  const startIdle = () => {
+    stopIdle();
+    stopIdle = schedule(() => transfer.fail(new Error("Client stopped reading")), options.idleTimeoutMs ?? 30_000);
+  };
+  transfer.onEnd(() => stopIdle());
   const body = new ReadableStream<Uint8Array>({
-    start(controller) { transfer.setDownstream(controller); },
+    start(controller) { transfer.setDownstream(controller); startIdle(); },
     async pull(controller) {
+      stopIdle();
       try {
         const { value, done } = await reader.read();
         // The deadline, a disconnect or a cancel may have ended the transfer while this read waited.
@@ -200,6 +226,7 @@ export async function deliverObject(request: Request, object: DeliveryObject, op
         sent += value.byteLength;
         if (sent > count) return transfer.fail(new Error("Upstream sent too many bytes"));
         controller.enqueue(value);
+        startIdle();
       } catch (error) {
         transfer.fail(error);
       }

@@ -6,13 +6,17 @@ export type ResolvedRange =
 /**
  * Pure HTTP Range resolution against a validated representation length.
  * Single byte ranges only; unsupported units, malformed, reversed and
- * multi-range requests, and any If-Range, fall back to the full response
- * because we hold no validators to match If-Range against.
+ * multi-range requests fall back to the full response. If-Range (RFC 9110
+ * 13.1.5) is honoured only for a strong entity tag that equals `validator`; a
+ * date, a weak tag, a different tag, or no validator at all gets the full
+ * response, so a resumed download can never splice two different revisions.
  */
-export function resolveRange(request: Request, length: number): ResolvedRange {
+export function resolveRange(request: Request, length: number, validator?: string): ResolvedRange {
   if (!Number.isSafeInteger(length) || length < 0) throw new RangeError("Invalid media length");
   const range = request.headers.get("Range");
-  if (request.method !== "GET" || request.headers.has("If-Range") || !range || range.length > 1024) return { kind: "full" };
+  if (request.method !== "GET" || !range || range.length > 1024) return { kind: "full" };
+  const ifRange = request.headers.get("If-Range");
+  if (ifRange !== null && (validator === undefined || ifRange.trim() !== validator)) return { kind: "full" };
   const match = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
   if (!match || (!match[1] && !match[2])) return { kind: "full" };
 

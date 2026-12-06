@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { storageObject, strongEtag } from "../src/lib/media/storage-object.ts";
-import { deliverObject, readObjectBytes, type DeliveryObject, type Scheduler } from "../src/lib/media/stream-delivery.ts";
+import { deliverObject, readObjectBytes, transferDeadlineMs, type DeliveryObject, type Scheduler } from "../src/lib/media/stream-delivery.ts";
+import { renditionValidator } from "../src/lib/media/validator.ts";
 import { createTransferLimiter, type TransferLimiter } from "../src/lib/media/transfer-limiter.ts";
 
 const MB = 1_000_000;
@@ -29,7 +30,9 @@ function fakeStorage(length: number, options: { honorRange?: boolean; failFirst?
           if (position > end) return controller.close();
           const size = Math.min(65_536, end - position + 1);
           log.pulled += size;
-          controller.enqueue(new Uint8Array(size).fill(position % 251));
+          const chunk = new Uint8Array(size);
+          for (let i = 0; i < size; i++) chunk[i] = (position + i) % 251;
+          controller.enqueue(chunk);
           position += size;
         },
       }, { highWaterMark: 0 });
@@ -476,6 +479,111 @@ test("a credential that never renews cannot outlive the caller", async () => {
   const opening = assert.rejects(object.open(null, controller.signal), /stop/);
   controller.abort(new Error("stop"));
   await opening;
+});
+
+
+// ---- Resume: opaque validator, If-Range, idle cutoff and size-scaled deadlines ------------------
+
+const KEY = "61300000-0000-4000-8003-000000000001";
+const REVISION = "6130-source-revision-9f3a";
+
+test("the validator is a stable strong ETag that changes with the object and reveals nothing", () => {
+  const tag = renditionValidator(KEY, REVISION, 150_000_000);
+  assert.match(tag, /^"[A-Za-z0-9_-]{32}"$/);
+  assert.equal(tag, renditionValidator(KEY, REVISION, 150_000_000));
+  for (const other of [renditionValidator("other", REVISION, 150_000_000), renditionValidator(KEY, "next", 150_000_000),
+    renditionValidator(KEY, REVISION, 149_999_999)]) assert.notEqual(other, tag);
+  assert.ok(!tag.includes(REVISION) && !tag.includes(KEY) && !/61300000|source|revision/.test(tag));
+});
+
+test("If-Range resumes only against the exact strong validator", async () => {
+  const validator = renditionValidator(KEY, REVISION, 1000);
+  const withValidator = () => ({ ...fakeStorage(1000).object, validator });
+  const get = (headers: Record<string, string>) =>
+    deliverObject(new Request("https://example.test/x", { headers }), withValidator(), { limiter: limiter() });
+  const cases: [string, Record<string, string>, number, string | null][] = [
+    ["Range with the matching tag resumes", { Range: "bytes=100-", "If-Range": validator }, 206, "bytes 100-999/1000"],
+    ["Range alone resumes", { Range: "bytes=100-" }, 206, "bytes 100-999/1000"],
+    ["a stale tag restarts from byte zero", { Range: "bytes=100-", "If-Range": '"stale"' }, 200, null],
+    ["a weak form of the tag restarts", { Range: "bytes=100-", "If-Range": `W/${validator}` }, 200, null],
+    ["an HTTP date restarts", { Range: "bytes=100-", "If-Range": "Wed, 21 Oct 2026 07:28:00 GMT" }, 200, null],
+    ["If-Range without Range is a plain 200", { "If-Range": validator }, 200, null],
+  ];
+  for (const [name, headers, status, contentRange] of cases) {
+    const response = await get(headers);
+    assert.equal(response.status, status, name);
+    assert.equal(response.headers.get("content-range"), contentRange, name);
+    assert.equal(response.headers.get("etag"), validator, name);
+    assert.ok(!(response.headers.get("etag") ?? "").includes(REVISION));
+    await drain(response);
+  }
+  // Without a validator no If-Range can match: the full response, as before.
+  const bare = await deliverObject(new Request("https://example.test/x", { headers: { Range: "bytes=10-19", "If-Range": validator } }),
+    fakeStorage(1000).object, { limiter: limiter() });
+  assert.equal(bare.status, 200);
+  assert.equal(bare.headers.get("etag"), null);
+  await drain(bare);
+});
+
+test("a download cut by an idle client resumes with Range and If-Range into identical bytes", async () => {
+  const clock = manualClock();
+  const total = 3 * MB;
+  const validator = renditionValidator(KEY, REVISION, total);
+  const source = () => ({ ...fakeStorage(total).object, validator });
+  const first = await deliverObject(req(), source(), { limiter: limiter(), schedule: clock.schedule, idleTimeoutMs: 30_000, maxTransferMs: 900_000 });
+  assert.equal(first.headers.get("etag"), validator);
+  const reader = first.body!.getReader();
+  const received: Uint8Array[] = [];
+  let have = 0;
+  while (have < 1_000_000) {
+    const { value } = await reader.read();
+    received.push(value!);
+    have += value!.byteLength;
+  }
+  clock.fire(30_000); // the client stops reading
+  await assert.rejects(reader.read(), /stopped reading/);
+  const partial = Buffer.concat(received);
+  const resumed = await deliverObject(
+    new Request("https://example.test/x", { headers: { Range: `bytes=${partial.length}-`, "If-Range": first.headers.get("etag")! } }),
+    source(), { limiter: limiter() });
+  assert.equal(resumed.status, 206);
+  assert.equal(resumed.headers.get("content-range"), `bytes ${partial.length}-${total - 1}/${total}`);
+  const whole = Buffer.concat([partial, Buffer.from(await resumed.arrayBuffer())]);
+  assert.equal(whole.length, total);
+  const expected = Buffer.alloc(total);
+  for (let i = 0; i < total; i++) expected[i] = i % 251;
+  assert.ok(whole.equals(expected), "resumed download equals the object");
+});
+
+test("an unread response is cut after the idle time, while a steady reader is never cut", async () => {
+  const clock = manualClock();
+  const { limiter: slots, counts } = countingLimiter();
+  const idle = await deliverObject(req(), fakeStorage(5 * MB).object, { limiter: slots, schedule: clock.schedule, idleTimeoutMs: 30_000, maxTransferMs: 900_000 });
+  assert.equal(clock.live(30_000).length, 1, "the idle clock runs while the client has not asked for data");
+  clock.fire(30_000);
+  assert.deepEqual([counts.releases, slots.stats().active], [1, 0]);
+  await assert.rejects(idle.body!.getReader().read(), /stopped reading/);
+
+  const live = countingLimiter();
+  const polite = await deliverObject(req(), fakeStorage(1 * MB).object, { limiter: live.limiter, schedule: clock.schedule, idleTimeoutMs: 30_000, maxTransferMs: 900_000 });
+  const politeReader = polite.body!.getReader();
+  let bytes = 0;
+  for (;;) {
+    const { value, done } = await politeReader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    assert.equal(clock.live(30_000).length >= 1, true);
+  }
+  assert.equal(bytes, 1 * MB);
+  assert.deepEqual([live.counts.releases, live.limiter.stats().active], [1, 0]);
+});
+
+test("the transfer deadline scales with size at a 256 KiB/s floor, within the admission limits", () => {
+  assert.equal(transferDeadlineMs(100), 61_000);
+  assert.equal(transferDeadlineMs(150_000_000), 60_000 + Math.ceil(150_000_000 / 262_144) * 1000);
+  assert.ok(transferDeadlineMs(150_000_000) > 600_000 && transferDeadlineMs(150_000_000) < 900_000);
+  assert.equal(transferDeadlineMs(10 ** 12), 900_000, "never longer than 15 minutes");
+  assert.ok(transferDeadlineMs(1) < transferDeadlineMs(50 * MB));
 });
 
 test("the delivery routes never buffer a whole object", () => {

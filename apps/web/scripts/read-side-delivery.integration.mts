@@ -404,6 +404,40 @@ test("ranges answer 200, 206 and 416 correctly from real Storage", { skip, timeo
   }
 });
 
+test("published downloads resume with a stable opaque validator and If-Range", { skip, timeout: 60_000 }, async () => {
+  const { clip, photo } = ready;
+  const size = clipRendition.length;
+  const tag = async (path: string, as?: Actor) => {
+    const response = await getApp(path, { as });
+    assert.equal(response.status, 200);
+    await response.arrayBuffer();
+    return response.headers.get("etag");
+  };
+  const first = await tag(media(clip));
+  assert.match(first ?? "", /^"[A-Za-z0-9_-]{32}"$/);
+  assert.equal(await tag(media(clip)), first, "stable across requests");
+  assert.equal(await tag(media(clip, "?download=1"), actors.other), first, "the same tag for a download");
+  assert.equal(await tag(landing(clip)), first, "and on the landing route");
+  assert.notEqual(await tag(media(photo)), first, "another rendition has another tag");
+  const leak = [...(await getApp(media(clip))).headers].map(([k, v]) => `${k}: ${v}`).join("\n");
+  assert.ok(!leak.includes(actors.owner.id) && !leak.includes(clip.rendition!.path) && !/rendition-/.test(leak));
+
+  for (const path of [media(clip), media(clip, "?download=1"), landing(clip)]) {
+    const as = path.includes("download") ? actors.other : undefined;
+    const resumed = await getApp(path, { as, headers: { Range: "bytes=100-", "If-Range": first! } });
+    assert.equal(resumed.status, 206, path);
+    assert.equal(resumed.headers.get("content-range"), `bytes 100-${size - 1}/${size}`);
+    assert.equal(resumed.headers.get("etag"), first);
+    assert.deepEqual(Buffer.from(await resumed.arrayBuffer()), clipRendition.subarray(100));
+    for (const stale of ['"not-the-tag"', `W/${first}`, "Wed, 21 Oct 2026 07:28:00 GMT"]) {
+      const restart = await getApp(path, { as, headers: { Range: "bytes=100-", "If-Range": stale } });
+      assert.equal(restart.status, 200, `${path} ${stale}`);
+      assert.equal(restart.headers.get("content-range"), null);
+      assert.deepEqual(Buffer.from(await restart.arrayBuffer()), clipRendition);
+    }
+  }
+});
+
 test("a tiny range of a 150 MB object stays bounded and exact", { skip, timeout: 120_000 }, async () => {
   const { big } = ready;
   assert.equal(big.rendition!.bytes.length, BIG);

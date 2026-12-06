@@ -23,7 +23,7 @@ export function untilAborted<T>(signal: AbortSignal, promise: Promise<T>): Promi
  * own credential. Every call is a fresh, policy-checked request: no signed or
  * public URL is ever created, so nothing outlives the policy decision.
  */
-export function storageObject({ origin, apiKey, token, path, contentType, length, etag, revision, transport = fetch }: {
+export function storageObject({ origin, apiKey, token, path, contentType, length, etag, revision, validator, transport = fetch }: {
   origin: string;
   apiKey: string;
   token: () => Promise<string>;
@@ -33,13 +33,15 @@ export function storageObject({ origin, apiKey, token, path, contentType, length
   etag?: string;
   /** Validated Storage object version; pins every read to that revision. */
   revision?: string;
+  /** Opaque client-facing validator; see renditionValidator. */
+  validator?: string;
   transport?: typeof fetch;
 }): DeliveryObject {
   const get = pinnedFetch(origin, transport);
   const url = new URL(`/storage/v1/object/authenticated/media/${path.split("/").map(encodeURIComponent).join("/")}`, origin);
   if (revision) url.searchParams.set("versionId", revision);
   return {
-    contentType, length, etag,
+    contentType, length, etag, validator,
     async open(range, signal) {
       // Renewing a credential must not outlive the caller or the transfer.
       const credential = await untilAborted(signal, token());
