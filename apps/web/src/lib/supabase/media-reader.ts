@@ -1,6 +1,6 @@
 import "server-only";
 import { createClient } from "@supabase/supabase-js";
-import { pinnedFetch } from "../loopback-policy";
+import { supabaseFetch } from "./fetch";
 import { readerGatewaySession } from "@/lib/better-auth/tokens";
 import { getPublicSupabaseKey, getPublicSupabaseUrl } from "./env";
 import { createMediaReaderSession } from "./media-reader-session";
@@ -13,7 +13,7 @@ export const getPublishedMediaReader = createMediaReaderSession({
     const apiKey = getPublicSupabaseKey();
     return {
       origin, apiKey, token,
-      client: createClient(origin, apiKey, { accessToken: token, global: { fetch: pinnedFetch(origin) } }),
+      client: createClient(origin, apiKey, { accessToken: token, global: { fetch: supabaseFetch(origin) } }),
     };
   },
 });

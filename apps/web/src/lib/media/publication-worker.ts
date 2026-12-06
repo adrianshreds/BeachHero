@@ -1,7 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Pool } from "pg";
 import { photographerGatewayToken } from "../better-auth/gateway-credentials.ts";
-import { pinnedFetch } from "../loopback-policy.ts";
+import { supabaseFetch } from "../supabase/fetch.ts";
 import { getPublicSupabaseKey, getPublicSupabaseUrl } from "../supabase/env.ts";
 import { readClipRevision, type StoredClip } from "./clip-storage-revision.ts";
 import { createClipVerificationGate } from "./clip-verification-gate.ts";
@@ -66,7 +66,7 @@ export async function prepareStoredMedia(
       if (signal.aborted) return "temporary";
 
       const writer = await photographerGatewayToken(owner, { rendition_path: destination.storage_path });
-      const fetcher = pinnedFetch(origin);
+      const fetcher = supabaseFetch(origin);
       const client = createClient(origin, key, {
         accessToken: async () => writer,
         global: { fetch: (input, init) => fetcher(input, { ...init, signal }) },

@@ -1,7 +1,8 @@
 import { createClient as createStorageClient } from "@supabase/supabase-js";
+import { ingressClient } from "@/lib/runtime-policy";
 import { identityOrigin } from "@/lib/better-auth/config";
 import { photographerGatewayToken } from "@/lib/better-auth/tokens";
-import { pinnedFetch } from "@/lib/loopback-policy";
+import { supabaseFetch } from "@/lib/supabase/fetch";
 import { getPublicSupabaseKey, getPublicSupabaseUrl } from "@/lib/supabase/env";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import { checkUpload, isUuid, uploadByteLimit } from "@/lib/media/rules";
@@ -10,7 +11,7 @@ import { createClient } from "@/lib/supabase/server";
 type Context = { params: Promise<{ id: string }> };
 
 export async function PUT(request: Request, context: Context) {
-  if (request.headers.get("origin") !== identityOrigin()) return new Response(null, { status: 403 });
+  if (!ingressClient(request.headers) || request.headers.get("origin") !== identityOrigin()) return new Response(null, { status: 403 });
   const { id } = await context.params;
   if (!isUuid(id)) return new Response(null, { status: 404 });
   const account = await currentAccount();
@@ -44,7 +45,7 @@ export async function PUT(request: Request, context: Context) {
   }));
   const token = await photographerGatewayToken(account.id, { upload_path: draft.storage_path });
   const origin = getPublicSupabaseUrl();
-  const fetcher = pinnedFetch(origin);
+  const fetcher = supabaseFetch(origin);
   const storage = createStorageClient(origin, getPublicSupabaseKey(), {
     accessToken: async () => token,
     global: { fetch: (input, init) => fetcher(input, { ...init, signal: request.signal }) },

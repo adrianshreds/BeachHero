@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { access, writeFile } from "node:fs/promises";
 import { betterAuth } from "better-auth";
-import { getMigrations } from "better-auth/db/migration";
+import { installAuthSchema } from "./lib/install-auth-schema.mts";
 import { testUtils } from "better-auth/plugins";
 import { Pool } from "pg";
 import { fixtureDatabaseUrl, loopbackOrigin } from "./lib/integration-url-policy.mts";
@@ -53,24 +53,7 @@ process.env.BETTER_AUTH_SECRET = randomBytes(32).toString("base64url");
 
 const { auth, pool } = buildConfig(true);
 try {
-  const migrations = await getMigrations(auth.options);
-  await migrations.runMigrations();
-  await pool.query(`create table settings_proof (
-    id text primary key, expires_at timestamptz not null
-  )`);
-
-  await pool.query(`create table auth_budget (
-    bucket text primary key, count integer not null, expires_at timestamptz not null
-  )`);
-  await pool.query(`create table legacy_link_challenge (
-    id text primary key, user_id text not null references "user"(id) on delete cascade,
-    verifier text not null, expires_at timestamptz not null
-  )`);
-  // The canonical deletion functions run as the migration owner. Give them
-  // only the records they need to locate, revoke and remove an identity.
-  await pool.query(`grant select (id, email, "emailVerified"), delete on table "user" to postgres;
-    grant select ("userId"), delete on table session to postgres;
-    grant select (identifier, value), delete on table verification to postgres;`);
+  await installAuthSchema({ auth, pool });
   const fixtureAuth = betterAuth({ ...auth.options, plugins: [...auth.options.plugins, testUtils()] });
   const { test } = await fixtureAuth.$context;
   const user = await test.saveUser(test.createUser({ email: "reader-operator@example.test", emailVerified: true }));

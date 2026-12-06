@@ -85,6 +85,9 @@ test("preview config uses distinct ports, disables seeding and retains the check
   assert.match(config, /\[db\.seed\][^[]+enabled = false/);
   const limits = /\[auth\.rate_limit\][^[]+/;
   assert.equal(config.match(limits)?.[0], original.match(limits)?.[0]);
+  const hosted = previewSupabaseConfig(original, "hostedfixture", ports, true);
+  assert.match(hosted, /\[auth\.hook\.password_verification_attempt\]\nenabled = false/);
+  assert.match(hosted, /\[auth\.hook\.custom_access_token\]\nenabled = true/);
 });
 
 test("loopback binding checks fail closed with synthetic network and port metadata", () => {
@@ -120,6 +123,7 @@ test("each verification process receives only the secrets its role needs", () =>
   const roles = {
     sql: ["PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD"],
     reader: [...publicNames, "SUPABASE_SERVICE_ROLE_KEY"],
+    hostedCheck: [...publicNames, "SUPABASE_DB_URL", "BEACHHERO_FIXTURE_JWT_SECRET"],
     lifecycle: [...publicNames, "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL", "APP_URL", "APP_ORIGIN",
       "BEACHHERO_OIDC_ISSUER", "BEACHHERO_AUTH_DB_URL", "BETTER_AUTH_SECRET", "BEACHHERO_TEST_SMTP_PORT",
       "SUPABASE_MEDIA_READER_EMAIL", "SUPABASE_MEDIA_READER_PASSWORD", "REQUIRE_FFPROBE", "BEACHHERO_FIXTURE_JWT_SECRET"],

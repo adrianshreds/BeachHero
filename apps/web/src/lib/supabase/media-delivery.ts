@@ -1,6 +1,6 @@
 import "server-only";
 import { createClient as createSupabaseClient, type SupabaseClient } from "@supabase/supabase-js";
-import { pinnedFetch } from "../loopback-policy";
+import { supabaseFetch } from "./fetch";
 import { storageObject, untilAborted } from "../media/storage-object";
 import { renditionValidator } from "../media/validator";
 import type { DeliveryObject } from "../media/stream-delivery";
@@ -29,7 +29,7 @@ export function guestClient() {
   const origin = getPublicSupabaseUrl();
   return createSupabaseClient(origin, getPublicSupabaseKey(), {
     auth: { persistSession: false, autoRefreshToken: false },
-    global: { fetch: pinnedFetch(origin) },
+    global: { fetch: supabaseFetch(origin) },
   });
 }
 

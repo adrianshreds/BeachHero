@@ -3,7 +3,7 @@ import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { cache } from "react";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import { photographerGatewayToken } from "@/lib/better-auth/tokens";
-import { pinnedFetch } from "../loopback-policy";
+import { supabaseFetch } from "./fetch";
 import { getPublicSupabaseKey, getPublicSupabaseUrl } from "./env";
 
 /** The signed-in visitor's own gateway token; null for guests. */
@@ -17,6 +17,6 @@ export const createClient = cache(async () => {
   const origin = getPublicSupabaseUrl();
   return createSupabaseClient(origin, getPublicSupabaseKey(), {
     accessToken: async () => token,
-    global: { fetch: pinnedFetch(origin) },
+    global: { fetch: supabaseFetch(origin) },
   });
 });

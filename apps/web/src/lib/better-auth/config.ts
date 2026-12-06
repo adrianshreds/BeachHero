@@ -7,7 +7,8 @@ import { jwt, magicLink } from "better-auth/plugins";
 import { Pool } from "pg";
 import { parseLocale } from "../i18n/locale.ts";
 import { translations } from "../i18n/messages.ts";
-import { betterAuthDatabaseUrl, loopbackOrigin } from "../loopback-policy.ts";
+import { environmentOrigin, hostedRuntime, identityDatabaseOptions, validateHostedConfig } from "../runtime-policy.ts";
+import { getPublicSupabaseUrl } from "../supabase/env.ts";
 import {
   classifyMailFailure, createMailer, logMailFailure, mayReceive, parseMailConfig, senderFor, signInMessage,
 } from "./mail.ts";
@@ -28,19 +29,17 @@ export function requiredEnv(name: string) {
 }
 
 export function identityOrigin() {
-  const origin = loopbackOrigin(requiredEnv("APP_ORIGIN"), "APP_ORIGIN");
-  if (new URL(origin).hostname !== "127.0.0.1") throw new Error("Use the private IPv4 preview");
-  return origin;
+  return environmentOrigin(requiredEnv("APP_ORIGIN"), "APP_ORIGIN");
 }
 
 export function oidcIssuer() {
-  const origin = loopbackOrigin(requiredEnv("BEACHHERO_OIDC_ISSUER"), "BEACHHERO_OIDC_ISSUER");
-  if (new URL(origin).hostname !== "127.0.0.1") throw new Error("Use the private IPv4 issuer");
+  const origin = environmentOrigin(requiredEnv("BEACHHERO_OIDC_ISSUER"), "BEACHHERO_OIDC_ISSUER");
+  if (hostedRuntime() && origin !== identityOrigin()) throw new Error("Hosted issuer must match APP_ORIGIN");
   return origin;
 }
 
 export function dataAudience() {
-  return "https://beachhero-preview.invalid/supabase";
+  return hostedRuntime() ? getPublicSupabaseUrl() : "https://beachhero-preview.invalid/supabase";
 }
 
 export function proofSignature(purpose: string, ...parts: string[]) {
@@ -57,9 +56,10 @@ export function validSignature(actual: string, expected: string) {
 const resetDelivery = new AsyncLocalStorage<{ email: string; token?: string }>();
 
 export function buildConfig(provisionReader = false) {
+  validateHostedConfig();
   const origin = identityOrigin();
-  const dbUrl = betterAuthDatabaseUrl(requiredEnv("BEACHHERO_AUTH_DB_URL"));
-  const pool = new Pool({ connectionString: dbUrl.href, options: "-c search_path=better_auth", max: 6 });
+  const database = identityDatabaseOptions(requiredEnv("BEACHHERO_AUTH_DB_URL"));
+  const pool = new Pool({ ...database, options: "-c search_path=better_auth", max: 6, connectionTimeoutMillis: 5_000 });
   const mailConfig = parseMailConfig(process.env);
   const mail = createMailer(mailConfig);
 

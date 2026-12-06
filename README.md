@@ -177,7 +177,11 @@ It exercises first and returning email sign-ins with local Mailpit, the callback
 an existing account. It also publishes a synthetic JPEG and opens it in a fresh guest session.
 The service-role key is used only by the test process for synthetic fixture setup and cleanup.
 
-## Release email-link sign-in
+## Production release
+
+Follow the [hosted runtime guide](apps/web/scripts/hosted-release.md) for the current Better Auth build, private media publication, and HTTPS beachhero.app deployment. The older Supabase sign-in procedure below applies to the earlier native-only build.
+
+## Earlier native email-link release
 
 1. Confirm the target supports Supabase's **Password Verification Attempt** hook. Hosted Supabase
    provides it on Team and Enterprise. Apply `20261203090000_password_login_opt_in.sql` and

@@ -6,7 +6,7 @@ import { accessSync, constants, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { clipSandboxArgs, measureClip } from "../src/lib/media/clip-duration.ts";
+import { clipSandboxArgs, encodePublicClip, measureClip } from "../src/lib/media/clip-duration.ts";
 import { clipFixture, fixtureMediaTools } from "./lib/clip-duration-media.mts";
 import { sanitizeLine } from "./lib/diagnostics.mts";
 
@@ -17,7 +17,7 @@ function fail(reason: string): never {
 
 if (!fixtureMediaTools) fail("Install ffmpeg, ffprobe, bubblewrap (bwrap) and prlimit.");
 // The sandbox mounts these two fixed paths.
-for (const tool of ["/usr/bin/ffprobe", "/usr/bin/prlimit"]) {
+for (const tool of ["/usr/bin/ffmpeg", "/usr/bin/ffprobe", "/usr/bin/prlimit"]) {
   try {
     accessSync(tool, constants.X_OK);
   } catch {
@@ -30,7 +30,12 @@ try {
   for (const [ext, contentType] of [["mp4", "video/mp4"], ["webm", "video/webm"]] as const) {
     const bytes = await readFile(clipFixture(directory, { name: "check", ext, seconds: 1 }));
     const result = await measureClip(bytes, contentType);
-    if (result.ok && result.nanoseconds === 1_000_000_000) continue;
+    if (result.ok && result.nanoseconds === 1_000_000_000) {
+      if (!await encodePublicClip(bytes, contentType, result.nanoseconds)) {
+        fail(`The isolated ${ext} public rendition could not be encoded.`);
+      }
+      continue;
+    }
 
     // Repeat the two stages directly to name the one the host refuses.
     const input = join(directory, "input");
@@ -49,7 +54,7 @@ try {
     await rm(directory, { recursive: true, force: true });
     fail(`${ext} measurement returned ${JSON.stringify(result)}; sandbox exit ${probe.status}.${restriction}`);
   }
-  console.log("The isolated clip verifier measured synthetic MP4 and WebM clips");
+  console.log("The isolated worker verified and encoded synthetic MP4 and WebM clips");
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

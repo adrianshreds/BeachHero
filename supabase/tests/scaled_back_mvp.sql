@@ -1229,3 +1229,5 @@ rollback;
 \ir read_side_delivery.sql
 
 \ir public_copy_readiness.sql
+
+\ir hosted_identity_gateway.sql

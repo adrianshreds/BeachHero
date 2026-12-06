@@ -2,7 +2,7 @@ import "server-only";
 import { createClient } from "@supabase/supabase-js";
 import { getPublicSupabaseKey, getPublicSupabaseUrl } from "../supabase/env";
 import { betterAuthRuntime, proofSignature } from "./config";
-import { pinnedFetch } from "../loopback-policy";
+import { supabaseFetch } from "../supabase/fetch";
 
 export const LEGACY_PATH = "/auth/link-existing";
 export const LEGACY_CALLBACK = `${LEGACY_PATH}/callback`;
@@ -23,7 +23,7 @@ export function nativeLinkClient(verifier?: string) {
         setItem: (key, value) => { storage.set(key, value); },
         removeItem: (key) => { storage.delete(key); },
       } },
-    global: { fetch: pinnedFetch(origin) },
+    global: { fetch: supabaseFetch(origin) },
   });
   return { client, verifier: () => storage.get(VERIFIER_KEY) };
 }

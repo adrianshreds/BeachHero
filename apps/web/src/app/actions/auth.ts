@@ -7,7 +7,7 @@ import { appOrigin, AUTH_RETURN_COOKIE, authReturnPath } from "@/lib/auth-links"
 import { signUpPasswordError } from "@/lib/auth-password";
 import type { MessageKey } from "@/lib/i18n/messages";
 import { getLocale } from "@/lib/i18n/server";
-import { betterAuthRuntime, isPreviewMailbox, proofSignature, replacePassword } from "@/lib/better-auth/config";
+import { betterAuthRuntime, proofSignature, replacePassword } from "@/lib/better-auth/config";
 import { logMailFailure, mayReceive } from "@/lib/better-auth/mail";
 import { authSession, currentAccount } from "@/lib/better-auth/viewer";
 import { betterAccount, withActiveMailbox } from "@/lib/better-auth/account";
@@ -127,7 +127,8 @@ export async function sendLegacyLinkAction(): Promise<AuthState> {
   }
   const email = session.user.email.toLowerCase();
   try {
-    if (isPreviewMailbox(email) && await takeAuthBudget("mail", email)) {
+    const { mailConfig } = betterAuthRuntime();
+    if (await takeAuthBudget("mail", email) && mayReceive(mailConfig, email)) {
       await withActiveMailbox(email, async () => {
         const native = nativeLinkClient();
         const { error } = await native.client.auth.signInWithOtp({

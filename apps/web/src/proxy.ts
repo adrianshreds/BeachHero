@@ -1,10 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { appOrigin, loginPath } from "@/lib/auth-links";
 import { betterAccount } from "@/lib/better-auth/account";
+import { hostedRuntime, ingressClient } from "@/lib/runtime-policy";
 import { betterAuthRuntime } from "@/lib/better-auth/config";
 
 export async function proxy(request: NextRequest) {
+  if (hostedRuntime() && !ingressClient(request.headers)) return new NextResponse(null, { status: 403 });
   const { pathname, search } = request.nextUrl;
+  if (!/^\/(?:upload|me|mod|settings)(?:\/|$)/.test(pathname)) return NextResponse.next();
   try {
     const { auth } = betterAuthRuntime();
     const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } });
@@ -16,5 +19,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/upload/:path*", "/me/:path*", "/mod/:path*", "/settings/:path*"],
+  matcher: ["/((?!_next/static|_next/image|api/upload/).*)"],
 };

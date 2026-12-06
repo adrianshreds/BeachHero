@@ -1,13 +1,13 @@
-import { loopbackOrigin } from "../loopback-policy.ts";
+import { environmentOrigin } from "../runtime-policy.ts";
 
 export function getPublicSupabaseUrl(): string {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   if (!url) {
     throw new Error("NEXT_PUBLIC_SUPABASE_URL is not configured");
   }
-  const origin = loopbackOrigin(url, "NEXT_PUBLIC_SUPABASE_URL");
-  if (new URL(origin).hostname !== "127.0.0.1" || !new URL(origin).port) {
-    throw new Error("Use the disposable Supabase gateway on IPv4 loopback");
+  const origin = environmentOrigin(url, "NEXT_PUBLIC_SUPABASE_URL");
+  if (origin.startsWith("http:") && !new URL(origin).port) {
+    throw new Error("Use a dedicated port for the local Supabase gateway");
   }
   return origin;
 }

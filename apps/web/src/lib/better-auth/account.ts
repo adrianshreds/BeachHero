@@ -1,6 +1,6 @@
 import "server-only";
 import { Pool } from "pg";
-import { betterAuthDatabaseUrl } from "../loopback-policy";
+import { identityDatabaseOptions } from "../runtime-policy";
 import { betterAuthRuntime, IDENTITY_REALM, requiredEnv } from "./config";
 
 let locks: Pool | undefined;
@@ -8,7 +8,7 @@ let locks: Pool | undefined;
 export async function withActiveMailbox<T>(email: string, work: () => Promise<T>): Promise<T | null> {
   // Keep lock waiters separate from the SDK connections used inside the lock.
   locks ??= new Pool({
-    connectionString: betterAuthDatabaseUrl(requiredEnv("BEACHHERO_AUTH_DB_URL")).href,
+    ...identityDatabaseOptions(requiredEnv("BEACHHERO_AUTH_DB_URL")),
     max: 4,
     connectionTimeoutMillis: 5_000,
   });

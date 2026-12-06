@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { pinnedFetch } from "../loopback-policy.ts";
+import { supabaseFetch } from "../supabase/fetch.ts";
 import { checkUpload, isUuid } from "./rules.ts";
 
 export type StoredClip = {
@@ -62,7 +62,7 @@ export async function readClipRevision(
   const tag = typeof object.object_etag === "string" && strongTag(object.object_etag);
   if (!tag || !isUuid(object.object_id) || !isUuid(object.object_version) ||
       !checkUpload({ type: object.content_type, size }).ok) return null;
-  const get = pinnedFetch(origin, transport);
+  const get = supabaseFetch(origin, transport);
   const headers = { apikey: key, authorization: `Bearer ${accessToken}`, "cache-control": "no-cache", "accept-encoding": "identity" };
 
   // An older API or intermediary might ignore versionId. The same authenticated

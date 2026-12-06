@@ -1,4 +1,4 @@
-import { pinnedFetch } from "../loopback-policy.ts";
+import { supabaseFetch } from "../supabase/fetch.ts";
 import type { DeliveryObject } from "./stream-delivery.ts";
 
 /** A quoted strong validator, or null when the stored value cannot validate a revision. */
@@ -37,7 +37,7 @@ export function storageObject({ origin, apiKey, token, path, contentType, length
   validator?: string;
   transport?: typeof fetch;
 }): DeliveryObject {
-  const get = pinnedFetch(origin, transport);
+  const get = supabaseFetch(origin, transport);
   const url = new URL(`/storage/v1/object/authenticated/media/${path.split("/").map(encodeURIComponent).join("/")}`, origin);
   if (revision) url.searchParams.set("versionId", revision);
   return {

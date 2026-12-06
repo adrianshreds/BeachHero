@@ -19,6 +19,7 @@ const launchKeys = {
   // Roles used only by --checks, each for one disposable verification process.
   sql: ["PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD"],
   reader: [...publicKeys, "SUPABASE_SERVICE_ROLE_KEY"],
+  hostedCheck: [...publicKeys, "SUPABASE_DB_URL", "BEACHHERO_FIXTURE_JWT_SECRET"],
   lifecycle: [...publicKeys, "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL", "APP_URL", "APP_ORIGIN",
     "BEACHHERO_OIDC_ISSUER", "BEACHHERO_AUTH_DB_URL", "BETTER_AUTH_SECRET", "BEACHHERO_TEST_SMTP_PORT",
     "SUPABASE_MEDIA_READER_EMAIL", "SUPABASE_MEDIA_READER_PASSWORD", "REQUIRE_FFPROBE", "BEACHHERO_FIXTURE_JWT_SECRET"],
@@ -80,7 +81,7 @@ export function previewPorts(appArg = "38467", baseArg = "64920") {
 export type Ports = ReturnType<typeof previewPorts>;
 export const localOrigin = (port: number) => `http://${host}:${port}`;
 
-export function previewSupabaseConfig(source: string, project: string, ports: Ports) {
+export function previewSupabaseConfig(source: string, project: string, ports: Ports, hostedCheck = false) {
   const changes = [
     ['project_id = "BeachHero"', `project_id = "${project}"`],
     ["port = 54321\n", `port = ${ports.api}\n`],
@@ -91,6 +92,11 @@ export function previewSupabaseConfig(source: string, project: string, ports: Po
     ['additional_redirect_urls = ["http://127.0.0.1:3000/auth/callback", "http://localhost:3000/auth/callback"]',
       `additional_redirect_urls = ["${localOrigin(ports.app)}/auth/link-existing/callback"]`],
   ];
+  if (hostedCheck) {
+    // Pro supports the native access-token hook. Better Auth owns password decisions.
+    const hook = "[auth.hook.password_verification_attempt]\nenabled = ";
+    changes.push([hook + "true", hook + "false"]);
+  }
   for (const [before, after] of changes) {
     if (source.split(before).length !== 2) throw new PreviewLaunchError("The repository Supabase config has changed");
     source = source.replace(before, after);

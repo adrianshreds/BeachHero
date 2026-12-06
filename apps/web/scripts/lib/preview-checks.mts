@@ -63,6 +63,12 @@ export function runSqlChecks(database: URL, file: string, path: string, signal: 
     ["--no-psqlrc", "--no-password", "--set=ON_ERROR_STOP=1", "--file", file], "/", env, signal);
 }
 
+export function runHostedChecks(file: string, appPort: number, web: string,
+  config: Record<string, string | undefined>, path: string, signal: AbortSignal) {
+  const env = { ...childEnvironment("hostedCheck", config, path), HOME: process.env.HOME };
+  return runCheck("Hosted synthetic rehearsal", process.execPath, ["--experimental-strip-types", file, String(appPort)], web, env, signal);
+}
+
 type AppChecks = {
   web: string; privateDir: string; path: string; home: string | undefined; signal: AbortSignal;
   publicConfig: Record<string, string>; appConfig: Record<string, string | undefined>;

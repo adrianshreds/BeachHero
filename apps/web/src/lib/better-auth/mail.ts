@@ -1,6 +1,6 @@
 // Where sign-in emails go. Two modes, never a fallback from one to the other:
 //   fixture (default): the preview's own plain loopback inbox, @example.test only.
-//   smtp: a real provider over required TLS, to an admin-provisioned allow-list.
+//   smtp: a real provider over required TLS, with an allow-list in previews. Hosted mode can accept public sign-up.
 // Nothing here logs, throws or returns an address, link, token or password.
 import { createTransport, type Transporter } from "nodemailer";
 import { readFileSync } from "node:fs";
@@ -23,7 +23,7 @@ export type MailConfig =
   | { mode: "fixture"; port: number }
   | {
     mode: "smtp"; host: string; port: number; user: string; pass: string; from: string;
-    allowed: ReadonlySet<string>; caFile?: string;
+    allowed: ReadonlySet<string> | null; caFile?: string;
   };
 
 const ADDRESS = /^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
@@ -49,6 +49,7 @@ export function parseAllowedRecipients(value: string): string[] {
 }
 
 export function parseMailConfig(env: Env): MailConfig {
+  const publicSignup = env.BEACHHERO_DEPLOYMENT === "hosted";
   const mode = env[MAIL_MODE] || "fixture";
   if (mode !== "fixture" && mode !== "smtp") throw new MailConfigError(`${MAIL_MODE} must be fixture or smtp`);
 
@@ -60,7 +61,8 @@ export function parseMailConfig(env: Env): MailConfig {
     return { mode, port };
   }
 
-  const missing = SMTP_KEYS.filter((name) => !env[name]?.trim());
+  const missing = SMTP_KEYS.filter((name) => !env[name]?.trim()
+    && !(publicSignup && name === "BEACHHERO_MAIL_ALLOWED_RECIPIENTS"));
   if (missing.length) throw new MailConfigError(`SMTP mail mode needs ${missing.join(", ")}`);
   const host = env.BEACHHERO_SMTP_HOST!.trim();
   if (!/^[a-z0-9.-]+$/i.test(host) && !/^\[?[0-9a-f:]+\]?$/i.test(host)) throw new MailConfigError("BEACHHERO_SMTP_HOST is not a host name");
@@ -70,16 +72,19 @@ export function parseMailConfig(env: Env): MailConfig {
   if (!ADDRESS.test(from) || isSynthetic(from)) {
     throw new MailConfigError("BEACHHERO_MAIL_FROM must be one real address, without a display name");
   }
-  const allowed = parseAllowedRecipients(env.BEACHHERO_MAIL_ALLOWED_RECIPIENTS!);
+  const approved = env.BEACHHERO_MAIL_ALLOWED_RECIPIENTS;
+  const allowed = approved ? new Set(parseAllowedRecipients(approved)) : null;
   return {
     mode, host, port, user: env.BEACHHERO_SMTP_USER!, pass: env.BEACHHERO_SMTP_PASS!, from,
-    allowed: new Set(allowed), ...(env[SMTP_CA_FILE] ? { caFile: env[SMTP_CA_FILE] } : {}),
+    allowed, ...(env[SMTP_CA_FILE] ? { caFile: env[SMTP_CA_FILE] } : {}),
   };
 }
 
 export function mayReceive(config: MailConfig, email: string) {
   const address = email.trim().toLowerCase();
-  return config.mode === "fixture" ? isPreviewMailbox(address) : config.allowed.has(address);
+  if (config.mode === "fixture") return isPreviewMailbox(address);
+  if (config.allowed) return config.allowed.has(address);
+  return address.length <= 254 && ADDRESS.test(address) && !isSynthetic(address);
 }
 
 export type MailTimeouts = { connection: number; greeting: number; socket: number };

@@ -21,11 +21,11 @@ type Options = {
   hideStarttls?: boolean; // a server that would let a client stay in plain text
 };
 
-export function selfSignedCertificate() {
+export function selfSignedCertificate(names = "IP:127.0.0.1,DNS:localhost") {
   const dir = mkdtempSync(join(tmpdir(), "beachhero-synthetic-smtp-"));
   const key = join(dir, "key.pem"), cert = join(dir, "cert.pem");
   const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
-    "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"], { encoding: "utf8" });
+    "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", `subjectAltName=${names}`], { encoding: "utf8" });
   if (made.status !== 0) throw new Error("openssl could not make the synthetic certificate");
   const result = { key: readFileSync(key, "utf8"), cert: readFileSync(cert, "utf8"), dir };
   return result;

@@ -18,7 +18,7 @@ import {
 } from "./lib/preview-launch-cleanup.mts";
 import { logTail, maskSecrets, redactSecrets, sanitizeLine } from "./lib/diagnostics.mts";
 import { MAIL_ENV_KEYS, MailConfigError, parseMailConfig } from "../src/lib/better-auth/mail.ts";
-import { runAppChecks, runSqlChecks } from "./lib/preview-checks.mts";
+import { runAppChecks, runHostedChecks, runSqlChecks } from "./lib/preview-checks.mts";
 
 const execute = promisify(execFile);
 const web = fileURLToPath(new URL("../", import.meta.url));
@@ -80,12 +80,17 @@ async function isReady(url: string, status: number) {
 async function launch() {
   assertCleanParent(Object.keys(process.env));
   // --checks runs the SQL, lifecycle and browser suites once, then removes the stack.
-  const checks = process.argv[2] === "--checks";
+  const hostedChecks = process.argv[2] === "--hosted-checks";
+  const checks = hostedChecks || process.argv[2] === "--checks";
   const portArgs = process.argv.slice(checks ? 3 : 2);
   if (portArgs.length > 2) {
-    throw new PreviewLaunchError("Usage: launch-better-auth-preview.mts [--checks] [APP_PORT SUPABASE_PORT_BASE]");
+    throw new PreviewLaunchError("Usage: launch-better-auth-preview.mts [--checks | --hosted-checks] [APP_PORT SUPABASE_PORT_BASE]");
   }
   const ports = previewPorts(portArgs[0], portArgs[1]);
+  if (hostedChecks && (ports.app > 65_531 || [ports.api, ports.db, ports.inbox, ports.smtp]
+    .some((port) => port >= ports.app + 2 && port <= ports.app + 4))) {
+    throw new PreviewLaunchError("Reserve app port +2,+3 and +4 for the hosted test's TLS fixtures");
+  }
   // Real-mail settings come only from this shell's private environment, go only to
   // the app process and are checked here, before anything is started. --checks
   // always uses the synthetic inbox, whatever this shell holds.
@@ -94,7 +99,7 @@ async function launch() {
   const mailEnv: Record<string, string> = checks ? {} : requested;
   try {
     const mail = parseMailConfig({ ...mailEnv, BEACHHERO_TEST_SMTP_PORT: String(ports.smtp) });
-    if (mail.mode === "smtp") {
+    if (mail.mode === "smtp" && mail.allowed) {
       redactSecrets(mail.host, mail.user, mail.pass, mail.from, mail.caFile, ...mail.allowed);
       console.log(`Real mail: smtp mode, ${mail.allowed.size} approved recipient${mail.allowed.size === 1 ? "" : "s"}`);
     }
@@ -126,7 +131,7 @@ async function launch() {
   const start = async () => {
     await mkdir(join(privateDir, "supabase"));
     await cp(join(supabase, "migrations"), join(privateDir, "supabase/migrations"), { recursive: true });
-    const config = previewSupabaseConfig(await readFile(join(supabase, "config.toml"), "utf8"), project, ports);
+    const config = previewSupabaseConfig(await readFile(join(supabase, "config.toml"), "utf8"), project, ports, hostedChecks);
     await writeFile(join(privateDir, "supabase/config.toml"), config, { mode: 0o600 });
     const dockerInfo = await docker(["info", "--format", "{{.OSType}}|{{.ServerVersion}}"], "Local Docker check");
     const [platform, version] = dockerInfo.trim().split("|");
@@ -187,6 +192,13 @@ Private work directory ${privateDir}`);
       if (!SERVICE_ROLE_KEY) throw new PreviewLaunchError("The disposable stack reported no service role key");
       // Policy tests see the freshly migrated database, before any fixtures.
       await runSqlChecks(database, join(supabase, "tests/scaled_back_mvp.sql"), tooling.PATH, controller.signal);
+    }
+    if (hostedChecks) {
+      await runHostedChecks(join(web, "scripts/hosted-rehearsal.mts"), ports.app, web, {
+        ...publicConfig, SUPABASE_DB_URL: DB_URL, BEACHHERO_FIXTURE_JWT_SECRET: JWT_SECRET,
+      }, tooling.PATH, controller.signal);
+      checksPassed = true;
+      return;
     }
     const appOrigin = localOrigin(ports.app);
     const bridgeOrigin = localOrigin(ports.bridge);
@@ -288,7 +300,8 @@ Private work directory ${privateDir}`);
       console.error("Verification did not complete");
       return 1;
     }
-    if (checks && code === 0) console.log("Verification passed: SQL policies, lifecycle and browser suites, with no skipped tests");
+    if (checks && code === 0) console.log(hostedChecks ? "Verification passed: SQL policies and hosted synthetic rehearsal"
+      : "Verification passed: SQL policies, lifecycle and browser suites, with no skipped tests");
     return code;
   } finally {
     process.off("SIGINT", stop);
