@@ -300,6 +300,8 @@ revoke all on function pg_temp.publish_fixture(uuid) from public;
 
 select set_config('tests.photo_rendition', pg_temp.publish_fixture('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'), true);
 select set_config('tests.clip_rendition', pg_temp.publish_fixture('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'), true);
+-- The opaque public identifier a guest must receive for the photo: its rendition's object id.
+select set_config('tests.photo_delivery_key', (select id::text from storage.objects where bucket_id = 'media' and name = current_setting('tests.photo_rendition')), true);
 
 -- Publish once; retries are harmless.
 set local role authenticated;
@@ -406,8 +408,10 @@ do $$ begin
     raise exception 'FAIL: anon can read storage_path';
   exception when insufficient_privilege then null; end;
   -- Anonymous delivery names the public WebP rendition, never the JPEG original or a path.
-  if exists (select 1 from public.media_delivery_target('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
-             where private_path is not null or state <> 'ready' or content_type <> 'image/webp') then
+  if (select count(*) from public.media_delivery_target('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+        where state = 'ready' and private_path is null and content_type = 'image/webp' and audience = 'public'
+          and delivery_key::text = current_setting('tests.photo_delivery_key')) <> 1
+     or (select count(*) from public.media_delivery_target('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')) <> 1 then
     raise exception 'FAIL: anon can resolve a published original';
   end if;
   if exists (select 1 from storage.objects where bucket_id = 'media') then
@@ -1169,7 +1173,9 @@ do $$ begin
   if exists (select 1 from public.media where id = 'a0430000-0000-4000-8000-000000000001') then
     raise exception 'FAIL: legacy clip without a public copy is listed to guests';
   end if;
-  if (select state from public.media_delivery_target('a0430000-0000-4000-8000-000000000001')) is distinct from 'preparing' then
+  if (select count(*) from public.media_delivery_target('a0430000-0000-4000-8000-000000000001')
+        where state = 'preparing' and delivery_key is null and private_path is null) <> 1
+     or (select count(*) from public.media_delivery_target('a0430000-0000-4000-8000-000000000001')) <> 1 then
     raise exception 'FAIL: legacy clip does not answer preparing';
   end if;
 end $$;
