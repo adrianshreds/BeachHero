@@ -11,6 +11,7 @@ import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+import { ownerReadFault } from "./lib/owner-read-fault.mts";
 
 const PHOTO = fileURLToPath(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
 
@@ -551,8 +552,6 @@ test("HERO-8 follow-up: a save with nothing to save and a save that cannot be re
     join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
   const mailboxes = fixtureMailboxes(accountFor, (id) => deleteAccountAndMedia(admin, id));
   t.after(() => mailboxes.cleanUp());
-  // Whatever happens, the grant this test removes is put back.
-  t.after(() => { sql("grant execute on function public.own_public_profile() to authenticated;", {}); });
   const email = mailboxes.next("hero8-honest");
   const browser = await launchTestBrowser(t);
   const page = await newMobilePage(browser, { width: 390, height: 844 });
@@ -580,7 +579,13 @@ test("HERO-8 follow-up: a save with nothing to save and a save that cannot be re
   await choose(page, "en");
 
   // The write goes through but the saved profile cannot be read back (checked in both languages;
-  // the language is chosen first because the settings page itself cannot load while reading fails).
+  // the language is chosen first because the settings page itself cannot load for this account
+  // while its read is failing). The fault belongs to this one synthetic account and changes no grant.
+  const accountId = accountFor(email);
+  assert.ok(accountId);
+  const fault = ownerReadFault(sql, accountId);
+  t.after(() => fault.clear());
+  const baseline = fault.snapshot();
   const rounds = [
     { locale: "en", save: "Save profile", bio: "Bio saved without a readback", handle: "@still.typing", typed: "still.typing",
       message: "Saved. We couldn’t reload your profile to confirm it, so refresh the page to check.", remove: "Remove Instagram handle" },
@@ -589,7 +594,7 @@ test("HERO-8 follow-up: a save with nothing to save and a save that cannot be re
   ] as const;
   for (const round of rounds) {
     await choose(page, round.locale);
-    sql("revoke execute on function public.own_public_profile() from authenticated;", {});
+    fault.arm();
     await field("bio").fill(round.bio);
     await field("instagram").fill(round.handle);
     await page.getByRole("button", { name: round.save, exact: true }).click();
@@ -599,8 +604,10 @@ test("HERO-8 follow-up: a save with nothing to save and a save that cannot be re
     assert.equal(await field("bio").inputValue(), round.bio);
     assert.equal(await field("instagram").inputValue(), round.typed, "What was typed stays in the form");
     await page.getByRole("button", { name: round.remove, exact: true }).waitFor();
+    assert.ok(fault.faulted(), "The failed read is this account's own");
     // Reading works again: a refresh verifies what was saved.
-    sql("grant execute on function public.own_public_profile() to authenticated;", {});
+    fault.clear();
+    assert.equal(fault.snapshot(), baseline, "The fault changed no grant and no other account");
     await page.reload();
     assert.equal(await field("username").inputValue(), name);
     assert.equal(await field("bio").inputValue(), round.bio);

@@ -11,6 +11,7 @@ import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixtur
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
 import { fixtureDatabaseUrl, loopbackOrigin, pinnedFetch } from "./lib/integration-url-policy.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+import { ownerReadFault } from "./lib/owner-read-fault.mts";
 
 test("HERO-8: competing claims and private, replaceable avatar bytes follow canonical deletion", {
   skip: !process.env.APP_URL && "Requires the disposable app preview", timeout: 90_000,
@@ -454,16 +455,43 @@ test("HERO-8 follow-up: out-of-date forms, overlapping saves, the five innocent 
   assert.deepEqual([(await own()).bio, (await own()).instagram], ["Two fields", "again.handle"]);
 
   // The write succeeds but reading the saved profile back fails: the answer says so and names only
-  // what this request wrote, so a missing detail is never mistaken for a removed one.
-  fixtureSql("revoke execute on function public.own_public_profile() from authenticated;", {});
-  try {
-    const unverified = await patch({ bio: "Saved without a readback" });
-    assert.equal(unverified.status, 200);
-    assert.deepEqual(await unverified.json(), { verified: false, bio: "Saved without a readback" });
-    const removedUnverified = await patch({ instagram: null });
-    assert.deepEqual(await removedUnverified.json(), { verified: false, instagram: null });
-  } finally {
-    fixtureSql("grant execute on function public.own_public_profile() to authenticated;", {});
+  // what this request wrote, so a missing detail is never mistaken for a removed one. The fault is
+  // scoped to this one account by test infrastructure (no grant is changed); a second, unrelated
+  // account is saved normally while it is armed.
+  const bystanderEmail = `hero8-bystander-${randomUUID()}@example.test`;
+  const bystanderUser = await admin.auth.admin.createUser({ email: bystanderEmail, email_confirm: true });
+  assert.ifError(bystanderUser.error);
+  assert.ok(bystanderUser.data.user);
+  const bystander = bystanderUser.data.user.id;
+  ids.add(bystander);
+  const bystanderCookie = await sessions.cookie(bystander, bystanderEmail);
+  const bystanderPatch = (body: unknown) => http(app + "/api/profile", { method: "PATCH", headers: {
+    Origin: app, "Content-Type": "application/json", Cookie: bystanderCookie }, body: JSON.stringify(body) });
+  assert.equal((await bystanderPatch({ username: `bystander_${unique}`, bio: "Not part of the fault" })).status, 200);
+  const fault = ownerReadFault(fixtureSql, id);
+  t.after(() => fault.clear());
+  const baseline = fault.snapshot();
+  for (const [change, answer] of [
+    [{ bio: "Saved without a readback" }, { verified: false, bio: "Saved without a readback" }],
+    [{ instagram: null }, { verified: false, instagram: null }],
+  ] as const) {
+    fault.arm();
+    try {
+      // While armed: another account is unaffected, grants are unchanged, and no other account is marked.
+      assert.equal(fault.snapshot(), baseline);
+      const other = await bystanderPatch({ bio: `Bystander during ${JSON.stringify(change)}` });
+      assert.equal(other.status, 200);
+      assert.deepEqual(Object.keys(await other.json()).sort(), ["bio", "instagram", "username"], "Another account's save is read back as usual");
+      const unverified = await patch(change);
+      assert.equal(unverified.status, 200);
+      assert.deepEqual(await unverified.json(), answer);
+      assert.ok(fault.faulted(), "The faulted account's own read is the one that failed");
+      assert.equal((await bystanderPatch({ bio: "Still fine" })).status, 200);
+    } finally {
+      fault.clear();
+    }
+    assert.equal(fault.snapshot(), baseline, "Clearing the fault leaves nothing behind");
+    assert.equal(fault.faulted(), false);
   }
   assert.deepEqual([(await own()).bio, (await own()).instagram], ["Saved without a readback", null]);
   assert.equal((await patch({ instagram: "again.handle", bio: "Two fields" })).status, 200);
