@@ -8,6 +8,16 @@ export function strongEtag(value: unknown): string | null {
   return /^"[!#-~]{1,128}"$/.test(quoted) ? quoted : null;
 }
 
+/** Settles with the promise, or rejects as soon as the signal aborts. */
+export function untilAborted<T>(signal: AbortSignal, promise: Promise<T>): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 /**
  * A Storage object read through the authenticated endpoint with the caller's
  * own credential. Every call is a fresh, policy-checked request: no signed or
@@ -31,8 +41,10 @@ export function storageObject({ origin, apiKey, token, path, contentType, length
   return {
     contentType, length, etag,
     async open(range, signal) {
+      // Renewing a credential must not outlive the caller or the transfer.
+      const credential = await untilAborted(signal, token());
       const headers: Record<string, string> = {
-        apikey: apiKey, authorization: `Bearer ${await token()}`, "accept-encoding": "identity",
+        apikey: apiKey, authorization: `Bearer ${credential}`, "accept-encoding": "identity",
         "cache-control": "no-cache",
       };
       if (etag) headers["if-match"] = etag;

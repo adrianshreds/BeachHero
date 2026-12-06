@@ -1,7 +1,7 @@
 import "server-only";
 import { createClient as createSupabaseClient, type SupabaseClient } from "@supabase/supabase-js";
 import { pinnedFetch } from "../loopback-policy";
-import { storageObject } from "../media/storage-object";
+import { storageObject, untilAborted } from "../media/storage-object";
 import type { DeliveryObject } from "../media/stream-delivery";
 import { getPublicSupabaseKey, getPublicSupabaseUrl } from "./env";
 import { getPublishedMediaReader } from "./media-reader";
@@ -40,6 +40,15 @@ export function guestClient() {
  * object path is used only for the owner of a draft and for moderators.
  */
 export async function resolveDelivery(visitor: SupabaseClient, id: string, signal: AbortSignal): Promise<Delivery> {
+  try {
+    return await lookupDelivery(visitor, id, signal);
+  } catch {
+    // A cancelled or timed-out lookup, or a failed credential renewal: ask the client to retry.
+    return { state: "unavailable" };
+  }
+}
+
+async function lookupDelivery(visitor: SupabaseClient, id: string, signal: AbortSignal): Promise<Delivery> {
   const lookup = await visitor.rpc("media_delivery_target", { p_media_id: id }).abortSignal(signal).maybeSingle<Target>();
   if (lookup.error) return { state: "unavailable" };
   const target = lookup.data;
@@ -53,7 +62,8 @@ export async function resolveDelivery(visitor: SupabaseClient, id: string, signa
   const base = { state: "ready" as const, kind: target.kind, audience: target.audience, key: target.delivery_key, revision: target.revision };
 
   if (target.audience !== "public") {
-    const token = await getViewerAccessToken();
+    // Credential issuance is part of the lookup: it ends with the caller or the lookup deadline.
+    const token = await untilAborted(signal, getViewerAccessToken());
     if (!token || !target.private_path) return { state: "missing" };
     return { ...base, object: storageObject({
       origin: getPublicSupabaseUrl(), apiKey: getPublicSupabaseKey(), token: async () => token,
@@ -61,7 +71,7 @@ export async function resolveDelivery(visitor: SupabaseClient, id: string, signa
     }) };
   }
 
-  const reader = await getPublishedMediaReader();
+  const reader = await untilAborted(signal, getPublishedMediaReader());
   if (!reader) return { state: "unavailable" };
   const found = await reader.client.rpc("published_media_rendition", { p_media_id: id })
     .abortSignal(signal).maybeSingle<Rendition>();

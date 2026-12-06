@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { storageObject, strongEtag } from "../src/lib/media/storage-object.ts";
-import { deliverObject, readObjectBytes, type DeliveryObject } from "../src/lib/media/stream-delivery.ts";
-import { createTransferLimiter } from "../src/lib/media/transfer-limiter.ts";
+import { deliverObject, readObjectBytes, type DeliveryObject, type Scheduler } from "../src/lib/media/stream-delivery.ts";
+import { createTransferLimiter, type TransferLimiter } from "../src/lib/media/transfer-limiter.ts";
 
 const MB = 1_000_000;
 const limiter = () => createTransferLimiter({ maxActive: 2, maxBytes: 20 * MB, chargeCap: 16 * MB });
@@ -249,6 +249,233 @@ test("the Storage adapter reads only through the authenticated endpoint with a R
   assert.ok(!/sign|token=/i.test(seen[0].url), "no signed URL");
   assert.equal(strongEtag("W/\"x\""), null);
   assert.equal(strongEtag("abc"), '"abc"');
+});
+
+
+// ---- Lifecycle: opening timeout, transfer deadline, idle clients and races ----------------
+
+// Time is whatever the test says: timers fire only when fire() is called.
+function manualClock() {
+  const timers: { fire: () => void; ms: number; live: boolean }[] = [];
+  const schedule: Scheduler = (fire, ms) => {
+    const timer = { fire, ms, live: true };
+    timers.push(timer);
+    return () => { timer.live = false; };
+  };
+  return {
+    schedule,
+    live: (ms: number) => timers.filter((timer) => timer.live && timer.ms === ms),
+    fire(ms: number) {
+      for (const timer of timers.filter((candidate) => candidate.live && candidate.ms === ms)) {
+        timer.live = false;
+        timer.fire();
+      }
+    },
+  };
+}
+
+// Counts every call to release, not only the first, to prove a slot is freed exactly once.
+function countingLimiter(max = 2) {
+  let active = 0;
+  const counts = { releases: 0 };
+  const limiter: TransferLimiter = {
+    acquire() {
+      if (active >= max) return null;
+      active += 1;
+      let freed = false;
+      return { release() { counts.releases += 1; if (!freed) { freed = true; active -= 1; } } };
+    },
+    stats: () => ({ active, charged: 0 }),
+  };
+  return { limiter, counts };
+}
+
+const until = async (condition: () => boolean) => {
+  for (let i = 0; i < 500 && !condition(); i++) await new Promise((resolve) => setTimeout(resolve, 2));
+  assert.ok(condition(), "condition was not reached");
+};
+
+// Storage answers at once, sends one chunk, then stalls until it is cancelled or aborted.
+function stallingStorage(length = 1_000_000) {
+  const seen = { cancelled: false, signal: undefined as AbortSignal | undefined, opens: 0 };
+  const object: DeliveryObject = {
+    contentType: "video/mp4", length,
+    async open(range, signal) {
+      seen.opens += 1;
+      seen.signal = signal;
+      let sentFirst = false;
+      const count = range ? range.end - range.start + 1 : length;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sentFirst) { sentFirst = true; return controller.enqueue(new Uint8Array(10)); }
+          return new Promise<void>((_, reject) => signal.addEventListener("abort", () => { reject(signal.reason); }, { once: true }));
+        },
+        cancel() { seen.cancelled = true; },
+      }, { highWaterMark: 0 });
+      return new Response(body, { status: range ? 206 : 200, headers: {
+        "content-length": String(count), ...(range ? { "content-range": `bytes ${range.start}-${range.end}/${length}` } : {}),
+      } });
+    },
+  };
+  return { object, seen };
+}
+
+test("the opening timer ends when headers arrive, while cancellation and the transfer deadline stay", async () => {
+  const clock = manualClock();
+  const { limiter, counts } = countingLimiter();
+  const { object, log } = fakeStorage(200_000);
+  let upstreamSignal: AbortSignal | undefined;
+  const open = object.open;
+  object.open = (range, signal) => { upstreamSignal = signal; return open(range, signal); };
+  const response = await deliverObject(req(), object, { limiter, schedule: clock.schedule, openTimeoutMs: 15_000, maxTransferMs: 300_000 });
+  assert.equal(response.status, 200);
+  assert.equal(clock.live(15_000).length, 0, "the opening timer is cancelled once headers arrive");
+  assert.equal(clock.live(300_000).length, 1, "the transfer deadline is still pending");
+  clock.fire(15_000);
+  assert.equal(upstreamSignal?.aborted, false, "the opening timeout cannot abort an open body");
+  assert.equal(await drain(response), 200_000);
+  assert.ok(log.pulled >= 200_000);
+  assert.equal(clock.live(300_000).length, 0, "completion cancels the deadline");
+  assert.deepEqual([counts.releases, limiter.stats().active], [1, 0]);
+});
+
+test("an upstream that sends no headers fails after the opening time, is tried once more, then answers 502", async () => {
+  const clock = manualClock();
+  const { limiter, counts } = countingLimiter();
+  let opens = 0;
+  const object: DeliveryObject = {
+    contentType: "video/mp4", length: 1000,
+    open: (_range, signal) => { opens += 1; return new Promise<Response>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })); },
+  };
+  const pending = deliverObject(req(), object, { limiter, schedule: clock.schedule, retryDelayMs: 1, openTimeoutMs: 15_000 });
+  await until(() => clock.live(15_000).length === 1);
+  clock.fire(15_000);
+  await until(() => opens === 2 && clock.live(15_000).length === 1);
+  clock.fire(15_000);
+  assert.equal((await pending).status, 502);
+  assert.equal(opens, 2);
+  assert.deepEqual([counts.releases, limiter.stats().active, clock.live(300_000).length], [1, 0, 0]);
+});
+
+test("the transfer deadline cancels a stalled Storage body, errors the response and frees the slot once", async () => {
+  const clock = manualClock();
+  const { limiter, counts } = countingLimiter();
+  const { object, seen } = stallingStorage();
+  const response = await deliverObject(req(), object, { limiter, schedule: clock.schedule, maxTransferMs: 300_000 });
+  const reader = response.body!.getReader();
+  assert.equal((await reader.read()).value?.length, 10);
+  const stalled = reader.read();
+  const outcome = assert.rejects(stalled, /took too long/);
+  clock.fire(300_000);
+  await outcome;
+  assert.equal(seen.signal?.aborted, true);
+  assert.equal(seen.cancelled, true, "the upstream reader is cancelled");
+  assert.deepEqual([counts.releases, limiter.stats().active], [1, 0]);
+});
+
+test("an idle client cannot keep a slot: the deadline ends an unread response by itself", async () => {
+  const clock = manualClock();
+  const { limiter, counts } = countingLimiter();
+  const { object, seen } = stallingStorage();
+  const response = await deliverObject(req(), object, { limiter, schedule: clock.schedule, maxTransferMs: 300_000 });
+  assert.equal(limiter.stats().active, 1, "held while the client has not read");
+  clock.fire(300_000); // nothing ever pulls the stream
+  assert.deepEqual([counts.releases, limiter.stats().active], [1, 0]);
+  assert.equal(seen.signal?.aborted, true);
+  await until(() => seen.cancelled);
+  await assert.rejects(response.body!.getReader().read(), /took too long/);
+  assert.equal(counts.releases, 1);
+});
+
+test("a client that reads one chunk and then goes idle is also ended at the deadline", async () => {
+  const clock = manualClock();
+  const { limiter, counts } = countingLimiter();
+  const { object, seen } = stallingStorage();
+  const response = await deliverObject(req(), object, { limiter, schedule: clock.schedule, maxTransferMs: 300_000 });
+  const reader = response.body!.getReader();
+  await reader.read();
+  clock.fire(300_000); // no read is pending
+  assert.deepEqual([counts.releases, limiter.stats().active, seen.signal?.aborted], [1, 0, true]);
+  await assert.rejects(reader.read(), /took too long/);
+});
+
+test("deadline, cancel, disconnect and completion race to exactly one release and leave nothing running", async () => {
+  const orders: [string, (ctx: { clock: ReturnType<typeof manualClock>; response: Response; abort: () => void }) => Promise<void> | void][] = [
+    ["deadline then cancel", async ({ clock, response }) => { clock.fire(300_000); await response.body!.cancel().catch(() => undefined); }],
+    ["cancel then deadline", async ({ clock, response }) => { await response.body!.cancel(); clock.fire(300_000); }],
+    ["disconnect then deadline", ({ clock, abort }) => { abort(); clock.fire(300_000); }],
+    ["deadline then disconnect", ({ clock, abort }) => { clock.fire(300_000); abort(); }],
+    ["disconnect then cancel", async ({ response, abort }) => { abort(); await response.body!.cancel().catch(() => undefined); }],
+    ["cancel then disconnect", async ({ response, abort }) => { await response.body!.cancel(); abort(); }],
+  ];
+  for (const [name, run] of orders) {
+    const clock = manualClock();
+    const { limiter, counts } = countingLimiter();
+    const { object, seen } = stallingStorage();
+    const controller = new AbortController();
+    const response = await deliverObject(new Request("https://example.test/x", { signal: controller.signal }), object, { limiter, schedule: clock.schedule, maxTransferMs: 300_000 });
+    await run({ clock, response, abort: () => controller.abort() });
+    await until(() => seen.cancelled || seen.signal?.aborted === true);
+    assert.deepEqual([counts.releases, limiter.stats().active, clock.live(300_000).length], [1, 0, 0], name);
+    assert.equal(seen.signal?.aborted, true, name);
+  }
+  // Completion first: the later deadline has nothing left to do.
+  const clock = manualClock();
+  const { limiter, counts } = countingLimiter();
+  const { object, log } = fakeStorage(70_000);
+  const response = await deliverObject(req(), object, { limiter, schedule: clock.schedule, maxTransferMs: 300_000 });
+  assert.equal(await drain(response), 70_000);
+  clock.fire(300_000);
+  assert.deepEqual([counts.releases, limiter.stats().active, clock.live(300_000).length], [1, 0, 0]);
+  assert.ok(log.pulled >= 70_000);
+});
+
+test("a deadline that passes while Storage is still answering ends the transfer without a response body", async () => {
+  const clock = manualClock();
+  const { limiter, counts } = countingLimiter();
+  let release!: (response: Response) => void;
+  const body = new ReadableStream<Uint8Array>({ pull() { /* never */ } });
+  let bodyCancelled = false;
+  const late = new Response(new ReadableStream({ cancel() { bodyCancelled = true; } }), { status: 200, headers: { "content-length": "1000" } });
+  void body;
+  const object: DeliveryObject = { contentType: "video/mp4", length: 1000, open: () => new Promise<Response>((resolve) => { release = resolve; }) };
+  const pending = deliverObject(req(), object, { limiter, schedule: clock.schedule, maxTransferMs: 300_000 });
+  await until(() => clock.live(300_000).length === 1 && release !== undefined);
+  clock.fire(300_000);
+  release(late);
+  const response = await pending;
+  assert.equal(response.status, 504);
+  assert.equal(bodyCancelled, true, "the late body is cancelled");
+  assert.deepEqual([counts.releases, limiter.stats().active], [1, 0]);
+});
+
+test("readObjectBytes ends its opening timer at headers and stops a stalled body at the deadline", async () => {
+  const clock = manualClock();
+  const { limiter, counts } = countingLimiter();
+  const { object, seen } = stallingStorage(100);
+  const signal = new AbortController().signal;
+  const pending = readObjectBytes(object, { limiter, maxBytes: 1000, signal, schedule: clock.schedule, maxTransferMs: 60_000 });
+  await until(() => seen.opens === 1 && clock.live(15_000).length === 0);
+  assert.equal(clock.live(60_000).length, 1);
+  clock.fire(60_000);
+  assert.deepEqual(await pending, { ok: false, status: 504 });
+  assert.equal(seen.signal?.aborted, true);
+  assert.deepEqual([counts.releases, limiter.stats().active], [1, 0]);
+  const done = countingLimiter();
+  const fine = await readObjectBytes(fakeStorage(1000).object, { limiter: done.limiter, maxBytes: 1000, signal, schedule: manualClock().schedule });
+  assert.ok(fine.ok);
+  assert.deepEqual([done.counts.releases, done.limiter.stats().active], [1, 0]);
+});
+
+test("a credential that never renews cannot outlive the caller", async () => {
+  const controller = new AbortController();
+  const object = storageObject({
+    origin: "http://127.0.0.1:54321", apiKey: "k", token: () => new Promise<string>(() => { /* never settles */ }),
+    path: "p/q.mp4", contentType: "video/mp4", length: 10, transport: async () => new Response(null, { status: 206 }),
+  });
+  const opening = assert.rejects(object.open(null, controller.signal), /stop/);
+  controller.abort(new Error("stop"));
+  await opening;
 });
 
 test("the delivery routes never buffer a whole object", () => {
