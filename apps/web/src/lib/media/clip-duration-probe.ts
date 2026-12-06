@@ -28,7 +28,19 @@ type Track = {
   disposition?: { attached_pic?: number };
 };
 type Packet = { stream_index: number; pts?: string | number; duration?: string | number; size?: string };
-type TrackTiming = { track: Track; scale: bigint; numerator: bigint; start: bigint; end: bigint; packets: number };
+type TrackTiming = {
+  track: Track; scale: bigint; numerator: bigint; start: bigint; end: bigint; packets: number; frame: bigint;
+};
+
+// AAC and other frame-based audio is coded in whole frames. An encoder rounds the
+// last frame up, so its packets can run past the end of the audio that the
+// container presents (the edit list and track duration stop at the real end,
+// and the first packet is priming that starts before time zero). That unpresented
+// tail is always shorter than one frame. It is excused only when the track's own
+// declared duration is within the limit, only for audio, only when it is shorter
+// than the longest frame the track holds, and never when it exceeds this bound,
+// the longest AAC frame at the lowest rate that AAC-LC allows (1024 samples at 8 kHz).
+const MAX_AUDIO_FRAME_TAIL = BigInt(128_000_000);
 
 function timeline(
   data: { format?: { duration?: string }; streams?: Track[]; packets?: Packet[] },
@@ -47,7 +59,7 @@ function timeline(
     if (track.disposition?.attached_pic || !["video", "audio"].includes(track.codec_type)) continue;
     const [numerator, scale] = track.time_base.split("/").map(integer);
     if (!numerator || !scale || numerator < zero || scale < zero) throw new Error("Invalid media clock");
-    tracks.set(track.index, { track, numerator, scale, start: zero, end: zero, packets: 0 });
+    tracks.set(track.index, { track, numerator, scale, start: zero, end: zero, packets: 0, frame: zero });
   }
   if (![...tracks.values()].some(({ track }) => track.codec_type === "video")) throw new Error("Missing video");
 
@@ -68,17 +80,24 @@ function timeline(
     if (timing.track.codec_type === "video" && pts < timing.start) timing.start = pts;
     const end = pts + (duration && duration > zero ? duration : zero);
     if (end > timing.end) timing.end = end;
+    if (duration && duration > timing.frame) timing.frame = duration;
     timing.packets++;
   }
 
-  for (const { track, numerator, scale, start, end, packets } of tracks.values()) {
+  for (const { track, numerator, scale, start, end, packets, frame } of tracks.values()) {
     if (!packets || end <= start) throw new Error("Missing playable samples");
-    const packetEnd = toNanoseconds((end - start) * numerator, scale);
-    if (packetEnd > longest) longest = packetEnd;
     const declared = integer(track.duration_ts);
     const offset = integer(track.start_pts) ?? zero;
-    if (declared !== null) {
-      const trackEnd = toNanoseconds((declared + (offset > zero ? offset : zero)) * numerator, scale);
+    const declaredEnd = declared === null ? null : declared + (offset > zero ? offset : zero);
+    let presentedEnd = end;
+    if (track.codec_type === "audio" && declaredEnd !== null && declaredEnd > zero && end > declaredEnd) {
+      const tail = end - declaredEnd;
+      if (tail < frame && toNanoseconds(tail * numerator, scale) <= MAX_AUDIO_FRAME_TAIL) presentedEnd = declaredEnd;
+    }
+    const packetEnd = toNanoseconds((presentedEnd - start) * numerator, scale);
+    if (packetEnd > longest) longest = packetEnd;
+    if (declaredEnd !== null) {
+      const trackEnd = toNanoseconds(declaredEnd * numerator, scale);
       if (trackEnd > longest) longest = trackEnd;
     }
   }

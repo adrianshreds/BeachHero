@@ -74,7 +74,7 @@ reader remains available to the local preview until you discard its stack.
 
 ### Clip duration
 
-New MP4, MOV and WebM publications require a server measurement of the exact stored object. Exactly 20 seconds passes. Photos and existing publications keep their current behavior. Unpublished drafts are measured when published. A temporary read or verifier failure leaves the draft available from **My uploads**.
+New MP4, MOV and WebM publications require a server measurement of the exact stored object. Exactly 20 seconds passes. The measure is what the file presents: AAC audio is coded in whole frames, so the encoder's last frame may run less than one frame (at most 128 ms) past an audio track's declared end, after the edit list has cut the priming frame, and that padding is not counted. Anything the container itself declares or presents beyond 20 seconds is refused, including a file that understates its audio. Photos and existing publications keep their current behavior. Unpublished drafts are measured when published. A temporary read or verifier failure leaves the draft available from **My uploads**.
 
 The verifier reads the explicit Storage `versionId` at the same authenticated endpoint. It checks
 that the endpoint refuses a missing version and that the response matches the Storage entity tag,
