@@ -39,6 +39,18 @@ end $$;
 
 update public.profiles set is_moderator = true where id = '44444444-4444-4444-8444-444444444444';
 
+-- Signed-in roles can no longer select owner_id, storage_path or the quarantine columns of
+-- media. Assertions about those columns read them through this fixture-only reader.
+create function public.bh_test_media_value(p_id uuid, p_column text) returns text
+language plpgsql security definer set search_path = '' as $$
+declare v text;
+begin
+  execute format('select %I::text from public.media where id = $1', p_column) into v using p_id;
+  return v;
+end;
+$$;
+grant execute on function public.bh_test_media_value(uuid, text) to anon, authenticated;
+
 -- ---------------------------------------------------------------------------
 -- TES-1: photographer creates drafts; drafts are private.
 -- ---------------------------------------------------------------------------
@@ -609,7 +621,7 @@ begin
     raise exception 'FAIL: relocation target is % -> %', f, t;
   end if;
   select id into obj from storage.objects where name = f;
-  if (select quarantine_object_id from public.media where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is distinct from obj then
+  if public.bh_test_media_value('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'quarantine_object_id') is distinct from obj::text then
     raise exception 'FAIL: hide did not bind the object to move';
   end if;
   if public.hidden_media_relocation('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') is not null then
@@ -660,7 +672,7 @@ begin
   if r <> 'revoked' then raise exception 'FAIL: finish relocation returned %', r; end if;
   r := public.finish_hidden_media_relocation('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
   if r <> 'already_revoked' then raise exception 'FAIL: finish relocation retry returned %', r; end if;
-  if (select storage_path from public.media where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') <> '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg' then
+  if public.bh_test_media_value('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'storage_path') <> '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg' then
     raise exception 'FAIL: storage_path not moved to quarantine';
   end if;
   if exists (select 1 from public.hidden_media_relocation('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')) then
