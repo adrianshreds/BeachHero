@@ -238,6 +238,58 @@ do $$ begin
   end if;
 end $$;
 
+-- ---------------------------------------------------------------------------
+-- Adding a Shaka follows the same rule. 0003 is unready again (replaced revision);
+-- the moderator account has not reacted to it. Existing votes stay, removal works.
+-- ---------------------------------------------------------------------------
+set local role authenticated;
+select set_config('request.jwt.claims', '{"role":"authenticated","sub":"61400000-0000-4000-8000-000000000005"}', true);
+do $$ begin
+  if exists (select from public.set_capture_shaka('61400000-0000-4000-8001-000000000003', true))
+     or exists (select from public.set_capture_shaka('61400000-0000-4000-8001-000000000005', true))
+     or exists (select from public.set_capture_shaka('61400000-0000-4000-8001-000000000004', true))
+     or exists (select from public.set_capture_shaka('61400000-0000-4000-8001-000000000006', true)) then
+    raise exception 'FAIL: a Shaka was accepted for a not-ready capture';
+  end if;
+  -- A ready capture still takes one, once, and the summary is returned.
+  if (select row(shaka_count, viewer_has_shaka) from public.set_capture_shaka('61400000-0000-4000-8001-000000000002', true))
+      is distinct from row(2::bigint, true) then raise exception 'FAIL: a ready capture refused a Shaka'; end if;
+end $$;
+reset role;
+do $$ begin
+  if exists (select from beachhero_private.shaka_reactions where account_id = '61400000-0000-4000-8000-000000000005'
+      and media_id in ('61400000-0000-4000-8001-000000000003', '61400000-0000-4000-8001-000000000004',
+        '61400000-0000-4000-8001-000000000005', '61400000-0000-4000-8001-000000000006')) then
+    raise exception 'FAIL: a rejected Shaka was recorded';
+  end if;
+end $$;
+-- Voter C removes an earlier vote on the not-ready capture; the other earlier votes stay.
+set local role authenticated;
+select set_config('request.jwt.claims', '{"role":"authenticated","sub":"61400000-0000-4000-8000-000000000004"}', true);
+select 1 from public.set_capture_shaka('61400000-0000-4000-8001-000000000003', false);
+reset role;
+do $$ begin
+  if (select count(*) from beachhero_private.shaka_reactions where media_id = '61400000-0000-4000-8001-000000000003') <> 2
+     or exists (select from beachhero_private.shaka_reactions where media_id = '61400000-0000-4000-8001-000000000003'
+        and account_id = '61400000-0000-4000-8000-000000000004') then
+    raise exception 'FAIL: removal on a not-ready capture, or the earlier votes it should keep';
+  end if;
+end $$;
+-- Preparing the copy afterwards: the rejected Shaka does not appear, the kept ones count.
+update storage.objects set version = 'v-61400000-0000-4000-8001-000000000003'
+  where id = (select object_id from beachhero_private.media_renditions where media_id = '61400000-0000-4000-8001-000000000003');
+update storage.objects set version = 'v-61400000-0000-4000-8001-000000000005'
+  where id = (select object_id from beachhero_private.media_renditions where media_id = '61400000-0000-4000-8001-000000000005');
+set local role anon;
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+do $$ begin
+  if not public.media_public_ready('61400000-0000-4000-8001-000000000003')
+     or (select shaka_count from public.capture_shakas('61400000-0000-4000-8001-000000000003')) <> 2
+     or (select shaka_count from public.capture_shakas('61400000-0000-4000-8001-000000000005')) <> 0 then
+    raise exception 'FAIL: a rejected Shaka appeared after the public copy was prepared';
+  end if;
+end $$;
+
 -- The rendition internals stay unreachable for guests; readiness is only a boolean.
 reset role;
 do $$ begin

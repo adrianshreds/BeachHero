@@ -287,6 +287,9 @@ resized or replaced rendition object) is treated the same way. Its id and date s
 `/media/[id]` link shows "public copy is being prepared" in English and Spanish, with no player,
 image, download, credit or reason, and hidden, deleted and unknown ids stay a plain `404`. Owners
 and moderators still read the row (their own policies), so `My uploads` keeps it for recovery.
+Adding a Shaka follows the same rule on the server (`set_capture_shaka`): nothing is recorded for a
+not-ready capture, so a refused Shaka never appears once the copy is prepared, while earlier
+reactions are kept and removal stays possible.
 Nothing is deleted or rewritten: once a rendition validates, the capture is eligible everywhere.
 
 Hidden attribution: signed-in visitors read only the public `media` columns. `owner_id`,
