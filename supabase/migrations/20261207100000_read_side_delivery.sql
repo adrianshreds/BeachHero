@@ -107,41 +107,6 @@ language sql stable security definer set search_path = '' as $$
       or (m.status in ('draft', 'hidden') and public.is_moderator()));
 $$;
 
--- The moderator's pending-relocation queue read storage_path and quarantine_path as the
--- caller. Signed-in visitors can no longer select those columns, so it now runs with the
--- function owner's rights. The moderator check and every returned column are unchanged.
-create or replace function public.pending_hidden_media(
-  p_before_hidden_at timestamptz default null,
-  p_before_id uuid default null,
-  p_limit integer default 51
-)
-returns table (id uuid, kind text, caption text, hidden_at timestamptz)
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-begin
-  if auth.uid() is null or not public.is_moderator() then
-    raise exception 'moderator only' using errcode = '42501';
-  end if;
-  if (p_before_hidden_at is null) <> (p_before_id is null) then
-    raise exception 'both cursor fields are required' using errcode = '22023';
-  end if;
-
-  return query
-    select m.id, m.kind, m.caption, m.hidden_at
-      from public.media m
-     where m.status = 'hidden'
-       and m.deleting_at is null
-       and m.quarantine_path is not null
-       and m.storage_path <> m.quarantine_path
-       and (p_before_hidden_at is null or (m.hidden_at, m.id) < (p_before_hidden_at, p_before_id))
-     order by m.hidden_at desc, m.id desc
-     limit least(greatest(coalesce(p_limit, 51), 1), 101);
-end;
-$$;
-
 drop function public.media_content_path(uuid);
 
 revoke all on function
