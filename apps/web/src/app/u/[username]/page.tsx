@@ -7,13 +7,14 @@ import { getViewer } from "@/lib/auth";
 import { formatDate } from "@/lib/beaches";
 import { translations } from "@/lib/i18n/messages";
 import { getLocale } from "@/lib/i18n/server";
+import { isUuid } from "@/lib/media/rules";
 import { parseCaptureCursor, profilePath, PROFILE_PAGE_SIZE, publicProfile } from "@/lib/profile/data";
 import { parseUsername } from "@/lib/profile/rules";
 import "../../landing.css";
 
 type Props = {
   params: Promise<{ username: string }>;
-  searchParams: Promise<{ before?: string | string[] }>;
+  searchParams: Promise<{ before?: string | string[]; capture?: string | string[] }>;
 };
 
 export async function generateMetadata({ params }: Props) {
@@ -23,23 +24,27 @@ export async function generateMetadata({ params }: Props) {
 }
 
 export default async function PublicProfilePage({ params, searchParams }: Props) {
-  const [{ username: raw }, { before }, locale] = await Promise.all([params, searchParams, getLocale()]);
+  const [{ username: raw }, { before, capture }, locale] = await Promise.all([params, searchParams, getLocale()]);
   const { username } = parseUsername(raw);
-  if (!username) notFound();
+  if (!username || (capture !== undefined && !isUuid(capture))) notFound();
   const t = translations(locale);
-  const path = profilePath(username);
+  const canonical = profilePath(username);
+  const path = profilePath(username, capture);
   const cursor = parseCaptureCursor(before);
-  const currentPath = cursor ? `${path}?${new URLSearchParams({ before: before as string })}` : path;
+  function pagePath(before?: string) {
+    const url = new URLSearchParams(isUuid(capture) ? { capture } : undefined);
+    if (before) url.set("before", before);
+    return `${canonical}?${url}`;
+  }
+  const currentPath = cursor && typeof before === "string" ? pagePath(before) : path;
   if (username !== raw) redirect(currentPath);
   const { supabase, user } = await getViewer();
-  const { data: profile, error } = await publicProfile(supabase, username, cursor);
+  const { data: profile, error } = await publicProfile(supabase, username, cursor, capture);
   if (!error && !profile) notFound();
 
   const captures = profile?.captures.slice(0, PROFILE_PAGE_SIZE) ?? [];
   const last = profile && profile.captures.length > PROFILE_PAGE_SIZE ? captures.at(-1) : undefined;
-  const older = last ? `${path}?${new URLSearchParams({
-    before: `${last.captured_on}|${last.published_at}|${last.id}`,
-  })}` : null;
+  const older = last ? pagePath(`${last.captured_on}|${last.published_at}|${last.id}`) : null;
 
   return (
     <CoastalShell active="profile" guest={!user} returnTo={currentPath}>

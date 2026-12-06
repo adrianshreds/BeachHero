@@ -3,7 +3,7 @@
  * memory. Callers MUST authorize the visitor before every call, including cache hits.
  */
 import sharp from "sharp";
-import { openPhotoInput } from "./photo-input.ts";
+import { MAX_INPUT_PIXELS, openPhotoInput } from "./photo-input.ts";
 
 export const PREVIEW_SIZES = {
   card: { edge: 720, maxBytes: 100_000 },
@@ -14,9 +14,6 @@ export type PreviewSize = keyof typeof PREVIEW_SIZES;
 export function isPreviewSize(value: string): value is PreviewSize {
   return Object.hasOwn(PREVIEW_SIZES, value);
 }
-
-/** Covers 48 MP camera files; larger images are refused before decoding. */
-export const MAX_INPUT_PIXELS = 64_000_000;
 
 /**
  * Returns WebP no larger than the size's edge and byte bounds, with orientation applied and metadata removed.

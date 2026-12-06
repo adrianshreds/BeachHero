@@ -1,4 +1,5 @@
 import { betterAuthRuntime } from "@/lib/better-auth/config";
+import { PhotoResolutionError } from "@/lib/media/photo-input";
 import { isUuid } from "@/lib/media/rules";
 import { renderAvatar } from "@/lib/profile/avatar";
 import { isAvatarType, MAX_AVATAR_INPUT_BYTES, type AvatarError } from "@/lib/profile/rules";
@@ -39,8 +40,13 @@ export async function PUT(request: Request) {
     if (input.error === "too_large") return failed("profileAvatarLarge", 413);
     if (input.error === "timeout") return failed("profileAvatarFailed", 503);
     if (input.error) return failed("profileAvatarUnreadable", 422);
-    const image = await renderAvatar(input.bytes, contentType).catch(() => null);
-    return image ? await writeAvatar(subject, image) : failed("profileAvatarUnreadable", 422);
+    let image: Buffer;
+    try {
+      image = await renderAvatar(input.bytes, contentType);
+    } catch (error) {
+      return failed(error instanceof PhotoResolutionError ? "profileAvatarResolution" : "profileAvatarUnreadable", 422);
+    }
+    return await writeAvatar(subject, image);
   } catch {
     return failed("profileAvatarFailed", 503);
   } finally {

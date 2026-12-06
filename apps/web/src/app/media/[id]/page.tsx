@@ -121,7 +121,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
               <h2 id="footage-title">{title}</h2>
               <p>{beachName} · {formatDate(item.captured_on, locale)}</p>
             </div>
-            {credit ? <PublisherCredit credit={credit} /> : null}
+            {credit ? <PublisherCredit credit={credit} captureId={id} /> : null}
             {shaka}
           </section>
           <div className="coastal-side-stack">
@@ -183,7 +183,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
           ) : null}
 
           {preview}
-          {credit ? <PublisherCredit credit={credit} /> : null}
+          {credit ? <PublisherCredit credit={credit} captureId={id} /> : null}
           {shaka}
           <Link className="button secondary coastal-button" href={gallery}>{t("backToResults")}</Link>
         </div>

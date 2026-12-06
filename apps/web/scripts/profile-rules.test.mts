@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderAvatar } from "../src/lib/profile/avatar.ts";
-import { MAX_AVATAR_INPUT_BYTES, parseUsername, validateBio } from "../src/lib/profile/rules.ts";
+import { countBioCharacters, MAX_AVATAR_INPUT_BYTES, parseUsername, validateBio } from "../src/lib/profile/rules.ts";
 import sharp from "sharp";
 import { readProfileBody } from "../src/lib/profile/body.ts";
 
@@ -14,6 +14,10 @@ test("usernames opt in with explicit ASCII text and bios count Unicode character
   }
   assert.deepEqual(validateBio(" \n "), { bio: null });
   assert.deepEqual(validateBio(" A\r\nB\rC "), { bio: "A\nB\nC" });
+  assert.equal(countBioCharacters(" 🏄\r\n🌊 "), 3);
+  assert.equal(countBioCharacters("🏄".repeat(281)), 281);
+  assert.deepEqual(validateBio("🏄".repeat(281)), { error: "profileBioInvalid" });
+  assert.deepEqual(validateBio(" " + "🏄".repeat(280) + "\r\n"), { bio: "🏄".repeat(280) });
   assert.deepEqual(validateBio("🏄".repeat(280)), { bio: "🏄".repeat(280) });
   assert.deepEqual(validateBio("x".repeat(281)), { error: "profileBioInvalid" });
   assert.deepEqual(validateBio("nul\0"), { error: "profileBioInvalid" });

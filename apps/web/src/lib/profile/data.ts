@@ -3,7 +3,7 @@ import { isUuid } from "@/lib/media/rules";
 import { parseUsername } from "./rules";
 
 export type ProfileCredit = { username: string; avatar_version: string | null };
-export type OwnProfile = { username: string | null; bio: string | null; avatar_version: string | null };
+export type OwnProfile = { username: string | null; bio: string | null; avatar_version: string | null; hidden: boolean };
 export type ProfileCapture = {
   id: string;
   kind: "photo" | "clip";
@@ -28,8 +28,9 @@ export function parseCaptureCursor(value: unknown) {
   return { p_before_date: date, p_before_time: time, p_before_id: id };
 }
 
-export function profilePath(username: string) {
-  return `/u/${username}`;
+export function profilePath(username: string, capture?: string) {
+  const path = `/u/${username}`;
+  return capture ? `${path}?${new URLSearchParams({ capture })}` : path;
 }
 
 export function avatarPath(username: string, version: string) {
@@ -40,8 +41,10 @@ export async function ownProfile(client: SupabaseClient) {
   return client.rpc("own_public_profile").maybeSingle<OwnProfile>();
 }
 
-export async function publicProfile(client: SupabaseClient, username: string, cursor: ReturnType<typeof parseCaptureCursor>) {
-  return client.rpc("public_profile", { p_username: username, ...cursor }).maybeSingle<PublicProfile>();
+export async function publicProfile(
+  client: SupabaseClient, username: string, cursor: ReturnType<typeof parseCaptureCursor>, capture?: string,
+) {
+  return client.rpc("public_profile", { p_username: username, ...cursor, p_credit_capture: capture }).maybeSingle<PublicProfile>();
 }
 
 export async function captureProfileCredit(client: SupabaseClient, id: string) {

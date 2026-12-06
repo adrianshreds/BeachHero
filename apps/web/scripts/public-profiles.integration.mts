@@ -60,7 +60,7 @@ test("HERO-8: competing claims and private, replaceable avatar bytes follow cano
   const winner = results[0].data === "saved" ? first : second;
   const other = winner === first ? second : first;
   assert.deepEqual((await other.client.rpc("own_public_profile").single()).data, {
-    username: null, bio: null, avatar_version: null,
+    username: null, bio: null, avatar_version: null, hidden: false,
   });
   assert.ok((await save(guest, "anonymous")).error);
   const direct = await other.client.from("profiles").update({ username: "staff_name" }).eq("id", winner.id);
@@ -100,9 +100,7 @@ test("HERO-8: competing claims and private, replaceable avatar bytes follow cano
   assert.equal((await put(photo, "image/png", app, cookie)).status, 422);
   assert.equal((await put(photo.subarray(0, 25), "image/jpeg", app, cookie)).status, 422);
   assert.equal((await put(Buffer.alloc(MAX_AVATAR_INPUT_BYTES + 1), "image/jpeg", app, cookie)).status, 413);
-  const largePixels = await sharp({ create: { width: 5000, height: 5000, channels: 3, background: "white" } }).png().toBuffer();
-  assert.ok(largePixels.byteLength < MAX_AVATAR_INPUT_BYTES);
-  assert.equal((await put(largePixels, "image/png", app, cookie)).status, 422);
+
 
   async function upload(body: Buffer, type: string) {
     const response = await put(body, type, app, cookie);
@@ -110,6 +108,25 @@ test("HERO-8: competing claims and private, replaceable avatar bytes follow cano
     const { version } = await response.json() as { version: string };
     return `${avatar}/${handle}?v=${version}`;
   }
+  const cameraJpeg = (width: number, height: number) =>
+    sharp({ create: { width, height, channels: 3, background: "teal" } }).jpeg().toBuffer();
+  for (const [width, height] of [[5712, 4284], [8064, 6048]]) {
+    const jpeg = await cameraJpeg(width, height);
+    assert.ok(jpeg.byteLength < MAX_AVATAR_INPUT_BYTES);
+    const url = await upload(jpeg, "image/jpeg");
+    const response = await http(url);
+    assert.equal(response.status, 200);
+    const webp = Buffer.from(await response.arrayBuffer());
+    const output = await sharp(webp).metadata();
+    assert.deepEqual([output.format, output.width, output.height], ["webp", 512, 512]);
+    assert.ok(webp.byteLength <= 100_000);
+  }
+  const oversize = await cameraJpeg(9000, 7200);
+  assert.ok(oversize.byteLength < MAX_AVATAR_INPUT_BYTES);
+  const tooManyPixels = await put(oversize, "image/jpeg", app, cookie);
+  assert.equal(tooManyPixels.status, 422);
+  assert.deepEqual(await tooManyPixels.json(), { error: "profileAvatarResolution" });
+
   const firstURL = await upload(photo, "image/jpeg");
   const photoResponse = await http(firstURL);
   assert.equal(photoResponse.status, 200);
@@ -136,6 +153,27 @@ test("HERO-8: competing claims and private, replaceable avatar bytes follow cano
   assert.equal((await http(firstURL)).status, 404);
   assert.equal((await put(Buffer.from("broken"), "image/webp", app, cookie)).status, 422);
   assert.equal((await http(secondURL)).status, 200, "A failed replacement preserves the photo");
+  const visibility = (method: string, origin = app, session?: string) =>
+    http(app + "/api/profile/visibility", { method, headers: {
+      Origin: origin, ...session ? { Cookie: session } : {},
+    } });
+  const profileUrl = `${app}/u/${handle}`;
+  assert.equal((await visibility("DELETE")).status, 401);
+  assert.equal((await visibility("DELETE", "https://example.invalid", cookie)).status, 403);
+  assert.equal((await visibility("DELETE", app, await sessions.cookie(other.id, other.email))).status, 409);
+  assert.equal((await http(profileUrl)).status, 200);
+  assert.equal((await visibility("DELETE", app, cookie)).status, 204);
+  assert.equal((await visibility("DELETE", app, cookie)).status, 204);
+  assert.equal((await http(profileUrl)).status, 404);
+  assert.equal((await http(secondURL)).status, 404);
+  assert.equal((await winner.client.rpc("own_public_profile").single()).data?.hidden, true);
+  assert.equal((await save(other.client, handle)).data, "taken");
+  assert.equal((await visibility("PUT")).status, 401);
+  assert.equal((await visibility("PUT", app, cookie)).status, 204);
+  assert.equal((await visibility("PUT", app, cookie)).status, 204);
+  assert.equal((await http(profileUrl)).status, 200);
+  assert.equal((await http(secondURL)).status, 200);
+
   const remove = () => http(avatar, { method: "DELETE", headers: { Origin: app, Cookie: cookie } });
   assert.equal((await remove()).status, 204);
   assert.equal((await remove()).status, 204);
@@ -147,6 +185,7 @@ test("HERO-8: competing claims and private, replaceable avatar bytes follow cano
   assert.equal((await http(`${app}/u/${handle}`)).status, 404);
   assert.equal((await put(photo, "image/jpeg", app, cookie)).status, 401);
   assert.equal((await save(winner.client, "late_change")).data, "inactive");
+  assert.equal((await visibility("PUT", app, cookie)).status, 401);
   const deleted = await deleteAccountAndMedia(admin, winner.id);
   assert.equal(deleted.userDeleted, true);
   assert.equal((await deleteAccountAndMedia(admin, winner.id)).userDeleted, false);

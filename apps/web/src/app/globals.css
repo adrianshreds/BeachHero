@@ -314,7 +314,10 @@ button:disabled { background: var(--coastal-surface); border-color: var(--coasta
 .publisher-credit { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; justify-self: start; }
 .publisher-credit { overflow-wrap: anywhere; }
 .publisher-credit .profile-avatar { width: 36px; height: 36px; }
-.profile-photo-editor { padding-top: 16px; border-top: 1px solid var(--coastal-line); }
+.profile-photo-editor, .profile-visibility { padding-top: 16px; border-top: 1px solid var(--coastal-line); }
+.profile-visibility dialog { width: min(420px, calc(100% - 2 * var(--coastal-space))); color: var(--coastal-ink); }
+.profile-visibility dialog:not([open]) { display: none; }
+.profile-visibility dialog::backdrop { background: rgb(31 50 59 / 55%); }
 .profile-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
 .profile-heading .workspace-heading { min-width: 0; }
 .profile-bio { white-space: pre-wrap; }

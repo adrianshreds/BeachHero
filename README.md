@@ -337,11 +337,19 @@ reaction data in place.
 
 Accounts opt in under **Settings → Public profile**. Public profiles use a
 username chosen by the account holder. Renaming a profile releases the old
-username, and capture credits follow the publisher's current username. Only
-publicly available captures appear on the profile.
+username, and capture credits follow the publisher's current username. A
+capture credit that predates a rename cannot open the profile of someone who
+later claims that username. Only publicly available captures appear on the
+profile.
 
-Apply `20261204120000_public_profiles.sql` before running an app build with
-public profiles. It is additive and requires no backfill. The app's restricted
+Owners can hide their profile and show it again in Settings. Hiding removes
+the public page, photo, and capture credits while retaining the username,
+profile edits, account, and footage. Profile photos support JPEG, PNG, and
+WebP up to 10 MB and 64 megapixels.
+
+Apply `20261204120000_public_profiles.sql` and
+`20261204121000_reversible_public_profiles.sql` before running the app.
+The migrations preserve existing accounts and their visibility choices. The app's restricted
 database login needs membership in `beachhero_profile_avatar_writer` to save
 processed avatars. The migration grants it to an existing preview login and
 the preview bootstrap grants it on fresh stacks. The avatar role has no

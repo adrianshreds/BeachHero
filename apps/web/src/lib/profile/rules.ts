@@ -17,13 +17,17 @@ export function parseUsername(value: unknown) {
   return { username } as const;
 }
 
+function normalizeBio(value: string) {
+  return value.replace(/\r\n?/g, "\n").trim();
+}
+
+export function countBioCharacters(value: string) {
+  return Array.from(normalizeBio(value)).length;
+}
+
 export function validateBio(value: unknown) {
-  if (typeof value !== "string" || value.length > MAX_BIO_LENGTH * 2 || value.includes("\0")) {
-    return { error: "profileBioInvalid" } as const;
-  }
-  const bio = value.replace(/\r\n?/g, "\n").trim();
-  if (Array.from(bio).length > MAX_BIO_LENGTH) return { error: "profileBioInvalid" } as const;
-  return { bio: bio || null } as const;
+  if (typeof value !== "string" || value.includes("\0") || countBioCharacters(value) > MAX_BIO_LENGTH) return { error: "profileBioInvalid" } as const;
+  return { bio: normalizeBio(value) || null } as const;
 }
 
 export function isAvatarType(value: unknown): value is (typeof AVATAR_TYPES)[number] {
@@ -31,4 +35,4 @@ export function isAvatarType(value: unknown): value is (typeof AVATAR_TYPES)[num
 }
 
 export type AvatarError = "profileAvatarType" | "profileAvatarLarge" | "profileAvatarUnreadable"
-  | "profileAvatarFailed" | "profileAvatarNeedsUsername";
+  | "profileAvatarFailed" | "profileAvatarNeedsUsername" | "profileAvatarResolution";

@@ -10,6 +10,8 @@ do $$ begin
     or has_column_privilege('anon', 'public.media', 'owner_id', 'SELECT')
     or has_column_privilege('authenticated', 'public.profiles', 'username', 'UPDATE')
     or has_column_privilege('authenticated', 'public.profiles', 'bio', 'UPDATE')
+    or has_column_privilege('authenticated', 'public.profiles', 'public_profile_hidden', 'UPDATE')
+    or has_function_privilege('anon', 'public.set_public_profile_hidden(boolean)', 'EXECUTE')
     or has_function_privilege('anon', 'public.save_public_profile(text,text)', 'EXECUTE')
     or has_function_privilege('anon', 'public.own_public_profile()', 'EXECUTE')
     or has_table_privilege('authenticated', 'beachhero_private.profile_avatars', 'INSERT,UPDATE,DELETE,SELECT')
@@ -82,7 +84,19 @@ end $$;
 set local role authenticated;
 select set_config('request.jwt.claims', '{"role":"authenticated","sub":"61208000-0000-4000-8000-000000000001"}', true);
 do $$ begin
+  if public.set_public_profile_hidden(true) <> 'saved' then raise exception 'FAIL: hide'; end if;
+  if not (select hidden from public.own_public_profile())
+     or exists (select 1 from public.public_profile('sample_name'))
+     or exists (select 1 from public.capture_profile_credit('61208100-0000-4000-8000-000000000001'))
+  then raise exception 'FAIL: hiding did not withdraw the profile and capture credit'; end if;
   if public.save_public_profile('new_name', '   ') <> 'saved' then raise exception 'FAIL: rename'; end if;
+  if exists (select 1 from public.public_profile('new_name')) then
+    raise exception 'FAIL: editing a hidden profile published it';
+  end if;
+  if public.set_public_profile_hidden(false) <> 'saved' then raise exception 'FAIL: restore'; end if;
+  if (select hidden from public.own_public_profile())
+     or (select username from public.capture_profile_credit('61208100-0000-4000-8000-000000000001')) is distinct from 'new_name'
+  then raise exception 'FAIL: hidden edit or restoration'; end if;
   if (select bio from public.public_profile('new_name')) is not null
   then raise exception 'FAIL: bio clear'; end if;
 end $$;
@@ -91,6 +105,12 @@ do $$ begin
   if public.save_public_profile('Sample_Name', '') <> 'saved' then raise exception 'FAIL: reuse'; end if;
   if (select username from public.capture_profile_credit('61208100-0000-4000-8000-000000000001')) is distinct from 'new_name'
      or (select captures from public.public_profile('sample_name')) is distinct from '[]'::jsonb
+     or exists (select 1 from public.public_profile(
+       'sample_name', p_credit_capture => '61208100-0000-4000-8000-000000000001'))
+     or not exists (select 1 from public.public_profile(
+       'new_name', p_credit_capture => '61208100-0000-4000-8000-000000000001'))
+     or exists (select 1 from public.public_profile(
+       'new_name', p_credit_capture => '61208100-0000-4000-8000-000000000027'))
   then raise exception 'FAIL: reclaimed username misattributed a capture'; end if;
 end $$;
 

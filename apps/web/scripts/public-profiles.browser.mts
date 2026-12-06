@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import type { Page } from "playwright";
+import sharp from "sharp";
 import { pinnedFetch } from "../src/lib/loopback-policy.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
@@ -78,7 +79,18 @@ test("HERO-8: account settings and capture credits lead to a bilingual public pr
   const bio = "<b>Plain text</b>\n" + "w".repeat(258);
   assert.equal(bio.length, 276);
   await owner.locator("[name=username]").fill(username.toUpperCase());
-  await owner.locator("[name=bio]").fill(bio);
+  const bioInput = owner.locator("[name=bio]");
+  const tooLong = "🏄".repeat(281);
+  await bioInput.fill(tooLong);
+  await owner.getByText("281 of 280 characters").waitFor();
+  assert.equal(await bioInput.inputValue(), tooLong);
+  assert.equal(await bioInput.getAttribute("aria-invalid"), "true");
+  await owner.getByRole("button", { name: "Save profile", exact: true }).click();
+  await owner.getByRole("alert").filter({ hasText: "Enter a plain-text bio of 280 characters or fewer." }).waitFor();
+  await bioInput.fill("🏄".repeat(280));
+  await owner.getByText("280 of 280 characters").waitFor();
+  assert.equal(await bioInput.getAttribute("aria-invalid"), null);
+  await bioInput.fill(bio);
   await choose(owner, "es-CR");
   assert.equal(await owner.locator("[name=username]").inputValue(), username.toUpperCase());
   assert.equal(await owner.locator("[name=bio]").inputValue(), bio);
@@ -107,11 +119,14 @@ test("HERO-8: account settings and capture credits lead to a bilingual public pr
   const profilePayload = guest.waitForResponse((response) =>
     new URL(response.url()).pathname === `/u/${username}` &&
     Boolean(response.headers()["content-type"]?.includes("text/x-component")));
-  await guest.getByRole("link", { name: `Published by @${username}` }).click();
+  const credit = guest.getByRole("link", { name: `Published by @${username}` });
+  const originalCredit = (await credit.getAttribute("href"))!;
+  assert.equal(originalCredit, `/u/${username}?capture=${detail.split("/").at(-1)}`);
+  await credit.click();
   const wire = await (await profilePayload).text();
   assert.ok(wire.includes(username) && !wire.includes(accountId) && !wire.includes(email),
     "The React Server Component response included private identity data");
-  await guest.waitForURL(app + `/u/${username}`);
+  await guest.waitForURL(app + originalCredit);
   await guest.getByRole("heading", { name: `@${username}` }).waitFor();
   assert.equal(await guest.locator(".profile-bio").textContent(), bio);
   assert.equal(await guest.locator(".profile-bio b").count(), 0);
@@ -144,6 +159,53 @@ test("HERO-8: account settings and capture credits lead to a bilingual public pr
   assert.equal(await other.locator("[name=username]").getAttribute("aria-invalid"), "true");
   assert.equal(await other.locator("[name=bio]").inputValue(), "This stays after a failed save.");
 
+  await owner.locator(".profile-visibility dialog").waitFor({ state: "hidden" });
+  const hide = owner.getByRole("button", { name: "Hide public profile", exact: true });
+  await hide.press("Enter");
+  let dialog = owner.getByRole("dialog", { name: "Hide public profile" });
+  await dialog.getByText("Your account and published captures will stay as they are.", { exact: false }).waitFor();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await owner.waitForFunction(() => document.activeElement?.textContent === "Hide public profile");
+  assert.equal((await guest.request.get(app + originalCredit)).status(), 200);
+  await hide.press("Enter");
+  await dialog.getByRole("button", { name: "Hide public profile", exact: true }).press("Enter");
+  await owner.getByRole("status").filter({ hasText: "Your profile is hidden." }).waitFor();
+  assert.equal(await owner.getByRole("link", { name: "View public profile" }).count(), 0);
+  assert.equal((await guest.request.get(app + `/u/${username}`)).status(), 404);
+  assert.equal((await guest.request.get(app + originalCredit)).status(), 404);
+  assert.equal((await guest.request.get(app + currentPhoto)).status(), 404);
+  await guest.goto(app + detail);
+  await guest.getByRole("heading", { name: "HERO-8 synthetic published photo" }).waitFor();
+  assert.equal(await guest.getByRole("link", { name: /Publicado por/ }).count(), 0);
+  await owner.reload();
+  assert.equal(await owner.locator("[name=username]").inputValue(), username);
+  assert.equal(await bioInput.inputValue(), bio);
+  await bioInput.fill(bio + "!");
+  await owner.getByRole("button", { name: "Save profile", exact: true }).click();
+  await owner.getByRole("status").filter({ hasText: "Profile saved." }).waitFor();
+  assert.equal((await guest.request.get(app + originalCredit)).status(), 404, "Saving edits does not restore visibility");
+  await choose(owner, "es-CR");
+  await owner.getByRole("button", { name: "Hacer público el perfil", exact: true }).press("Enter");
+  dialog = owner.getByRole("dialog", { name: "Hacer público el perfil" });
+  await dialog.getByText("Las personas verán su foto y biografía", { exact: false }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Cancelar" }).evaluate((button) => button === document.activeElement), true);
+  await assertNoOverflow(owner);
+  await dialog.getByRole("button", { name: "Hacer público el perfil", exact: true }).press("Enter");
+  await owner.getByRole("status").filter({ hasText: "Su perfil vuelve a ser público." }).waitFor();
+  assert.equal((await guest.request.get(app + currentPhoto)).status(), 200);
+  assert.equal((await guest.request.get(app + originalCredit)).status(), 200);
+  await guest.reload();
+  await guest.getByRole("link", { name: `Publicado por @${username}` }).waitFor();
+
+  // A genuine high-resolution image gets an actionable error in either language.
+  const oversized = await sharp({ create: { width: 9000, height: 7200, channels: 3, background: "navy" } }).jpeg().toBuffer();
+  await file.setInputFiles({ name: "too-many-pixels.jpg", mimeType: "image/jpeg", buffer: oversized });
+  await owner.getByRole("button", { name: "Reemplazar foto", exact: true }).click();
+  await owner.getByRole("alert").filter({ hasText: "Elija una foto de hasta 64 megapíxeles" }).waitFor();
+  await choose(owner, "en");
+  await owner.getByRole("alert").filter({ hasText: "Choose a photo with 64 megapixels or fewer" }).waitFor();
+
   // Invalid replacement leaves the existing avatar and the failed selection intact.
   await file.setInputFiles({ name: "unreadable.jpg", mimeType: "image/jpeg", buffer: Buffer.from("not an image") });
   await owner.getByRole("button", { name: "Replace photo", exact: true }).click();
@@ -172,6 +234,8 @@ test("HERO-8: account settings and capture credits lead to a bilingual public pr
   await other.getByRole("status").filter({ hasText: "Profile saved." }).waitFor();
   await guest.goto(app + `/u/${username}`);
   await guest.getByText("Aún no hay capturas publicadas.", { exact: true }).waitFor();
+  assert.equal((await guest.request.get(app + originalCredit)).status(), 404,
+    "A stale credit does not open the new holder's profile");
   await guest.goto(app + detail);
   await guest.getByRole("link", { name: `Publicado por @${renamed}` }).waitFor();
 

@@ -1,5 +1,6 @@
 import sharp from "sharp";
-import { createPreviewStore, isPreviewSize, MAX_INPUT_PIXELS, PREVIEW_SIZES, renderPreview } from "../src/lib/media/photo-preview.ts";
+import { MAX_INPUT_PIXELS } from "../src/lib/media/photo-input.ts";
+import { createPreviewStore, isPreviewSize, PREVIEW_SIZES, renderPreview } from "../src/lib/media/photo-preview.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { authorizedMediaRangeResponse } from "../src/lib/media/range-response.ts";
