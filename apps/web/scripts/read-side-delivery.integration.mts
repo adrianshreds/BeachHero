@@ -391,6 +391,16 @@ test("hidden, deleting, unknown and private captures are indistinguishable to gu
     }
   }
 
+  // An unrelated signed-in reader asking for a download of a draft or hidden clip gets the unknown
+  // id's private no-store 404, not a redirect, a preparing answer or any bytes.
+  const unknownDownload = await signature(await getApp(media(unknown, "?download=1"), { as: actors.other }));
+  assert.equal(unknownDownload.status, 404);
+  assert.match(unknownDownload.cache ?? "", /private, no-store/);
+  for (const target of clipTargets) {
+    assert.deepEqual(await signature(await getApp(media(target, "?download=1"), { as: actors.other })), unknownDownload,
+      `download of a ${target === draftClip ? "draft" : "hidden"} clip differs from an unknown id`);
+  }
+
   // A moderator reviews the hidden clip's stored original inline, whole and by range, privately;
   // previews and downloads of it are refused, and the owner is denied.
   const whole = await getApp(media(hiddenClip), { as: actors.moderator });
