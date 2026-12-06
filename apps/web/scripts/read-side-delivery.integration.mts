@@ -279,6 +279,25 @@ test("a published capture awaiting its rendition is 503 preparing and the origin
     await clip.arrayBuffer();
     assert.equal((await getApp(media(ready.legacyClip), { as })).status, 503);
   }
+  // An unready clip answers preparing on both routes to a signed-in visitor with no relation to it,
+  // to its owner and to a moderator, for the full body, a range and a download; a guest gets the same
+  // on the landing route and is sent to sign in for a download.
+  for (const as of [actors.other, actors.moderator, actors.owner, undefined]) {
+    const requests = [
+      getApp(landing(ready.legacyClip), { as }),
+      getApp(landing(ready.legacyClip), { as, headers: { Range: "bytes=100-199" } }),
+      getApp(media(ready.legacyClip), { as, headers: { Range: "bytes=100-199" } }),
+      ...(as ? [getApp(media(ready.legacyClip, "?download=1"), { as })] : []),
+    ];
+    for (const response of await Promise.all(requests)) {
+      const sig = await signature(response);
+      assert.equal(sig.status, 503);
+      assert.equal(sig.state, "preparing");
+      assert.ok(Number(sig.retry) > 0);
+      assert.match(sig.cache ?? "", /no-store/);
+      assert.ok(!sig.body.includes(ready.legacyClip.id) && sig.body.length < 200);
+    }
+  }
   // Readiness is per capture: its neighbour keeps playing.
   assert.equal((await getApp(media(photo))).status, 200);
   // A draft is still the owner's to preview, from the stored file.
@@ -325,6 +344,83 @@ test("hidden, deleting, unknown and private captures are indistinguishable to gu
   assert.equal(review.status, 200);
   assert.deepEqual(Buffer.from(await review.arrayBuffer()), photoOriginal);
   assert.equal((await getApp(media(hidden), { as: owner })).status, 404);
+
+  // Clips: a hidden published clip and a draft clip, with distinct synthetic originals.
+  const hiddenClip = await addRendition(await addMedia(owner, "clip", "published", randomBytes(4_000), `Synthetic hidden clip ${run}`), clipRendition);
+  const draftClip = await addMedia(owner, "clip", "draft", randomBytes(4_000), `Synthetic draft clip ${run}`);
+  assert.deepEqual(await hideMediaFlow(actors.moderator.client, hiddenClip.id, "Synthetic hide"), { ok: true, result: "hidden" });
+  const clipTargets = [hiddenClip, draftClip];
+
+  // The saved page: after a hide (or for a draft) it is the same 404 as an unknown id, with no player,
+  // image, download link, playable URL, caption, owner id or path.
+  for (const as of [undefined, actors.other]) {
+    const unknownPage = await getApp(`/media/${unknown}`, { as });
+    assert.equal(unknownPage.status, 404);
+    const unknownBody = await unknownPage.text();
+    for (const target of [hidden, hiddenClip, draftClip]) {
+      const page = await getApp(`/media/${target.id}`, { as });
+      assert.equal(page.status, 404, `saved page of ${target.kind} is not a 404`);
+      assert.equal(page.headers.get("content-type"), unknownPage.headers.get("content-type"));
+      const body = await page.text();
+      const player = /<(video|img|source|audio)\b/i;
+      assert.equal(player.test(body), player.test(unknownBody), "the saved page renders a player or image the unknown page does not");
+      // Next echoes the requested id in its route payload, so compare with that id masked.
+      const masked = (text: string, id: string) => text.replaceAll(id, "<requested id>");
+      for (const secret of [target.owner, target.path, target.rendition?.path ?? target.path, "download=1", `/api/media/${target.id}`, "Synthetic"]) {
+        assert.ok(!body.includes(secret), `the saved page discloses ${secret === target.owner ? "the owner id" : "a private field"}`);
+      }
+      assert.equal(masked(body, target.id), masked(unknownBody, unknown), "the saved page differs from the unknown page");
+    }
+  }
+
+  // Landing is a public route: a draft or hidden clip is the unknown 404 to everyone, owner and moderator included,
+  // for the full body and for a range.
+  for (const as of [undefined, actors.other, owner, actors.moderator]) {
+    for (const headers of [{}, { Range: "bytes=0-9" }]) {
+      const baseline = await signature(await getApp(landing(unknown), { as, headers }));
+      assert.equal(baseline.status, 404);
+      for (const target of clipTargets) assert.deepEqual(await signature(await getApp(landing(target), { as, headers })), baseline);
+    }
+  }
+  // The full route denies a guest and an unrelated user the same way, for the full body and a range.
+  for (const as of [undefined, actors.other]) {
+    for (const headers of [{}, { Range: "bytes=0-9" }]) {
+      const baseline = await signature(await getApp(media(unknown), { as, headers }));
+      assert.equal(baseline.status, 404);
+      for (const target of clipTargets) assert.deepEqual(await signature(await getApp(media(target), { as, headers })), baseline);
+    }
+  }
+
+  // A moderator reviews the hidden clip's stored original inline, whole and by range, privately;
+  // previews and downloads of it are refused, and the owner is denied.
+  const whole = await getApp(media(hiddenClip), { as: actors.moderator });
+  assert.equal(whole.status, 200);
+  assert.deepEqual(Buffer.from(await whole.arrayBuffer()), hiddenClip.original);
+  assert.match(whole.headers.get("cache-control") ?? "", /private, no-store/);
+  const part = await getApp(media(hiddenClip), { as: actors.moderator, headers: { Range: "bytes=10-19" } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get("content-range"), "bytes 10-19/4000");
+  assert.deepEqual(Buffer.from(await part.arrayBuffer()), hiddenClip.original.subarray(10, 20));
+  for (const query of ["?preview=card", "?download=1"]) {
+    assert.equal((await getApp(media(hiddenClip, query), { as: actors.moderator })).status, 404, query);
+  }
+  assert.equal((await getApp(media(hiddenClip), { as: owner })).status, 404);
+
+  // The owner reads their draft clip by range from the stored file; a moderator may review it too.
+  for (const as of [owner, actors.moderator]) {
+    const slice = await getApp(media(draftClip), { as, headers: { Range: "bytes=100-199" } });
+    assert.equal(slice.status, 206);
+    assert.equal(slice.headers.get("content-range"), "bytes 100-199/4000");
+    assert.deepEqual(Buffer.from(await slice.arrayBuffer()), draftClip.original.subarray(100, 200));
+    const tail = await getApp(media(draftClip), { as, headers: { Range: "bytes=-50" } });
+    assert.equal(tail.status, 206);
+    assert.deepEqual(Buffer.from(await tail.arrayBuffer()), draftClip.original.subarray(3_950));
+    const beyond = await getApp(media(draftClip), { as, headers: { Range: "bytes=4000-" } });
+    assert.equal(beyond.status, 416);
+    assert.equal(beyond.headers.get("content-range"), "bytes */4000");
+    await beyond.arrayBuffer();
+    assert.equal((await getApp(media(draftClip, "?download=1"), { as })).status, 404);
+  }
 });
 
 test("authorization follows a hide or deletion on every full, range, download, preview and landing request", { skip, timeout: 120_000 }, async () => {
@@ -492,10 +588,24 @@ test("lists, rankings and links fall back for a capture without a validated publ
   waiting.push(damaged.id);
 
   // Reactions: the not-ready clip outranks the ready one, for the week and for the 12-hour highlight.
-  for (const voter of [actors.other, actors.visible, actors.moderator]) {
-    assert.equal((await voter.client.rpc("set_capture_shaka", { p_media_id: legacyClip.id, p_active: true })).error, null);
+  // Adding a Shaka to a not-ready capture is refused on the server and records nothing, so the earlier
+  // votes on it are seeded straight into the disposable database (as they would pre-date the rule).
+  const reactionCount = (media: string, account?: string) => Number(fixtureSql(
+    `select count(*) from beachhero_private.shaka_reactions where media_id = :'media' and (:'account' = '' or account_id::text = :'account');`,
+    { media, account: account ?? "" }));
+  for (const who of [owner, actors.other]) {
+    const refused = await who.client.rpc("set_capture_shaka", { p_media_id: legacyClip.id, p_active: true });
+    assert.equal(refused.error, null);
+    assert.deepEqual(refused.data, [], "a not-ready capture took a Shaka");
   }
-  assert.equal((await owner.client.rpc("set_capture_shaka", { p_media_id: clip.id, p_active: true })).error, null);
+  assert.equal(reactionCount(legacyClip.id), 0);
+  for (const voter of [actors.other, actors.visible, actors.moderator]) {
+    fixtureSql(`insert into beachhero_private.shaka_reactions (account_id, media_id, reacted_at)
+      values (:'account', :'media', now() - interval '10 minutes') returning media_id;`, { account: voter.id, media: legacyClip.id });
+  }
+  const given = await owner.client.rpc("set_capture_shaka", { p_media_id: clip.id, p_active: true });
+  assert.equal(given.error, null);
+  assert.deepEqual(given.data, [{ shaka_count: 1, viewer_has_shaka: true }]);
 
   // Gallery list and count, the homepage and the ranking never offer a waiting capture.
   const listAudiences: (Actor | undefined)[] = [undefined, actors.other, owner, actors.moderator];
@@ -557,6 +667,14 @@ test("lists, rankings and links fall back for a capture without a validated publ
   assert.ok((await html(`/gallery?beach=${BEACH}&date=${DATE}`)).includes(`/media/${legacyClip.id}`));
   const after = (await guest.rpc("landing_weekly_clips")).data as { beach_id: string; media_id: string }[];
   assert.equal(after.find((row) => row.beach_id === BEACH)?.media_id, legacyClip.id);
+  // The earlier votes count, the refused addition never appeared, and a vote now works.
+  assert.equal(reactionCount(legacyClip.id), 3);
+  assert.equal(reactionCount(legacyClip.id, owner.id), 0);
+  assert.deepEqual((await owner.client.rpc("set_capture_shaka", { p_media_id: legacyClip.id, p_active: true })).data,
+    [{ shaka_count: 4, viewer_has_shaka: true }]);
+  // Removal stays available.
+  assert.deepEqual((await owner.client.rpc("set_capture_shaka", { p_media_id: legacyClip.id, p_active: false })).data,
+    [{ shaka_count: 3, viewer_has_shaka: false }]);
 });
 
 test("concurrent transfers are bounded across both routes and released on cancel", { skip, timeout: 180_000 }, async () => {
