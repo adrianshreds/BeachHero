@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { appendFile, stat, truncate } from "node:fs/promises";
 import { join } from "node:path";
 
 // Media tools get PATH alone: test processes hold local credentials.
@@ -37,6 +38,17 @@ export function clipFixture(directory: string, options: {
   ], { encoding: "utf8", timeout: 15_000, env: toolEnv() });
   assert.equal(result.status, 0, "Could not create the synthetic media fixture");
   return file;
+}
+
+// Extend the file with an ISO BMFF free box without changing media samples.
+export async function padMp4Fixture(path: string, bytes: number) {
+  const available = bytes - (await stat(path)).size;
+  assert.ok(available >= 8 && available <= 0xffffffff);
+  const free = Buffer.alloc(8);
+  free.writeUInt32BE(available);
+  free.write("free", 4, "ascii");
+  await appendFile(path, free);
+  await truncate(path, bytes);
 }
 
 // Rewrites the durations that a movie file declares (movie header, track headers, media

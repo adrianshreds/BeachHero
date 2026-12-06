@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdtemp, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { createClient } from "@supabase/supabase-js";
 import { launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
-import { clipFixture } from "./lib/clip-duration-media.mts";
+import { clipFixture, padMp4Fixture } from "./lib/clip-duration-media.mts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { fixtureUpload } from "./lib/published-rendition-fixture.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
@@ -31,15 +31,10 @@ test("real browser and Storage enforce the decimal clip limit and prepare a priv
     t.after(() => rm(directory, { recursive: true, force: true }));
     const exact = clipFixture(directory, { name: "exact-150mb", ext: "mp4", seconds: 20, audioSeconds: 20,
       audio: { rate: 48_000, channels: 2, tone: true } });
-    const clipBytes = (await stat(exact)).size;
-    const free = Buffer.alloc(8);
-    free.writeUInt32BE(MAX_CLIP_BYTES - clipBytes);
-    free.write("free", 4, "ascii");
-    await appendFile(exact, free);
-    await truncate(exact, MAX_CLIP_BYTES);
     const over = join(directory, "one-byte-over.mp4");
-    await writeFile(over, "");
-    await truncate(over, MAX_CLIP_BYTES + 1);
+    await copyFile(exact, over);
+    await padMp4Fixture(exact, MAX_CLIP_BYTES);
+    await padMp4Fixture(over, MAX_CLIP_BYTES + 1);
 
     const email = `hero1-rendition-${randomUUID()}@example.test`;
     const accountId = () => sql(`select i.account_id from beachhero_private.better_auth_identities i

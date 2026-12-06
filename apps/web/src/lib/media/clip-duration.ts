@@ -63,7 +63,10 @@ export async function clipSandboxArgs(input: string) {
     "--ro-bind", "/usr/bin/ffprobe", "/tools/ffprobe",
     ...sandboxRoot,
     "/tools/prlimit", "--as=2147483648:2147483648", "--cpu=8:8", "--nofile=64:64", "--core=0:0",
-    "--", "/tools/node", "--disable-wasm-trap-handler", "--max-old-space-size=96", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
+    // Node 22 needs address space for both its V8 pool and the WASM TypeScript
+    // loader. Use one V8 worker thread so both fit inside the sandbox limit.
+    "--", "/tools/node", "--v8-pool-size=1", "--disable-wasm-trap-handler",
+    "--max-old-space-size=96", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
   ];
 }
 

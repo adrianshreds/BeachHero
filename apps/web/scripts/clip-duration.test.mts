@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { toNanoseconds } from "../src/lib/media/clip-container.ts";
 import { measureClip } from "../src/lib/media/clip-duration.ts";
-import { clipFixture, declareMovieSeconds, fixtureMediaTools, hasFixtureMediaTools } from "./lib/clip-duration-media.mts";
+import { MAX_CLIP_BYTES } from "../src/lib/media/rules.ts";
+import { clipFixture, declareMovieSeconds, fixtureMediaTools, hasFixtureMediaTools, padMp4Fixture } from "./lib/clip-duration-media.mts";
 
 test("a duration recorded a tick beyond 20 seconds cannot round down", () => {
   assert.equal(toNanoseconds(20_000_000_000n, 1_000_000_000n), 20_000_000_000n);
@@ -79,6 +80,19 @@ test("a valid 20-second MP4 or MOV with realistic AAC audio is accepted", { skip
   const shorter = await readFile(clipFixture(directory, { name: "shorter", ext: "mp4", seconds: 20, audioSeconds: 19.9, audio: PHONE_AUDIO[2] }));
   assert.deepEqual(await measureClip(shorter, "video/mp4"), { ok: true, nanoseconds: 20_000_000_000 });
 });
+
+test("the isolated verifier accepts a twenty-second AAC clip at the exact upload byte limit",
+  { skip: !fixtureMediaTools }, async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "beachhero-clip-byte-cap-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = clipFixture(directory, {
+      name: "exact-byte-cap", ext: "mp4", seconds: 20, audioSeconds: 20, audio: PHONE_AUDIO[1],
+    });
+    await padMp4Fixture(path, MAX_CLIP_BYTES);
+    const bytes = await readFile(path);
+    assert.equal(bytes.length, 150_000_000);
+    assert.deepEqual(await measureClip(bytes, "video/mp4"), { ok: true, nanoseconds: 20_000_000_000 });
+  });
 
 test("MP4 and MOV with AAC audio or video beyond 20 seconds are still rejected", { skip: !fixtureMediaTools }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "beachhero-clip-aac-over-"));
