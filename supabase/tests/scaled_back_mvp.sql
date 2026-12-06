@@ -393,9 +393,9 @@ do $$ begin
     perform storage_path from public.media limit 1;
     raise exception 'FAIL: anon can read storage_path';
   exception when insufficient_privilege then null; end;
-  -- Published without a rendition yet: the capture is "preparing"; no original or path is ever resolved.
+  -- Anonymous delivery names the public WebP rendition, never the JPEG original or a path.
   if exists (select 1 from public.media_delivery_target('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
-             where state <> 'preparing' or private_path is not null or delivery_key is not null) then
+             where private_path is not null or state <> 'ready' or content_type <> 'image/webp') then
     raise exception 'FAIL: anon can resolve a published original';
   end if;
   if exists (select 1 from storage.objects where bucket_id = 'media') then

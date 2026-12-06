@@ -23,6 +23,8 @@ import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
 
 const MB = 1_000_000;
 const BIG = 150 * MB;
+// Next.js route handlers always send streamed bodies chunked and drop Content-Length, so sizes are
+// checked through Content-Range and the bytes themselves.
 const skip = !process.env.APP_URL && "Requires the disposable app preview";
 const app = skip ? "" : loopbackOrigin(process.env.APP_URL ?? "", "APP_URL");
 const api = skip ? "" : loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
@@ -113,7 +115,7 @@ async function signature(response: Response) {
   };
 }
 
-let ready: { photo: Media; clip: Media; visiblePhoto: Media; legacy: Media; draft: Media; big: Media };
+let ready: { photo: Media; clip: Media; visiblePhoto: Media; legacy: Media; legacyClip: Media; draft: Media; big: Media };
 let renditionPhoto: Buffer;
 
 before(async () => {
@@ -139,6 +141,7 @@ before(async () => {
     clip: await addRendition(await addMedia(owner, "clip", "published", randomBytes(4_000), `Synthetic clip ${run}`), clipRendition),
     visiblePhoto: await addRendition(await addMedia(visible, "photo", "published", photoOriginal, `Synthetic credited ${run}`), renditionPhoto),
     legacy: await addMedia(owner, "photo", "published", photoOriginal, `Synthetic legacy ${run}`),
+    legacyClip: await addMedia(owner, "clip", "published", randomBytes(4_000), `Synthetic legacy clip ${run}`),
     draft: await addMedia(owner, "photo", "draft", photoOriginal, `Synthetic draft ${run}`),
     big: await addRendition(await addMedia(owner, "clip", "published", randomBytes(4_000), `Synthetic big ${run}`), patterned(BIG)),
   };
@@ -180,7 +183,7 @@ test("hidden attribution: no guest or non-owner read exposes the owner id or an 
   }
   // Even the owner reads their rows through own_media, not the owner_id column.
   assert.notEqual((await actors.owner.client.from("media").select("owner_id").eq("id", photo.id)).error, null);
-  assert.equal((await actors.owner.client.rpc("own_media")).data?.length, 5);
+  assert.equal((await actors.owner.client.rpc("own_media")).data?.length, 6);
 
   // Every response header and page the public sees is free of the owner id and of paths.
   const pages = [`/media/${photo.id}`, `/media/${legacy.id}`, `/gallery?beach=${BEACH}&date=${DATE}`, "/"];
@@ -220,7 +223,6 @@ test("public delivery serves the rendition, never the original, even to owners a
     const p = await getApp(media(photo), { as });
     assert.equal(p.status, 200);
     assert.equal(p.headers.get("content-type"), "image/webp");
-    assert.equal(p.headers.get("content-length"), String(renditionPhoto.length));
     assert.deepEqual(Buffer.from(await p.arrayBuffer()), renditionPhoto);
     const c = await getApp(media(clip), { as });
     assert.equal(c.headers.get("content-type"), "video/mp4");
@@ -241,7 +243,8 @@ test("public delivery serves the rendition, never the original, even to owners a
   const clipDownload = await getApp(media(clip, "?download=1"), { as: actors.moderator });
   assert.match(clipDownload.headers.get("content-disposition") ?? "", /\.mp4"/);
   await clipDownload.arrayBuffer();
-  const guestDownload = await getApp(media(photo, "?download=1"), { redirect: "manual" });
+  // The shared fetch refuses redirects, so look at this one with a plain request to the app.
+  const guestDownload = await fetch(app + media(photo, "?download=1"), { redirect: "manual" });
   assert.equal(guestDownload.status, 303);
   // Previews derive from the rendition and are WebP.
   for (const size of ["card", "lead"]) {
@@ -268,6 +271,14 @@ test("a published capture awaiting its rendition is 503 preparing and the origin
     }
   }
   assert.equal((await getApp(landing(legacy))).status, 404, "a photo is not a landing clip");
+  for (const as of [undefined, actors.owner]) {
+    const clip = await getApp(landing(ready.legacyClip), { as, headers: { Range: "bytes=0-9" } });
+    assert.equal(clip.status, 503);
+    assert.equal(clip.headers.get("x-media-state"), "preparing");
+    assert.ok(Number(clip.headers.get("retry-after")) > 0);
+    await clip.arrayBuffer();
+    assert.equal((await getApp(media(ready.legacyClip), { as })).status, 503);
+  }
   // Readiness is per capture: its neighbour keeps playing.
   assert.equal((await getApp(media(photo))).status, 200);
   // A draft is still the owner's to preview, from the stored file.
@@ -372,7 +383,6 @@ test("ranges answer 200, 206 and 416 correctly from real Storage", { skip, timeo
       const response = await get(range, path);
       assert.equal(response.status, status, range);
       assert.equal(response.headers.get("content-range"), contentRange);
-      assert.equal(response.headers.get("content-length"), String(end - start + 1));
       assert.equal(response.headers.get("accept-ranges"), "bytes");
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), clipRendition.subarray(start, end + 1), range);
     }
@@ -380,7 +390,6 @@ test("ranges answer 200, 206 and 416 correctly from real Storage", { skip, timeo
       const response = await get(range, path);
       assert.equal(response.status, 416, range);
       assert.equal(response.headers.get("content-range"), `bytes */${size}`);
-      assert.equal(response.headers.get("content-length"), "0");
     }
     for (const range of ["bytes=5-2", "bytes=0-1,4-5", "items=0-4", "bytes=abc", "bytes=-"]) {
       const response = await get(range, path);
@@ -390,7 +399,6 @@ test("ranges answer 200, 206 and 416 correctly from real Storage", { skip, timeo
     }
     const full = await get(undefined, path);
     assert.equal(full.status, 200);
-    assert.equal(full.headers.get("content-length"), String(size));
     assert.equal(full.headers.get("x-content-type-options"), "nosniff");
     assert.deepEqual(Buffer.from(await full.arrayBuffer()), clipRendition);
   }
@@ -410,7 +418,6 @@ test("a tiny range of a 150 MB object stays bounded and exact", { skip, timeout:
       const response = await getApp(path, { headers: { Range: range } });
       assert.equal(response.status, 206, range);
       assert.equal(response.headers.get("content-range"), `bytes ${start}-${end}/${BIG}`);
-      assert.equal(response.headers.get("content-length"), String(end - start + 1));
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), big.rendition!.bytes.subarray(start, end + 1));
     }
   }

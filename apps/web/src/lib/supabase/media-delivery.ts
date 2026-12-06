@@ -11,7 +11,7 @@ export type Delivery =
   /** `key` and `revision` identify the delivered object without naming an owner or path. */
   | { state: "ready"; kind: "photo" | "clip"; audience: "public" | "owner" | "moderator"; key: string; revision: string; object: DeliveryObject }
   /** Publicly eligible, but its public rendition is not ready yet. */
-  | { state: "preparing" }
+  | { state: "preparing"; kind: "photo" | "clip" }
   /** Hidden, deleting, unknown and not visible to this viewer all look the same. */
   | { state: "missing" }
   | { state: "unavailable" };
@@ -44,7 +44,7 @@ export async function resolveDelivery(visitor: SupabaseClient, id: string, signa
   if (lookup.error) return { state: "unavailable" };
   const target = lookup.data;
   if (!target) return { state: "missing" };
-  if (target.state === "preparing") return { state: "preparing" };
+  if (target.state === "preparing") return { state: "preparing", kind: target.kind };
 
   const length = Number(target.byte_length);
   if (!target.delivery_key || !target.content_type || !target.revision || !Number.isSafeInteger(length) || length < 1) {

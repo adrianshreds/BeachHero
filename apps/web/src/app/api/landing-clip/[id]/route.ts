@@ -12,7 +12,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   // moderator. Eligibility is checked again on every range request, and only
   // the validated public rendition is ever read.
   const delivery = await resolveDelivery(guestClient(), id, AbortSignal.any([request.signal, AbortSignal.timeout(4_000)]));
+  // Only clips are landing clips: a photo in any state is simply not found.
+  if (delivery.state !== "missing" && delivery.state !== "unavailable" && delivery.kind !== "clip") return mediaNotFound(null);
   if (delivery.state !== "ready") return unreadyResponse(delivery, false);
-  if (delivery.kind !== "clip" || delivery.audience !== "public") return mediaNotFound(null);
+  if (delivery.audience !== "public") return mediaNotFound(null);
   return deliverObject(request, delivery.object, { limiter: mediaTransferLimiter() });
 }
