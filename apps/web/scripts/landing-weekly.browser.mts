@@ -78,15 +78,33 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
     }
   }
   await page.setViewportSize(PHONE);
-  await pin(page, "dominical").tap();
+  const pinTouches: unknown[] = [];
+  await page.exposeFunction("recordPinTouch", (...details: unknown[]) => { pinTouches.push(details); });
+  await page.evaluate(() => {
+    document.addEventListener("pointerdown", (event) => {
+      const button = (event.target as Element).closest<HTMLButtonElement>(".landing-map-pin");
+      if (!button) return;
+      const record = (window as unknown as { recordPinTouch: (beach: string | undefined, pointer: string, trusted: boolean) => void }).recordPinTouch;
+      record(button.dataset.beach, event.pointerType, event.isTrusted);
+    });
+  });
+  async function tapAdjacentPin(id: string, edge: "top" | "bottom") {
+    const button = pin(page, id);
+    await button.scrollIntoViewIfNeeded();
+    const box = await button.boundingBox();
+    assert.ok(box && box.width >= 44 && box.height >= 44);
+    await page.touchscreen.tap(box.x + box.width / 2, edge === "bottom" ? box.y + box.height - 5 : box.y + 5);
+  }
+  await tapAdjacentPin("dominical", "bottom");
   await clipIs(page, "Playa Dominical", dominical);
   await panel(page).getByText("En reproducción · Playa Dominical", { exact: true }).waitFor();
   const previous = await video(page).elementHandle();
   assert.ok(previous);
   assert.deepEqual(await previous.evaluate((element: HTMLVideoElement) => [element.muted, element.playsInline, element.controls, element.loop]),
     [true, true, true, false]);
-  await pin(page, "uvita").tap();
+  await tapAdjacentPin("uvita", "top");
   await clipIs(page, "Playa Uvita", uvita);
+  assert.deepEqual(pinTouches, [["dominical", "touch", true], ["uvita", "touch", true]]);
   assert.deepEqual(await previous.evaluate((element: HTMLVideoElement) => [element.paused, element.hasAttribute("src")]), [true, false]);
   await panel(page).getByText("En reproducción · Playa Uvita", { exact: true }).waitFor();
   const selected = await video(page).elementHandle();
@@ -170,6 +188,57 @@ test("HERO-9: hover, keyboard, reduced motion, and a withdrawn weekly clip", { t
   assert.equal(await video(page).count(), 0);
   assert.equal(await panel(page).getByRole("link", { name: "Open clip" }).count(), 0);
   assert.equal(await panel(page).getByRole("link", { name: "Find footage here" }).getAttribute("href"), "/gallery?edit=1&beach=uvita");
+});
+
+test("HERO-9: keyboard focus during hover intent keeps the same clip playable", { timeout: 35_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const fixtures = await weeklyClipFixtures();
+  t.after(fixtures.cleanup);
+  const id = await fixtures.publish("dominical", "Synthetic mixed-input clip", 30);
+  const page = await browser.newPage({ viewport: DESKTOP });
+  page.setDefaultTimeout(8_000);
+  await page.clock.install();
+  await page.goto(app);
+  const previousPin = pin(page, "santa-teresa");
+  for (let presses = 0; presses < 20 && !await active(previousPin); presses++) await page.keyboard.press("Tab");
+  assert.ok(await active(previousPin));
+  await name(page).filter({ hasText: "Santa Teresa" }).waitFor();
+  const target = pin(page, "dominical");
+  await target.scrollIntoViewIfNeeded();
+  const box = await target.boundingBox();
+  assert.ok(box);
+  const hover = () => page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500));
+
+  // Establish that this mouse position really schedules a delayed selection.
+  await hover();
+  await page.clock.runFor(100);
+  assert.equal(await video(page).count(), 0);
+  await page.clock.runFor(110);
+  await clipIs(page, "Playa Dominical", id);
+  assert.ok(await active(previousPin), "Mouse hover must not move keyboard focus");
+  await page.keyboard.press("Escape");
+  assert.equal(await video(page).count(), 0);
+  assert.equal(await name(page).textContent(), "Choose your beach");
+  await page.mouse.move(0, 0);
+
+  await hover();
+  await page.clock.runFor(100);
+  assert.equal(await video(page).count(), 0);
+  await page.keyboard.press("Tab");
+  assert.ok(await active(target));
+  await clipIs(page, "Playa Dominical", id);
+  const player = await video(page).elementHandle();
+  assert.ok(player);
+  await page.clock.runFor(250);
+  assert.ok(await player.evaluate((element) => element.isConnected), "The same player must remain connected");
+  assert.equal(await player.getAttribute("src"), source(id));
+  assert.ok(await active(target));
+  await page.clock.resume();
+  await page.waitForFunction(({ element, url }) => element.currentSrc === url && element.readyState >= 2 && element.currentTime > 0,
+    { element: player, url: new URL(source(id), app).href });
+  assert.equal(await player.evaluate((element: HTMLVideoElement) => element.error), null);
 });
 
 test("HERO-9: location runs once per press and the weekly read can fail safely", { timeout: 65_000 }, async (t) => {
