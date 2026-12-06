@@ -1,0 +1,477 @@
+// HERO-3 read-side delivery against the disposable app and its real Storage:
+// hidden attribution, rendition-only public delivery, 200/206/416 streaming,
+// hide/deletion authorization on every request kind, bounded transfers and
+// interrupted playback. Synthetic accounts and bytes only; everything created
+// here is removed through the same account cleanup operators use.
+// Kept apart from mvp.integration.mts so shared fixture changes do not touch it.
+//
+// Env: APP_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+//      SUPABASE_SERVICE_ROLE_KEY, SUPABASE_DB_URL, BEACHHERO_AUTH_DB_URL,
+//      SUPABASE_MEDIA_READER_EMAIL, SUPABASE_MEDIA_READER_PASSWORD.
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import sharp from "sharp";
+import { hideMediaFlow } from "../src/lib/media/hide.ts";
+import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
+import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
+import { signInFixtureByEmail } from "./lib/email-auth.mts";
+import { fixtureDatabaseUrl, loopbackOrigin, pinnedFetch } from "./lib/integration-url-policy.mts";
+import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+
+const MB = 1_000_000;
+const BIG = 150 * MB;
+const skip = !process.env.APP_URL && "Requires the disposable app preview";
+const app = skip ? "" : loopbackOrigin(process.env.APP_URL ?? "", "APP_URL");
+const api = skip ? "" : loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
+const database = process.env.SUPABASE_DB_URL ?? "";
+const publishable = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "";
+const service = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
+if (!skip) {
+  assert.notEqual(fixtureDatabaseUrl(database).port, "54322", "Use a disposable preview stack");
+  assert.ok(publishable && service, "Supabase keys are required");
+}
+const opts = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(api || "http://127.0.0.1:1") } };
+const http = pinnedFetch(app || "http://127.0.0.1:1");
+const run = randomUUID().slice(0, 8);
+const BEACH = "pavones";
+const DATE = "2026-11-21";
+
+type Actor = { id: string; email: string; client: SupabaseClient; cookie: string };
+type Media = { id: string; owner: string; kind: "photo" | "clip"; path: string; original: Buffer; rendition?: { path: string; bytes: Buffer; type: string } };
+
+let fixtureSql: ReturnType<typeof createFixtureSql>;
+let admin: SupabaseClient;
+let guest: SupabaseClient;
+let reader: SupabaseClient;
+let sessions: Awaited<ReturnType<typeof createBetterAuthSessionFixture>>;
+const actors: Record<string, Actor> = {};
+const created: Media[] = [];
+const handle = `delivery_${run}`;
+
+async function makeActor(name: string): Promise<Actor> {
+  const email = `delivery-${name}-${run}@example.test`;
+  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
+  assert.ifError(error);
+  assert.ok(data.user);
+  const client = createClient(api, publishable, opts);
+  await signInFixtureByEmail(admin, client, email);
+  const actor = { id: data.user.id, email, client, cookie: await sessions.cookie(data.user.id, email) };
+  actors[name] = actor;
+  return actor;
+}
+
+async function addMedia(owner: Actor, kind: "photo" | "clip", state: "published" | "draft", original: Buffer, caption: string): Promise<Media> {
+  const id = randomUUID();
+  const ext = kind === "photo" ? "jpg" : "mp4";
+  const type = kind === "photo" ? "image/jpeg" : "video/mp4";
+  const path = `${owner.id}/${id}.${ext}`;
+  fixtureSql(`insert into public.media (id, owner_id, beach_id, captured_on, kind, content_type, storage_path, status, published_at, caption)
+    values (:'id', :'owner', :'beach', :'date', :'kind', :'type', :'path', :'status',
+      case when :'status' = 'published' then now() end, :'caption');`,
+    { id, owner: owner.id, beach: BEACH, date: DATE, kind, type, path, status: state, caption });
+  assert.ifError((await admin.storage.from("media").upload(path, original, { contentType: type })).error);
+  const media: Media = { id, owner: owner.id, kind, path, original };
+  created.push(media);
+  return media;
+}
+
+async function addRendition(media: Media, bytes: Buffer) {
+  const type = media.kind === "photo" ? "image/webp" : "video/mp4";
+  const path = `${media.owner}/rendition-${randomUUID()}.${media.kind === "photo" ? "webp" : "mp4"}`;
+  assert.ifError((await admin.storage.from("media").upload(path, bytes, { contentType: type })).error);
+  fixtureSql(`insert into beachhero_private.media_renditions (media_id, storage_path, content_type, object_id, revision, byte_size)
+    select :'media'::uuid, o.name, o.metadata->>'mimetype', o.id, o.version, (o.metadata->>'size')::bigint
+    from storage.objects o where o.bucket_id = 'media' and o.name = :'path';`, { media: media.id, path });
+  media.rendition = { path, bytes, type };
+  return media;
+}
+
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
+const photoOriginal = fixture("synthetic-photo.jpg");
+const clipRendition = fixture("synthetic-clip.mp4");
+const patterned = (length: number) => {
+  const bytes = Buffer.allocUnsafe(length);
+  for (let i = 0; i < length; i++) bytes[i] = i % 251;
+  return bytes;
+};
+const getApp = (path: string, init: RequestInit & { as?: Actor } = {}) => {
+  const { as, ...rest } = init;
+  return http(app + path, { ...rest, headers: { ...(as ? { cookie: as.cookie } : {}), ...(rest.headers as Record<string, string> | undefined) } });
+};
+const media = (m: Media | string, query = "") => `/api/media/${typeof m === "string" ? m : m.id}${query}`;
+const landing = (m: Media | string) => `/api/landing-clip/${typeof m === "string" ? m : m.id}`;
+
+async function signature(response: Response) {
+  const body = Buffer.from(await response.arrayBuffer()).toString("utf8");
+  return {
+    status: response.status, body, type: response.headers.get("content-type"),
+    cache: response.headers.get("cache-control"), length: response.headers.get("content-length"),
+    retry: response.headers.get("retry-after"), state: response.headers.get("x-media-state"),
+  };
+}
+
+let ready: { photo: Media; clip: Media; visiblePhoto: Media; legacy: Media; draft: Media; big: Media };
+let renditionPhoto: Buffer;
+
+before(async () => {
+  if (skip) return;
+  fixtureSql = createFixtureSql(database);
+  admin = createClient(api, service, opts);
+  guest = createClient(api, publishable, opts);
+  sessions = await createBetterAuthSessionFixture(app, fixtureSql);
+  reader = createClient(api, publishable, opts);
+  assert.ifError((await reader.auth.signInWithPassword({
+    email: process.env.SUPABASE_MEDIA_READER_EMAIL ?? "", password: process.env.SUPABASE_MEDIA_READER_PASSWORD ?? "",
+  })).error);
+  const owner = await makeActor("owner");
+  const visible = await makeActor("visible");
+  const moderator = await makeActor("moderator");
+  await makeActor("other");
+  assert.equal(fixtureSql("update public.profiles set is_moderator = true where id = :'id' returning id;", { id: moderator.id }), moderator.id);
+  assert.equal((await visible.client.rpc("save_public_profile", { p_username: handle, p_bio: null })).data, "saved");
+
+  renditionPhoto = await sharp({ create: { width: 96, height: 64, channels: 3, background: "teal" } }).webp().toBuffer();
+  ready = {
+    photo: await addRendition(await addMedia(owner, "photo", "published", photoOriginal, `Synthetic photo ${run}`), renditionPhoto),
+    clip: await addRendition(await addMedia(owner, "clip", "published", randomBytes(4_000), `Synthetic clip ${run}`), clipRendition),
+    visiblePhoto: await addRendition(await addMedia(visible, "photo", "published", photoOriginal, `Synthetic credited ${run}`), renditionPhoto),
+    legacy: await addMedia(owner, "photo", "published", photoOriginal, `Synthetic legacy ${run}`),
+    draft: await addMedia(owner, "photo", "draft", photoOriginal, `Synthetic draft ${run}`),
+    big: await addRendition(await addMedia(owner, "clip", "published", randomBytes(4_000), `Synthetic big ${run}`), patterned(BIG)),
+  };
+});
+
+after(async () => {
+  if (skip) return;
+  const failures: string[] = [];
+  try { await sessions?.close(); } catch { failures.push("session fixture cleanup failed"); }
+  for (const [name, actor] of Object.entries(actors)) {
+    try { await deleteAccountAndMedia(admin, actor.id); } catch (error) { failures.push(`${name}: ${(error as Error).message}`); }
+  }
+  if (failures.length) throw new Error(`cleanup failed: ${failures.join("; ")}`);
+});
+
+test("hidden attribution: no guest or non-owner read exposes the owner id or an object path", { skip, timeout: 120_000 }, async () => {
+  const { photo, clip, legacy } = ready;
+  const owner = actors.owner.id;
+  for (const [who, client] of [["guest", guest], ["signed-in non-owner", actors.other.client]] as const) {
+    for (const column of ["owner_id", "storage_path", "quarantine_path", "hidden_reason", "*"]) {
+      assert.notEqual((await client.from("media").select(column).eq("id", photo.id)).error, null, `${who} can select ${column}`);
+    }
+    assert.notEqual((await client.from("media").select("id").eq("owner_id", owner)).error, null, `${who} can filter by owner`);
+    assert.equal((await client.rpc("media_content_path", { p_media_id: photo.id })).error?.code, "PGRST202");
+    const target = await client.rpc("media_delivery_target", { p_media_id: photo.id }).single();
+    assert.ifError(target.error);
+    const targetText = JSON.stringify(target.data);
+    assert.ok(!targetText.includes(owner) && !/rendition-|\.jpg|\.webp/.test(targetText), `${who}: ${targetText}`);
+    assert.equal((target.data as { state: string }).state, "ready");
+    // Direct Storage: neither the original nor the rendition, not even to list the folder.
+    for (const path of [photo.path, photo.rendition!.path, clip.path, clip.rendition!.path]) {
+      assert.notEqual((await client.storage.from("media").download(path)).error, null, `${who} downloaded ${path}`);
+      assert.notEqual((await client.storage.from("media").createSignedUrl(path, 60)).error, null, `${who} signed ${path}`);
+    }
+    assert.deepEqual((await client.storage.from("media").list(owner)).data ?? [], [], `${who} lists the folder`);
+    // Rows the viewer may see list only the public columns.
+    const rows = await client.from("media").select("id, kind, caption, status").eq("id", photo.id);
+    assert.deepEqual(Object.keys(rows.data?.[0] ?? {}).sort(), ["caption", "id", "kind", "status"]);
+  }
+  // Even the owner reads their rows through own_media, not the owner_id column.
+  assert.notEqual((await actors.owner.client.from("media").select("owner_id").eq("id", photo.id)).error, null);
+  assert.equal((await actors.owner.client.rpc("own_media")).data?.length, 5);
+
+  // Every response header and page the public sees is free of the owner id and of paths.
+  const pages = [`/media/${photo.id}`, `/media/${legacy.id}`, `/gallery?beach=${BEACH}&date=${DATE}`, "/"];
+  for (const as of [undefined, actors.other]) {
+    for (const page of pages) {
+      const response = await getApp(page, { as });
+      assert.equal(response.status, 200, `${page} ${response.status}`);
+      const text = await response.text();
+      assert.ok(!text.includes(owner), `${page} exposes the owner id`);
+      assert.ok(!text.includes(photo.path) && !text.includes(photo.rendition!.path), `${page} exposes a path`);
+    }
+    const bytes = await getApp(media(photo), { as, headers: { Range: "bytes=0-9" } });
+    assert.equal(bytes.status, 206);
+    const headers = [...bytes.headers].map(([k, v]) => `${k}: ${v}`).join("\n");
+    assert.ok(!headers.includes(owner) && !headers.includes(photo.path), "headers expose owner or path");
+    await bytes.arrayBuffer();
+  }
+
+  // Intentional credit still works for a visible profile, and only for it.
+  const credited = await getApp(`/media/${ready.visiblePhoto.id}`, { as: actors.other });
+  const html = await credited.text();
+  assert.ok(html.includes(handle), "a visible profile's public credit is shown");
+  assert.ok(!html.includes(actors.visible.id), "credit does not expose the account id");
+  assert.deepEqual((await guest.rpc("capture_profile_credit", { p_media_id: photo.id }).maybeSingle()).data, null);
+  assert.equal((await guest.rpc("capture_profile_credit", { p_media_id: ready.visiblePhoto.id }).maybeSingle<{ username: string }>()).data?.username, handle);
+  assert.ok(!(await (await getApp(`/media/${photo.id}`)).text()).includes(handle));
+
+  // The server-only reader reads renditions of published captures and nothing else.
+  assert.deepEqual(Buffer.from(await (await reader.storage.from("media").download(photo.rendition!.path)).data!.arrayBuffer()), renditionPhoto);
+  assert.notEqual((await reader.storage.from("media").download(photo.path)).error, null, "the reader reads an original");
+  assert.notEqual((await reader.storage.from("media").download(ready.draft.path)).error, null, "the reader reads a draft");
+});
+
+test("public delivery serves the rendition, never the original, even to owners and moderators", { skip, timeout: 60_000 }, async () => {
+  const { photo, clip, visiblePhoto } = ready;
+  for (const as of [undefined, actors.other, actors.owner, actors.moderator]) {
+    const p = await getApp(media(photo), { as });
+    assert.equal(p.status, 200);
+    assert.equal(p.headers.get("content-type"), "image/webp");
+    assert.equal(p.headers.get("content-length"), String(renditionPhoto.length));
+    assert.deepEqual(Buffer.from(await p.arrayBuffer()), renditionPhoto);
+    const c = await getApp(media(clip), { as });
+    assert.equal(c.headers.get("content-type"), "video/mp4");
+    assert.deepEqual(Buffer.from(await c.arrayBuffer()), clipRendition);
+    assert.match(c.headers.get("cache-control") ?? "", /private, no-store/);
+  }
+  // Landing clips are authorized as a guest and read the same rendition.
+  const l = await getApp(landing(clip), { as: actors.owner });
+  assert.equal(l.status, 200);
+  assert.deepEqual(Buffer.from(await l.arrayBuffer()), clipRendition);
+  assert.equal((await getApp(landing(photo))).status, 404, "a photo is not a landing clip");
+  // Downloads use the rendition's type and extension.
+  const download = await getApp(media(photo, "?download=1"), { as: actors.owner });
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get("content-type"), "image/webp");
+  assert.match(download.headers.get("content-disposition") ?? "", new RegExp(`filename="beachhero-${photo.id}\\.webp"`));
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), renditionPhoto);
+  const clipDownload = await getApp(media(clip, "?download=1"), { as: actors.moderator });
+  assert.match(clipDownload.headers.get("content-disposition") ?? "", /\.mp4"/);
+  await clipDownload.arrayBuffer();
+  const guestDownload = await getApp(media(photo, "?download=1"), { redirect: "manual" });
+  assert.equal(guestDownload.status, 303);
+  // Previews derive from the rendition and are WebP.
+  for (const size of ["card", "lead"]) {
+    const preview = await getApp(media(visiblePhoto, `?preview=${size}`));
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers.get("content-type"), "image/webp");
+    assert.equal((await sharp(Buffer.from(await preview.arrayBuffer())).metadata()).format, "webp");
+  }
+  assert.equal((await getApp(media(clip, "?preview=card"))).status, 404);
+});
+
+test("a published capture awaiting its rendition is 503 preparing and the original is never a fallback", { skip }, async () => {
+  const { legacy, photo } = ready;
+  for (const as of [undefined, actors.other, actors.owner, actors.moderator]) {
+    for (const request of [media(legacy), media(legacy, "?preview=card"), media(legacy, "?download=1")]) {
+      if (request.includes("download") && !as) continue;
+      const response = await getApp(request, { as, headers: { Range: "bytes=0-9" } });
+      const sig = await signature(response);
+      assert.equal(sig.status, 503, request);
+      assert.equal(sig.state, "preparing");
+      assert.ok(Number(sig.retry) > 0);
+      assert.ok(!sig.body.includes(legacy.id) && sig.body.length < 200);
+      assert.match(sig.cache ?? "", /no-store/);
+    }
+  }
+  assert.equal((await getApp(landing(legacy))).status, 404, "a photo is not a landing clip");
+  // Readiness is per capture: its neighbour keeps playing.
+  assert.equal((await getApp(media(photo))).status, 200);
+  // A draft is still the owner's to preview, from the stored file.
+  const draft = await getApp(media(ready.draft), { as: actors.owner });
+  assert.equal(draft.status, 200);
+  assert.deepEqual(Buffer.from(await draft.arrayBuffer()), photoOriginal);
+  assert.equal((await getApp(media(ready.draft), { as: actors.other })).status, 404);
+  assert.equal((await getApp(media(ready.draft))).status, 404);
+});
+
+test("hidden, deleting, unknown and private captures are indistinguishable to guests and non-owners", { skip, timeout: 120_000 }, async () => {
+  const owner = actors.owner;
+  const hidden = await addRendition(await addMedia(owner, "photo", "published", photoOriginal, `Synthetic hidden ${run}`), renditionPhoto);
+  const deleting = await addRendition(await addMedia(owner, "photo", "published", photoOriginal, `Synthetic deleting ${run}`), renditionPhoto);
+  assert.equal((await getApp(media(hidden))).status, 200);
+  assert.deepEqual(await hideMediaFlow(actors.moderator.client, hidden.id, "Synthetic hide"), { ok: true, result: "hidden" });
+  assert.ifError((await owner.client.rpc("begin_media_deletion", { p_media_id: deleting.id })).error);
+  const unknown = randomUUID();
+  for (const as of [undefined, actors.other]) {
+    const requests = [
+      (m: Media | string) => getApp(media(m), { as }),
+      (m: Media | string) => getApp(media(m), { as, headers: { Range: "bytes=0-9" } }),
+      (m: Media | string) => getApp(media(m, "?download=1"), { as: as ?? actors.other }),
+      (m: Media | string) => getApp(media(m, "?preview=card"), { as }),
+    ];
+    for (const request of requests) {
+      const baseline = await signature(await request(unknown));
+      assert.equal(baseline.status, 404);
+      for (const target of [hidden, deleting, ready.draft]) assert.deepEqual(await signature(await request(target)), baseline);
+    }
+    const landingBase = await signature(await getApp(landing(unknown), { as }));
+    assert.equal(landingBase.status, 404);
+    for (const target of [hidden, deleting]) assert.deepEqual(await signature(await getApp(landing(target), { as })), landingBase);
+  }
+  // Direct reads agree.
+  for (const target of [hidden, deleting]) {
+    assert.deepEqual((await guest.rpc("media_delivery_target", { p_media_id: target.id })).data, []);
+    assert.deepEqual((await actors.other.client.rpc("media_delivery_target", { p_media_id: target.id })).data, []);
+    assert.notEqual((await reader.storage.from("media").download(target.rendition!.path)).error, null);
+  }
+  assert.deepEqual((await guest.rpc("media_delivery_target", { p_media_id: unknown })).data, []);
+  // A moderator may still review the hidden item's stored file; the owner may not.
+  const review = await getApp(media(hidden), { as: actors.moderator });
+  assert.equal(review.status, 200);
+  assert.deepEqual(Buffer.from(await review.arrayBuffer()), photoOriginal);
+  assert.equal((await getApp(media(hidden), { as: owner })).status, 404);
+});
+
+test("authorization follows a hide or deletion on every full, range, download, preview and landing request", { skip, timeout: 120_000 }, async () => {
+  const owner = actors.owner;
+  const clipFor = async () => addRendition(await addMedia(owner, "clip", "published", randomBytes(4_000), `Synthetic follow ${run}`), clipRendition);
+  const photoFor = async () => addRendition(await addMedia(owner, "photo", "published", photoOriginal, `Synthetic follow ${run}`), renditionPhoto);
+  const [hideClip, hidePhoto, deleteClip] = [await clipFor(), await photoFor(), await clipFor()];
+  const live = async (m: Media, photo: boolean) => {
+    assert.equal((await getApp(media(m))).status, 200);
+    assert.equal((await getApp(media(m), { headers: { Range: "bytes=2-5" } })).status, 206);
+    assert.equal((await getApp(media(m, "?download=1"), { as: actors.other })).status, 200);
+    if (photo) {
+      // Warm the in-memory preview cache; a later request must still be authorized.
+      assert.equal((await getApp(media(m, "?preview=card"))).status, 200);
+      assert.equal((await getApp(media(m, "?preview=card"))).status, 200);
+    } else {
+      assert.equal((await getApp(landing(m))).status, 200);
+      assert.equal((await getApp(landing(m), { headers: { Range: "bytes=2-5" } })).status, 206);
+    }
+  };
+  const dead = async (m: Media, photo: boolean) => {
+    for (const response of [
+      await getApp(media(m)), await getApp(media(m), { headers: { Range: "bytes=2-5" } }),
+      await getApp(media(m, "?download=1"), { as: actors.other }),
+      ...(photo ? [await getApp(media(m, "?preview=card")), await getApp(media(m, "?preview=lead"))]
+        : [await getApp(landing(m)), await getApp(landing(m), { headers: { Range: "bytes=2-5" } })]),
+    ]) {
+      assert.equal(response.status, 404);
+      assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+      await response.arrayBuffer();
+    }
+  };
+  await live(hideClip, false); await live(hidePhoto, true); await live(deleteClip, false);
+  assert.equal((await hideMediaFlow(actors.moderator.client, hideClip.id, "Synthetic hide")).ok, true);
+  assert.equal((await hideMediaFlow(actors.moderator.client, hidePhoto.id, "Synthetic hide")).ok, true);
+  assert.ifError((await owner.client.rpc("begin_media_deletion", { p_media_id: deleteClip.id })).error);
+  await dead(hideClip, false); await dead(hidePhoto, true); await dead(deleteClip, false);
+  // The stored rendition still exists: nothing was purged, only authorization changed.
+  assert.ok((await admin.storage.from("media").download(hidePhoto.rendition!.path)).data);
+});
+
+test("ranges answer 200, 206 and 416 correctly from real Storage", { skip, timeout: 60_000 }, async () => {
+  const { clip } = ready;
+  const size = clipRendition.length;
+  const get = (range?: string, path = media(clip)) => getApp(path, { headers: range ? { Range: range } : {} });
+  const cases: [string, number, number, number, string | null][] = [
+    ["bytes=0-9", 206, 0, 9, `bytes 0-9/${size}`],
+    ["bytes=100-199", 206, 100, 199, `bytes 100-199/${size}`],
+    [`bytes=${size - 5}-`, 206, size - 5, size - 1, `bytes ${size - 5}-${size - 1}/${size}`],
+    ["bytes=-10", 206, size - 10, size - 1, `bytes ${size - 10}-${size - 1}/${size}`],
+    [`bytes=${size - 3}-${size + 500}`, 206, size - 3, size - 1, `bytes ${size - 3}-${size - 1}/${size}`],
+    [`bytes=0-${size - 1}`, 206, 0, size - 1, `bytes 0-${size - 1}/${size}`],
+  ];
+  for (const path of [media(clip), landing(clip)]) {
+    for (const [range, status, start, end, contentRange] of cases) {
+      const response = await get(range, path);
+      assert.equal(response.status, status, range);
+      assert.equal(response.headers.get("content-range"), contentRange);
+      assert.equal(response.headers.get("content-length"), String(end - start + 1));
+      assert.equal(response.headers.get("accept-ranges"), "bytes");
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), clipRendition.subarray(start, end + 1), range);
+    }
+    for (const range of [`bytes=${size}-`, "bytes=-0", `bytes=${size + 10}-${size + 20}`]) {
+      const response = await get(range, path);
+      assert.equal(response.status, 416, range);
+      assert.equal(response.headers.get("content-range"), `bytes */${size}`);
+      assert.equal(response.headers.get("content-length"), "0");
+    }
+    for (const range of ["bytes=5-2", "bytes=0-1,4-5", "items=0-4", "bytes=abc", "bytes=-"]) {
+      const response = await get(range, path);
+      assert.equal(response.status, 200, range);
+      assert.equal(response.headers.get("content-range"), null);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), clipRendition);
+    }
+    const full = await get(undefined, path);
+    assert.equal(full.status, 200);
+    assert.equal(full.headers.get("content-length"), String(size));
+    assert.equal(full.headers.get("x-content-type-options"), "nosniff");
+    assert.deepEqual(Buffer.from(await full.arrayBuffer()), clipRendition);
+  }
+});
+
+test("a tiny range of a 150 MB object stays bounded and exact", { skip, timeout: 120_000 }, async () => {
+  const { big } = ready;
+  assert.equal(big.rendition!.bytes.length, BIG);
+  const started = performance.now();
+  for (const [range, start, end] of [
+    ["bytes=75000000-75000099", 75_000_000, 75_000_099],
+    ["bytes=-100", BIG - 100, BIG - 1],
+    [`bytes=${BIG - 100}-`, BIG - 100, BIG - 1],
+    ["bytes=0-0", 0, 0],
+  ] as const) {
+    for (const path of [media(big), landing(big)]) {
+      const response = await getApp(path, { headers: { Range: range } });
+      assert.equal(response.status, 206, range);
+      assert.equal(response.headers.get("content-range"), `bytes ${start}-${end}/${BIG}`);
+      assert.equal(response.headers.get("content-length"), String(end - start + 1));
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), big.rendition!.bytes.subarray(start, end + 1));
+    }
+  }
+  // Eight small reads of a 150 MB object finish at once: nothing here transfers the file.
+  assert.ok(performance.now() - started < 20_000, `took ${Math.round(performance.now() - started)} ms`);
+  const past = await getApp(media(big), { headers: { Range: `bytes=${BIG}-` } });
+  assert.equal(past.status, 416);
+  assert.equal(past.headers.get("content-range"), `bytes */${BIG}`);
+});
+
+// Holds a full-object transfer open without reading it, like a stalled player.
+async function hold(path: string) {
+  const controller = new AbortController();
+  const response = await http(app + path, { signal: controller.signal });
+  assert.equal(response.status, 200, `hold ${path}`);
+  const reader = response.body!.getReader();
+  const first = await reader.read();
+  assert.ok(first.value && first.value.length > 0);
+  return { abort: () => { controller.abort(); reader.cancel().catch(() => undefined); } };
+}
+
+test("concurrent transfers are bounded across both routes and released on cancel", { skip, timeout: 180_000 }, async () => {
+  const { big, clip } = ready;
+  const held: { abort(): void }[] = [];
+  try {
+    // 16 MiB is charged per large transfer against a shared 96 MiB budget.
+    for (let i = 0; i < 5; i++) held.push(await hold(i % 2 ? landing(big) : media(big)));
+    // A small read still fits while the large ones are held.
+    const small = await getApp(media(big), { headers: { Range: "bytes=10-19" } });
+    assert.equal(small.status, 206);
+    await small.arrayBuffer();
+    held.push(await hold(landing(big)));
+    // The budget is now spent: further transfers on either route wait with a retry hint.
+    for (const path of [media(big), landing(big), media(clip, "?download=1")]) {
+      const refused = await getApp(path, { as: path.includes("download") ? actors.other : undefined });
+      assert.equal(refused.status, 503, path);
+      assert.ok(Number(refused.headers.get("retry-after")) >= 1);
+      assert.match(refused.headers.get("cache-control") ?? "", /no-store/);
+      await refused.arrayBuffer();
+    }
+    // Interrupted playback: cancel one stream mid-body and a waiting request succeeds.
+    held.shift()!.abort();
+    let admitted: Response | undefined;
+    for (let i = 0; i < 50 && admitted?.status !== 200; i++) {
+      admitted = await getApp(landing(big));
+      if (admitted.status === 200) break;
+      await admitted.arrayBuffer();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(admitted?.status, 200, "the cancelled transfer released its slot");
+    await admitted!.body!.cancel();
+  } finally {
+    for (const transfer of held) transfer.abort();
+  }
+  // Everything cancelled: the full allowance is available again.
+  let ok = false;
+  for (let i = 0; i < 50 && !ok; i++) {
+    const checks = await Promise.all(Array.from({ length: 6 }, () => getApp(media(big), { headers: { Range: "bytes=0-99" } })));
+    ok = checks.every((response) => response.status === 206);
+    await Promise.all(checks.map((response) => response.arrayBuffer()));
+    if (!ok) await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  assert.ok(ok, "slots are released after every transfer is cancelled");
+});

@@ -26,13 +26,11 @@ export default async function MyUploadsPage({ searchParams }: Props) {
   const query = await searchParams;
   const { supabase, user } = await getViewer();
   if (!user) redirect("/login?next=/me");
-  const { data, error } = await supabase
-    .from("media")
-    .select("id, beach_id, captured_on, kind, caption, status, deleting_at, beaches(name)")
-    .eq("owner_id", user.id)
-    .order("created_at", { ascending: false })
-    .limit(200);
-  const rows = (data ?? []) as unknown as Row[];
+  // The owner's own rows come from a function: owner_id and the storage path
+  // are not readable columns for signed-in visitors.
+  const { data, error } = await supabase.rpc("own_media", { p_limit: 200 });
+  const rows = ((data ?? []) as (Omit<Row, "beaches"> & { beach_name: string })[])
+    .map((r) => ({ ...r, beaches: { name: r.beach_name } })) as Row[];
   const ready = rows.some((r) => r.status === "published" && !r.deleting_at)
     ? await supabase.rpc("my_ready_media_renditions")
     : null;

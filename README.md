@@ -215,13 +215,64 @@ The live lifecycle test with `APP_URL` checks pagination and submits the rendere
 
 ## Published media delivery
 
-BeachHero checks the item's current visibility on every `/api/media/[id]` request, including byte
-ranges. The app fetches published files with a server-only Supabase Auth identity and returns
-`private, no-store` responses. The reader's Storage role permits authenticated downloads only
-for published media that is not being deleted. Ordinary clients use the app URL for published
-media. Owners and moderators retain their permitted previews, uploads, moves and deletes.
+BeachHero checks the item's current visibility on every `/api/media/[id]` and
+`/api/landing-clip/[id]` request: full, byte range, download and preview, cached or not. Each
+request runs two lookups and returns `private, no-store`.
+
+1. `media_delivery_target(id)` runs as the visitor, signed in or not. It returns an opaque delivery
+   key, content type, validated length and revision, or no row. Hidden, deleting, unknown and
+   not-yours ids all return no row, so they answer the same `404`. A published capture whose public
+   rendition is not ready returns `preparing`: the routes answer `503` with `Retry-After` and
+   `X-Media-State: preparing`, and never fall back to the original.
+2. For a published capture the server-only reader calls `published_media_rendition(id)` and streams
+   that rendition from Storage. Public bytes are always the rendition (WebP photo, MP4 clip), for
+   guests, other users, owners and moderators alike, and downloads take their type and extension
+   from it. Only a draft's owner and moderators reviewing drafts or hidden items read the stored
+   file, with their own session.
+
+The app fetches Storage through the authenticated endpoint with a `Range` header, the validated
+revision and the caller's credential. It never creates a signed or public URL. The reader's Storage
+role permits authenticated downloads of rendition objects of published media that is not being
+deleted, and nothing else.
 [Supabase Storage custom roles](https://supabase.com/docs/guides/storage/schema/custom-roles),
 [Storage operation filters](https://supabase.com/docs/guides/storage/schema/helper-functions)
+
+### Streaming and transfer limits
+
+- A range request asks Storage for exactly those bytes and streams the answer; the app never holds
+  the file. `200` streams the whole object, `206` carries `Content-Range`, and an unsatisfiable range
+  is `416` with `Content-Range: bytes */length` without contacting Storage. Malformed, reversed,
+  multi-range and `If-Range` requests get the full `200`. A 100 byte range of a 150 MB object moves
+  about 100 bytes.
+- Storage must answer with the requested range, length and encoding. Otherwise the app answers
+  `502` instead of buffering or overfetching, and a missing object is `404`.
+- One limiter per server process, shared by both routes, allows 8 transfers and a 96 MiB budget.
+  A transfer is charged its length, at most 16 MiB, and a lone transfer is always admitted. A
+  refused request gets `503` with `Retry-After: 1`. The slot is held until the stream ends, is
+  cancelled or fails, and is also freed when the client disconnects or after 5 minutes. One retry is
+  made only for a transient Storage failure before any byte is sent.
+- A photo preview reads its source rendition through the same limiter (at most 50 MiB) and is cached
+  in memory under the rendition's key and revision, never an owner or path.
+- Raise the upload limit above 50 MB only on a build with this streaming. A test fails if the
+  delivery routes buffer an object (`scripts/media-delivery.test.mts`).
+
+### What a hide does not recall
+
+A hide or deletion ends delivery on the next app request, because every request is authorized
+again. It cannot recall bytes already delivered: a response in flight, a browser or proxy copy, or
+a download. The app sends `private, no-store, max-age=0`, so a conforming cache should not keep
+copies, and it issues no signed URLs. Links minted earlier by other means (a Storage signed URL from
+before this change, or a hosted CDN entry) are outside the app: hiding moves the original and the
+rendition's authorization follows publication, but a Smart CDN can keep serving a cached object
+until its own expiry, and this repository cannot test that. Verify it on the hosted project
+before relying on a hide to revoke previously served media, and purge nothing live without
+approval. Original files are never deleted by this change.
+
+Hidden attribution: signed-in visitors read only the public `media` columns. `owner_id`,
+`storage_path`, `quarantine_path`, `hidden_by` and the moderation reason are not readable, and
+object paths (which contain the owner's account id) never leave the server except to the owner of a
+draft and to moderators. Owners list their own captures through `own_media()`. Credit is opt-in
+through a public profile and shows a username, never an account id.
 
 ### Staged rollout
 
@@ -309,13 +360,13 @@ Copies already delivered and responses in flight may also outlast a hide.
 
 `/` lists six published captures, newest capture date first, then publication time and id, with the
 same public filters for every viewer. Cards request `/api/media/[id]?preview=lead|card`: a WebP of
-at most 1280 px / 220 KB or 720 px / 100 KB, made on first use from the original, for existing and new
-photos. Every request runs the same visibility, hide and deletion checks as the original and returns
+at most 1280 px / 220 KB or 720 px / 100 KB, made on first use from the published rendition, for
+photos whose rendition is ready. Every request runs the same visibility, hide and deletion checks as the original and returns
 `private, no-store`; only published photos have previews. The server can decode only JPEG, PNG and WebP,
 and a file whose real format differs from its stored content type gets no preview (`422`). The server makes two at a time, queues at
 most 24 more (then `503`), refuses inputs above 64 megapixels and keeps finished previews in memory
 for up to 10 minutes (24 MB in total). Nothing is written to Storage, and a restart empties the cache.
-The lead loads with the page and the others when they come on screen. Detail pages show the original.
+The lead loads with the page and the others when they come on screen. Detail pages show the rendition.
 Clips have no stored still, so their cards are labeled tap-to-watch
 tiles and request no video. Logo originals and renditions are described in `apps/web/brand/README.md`.
 
@@ -339,10 +390,8 @@ reaction data in place.
 
 ## Known limits
 
-- The media route streams through the app and buffers the whole object (up to 50 MB) before slicing a range.
-- A landing preview that is not cached downloads the whole original from Storage once.
+- A landing preview that is not cached reads its whole source rendition from Storage once (at most 50 MiB).
 - The Storage bucket enforces size and type. New clip publications also require the 20-second server measurement.
-- Signed-in users can read `owner_id` on published media. Anonymous visitors cannot.
 - While a deletion is pending, the app hides the item, and Storage still permits its authorized deletion.
 - Account deletion is an operator script, not a button in the app.
 

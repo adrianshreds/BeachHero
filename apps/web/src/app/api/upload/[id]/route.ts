@@ -25,9 +25,11 @@ export async function PUT(request: Request, context: Context) {
     return new Response(null, { status: 400 });
   }
   const supabase = await createClient();
-  const { data: draft } = await supabase.from("media").select("storage_path, content_type")
-    .eq("id", id).eq("owner_id", account.id).eq("status", "draft").is("deleting_at", null).maybeSingle();
-  if (!draft || draft.content_type !== type) return new Response(null, { status: 404 });
+  const { data: draft } = await supabase.rpc("own_media_upload", { p_media_id: id })
+    .maybeSingle<{ storage_path: string; content_type: string; status: string; deleting_at: string | null }>();
+  if (!draft || draft.status !== "draft" || draft.deleting_at !== null || draft.content_type !== type) {
+    return new Response(null, { status: 404 });
+  }
 
   let received = 0;
   const stream = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({

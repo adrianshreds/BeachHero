@@ -24,7 +24,7 @@ type Props = {
 
 type Row = {
   id: string;
-  owner_id?: string;
+  is_owner?: boolean;
   beach_id: string;
   captured_on: string;
   kind: "photo" | "clip";
@@ -59,14 +59,20 @@ export default async function MediaPage({ params, searchParams }: Props) {
   if (!isUuid(id)) notFound();
 
   const { supabase, user, isModerator } = await getViewer();
-  const columns = user
-    ? "id, owner_id, beach_id, captured_on, kind, caption, status, hidden_reason, deleting_at"
-    : "id, beach_id, captured_on, kind, caption, status, deleting_at";
-  const { data } = await supabase.from("media").select(columns).eq("id", id).maybeSingle();
+  const { data } = await supabase.from("media")
+    .select("id, beach_id, captured_on, kind, caption, status, deleting_at").eq("id", id).maybeSingle();
   if (!data) notFound();
   const item = data as unknown as Row;
+  // Ownership and the moderation reason come from a function: owner_id is not a
+  // readable column for signed-in visitors.
+  if (user) {
+    const { data: state } = await supabase.rpc("media_viewer_state", { p_media_id: id })
+      .maybeSingle<{ is_owner: boolean; hidden_reason: string | null }>();
+    item.is_owner = Boolean(state?.is_owner);
+    item.hidden_reason = state?.hidden_reason ?? null;
+  }
 
-  const isOwner = Boolean(user && item.owner_id === user.id);
+  const isOwner = Boolean(user && item.is_owner);
   const deleting = Boolean(item.deleting_at);
   const [{ data: beach }, credit] = await Promise.all([
     supabase.from("beaches").select("name").eq("id", item.beach_id).maybeSingle(),

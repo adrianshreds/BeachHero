@@ -57,10 +57,8 @@ export async function createDraftAction(input: DraftInput): Promise<DraftResult>
     // Retry of the same upload: the draft already exists and is ours.
     if (error.code === "23505") {
       const { data: existing } = await supabase
-        .from("media")
-        .select("storage_path, status, deleting_at")
-        .eq("id", input.id)
-        .maybeSingle();
+        .rpc("own_media_upload", { p_media_id: input.id })
+        .maybeSingle<{ storage_path: string; status: string; deleting_at: string | null }>();
       if (
         existing &&
         existing.storage_path === path &&

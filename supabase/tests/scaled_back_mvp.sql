@@ -160,7 +160,7 @@ do $$ begin
   if exists (select 1 from storage.objects where bucket_id = 'media') then
     raise exception 'FAIL: anon can read draft bytes';
   end if;
-  if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is not null then
+  if exists (select 1 from public.media_delivery_target('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')) then
     raise exception 'FAIL: anon got a draft content path';
   end if;
 end $$;
@@ -393,7 +393,9 @@ do $$ begin
     perform storage_path from public.media limit 1;
     raise exception 'FAIL: anon can read storage_path';
   exception when insufficient_privilege then null; end;
-  if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is not null then
+  -- Published without a rendition yet: the capture is "preparing"; no original or path is ever resolved.
+  if exists (select 1 from public.media_delivery_target('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+             where state <> 'preparing' or private_path is not null or delivery_key is not null) then
     raise exception 'FAIL: anon can resolve a published original';
   end if;
   if exists (select 1 from storage.objects where bucket_id = 'media') then
@@ -664,7 +666,7 @@ begin
   if exists (select 1 from public.hidden_media_relocation('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')) then
     raise exception 'FAIL: completed hide still offers a relocation';
   end if;
-  if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') <> '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg' then
+  if (select private_path from public.media_delivery_target('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')) is distinct from '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg' then
     raise exception 'FAIL: moderator cannot resolve quarantined content';
   end if;
   perform set_config('storage.operation', 'object.get_authenticated', true);
@@ -687,7 +689,7 @@ do $$ begin
   if exists (select 1 from public.media where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') then
     raise exception 'FAIL: hidden media still visible to anon';
   end if;
-  if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is not null then
+  if exists (select 1 from public.media_delivery_target('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')) then
     raise exception 'FAIL: hidden media still resolves content for anon';
   end if;
   if exists (select 1 from storage.objects
@@ -714,7 +716,7 @@ begin
              where name in ('11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg', '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.hidden.jpg')) then
     raise exception 'FAIL: owner can still read hidden bytes';
   end if;
-  if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is not null then
+  if exists (select 1 from public.media_delivery_target('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')) then
     raise exception 'FAIL: owner resolves content of hidden media';
   end if;
   begin
@@ -781,7 +783,7 @@ begin
     raise exception 'FAIL: owner deleting hidden media can sign a link to its bytes';
   end if;
   perform set_config('storage.operation', '', true);
-  if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is not null then
+  if exists (select 1 from public.media_delivery_target('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')) then
     raise exception 'FAIL: media being deleted still resolves content';
   end if;
   -- Bytes still present (Storage removal failed or not attempted): refused,
@@ -842,7 +844,7 @@ do $$ begin
   if exists (select 1 from public.media where id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') then
     raise exception 'FAIL: anon sees media being deleted';
   end if;
-  if public.media_content_path('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') is not null then
+  if exists (select 1 from public.media_delivery_target('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')) then
     raise exception 'FAIL: anon resolves content of media being deleted';
   end if;
 end $$;
@@ -1172,3 +1174,5 @@ rollback;
 \ir public_profiles.sql
 
 \ir profile_name_policy.sql
+
+\ir read_side_delivery.sql
