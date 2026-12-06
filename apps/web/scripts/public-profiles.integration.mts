@@ -455,7 +455,7 @@ test("HERO-8 follow-up: out-of-date forms, overlapping saves, the five innocent 
 
   // The write succeeds but reading the saved profile back fails: the answer says so and names only
   // what this request wrote, so a missing detail is never mistaken for a removed one.
-  fixtureSql("revoke execute on function public.own_public_profile() from authenticated;");
+  fixtureSql("revoke execute on function public.own_public_profile() from authenticated;", {});
   try {
     const unverified = await patch({ bio: "Saved without a readback" });
     assert.equal(unverified.status, 200);
@@ -463,7 +463,7 @@ test("HERO-8 follow-up: out-of-date forms, overlapping saves, the five innocent 
     const removedUnverified = await patch({ instagram: null });
     assert.deepEqual(await removedUnverified.json(), { verified: false, instagram: null });
   } finally {
-    fixtureSql("grant execute on function public.own_public_profile() to authenticated;");
+    fixtureSql("grant execute on function public.own_public_profile() to authenticated;", {});
   }
   assert.deepEqual([(await own()).bio, (await own()).instagram], ["Saved without a readback", null]);
   assert.equal((await patch({ instagram: "again.handle", bio: "Two fields" })).status, 200);

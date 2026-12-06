@@ -552,7 +552,7 @@ test("HERO-8 follow-up: a save with nothing to save and a save that cannot be re
   const mailboxes = fixtureMailboxes(accountFor, (id) => deleteAccountAndMedia(admin, id));
   t.after(() => mailboxes.cleanUp());
   // Whatever happens, the grant this test removes is put back.
-  t.after(() => { sql("grant execute on function public.own_public_profile() to authenticated;"); });
+  t.after(() => { sql("grant execute on function public.own_public_profile() to authenticated;", {}); });
   const email = mailboxes.next("hero8-honest");
   const browser = await launchTestBrowser(t);
   const page = await newMobilePage(browser, { width: 390, height: 844 });
@@ -580,7 +580,7 @@ test("HERO-8 follow-up: a save with nothing to save and a save that cannot be re
   await choose(page, "en");
 
   // The write goes through but the saved profile cannot be read back.
-  sql("revoke execute on function public.own_public_profile() from authenticated;");
+  sql("revoke execute on function public.own_public_profile() from authenticated;", {});
   await field("bio").fill("Bio saved without a readback");
   await field("instagram").fill("@still.typing");
   await page.getByRole("button", { name: "Save profile", exact: true }).click();
@@ -596,7 +596,7 @@ test("HERO-8 follow-up: a save with nothing to save and a save that cannot be re
   await choose(page, "en");
 
   // The page can be refreshed to verify once reading works again.
-  sql("grant execute on function public.own_public_profile() to authenticated;");
+  sql("grant execute on function public.own_public_profile() to authenticated;", {});
   await page.reload();
   assert.equal(await field("username").inputValue(), name);
   assert.equal(await field("bio").inputValue(), "Bio saved without a readback");
