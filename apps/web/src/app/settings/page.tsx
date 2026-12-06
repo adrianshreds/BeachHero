@@ -26,12 +26,12 @@ export default async function SettingsPage({ searchParams }: Props) {
 
   return (
     <section className="stack" aria-labelledby="settings-heading">
-      <h1 id="settings-heading">{t("settings")}</h1>
-      <section className="panel settings-panel" aria-labelledby="public-profile-heading">
-        <h2 id="public-profile-heading">{t("publicProfile")}</h2>
-        {profile.data && !profile.error ? <ProfileEditor initial={profile.data} />
-          : <p className="error" role="alert">{t("profileLoadOwnFailed")}</p>}
-      </section>
+      <div className="settings-heading">
+        <p className="eyebrow">{t("account")}</p>
+        <h1 id="settings-heading">{t("settings")}</h1>
+      </div>
+      {profile.data && !profile.error ? <ProfileEditor initial={profile.data} />
+        : <section className="panel settings-panel"><p className="error" role="alert">{t("profileLoadOwnFailed")}</p></section>}
       <section className="panel settings-panel" aria-labelledby="password-heading">
         <h2 id="password-heading">{t("settingsPassword")}</h2>
         <p className="muted">{t("settingsHelp")}</p>

@@ -2,17 +2,18 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ProfileLinkStatus } from "@/components/profile-link-status";
 import { ProfileAvatar } from "@/components/profile-avatar";
 import { loginPath } from "@/lib/auth-links";
 import { useTranslations } from "@/lib/i18n/client";
 import type { MessageKey } from "@/lib/i18n/messages";
 import { profilePath, type OwnProfile } from "@/lib/profile/data";
+import { parseInstagramHandle } from "@/lib/profile/instagram";
 import { AVATAR_TYPES, countBioCharacters, isAvatarType, MAX_AVATAR_INPUT_BYTES, MAX_BIO_LENGTH, validateBio } from "@/lib/profile/rules";
 
-type Operation = "save" | "upload" | "remove" | "visibility";
-type Field = "username" | "bio" | "avatar";
+type Operation = "save" | "upload" | "remove" | "visibility" | "instagram";
+type Field = "username" | "bio" | "instagram" | "avatar";
 type Notice = { message: MessageKey; error?: boolean; field?: Field };
 
 export function ProfileEditor({ initial }: { initial: OwnProfile }) {
@@ -21,11 +22,13 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
   const [profile, setProfile] = useState(initial);
   const [username, setUsername] = useState(initial.username ?? "");
   const [bio, setBio] = useState(initial.bio ?? "");
+  const [instagram, setInstagram] = useState(initial.instagram ?? "");
   const [pending, setPending] = useState<Operation | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const sending = useRef(false);
   const photoInput = useRef<HTMLInputElement>(null);
   const visibilityDialog = useRef<HTMLDialogElement>(null);
+  const fields = { username: useRef<HTMLInputElement>(null), bio: useRef<HTMLTextAreaElement>(null), instagram: useRef<HTMLInputElement>(null) };
   const bioCount = countBioCharacters(bio);
   const bioTooLong = bioCount > MAX_BIO_LENGTH;
 
@@ -38,13 +41,20 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
       await work();
     } catch {
       const message = operation === "visibility" ? "profileVisibilityFailed"
-        : operation === "save" ? "profileSaveFailed" : "profileAvatarFailed";
+        : operation === "save" || operation === "instagram" ? "profileSaveFailed" : "profileAvatarFailed";
       setNotice({ message, error: true, field: operation === "upload" || operation === "remove" ? "avatar" : undefined });
     } finally {
       sending.current = false;
       setPending(null);
     }
   }
+
+  // A rejected save puts the cursor on the field that needs a change, with the typed value kept.
+  useEffect(() => {
+    if (notice?.error && (notice.field === "username" || notice.field === "bio" || notice.field === "instagram")) {
+      fields[notice.field].current?.focus();
+    }
+  }, [notice]); // eslint-disable-line react-hooks/exhaustive-deps -- refs are stable
 
   function signIn() {
     router.replace(loginPath("/settings"));
@@ -58,23 +68,46 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
       setNotice({ message: "profileBioInvalid", error: true, field: "bio" });
       return;
     }
+    const handle = parseInstagramHandle(form.get("instagram"));
+    if (handle.error) {
+      setNotice({ message: handle.error, error: true, field: "instagram" });
+      return;
+    }
     void run("save", async () => {
-      const response = await fetch("/api/profile", {
-        method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: form.get("username"), bio: form.get("bio") }),
-      });
-      if (response.status === 401) return signIn();
-      if (!response.ok) {
-        const { error } = await response.json() as { error: MessageKey };
-        const field = error.startsWith("profileUsername") ? "username" : error === "profileBioInvalid" ? "bio" : undefined;
-        setNotice({ message: error, error: true, field });
-        return;
-      }
-      const result = await response.json() as { username: string; bio: string | null };
-      setProfile((previous) => ({ ...previous, username: result.username, bio: result.bio }));
+      await saveDetails(String(form.get("username")), String(form.get("bio")), handle.handle, "profileSaved");
+    });
+  }
+
+  // One request carries every detail. Typed values stay in the form unless the save succeeds.
+  async function saveDetails(nextUsername: string, nextBio: string, handle: string | null, done: MessageKey) {
+    const response = await fetch("/api/profile", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: nextUsername, bio: nextBio, instagram: handle }),
+    });
+    if (response.status === 401) return signIn();
+    if (!response.ok) {
+      const { error } = await response.json() as { error: MessageKey };
+      const field = error.startsWith("profileUsername") ? "username" : error === "profileBioInvalid" ? "bio"
+        : error.startsWith("profileInstagram") ? "instagram" : undefined;
+      setNotice({ message: error, error: true, field });
+      return;
+    }
+    const result = await response.json() as { username: string; bio: string | null; instagram: string | null };
+    setProfile((previous) => ({ ...previous, username: result.username, bio: result.bio, instagram: result.instagram }));
+    if (done === "profileSaved") {
       setUsername(result.username);
       setBio(result.bio ?? "");
-      setNotice({ message: "profileSaved" });
+    }
+    setInstagram(result.instagram ?? "");
+    setNotice({ message: done });
+  }
+
+  // Removing the handle saves what is already saved, so unsaved edits elsewhere are not committed.
+  function removeInstagram() {
+    if (!profile.username || sending.current) return;
+    void run("instagram", async () => {
+      await saveDetails(profile.username!, profile.bio ?? "", null, "profileInstagramRemoved");
+      fields.instagram.current?.focus();
     });
   }
 
@@ -135,99 +168,156 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
     return notice?.field === field ? `profile-${field}-hint profile-feedback` : `profile-${field}-hint`;
   }
 
+  const showInstagramFieldError = notice?.field === "instagram";
+  const fieldNotice = notice?.error && (notice.field === "username" || notice.field === "bio" || notice.field === "instagram");
+  // Success and general errors appear in the panel they belong to; field errors sit by their field.
+  const section = !notice || fieldNotice ? null
+    : notice.field === "avatar" || notice.message.startsWith("profileAvatar") ? "photo"
+      : notice.message.startsWith("profileVisibility") || notice.message === "profileHidden" || notice.message === "profileShown"
+        ? "visibility" : "details";
+  const feedback = (where: "photo" | "visibility" | "details") => notice && section === where
+    ? <p id="profile-feedback" tabIndex={-1} className={notice.error ? "error" : "ok"}
+      role={notice.error ? "alert" : "status"}>{t(notice.message)}</p> : null;
   return (
-    <div className="stack">
-      <p className="muted">{t(profile.hidden ? "profileHiddenHelp"
-        : profile.username ? "publicProfileOwnerHelp" : "profileFirstSave")}</p>
-      {profile.username && !profile.hidden
-        ? <Link className="profile-inline-link" href={profilePath(profile.username)} prefetch={false}>
-          {t("profileView")} <ProfileLinkStatus />
-        </Link>
-        : null}
-      <form className="stack" onSubmit={save} aria-label={t("publicProfile")}>
-        <label>
-          {t("profileUsername")}
-          <input name="username" required maxLength={60} value={username}
-            onChange={(event) => setUsername(event.target.value)}
-            readOnly={pending === "save"} autoCapitalize="none" spellCheck={false} autoComplete="off"
-            aria-describedby={describedBy("username")} aria-invalid={notice?.field === "username" || undefined} />
-        </label>
-        <p id="profile-username-hint" className="muted">{t("profileUsernameHint")}</p>
-        {profile.username && username.trim().toLowerCase() !== profile.username
-          ? <p className="notice">{t("profileRenameNotice")}</p>
-          : null}
-        <label>
-          {t("profileBio")}
-          <textarea name="bio" value={bio} onChange={(event) => {
-            setBio(event.target.value);
-            if (notice?.field === "bio") setNotice(null);
-          }} readOnly={pending === "save"} aria-describedby={`${describedBy("bio")} profile-bio-count`}
-            aria-invalid={bioTooLong || notice?.field === "bio" || undefined} />
-        </label>
-        <p id="profile-bio-hint" className="muted">{t("profileBioHint", { length: MAX_BIO_LENGTH })}</p>
-        <p id="profile-bio-count" className={bioTooLong ? "error" : "muted"}>
-          {t("profileBioCount", { count: bioCount, length: MAX_BIO_LENGTH })}
-        </p>
-        <button type="submit" className="coastal-button" aria-disabled={Boolean(pending)}>
-          {t(pending === "save" ? "saving" : "profileSave")}
-        </button>
-      </form>
-      <section className="stack profile-photo-editor" aria-labelledby="profile-picture-heading">
-        <h3 id="profile-picture-heading">{t("profileAvatar")}</h3>
-        {profile.hidden && profile.avatar_version ? <p className="muted">{t("profileAvatarHidden")}</p>
-          : <ProfileAvatar username={profile.username} version={profile.avatar_version} />}
-        {profile.username ? (
-          <form className="stack" onSubmit={upload} aria-label={t("profileAvatar")}>
-            <input ref={photoInput} type="file" name="avatar" required accept={AVATAR_TYPES.join(",")}
-              disabled={pending === "upload"} aria-labelledby="profile-picture-heading" aria-describedby={describedBy("avatar")}
-              aria-invalid={notice?.field === "avatar" || undefined} />
-            <p id="profile-avatar-hint" className="muted">{t("profileAvatarHelp")}</p>
-            <div className="action-row">
-              <button type="submit" className="secondary" aria-disabled={Boolean(pending)}>
-                {t(pending === "upload" ? "uploading" : profile.avatar_version ? "profileAvatarReplace" : "profileAvatarUpload")}
-              </button>
-              {profile.avatar_version || pending === "remove" ? (
-                <button type="button" className="secondary" aria-disabled={Boolean(pending)}
-                  onClick={(event) => {
-                    const button = event.currentTarget;
-                    void run("remove", async () => {
-                      if (await changeAvatar(null) && document.activeElement === button) photoInput.current?.focus();
-                    });
-                  }}>
-                  {t(pending === "remove" ? "profileAvatarRemoving" : "profileAvatarRemove")}
-                </button>
-              ) : null}
-            </div>
-          </form>
-        ) : <p className="muted">{t("profileAvatarNeedsUsername")}</p>}
-      </section>
-      {profile.username ? (
-        <section className="stack profile-visibility" aria-labelledby="profile-visibility-heading">
-          <h3 id="profile-visibility-heading">{t("profileVisibility")}</h3>
-          <div className="action-row">
-            <button type="button" className="secondary" aria-disabled={Boolean(pending)} onClick={() => {
-              if (!sending.current) visibilityDialog.current?.showModal();
-            }}>{t(profile.hidden ? "profileShow" : "profileHide")}</button>
+    <div className="profile-settings">
+      <section className="panel profile-details-panel" aria-labelledby="public-profile-heading">
+        <div className="profile-panel-head">
+          <h2 id="public-profile-heading">{t("publicProfile")}</h2>
+          {profile.username && !profile.hidden
+            ? <Link className="profile-inline-link" href={profilePath(profile.username)} prefetch={false}>
+              {t("profileView")} <ProfileLinkStatus />
+            </Link>
+            : null}
+        </div>
+        <p className="muted">{t(profile.hidden ? "profileHiddenHelp"
+          : profile.username ? "publicProfileOwnerHelp" : "profileFirstSave")}</p>
+        <form className="stack" onSubmit={save} aria-label={t("publicProfile")} noValidate>
+          <label>
+            {t("profileUsername")}
+            <span className="input-affix">
+              <span aria-hidden="true">@</span>
+              <input ref={fields.username} name="username" required maxLength={60} value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                readOnly={pending === "save"} autoCapitalize="none" spellCheck={false} autoComplete="off"
+                aria-describedby={describedBy("username")} aria-invalid={notice?.field === "username" || undefined} />
+            </span>
+          </label>
+          <p id="profile-username-hint" className="muted">{t("profileUsernameHint")} {t("profileUsernameRulesHint")}</p>
+          {notice?.field === "username" && notice.error
+            ? <p id="profile-feedback" className="error" role="alert">{t(notice.message)}</p> : null}
+          {profile.username && username.trim().toLowerCase() !== profile.username
+            ? <p className="notice">{t("profileRenameNotice")}</p>
+            : null}
+          <label>
+            {t("profileBio")}
+            <textarea ref={fields.bio} name="bio" value={bio} onChange={(event) => {
+              setBio(event.target.value);
+              if (notice?.field === "bio") setNotice(null);
+            }} readOnly={pending === "save"} aria-describedby={`${describedBy("bio")} profile-bio-count`}
+              aria-invalid={bioTooLong || notice?.field === "bio" || undefined} />
+          </label>
+          <div className="profile-bio-meta">
+            <p id="profile-bio-hint" className="muted">{t("profileBioHint", { length: MAX_BIO_LENGTH })}</p>
+            <p id="profile-bio-count" className={bioTooLong ? "error" : "muted"}>
+              {t("profileBioCount", { count: bioCount, length: MAX_BIO_LENGTH })}
+            </p>
           </div>
-          <dialog ref={visibilityDialog} className="panel" aria-labelledby="profile-visibility-title"
-            aria-describedby="profile-visibility-description">
-            <div className="stack">
-              <h3 id="profile-visibility-title">{t(profile.hidden ? "profileShow" : "profileHide")}</h3>
-              <p id="profile-visibility-description">{t(profile.hidden ? "profileShowHelp" : "profileHideHelp")}</p>
+          {notice?.field === "bio" && notice.error
+            ? <p id="profile-feedback" className="error" role="alert">{t(notice.message)}</p> : null}
+          <label>
+            {t("profileInstagram")}
+            <span className="input-affix">
+              <span aria-hidden="true">@</span>
+              <input ref={fields.instagram} name="instagram" maxLength={60} value={instagram}
+                onChange={(event) => {
+                  setInstagram(event.target.value);
+                  if (notice?.field === "instagram") setNotice(null);
+                }}
+                readOnly={pending === "save" || pending === "instagram"} autoCapitalize="none" spellCheck={false}
+                autoComplete="off"
+                aria-describedby={showInstagramFieldError ? "profile-instagram-hint profile-feedback" : "profile-instagram-hint"}
+                aria-invalid={showInstagramFieldError || undefined} />
+            </span>
+          </label>
+          <p id="profile-instagram-hint" className="muted">{t("profileInstagramHint")}</p>
+          {showInstagramFieldError && notice?.error
+            ? <p id="profile-feedback" className="error" role="alert">{t(notice.message)}</p> : null}
+          <div className="action-row">
+            <button type="submit" className="coastal-button" aria-disabled={Boolean(pending)}>
+              {t(pending === "save" ? "saving" : "profileSave")}
+            </button>
+            {profile.instagram ? (
+              <button type="button" className="secondary" aria-disabled={Boolean(pending)} onClick={removeInstagram}>
+                {t(pending === "instagram" ? "profileInstagramRemoving" : "profileInstagramRemove")}
+              </button>
+            ) : null}
+          </div>
+        </form>
+        {feedback("details")}
+      </section>
+      <div className="profile-side">
+        <section className="panel profile-photo-editor" aria-labelledby="profile-picture-heading">
+          <h2 id="profile-picture-heading">{t("profileAvatar")}</h2>
+          <div className="profile-photo-row">
+            {profile.hidden && profile.avatar_version ? <p className="muted">{t("profileAvatarHidden")}</p>
+              : <ProfileAvatar username={profile.username} version={profile.avatar_version} />}
+            <p id="profile-avatar-hint" className="muted">{t(profile.username ? "profileAvatarHelp" : "profileAvatarNeedsUsername")}</p>
+          </div>
+          {profile.username ? (
+            <form className="stack" onSubmit={upload} aria-label={t("profileAvatar")}>
+              <input ref={photoInput} type="file" name="avatar" required accept={AVATAR_TYPES.join(",")}
+                disabled={pending === "upload"} aria-labelledby="profile-picture-heading" aria-describedby={describedBy("avatar")}
+                aria-invalid={notice?.field === "avatar" || undefined} />
               <div className="action-row">
-                <button type="button" className="secondary" autoFocus onClick={() => visibilityDialog.current?.close()}>
-                  {t("profileVisibilityCancel")}
+                <button type="submit" className="secondary" aria-disabled={Boolean(pending)}>
+                  {t(pending === "upload" ? "uploading" : profile.avatar_version ? "profileAvatarReplace" : "profileAvatarUpload")}
                 </button>
-                <button type="button" className={profile.hidden ? "coastal-button" : "danger"} onClick={confirmVisibility}>
-                  {t(profile.hidden ? "profileShow" : "profileHide")}
-                </button>
+                {profile.avatar_version || pending === "remove" ? (
+                  <button type="button" className="text-button" aria-disabled={Boolean(pending)}
+                    onClick={(event) => {
+                      const button = event.currentTarget;
+                      void run("remove", async () => {
+                        if (await changeAvatar(null) && document.activeElement === button) photoInput.current?.focus();
+                      });
+                    }}>
+                    {t(pending === "remove" ? "profileAvatarRemoving" : "profileAvatarRemove")}
+                  </button>
+                ) : null}
               </div>
-            </div>
-          </dialog>
+            </form>
+          ) : null}
+          {feedback("photo")}
         </section>
-      ) : null}
-      {notice ? <p id="profile-feedback" tabIndex={-1} className={notice.error ? "error" : "ok"}
-        role={notice.error ? "alert" : "status"}>{t(notice.message)}</p> : null}
+        {profile.username ? (
+          <section className="panel profile-visibility" aria-labelledby="profile-visibility-heading">
+            <h2 id="profile-visibility-heading">{t("profileVisibility")}</h2>
+            <p className="profile-status"><span className={`badge ${profile.hidden ? "hidden" : "published"}`}>
+              {t(profile.hidden ? "profileStatusHidden" : "profileStatusPublic")}</span></p>
+            <p className="muted">{t(profile.hidden ? "profileHiddenHelp" : "profileVisibilityPublicHelp")}</p>
+            <div className="action-row">
+              <button type="button" className="secondary" aria-disabled={Boolean(pending)} onClick={() => {
+                if (!sending.current) visibilityDialog.current?.showModal();
+              }}>{t(profile.hidden ? "profileShow" : "profileHide")}</button>
+            </div>
+            <dialog ref={visibilityDialog} className="panel" aria-labelledby="profile-visibility-title"
+              aria-describedby="profile-visibility-description">
+              <div className="stack">
+                <h3 id="profile-visibility-title">{t(profile.hidden ? "profileShow" : "profileHide")}</h3>
+                <p id="profile-visibility-description">{t(profile.hidden ? "profileShowHelp" : "profileHideHelp")}</p>
+                <div className="action-row">
+                  <button type="button" className="secondary" autoFocus onClick={() => visibilityDialog.current?.close()}>
+                    {t("profileVisibilityCancel")}
+                  </button>
+                  <button type="button" className={profile.hidden ? "coastal-button" : "danger"} onClick={confirmVisibility}>
+                    {t(profile.hidden ? "profileShow" : "profileHide")}
+                  </button>
+                </div>
+              </div>
+            </dialog>
+            {feedback("visibility")}
+          </section>
+        ) : null}
+      </div>
     </div>
   );
 }

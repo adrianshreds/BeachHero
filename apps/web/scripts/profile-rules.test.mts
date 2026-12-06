@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderAvatar } from "../src/lib/profile/avatar.ts";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { instagramProfileUrl, parseInstagramHandle } from "../src/lib/profile/instagram.ts";
 import { countBioCharacters, MAX_AVATAR_INPUT_BYTES, parseUsername, validateBio } from "../src/lib/profile/rules.ts";
 import sharp from "sharp";
 import { readProfileBody } from "../src/lib/profile/body.ts";
@@ -44,4 +47,44 @@ test("avatar re-encoding produces only a bounded square with metadata removed", 
   await assert.rejects(renderAvatar(input, "image/png"));
   await assert.rejects(renderAvatar(Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"), "image/jpeg"));
   await assert.rejects(renderAvatar(input.subarray(0, 25), "image/jpeg"));
+});
+
+test("Instagram handles are bare, lowercase and safe to link", () => {
+  const accepted: [string, string | null][] = [
+    ["surf_cr", "surf_cr"], ["a", "a"], ["a.b_c", "a.b_c"], ["_x", "_x"], ["Surf.CR", "surf.cr"], ["@surf_cr", "surf_cr"],
+    ["  @Surf_CR \n", "surf_cr"], ["x".repeat(30), "x".repeat(30)], ["", null], ["   ", null], [null, null], [undefined, null],
+  ];
+  for (const [input, handle] of accepted) assert.deepEqual(parseInstagramHandle(input), { handle }, String(input));
+  for (const input of ["@", "@@x", ".x", "x.", "a..b", "x".repeat(31), "a b", "a/b", "a:b", "a?b", "a#b", "https://instagram.com/x",
+    "www.instagram.com/x", "ñandú", "x\ty", "x\u200b", "explore", "p", "reels", 5, {}, ["x"]]) {
+    assert.deepEqual(parseInstagramHandle(input), { error: "profileInstagramInvalid" }, String(input));
+  }
+  assert.equal(instagramProfileUrl("surf.cr"), "https://www.instagram.com/surf.cr/");
+  for (const unsafe of ["Surf", "a b", "a/b", "javascript:alert(1)", "x".repeat(31), "", null, undefined, 5, "https://x.test/"]) {
+    assert.equal(instagramProfileUrl(unsafe), null, String(unsafe));
+  }
+});
+
+test("reads and credits keep resolving older usernames: the naming policy is a write rule only", () => {
+  // parseUsername serves public pages, avatars and capture credits. It must not judge names.
+  for (const name of ["fuck_legacy", "adm1n", "n4z1"]) assert.deepEqual(parseUsername(name), { username: name });
+  assert.deepEqual(parseUsername("Fuck_Legacy"), { username: "fuck_legacy" });
+});
+
+function sourceFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? sourceFiles(path) : /\.(ts|tsx|css)$/.test(name) ? [path] : [];
+  });
+}
+
+test("no refused-name term ships in application source, so none can reach a browser", () => {
+  const migration = readFileSync(new URL("../../../supabase/migrations/20261206100000_profile_instagram_and_name_policy.sql", import.meta.url), "utf8");
+  const terms = [...migration.matchAll(/\('([a-z]+)', '(contains|whole)'\)/g)].map((match) => match[1]);
+  assert.ok(terms.length > 60, "The policy terms were not found in the migration");
+  const files = sourceFiles(new URL("../src", import.meta.url).pathname);
+  for (const file of files) {
+    const text = readFileSync(file, "utf8").toLowerCase();
+    for (const term of terms) assert.ok(!new RegExp(`\\b${term}\\b`).test(text), `${term} appears in ${file}`);
+  }
 });

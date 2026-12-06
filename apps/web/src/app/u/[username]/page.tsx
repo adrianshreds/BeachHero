@@ -8,7 +8,8 @@ import { formatDate } from "@/lib/beaches";
 import { translations } from "@/lib/i18n/messages";
 import { getLocale } from "@/lib/i18n/server";
 import { isUuid } from "@/lib/media/rules";
-import { parseCaptureCursor, profilePath, PROFILE_PAGE_SIZE, publicProfile } from "@/lib/profile/data";
+import { ownProfile, parseCaptureCursor, profilePath, PROFILE_PAGE_SIZE, publicProfile } from "@/lib/profile/data";
+import { instagramProfileUrl } from "@/lib/profile/instagram";
 import { parseUsername } from "@/lib/profile/rules";
 import "../../landing.css";
 
@@ -41,6 +42,10 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
   const { supabase, user } = await getViewer();
   const { data: profile, error } = await publicProfile(supabase, username, cursor, capture);
   if (!error && !profile) notFound();
+  // The owner sees a way back to settings. If that lookup fails the link is simply left out.
+  const isOwner = Boolean(user && profile && await ownProfile(supabase).then(
+    ({ data, error: ownError }) => !ownError && data?.username === profile.username, () => false));
+  const instagramUrl = profile ? instagramProfileUrl(profile.instagram) : null;
 
   const captures = profile?.captures.slice(0, PROFILE_PAGE_SIZE) ?? [];
   const last = profile && profile.captures.length > PROFILE_PAGE_SIZE ? captures.at(-1) : undefined;
@@ -52,9 +57,21 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
         {profile && !error ? (
           <header className="panel profile-heading">
             <ProfileAvatar username={profile.username} version={profile.avatar_version} />
-            <div className="workspace-heading">
+            <div className="workspace-heading profile-identity">
+              <p className="eyebrow">{t("publicProfile")}</p>
               <h1>@{profile.username}</h1>
               {profile.bio ? <p className="profile-bio">{profile.bio}</p> : null}
+              {instagramUrl && profile.instagram ? (
+                <a className="profile-social" href={instagramUrl} target="_blank" rel="noopener noreferrer nofollow ugc">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="5" /><circle cx="12" cy="12" r="4" /><circle cx="17.5" cy="6.5" r=".6" />
+                  </svg>
+                  <span>{t("profileInstagramLabel", { handle: profile.instagram })}</span>
+                  <span aria-hidden="true">↗</span>
+                  <span className="visually-hidden">{t("profileOpensNewTab")}</span>
+                </a>
+              ) : null}
+              {isOwner ? <Link className="profile-inline-link" href="/settings" prefetch={false}>{t("profileEdit")}</Link> : null}
             </div>
           </header>
         ) : <h1>{t("publicProfile")}</h1>}

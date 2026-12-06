@@ -1,3 +1,4 @@
+import { parseInstagramHandle } from "@/lib/profile/instagram";
 import { parseUsername, validateBio } from "@/lib/profile/rules";
 import { readProfileBody } from "@/lib/profile/body";
 import { authorizedProfileSubject, profileResponseHeaders as headers } from "@/lib/profile/request";
@@ -35,16 +36,29 @@ export async function PATCH(request: Request) {
     const bio = validateBio(fields.bio);
     if (bio.error) return failed(bio.error, 422);
 
+    // Instagram is changed only when the request carries it, so an older form can
+    // neither erase nor publish a saved handle.
+    const changesInstagram = Object.hasOwn(fields, "instagram");
+    const instagram = parseInstagramHandle(fields.instagram);
+    if (changesInstagram && instagram.error) return failed(instagram.error, 422);
+    const handle = instagram.handle ?? null;
+
     const { data, error } = await (await createClient()).rpc("save_public_profile", {
       p_username: username.username, p_bio: bio.bio,
+      p_instagram: changesInstagram ? handle : null, p_change_instagram: changesInstagram,
     });
     if (!error && data === "inactive") return new Response(null, { headers, status: 401 });
     if (!error && data === "taken") return failed("profileUsernameTaken", 409);
     if (!error && data === "reserved") return failed("profileUsernameReserved", 422);
+    if (!error && data === "inappropriate") return failed("profileUsernameInappropriate", 422);
     if (!error && data === "invalid") return failed("profileUsernameInvalid", 422);
+    if (!error && data === "instagram_invalid") return failed("profileInstagramInvalid", 422);
     if (!error && data === "bio_invalid") return failed("profileBioInvalid", 422);
     if (error || data !== "saved") return failed("profileSaveFailed", 503);
-    return Response.json({ username: username.username, bio: bio.bio }, { headers });
+    return Response.json({
+      username: username.username, bio: bio.bio,
+      ...changesInstagram ? { instagram: handle } : {},
+    }, { headers });
   } catch {
     return failed("profileSaveFailed", 503);
   }

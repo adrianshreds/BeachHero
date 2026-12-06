@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { createClient } from "@supabase/supabase-js";
 import sharp from "sharp";
+import { instagramProfileUrl, parseInstagramHandle } from "../src/lib/profile/instagram.ts";
 import { MAX_AVATAR_INPUT_BYTES } from "../src/lib/profile/rules.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
@@ -60,7 +61,7 @@ test("HERO-8: competing claims and private, replaceable avatar bytes follow cano
   const winner = results[0].data === "saved" ? first : second;
   const other = winner === first ? second : first;
   assert.deepEqual((await other.client.rpc("own_public_profile").single()).data, {
-    username: null, bio: null, avatar_version: null, hidden: false,
+    username: null, bio: null, avatar_version: null, hidden: false, instagram: null,
   });
   assert.ok((await save(guest, "anonymous")).error);
   const direct = await other.client.from("profiles").update({ username: "staff_name" }).eq("id", winner.id);
@@ -140,7 +141,8 @@ test("HERO-8: competing claims and private, replaceable avatar bytes follow cano
 
   const publicResult = await guest.rpc("public_profile", { p_username: handle }).single();
   assert.ifError(publicResult.error);
-  assert.deepEqual(Object.keys(publicResult.data).sort(), ["avatar_version", "bio", "captures", "username"]);
+  assert.deepEqual(Object.keys(publicResult.data).sort(), ["avatar_version", "bio", "captures", "instagram", "username"]);
+  assert.equal(publicResult.data.instagram, null);
   const page = await http(`${app}/u/${handle}`);
   assert.equal(page.status, 200);
   const payload = await page.text();
@@ -193,4 +195,150 @@ test("HERO-8: competing claims and private, replaceable avatar bytes follow cano
   assert.equal(fixtureSql("select count(*) from public.profiles where id = :'id';", { id: winner.id }), "0");
   assert.equal((await save(other.client, handle)).data, "saved", "Canonical deletion releases the username");
   ids.delete(winner.id);
+});
+
+test("HERO-8 follow-up: Instagram handle and username policy hold through the route, the RPC and the public page", {
+  skip: !process.env.APP_URL && "Requires the disposable app preview", timeout: 90_000,
+}, async (t) => {
+  const app = loopbackOrigin(process.env.APP_URL ?? "", "APP_URL");
+  const api = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
+  const database = process.env.SUPABASE_DB_URL ?? "";
+  assert.notEqual(fixtureDatabaseUrl(database).port, "54322", "Use a disposable preview stack");
+  const fixtureSql = createFixtureSql(database);
+  const publishable = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const service = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  assert.ok(publishable && service);
+  const opts = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(api) } };
+  const admin = createClient(api, service, opts);
+  const guest = createClient(api, publishable, opts);
+  const sessions = await createBetterAuthSessionFixture(app, fixtureSql);
+  const ids = new Set<string>();
+  t.after(async () => {
+    try {
+      await sessions.close();
+    } finally {
+      for (const id of ids) await deleteAccountAndMedia(admin, id);
+    }
+  });
+  const http = pinnedFetch(app);
+
+  const email = `hero8-policy-${randomUUID()}@example.test`;
+  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
+  assert.ifError(error);
+  assert.ok(data.user);
+  const id = data.user.id;
+  ids.add(id);
+  const client = createClient(api, publishable!, opts);
+  await signInFixtureByEmail(admin, client, email);
+  const cookie = await sessions.cookie(id, email);
+
+  // A username from before the policy, written straight into the table.
+  const legacy = `fuck_${randomUUID().slice(0, 8).replaceAll("-", "")}`;
+  fixtureSql("update public.profiles set username = :'name', bio = 'Before the policy' where id = :'id';", { id, name: legacy });
+
+  const patch = (body: unknown, origin = app, session: string | null = cookie) =>
+    http(app + "/api/profile", { method: "PATCH", headers: {
+      Origin: origin, "Content-Type": "application/json", ...session ? { Cookie: session } : {},
+    }, body: JSON.stringify(body) });
+  const own = async () => (await client.rpc("own_public_profile").single()).data as
+    { username: string | null; bio: string | null; instagram: string | null; hidden: boolean };
+  const publicPage = async (name: string) => {
+    const response = await http(`${app}/u/${name}`);
+    return { status: response.status, html: await response.text() };
+  };
+  const link = (handle: string) => `href="https://www.instagram.com/${handle}/"`;
+
+  // The legacy name saves again unchanged, so the settings form works for old accounts.
+  let result = await patch({ username: legacy.toUpperCase(), bio: "Edited bio" });
+  assert.equal(result.status, 200, "A legacy name must stay editable");
+  assert.equal((await own()).bio, "Edited bio");
+  assert.equal((await patch({ username: legacy, bio: "x" }, "https://example.invalid")).status, 403);
+  assert.equal((await patch({ username: legacy, bio: "x", instagram: "surf_cr" }, app, null)).status, 401);
+
+  // A handle: saved without @ and in lowercase, public only through the profile, and removable.
+  result = await patch({ username: legacy, bio: "Edited bio", instagram: " @Surf.CR " });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { username: legacy, bio: "Edited bio", instagram: "surf.cr" });
+  assert.equal((await own()).instagram, "surf.cr");
+  let page = await publicPage(legacy);
+  assert.equal(page.status, 200);
+  assert.ok(page.html.includes(link("surf.cr")), "The profile links to the validated handle");
+  const anchor = page.html.match(/<a [^>]*instagram\.com[^>]*>/)?.[0] ?? "";
+  assert.ok(anchor.includes('target="_blank"') && anchor.includes('rel="noopener noreferrer nofollow ugc"'), anchor);
+  // The page's own data payload repeats the link; nothing else may reference Instagram, and nothing loads from it.
+  assert.deepEqual([...new Set(page.html.match(/https:\/\/[^\s"'<>\\]*instagram\.com[^\s"'<>\\]*/g) ?? [])], ["https://www.instagram.com/surf.cr/"]);
+  assert.doesNotMatch(page.html, /<(iframe|img|script|link|embed)[^>]*instagram\.com/i, "No embed or resource loads from Instagram");
+  assert.equal((await guest.rpc("public_profile", { p_username: legacy }).single()).data?.instagram, "surf.cr");
+
+  // An older two-field request neither erases nor changes it.
+  assert.equal((await patch({ username: legacy, bio: "Two fields" })).status, 200);
+  assert.equal((await own()).instagram, "surf.cr");
+  assert.equal(
+    (await client.rpc("save_public_profile", { p_username: legacy, p_bio: "Direct two fields" })).data, "saved");
+  assert.equal((await own()).instagram, "surf.cr");
+
+  // Refused handles change nothing and return a field error.
+  for (const bad of ["https://instagram.com/x", "a b", "a/b", "a..b", ".x", "x.", "x".repeat(31), "ñandú", "@", "explore", 5, {}]) {
+    result = await patch({ username: legacy, bio: "Changed", instagram: bad });
+    assert.equal(result.status, 422, String(bad));
+    assert.deepEqual(await result.json(), { error: "profileInstagramInvalid" });
+  }
+  assert.equal((await own()).bio, "Direct two fields");
+  assert.equal((await own()).instagram, "surf.cr");
+
+  // The same format rules in the database as in the browser parser, on the same samples.
+  const samples = ["surf_cr", "a", "a.b_c", "_x", "Surf.CR", "@surf_cr", "  spaced  ", "x".repeat(30), "x".repeat(31),
+    "a..b", ".a", "a.", "a b", "a/b", "ñandú", "@@x", "p", "reel", "9", "A_B.C-D"];
+  for (const sample of samples) {
+    const expected = parseInstagramHandle(sample);
+    const saved = await client.rpc("save_public_profile", {
+      p_username: legacy, p_bio: "Samples", p_instagram: sample, p_change_instagram: true });
+    assert.ifError(saved.error);
+    if (expected.error) assert.equal(saved.data, "instagram_invalid", sample);
+    else {
+      assert.equal(saved.data, "saved", sample);
+      assert.equal((await own()).instagram, expected.handle, sample);
+      if (expected.handle) assert.equal(instagramProfileUrl(expected.handle), `https://www.instagram.com/${expected.handle}/`);
+    }
+  }
+  assert.equal(instagramProfileUrl("https://instagram.com/x"), null);
+  assert.equal(instagramProfileUrl("a b"), null);
+  assert.equal(instagramProfileUrl(null), null);
+
+  // A hidden profile publishes nothing, then removal removes the link.
+  assert.equal((await patch({ username: legacy, bio: "Visible", instagram: "surf.cr" })).status, 200);
+  assert.equal((await client.rpc("set_public_profile_hidden", { p_hidden: true })).data, "saved");
+  assert.equal((await publicPage(legacy)).status, 404);
+  assert.equal((await guest.rpc("public_profile", { p_username: legacy }).maybeSingle()).data, null);
+  assert.equal((await client.rpc("set_public_profile_hidden", { p_hidden: false })).data, "saved");
+  assert.ok((await publicPage(legacy)).html.includes(link("surf.cr")));
+  assert.equal((await patch({ username: legacy, bio: "Visible", instagram: null })).status, 200);
+  page = await publicPage(legacy);
+  assert.equal(page.status, 200);
+  assert.ok(!page.html.includes("instagram.com"), "A removed handle leaves no link");
+  assert.equal((await own()).instagram, null);
+
+  // New names: the route and a direct RPC call both apply the policy; refusals change nothing.
+  const refusals: [string, string][] = [
+    ["f_u_c_k_you", "profileUsernameInappropriate"], ["N1gger_surf", "profileUsernameInappropriate"],
+    ["hij0_de_puta", "profileUsernameInappropriate"], ["admin", "profileUsernameReserved"],
+    ["b34chh3r0", "profileUsernameReserved"], ["moderator_cr", "profileUsernameReserved"],
+  ];
+  for (const [name, code] of refusals) {
+    result = await patch({ username: name, bio: "Nope" });
+    assert.equal(result.status, 422, name);
+    assert.deepEqual(await result.json(), { error: code });
+    const direct = await client.rpc("save_public_profile", { p_username: name, p_bio: "Nope" });
+    assert.equal(direct.data, code === "profileUsernameReserved" ? "reserved" : "inappropriate", name);
+  }
+  assert.equal((await own()).username, legacy);
+  assert.equal((await own()).bio, "Visible");
+  for (const name of ["dominical", "scunthorpe_fc", "playa_conchal"]) {
+    const free = `${name}_${randomUUID().slice(0, 6)}`.slice(0, 30);
+    result = await patch({ username: free, bio: "Fine" });
+    assert.equal(result.status, 200, name);
+    assert.equal((await own()).username, free);
+  }
+  // A name that has been given up is judged as a new name.
+  assert.equal((await patch({ username: legacy, bio: "Back" })).status, 422);
 });

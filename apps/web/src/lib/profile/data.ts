@@ -3,7 +3,10 @@ import { isUuid } from "@/lib/media/rules";
 import { parseUsername } from "./rules";
 
 export type ProfileCredit = { username: string; avatar_version: string | null };
-export type OwnProfile = { username: string | null; bio: string | null; avatar_version: string | null; hidden: boolean };
+export type OwnProfile = {
+  username: string | null; bio: string | null; avatar_version: string | null; hidden: boolean;
+  instagram: string | null;
+};
 export type ProfileCapture = {
   id: string;
   kind: "photo" | "clip";
@@ -13,7 +16,7 @@ export type ProfileCapture = {
   published_at: string;
 };
 
-type PublicProfile = ProfileCredit & { bio: string | null; captures: ProfileCapture[] };
+type PublicProfile = ProfileCredit & { bio: string | null; captures: ProfileCapture[]; instagram: string | null };
 
 const CAPTURE_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const PUBLICATION_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;

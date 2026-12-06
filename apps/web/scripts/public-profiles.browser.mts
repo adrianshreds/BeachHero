@@ -52,7 +52,7 @@ test("HERO-8: account settings and capture credits lead to a bilingual public pr
 
   const firstMail = await signIn(owner, email, "/settings");
   await owner.getByRole("heading", { name: "Public profile" }).waitFor();
-  await owner.getByText("Your username, profile photo and bio are public.", { exact: false }).waitFor();
+  await owner.getByText("Your username, profile photo, bio and Instagram handle are public.", { exact: false }).waitFor();
   await owner.getByRole("heading", { name: "Password sign-in" }).waitFor();
   assert.equal(await owner.locator("[name=username]").inputValue(), "");
   assert.equal(await owner.getByRole("link", { name: "View public profile" }).count(), 0);
@@ -254,4 +254,170 @@ test("HERO-8: account settings and capture credits lead to a bilingual public pr
   await owner.getByRole("button", { name: "Save profile", exact: true }).click();
   await owner.waitForURL((next) => next.pathname === "/login" && next.searchParams.get("next") === "/settings");
   assert.equal((await guest.request.get(app + `/u/${expiredHandle}`)).status(), 404);
+});
+
+test("HERO-8 follow-up: Instagram handle, naming rules and the redesigned profile in both languages", { timeout: 120_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const inbox = localUrl("MAILPIT_URL");
+  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  assert.ok(key);
+  const admin = createClient(api, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: pinnedFetch(api) },
+  });
+  const sql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
+  const accountFor = (email: string) => sql(`select i.account_id from beachhero_private.better_auth_identities i
+    join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
+  const mailboxes = fixtureMailboxes(accountFor, (id) => deleteAccountAndMedia(admin, id));
+  t.after(() => mailboxes.cleanUp());
+  const email = mailboxes.next("hero8-instagram");
+  const browser = await launchTestBrowser(t);
+  const phone = await newMobilePage(browser, { width: 375, height: 844 });
+  const guest = await newMobilePage(browser, { width: 390, height: 844 });
+  const desktop = await browser.newPage({ viewport: { width: 1280, height: 860 }, locale: "en-US", hasTouch: true });
+  desktop.setDefaultTimeout(8_000);
+
+  // Nothing on any page may call Instagram.
+  const outbound: string[] = [];
+  for (const page of [phone, guest, desktop]) {
+    page.on("request", (request) => { if (/instagram\.com/.test(new URL(request.url()).hostname)) outbound.push(request.url()); });
+    await page.route(/^https?:\/\/([^/]*\.)?instagram\.com\//, (route) => route.abort());
+  }
+
+  await phone.goto(app + "/login?next=" + encodeURIComponent("/settings"));
+  await requestLink(phone, email);
+  const phoneMail = await mailLink(inbox, app, email);
+  await redeem(phone, phoneMail.link, "/settings");
+  const accountId = accountFor(email);
+  assert.ok(accountId);
+  // An account whose username predates the naming rules, written straight into the table.
+  const legacy = `fuck_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  sql("update public.profiles set username = :'name', bio = 'Before the rules' where id = :'id';", { id: accountId, name: legacy });
+  await phone.reload();
+  assert.equal(await phone.locator("[name=username]").inputValue(), legacy);
+  assert.equal(await phone.locator("[name=instagram]").inputValue(), "");
+
+  // Layout: the profile settings are one column on a phone and two on a desktop, without overflow.
+  await assertNoOverflow(phone);
+  const columns = (page: Page) => page.locator(".profile-settings").evaluate((grid) =>
+    getComputedStyle(grid).gridTemplateColumns.split(" ").length);
+  assert.equal(await columns(phone), 1);
+  await phone.getByRole("heading", { name: "Public profile", level: 2 }).waitFor();
+  await phone.getByRole("heading", { name: "Profile photo", level: 2 }).waitFor();
+  await phone.getByRole("heading", { name: "Profile visibility", level: 2 }).waitFor();
+
+  // Keyboard: Tab reaches username, bio, Instagram and Save, in that order, and Enter in the handle field submits.
+  await phone.locator("[name=username]").focus();
+  const focusOrder: string[] = [];
+  for (let step = 0; step < 4; step++) {
+    focusOrder.push(await phone.evaluate(() => document.activeElement?.getAttribute("name") ?? document.activeElement?.textContent ?? ""));
+    await phone.keyboard.press("Tab");
+  }
+  assert.deepEqual(focusOrder, ["username", "bio", "instagram", "Save profile"]);
+
+  // A legacy name saves unchanged with a handle. Handle errors sit by the field, in both languages, and keep input.
+  await phone.locator("[name=instagram]").fill("https://instagram.com/surf");
+  await phone.getByRole("button", { name: "Save profile", exact: true }).click();
+  const handleError = phone.getByRole("alert").filter({ hasText: "Enter a handle of up to 30 letters, numbers, periods or underscores. You may start with @." });
+  await handleError.waitFor();
+  const handleInput = phone.locator("[name=instagram]");
+  assert.equal(await handleInput.inputValue(), "https://instagram.com/surf");
+  assert.equal(await handleInput.getAttribute("aria-invalid"), "true");
+  assert.match((await handleInput.getAttribute("aria-describedby")) ?? "", /profile-instagram-hint.*profile-feedback/);
+  await phone.waitForFunction(() => document.activeElement?.getAttribute("name") === "instagram");
+  await choose(phone, "es-CR");
+  await phone.getByRole("alert").filter({ hasText: "Ingrese un usuario de hasta 30 letras, números, puntos o guiones bajos. Puede empezar con @." }).waitFor();
+  assert.equal(await handleInput.inputValue(), "https://instagram.com/surf", "A language switch keeps the unsaved handle");
+  await assertNoOverflow(phone);
+  await handleInput.fill("  @Surf.CR ");
+  await phone.keyboard.press("Enter");
+  await phone.getByRole("status").filter({ hasText: "Se guardó el perfil." }).waitFor();
+  assert.equal(await handleInput.inputValue(), "surf.cr");
+  assert.equal(await phone.locator("[name=username]").inputValue(), legacy, "The legacy username saved as it was");
+
+  // Public page: the link is built from the handle, safe, labelled in both languages, and nothing calls Instagram.
+  const profile = app + `/u/${legacy}`;
+  await guest.goto(profile);
+  const social = guest.getByRole("link", { name: /Instagram · @surf\.cr/ });
+  await social.waitFor();
+  assert.equal(await social.getAttribute("href"), "https://www.instagram.com/surf.cr/");
+  assert.equal(await social.getAttribute("target"), "_blank");
+  assert.equal(await social.getAttribute("rel"), "noopener noreferrer nofollow ugc");
+  assert.match((await social.textContent()) ?? "", /\(opens in a new tab\)/);
+  await assertNoOverflow(guest);
+  await choose(guest, "es-CR");
+  await guest.getByRole("link", { name: /Instagram · @surf\.cr.*se abre en una pestaña nueva/ }).waitFor();
+  assert.deepEqual(outbound, [], "The profile made no request to Instagram");
+  assert.equal(await guest.getByRole("link", { name: "Editar perfil" }).count(), 0, "Guests get no edit link");
+  assert.equal((await guest.locator(".public-profile h1").textContent()), `@${legacy}`);
+
+  // The owner sees the way back to settings on their own public page.
+  await phone.goto(profile);
+  await phone.getByRole("link", { name: "Editar perfil" }).waitFor();
+
+  // New names are checked on the server: generic field error, input kept, and the saved profile unchanged.
+  await phone.goto(app + "/settings");
+  await phone.locator("[name=username]").fill("f_u_c_k_you");
+  await phone.locator("[name=bio]").fill("Typed bio is kept");
+  await phone.getByRole("button", { name: "Guardar perfil", exact: true }).click();
+  await phone.getByRole("alert").filter({ hasText: "Ese nombre de usuario no se puede usar. Pruebe con otro." }).waitFor();
+  assert.equal(await phone.locator("[name=username]").inputValue(), "f_u_c_k_you");
+  assert.equal(await phone.locator("[name=bio]").inputValue(), "Typed bio is kept");
+  assert.equal(await phone.locator("[name=username]").getAttribute("aria-invalid"), "true");
+  await phone.waitForFunction(() => document.activeElement?.getAttribute("name") === "username");
+  await choose(phone, "en");
+  await phone.getByRole("alert").filter({ hasText: "That username can’t be used. Try a different one." }).waitFor();
+  await phone.locator("[name=username]").fill("b34chh3r0");
+  await phone.getByRole("button", { name: "Save profile", exact: true }).click();
+  await phone.getByRole("alert").filter({ hasText: "That username is reserved. Choose another." }).waitFor();
+  const fresh = "pura_" + randomUUID().replaceAll("-", "").slice(0, 10);
+  await phone.locator("[name=username]").fill(fresh);
+  await phone.getByRole("button", { name: "Save profile", exact: true }).click();
+  await phone.getByRole("status").filter({ hasText: "Profile saved." }).waitFor();
+  assert.equal(await phone.locator("[name=instagram]").inputValue(), "surf.cr", "A rename keeps the handle");
+  assert.equal((await guest.request.get(profile)).status(), 404, "The old username no longer points here");
+  assert.ok((await (await guest.request.get(app + `/u/${fresh}`)).text()).includes("https://www.instagram.com/surf.cr/"));
+
+  // Longest values do not overflow a phone, in either language, or the desktop layout.
+  const longName = "x".repeat(30);
+  await phone.locator("[name=username]").fill(longName);
+  await phone.locator("[name=bio]").fill("w".repeat(280));
+  await phone.locator("[name=instagram]").fill("a".repeat(15) + "." + "b".repeat(14));
+  await phone.getByRole("button", { name: "Save profile", exact: true }).click();
+  await phone.getByRole("status").filter({ hasText: "Profile saved." }).waitFor();
+  await assertNoOverflow(phone);
+  await guest.goto(app + `/u/${longName}`);
+  await assertNoOverflow(guest);
+  await choose(guest, "en");
+  await assertNoOverflow(guest);
+  await guest.getByRole("link", { name: /Instagram · @a{15}\.b{14}/ }).waitFor();
+  await desktop.goto(app + "/login?next=" + encodeURIComponent("/settings"));
+  await requestLink(desktop, email);
+  await redeem(desktop, (await mailLink(inbox, app, email, phoneMail.id)).link, "/settings");
+  await desktop.getByRole("heading", { name: "Public profile", level: 2 }).waitFor();
+  assert.equal(await columns(desktop), 2);
+  await assertNoOverflow(desktop);
+  await desktop.goto(app + `/u/${longName}`);
+  await assertNoOverflow(desktop);
+
+  // Removing the handle removes the link; hiding the profile removes the page.
+  await phone.getByRole("button", { name: "Remove Instagram handle", exact: true }).click();
+  await phone.getByRole("status").filter({ hasText: "Instagram handle removed." }).waitFor();
+  assert.equal(await phone.locator("[name=instagram]").inputValue(), "");
+  await phone.waitForFunction(() => document.activeElement?.getAttribute("name") === "instagram");
+  assert.equal(await phone.getByRole("button", { name: "Remove Instagram handle" }).count(), 0);
+  await guest.reload();
+  assert.equal(await guest.getByRole("link", { name: /Instagram/ }).count(), 0);
+  await phone.locator("[name=instagram]").fill("again_here");
+  await phone.getByRole("button", { name: "Save profile", exact: true }).click();
+  await phone.getByRole("status").filter({ hasText: "Profile saved." }).waitFor();
+  await guest.reload();
+  await guest.getByRole("link", { name: /Instagram · @again_here/ }).waitFor();
+  await phone.getByRole("button", { name: "Hide public profile", exact: true }).click();
+  await phone.getByRole("dialog").getByRole("button", { name: "Hide public profile", exact: true }).click();
+  await phone.getByRole("status").filter({ hasText: "Your profile is hidden." }).waitFor();
+  assert.equal((await guest.goto(app + `/u/${longName}`))?.status(), 404);
+  assert.equal(await phone.locator("[name=instagram]").inputValue(), "again_here", "Hidden profiles keep their saved handle");
+  assert.deepEqual(outbound, [], "No page requested Instagram");
 });

@@ -1101,3 +1101,5 @@ rollback;
 \ir shaka_reactions.sql
 
 \ir public_profiles.sql
+
+\ir profile_name_policy.sql

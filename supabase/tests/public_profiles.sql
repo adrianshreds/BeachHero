@@ -12,7 +12,7 @@ do $$ begin
     or has_column_privilege('authenticated', 'public.profiles', 'bio', 'UPDATE')
     or has_column_privilege('authenticated', 'public.profiles', 'public_profile_hidden', 'UPDATE')
     or has_function_privilege('anon', 'public.set_public_profile_hidden(boolean)', 'EXECUTE')
-    or has_function_privilege('anon', 'public.save_public_profile(text,text)', 'EXECUTE')
+    or has_function_privilege('anon', 'public.save_public_profile(text,text,text,boolean)', 'EXECUTE')
     or has_function_privilege('anon', 'public.own_public_profile()', 'EXECUTE')
     or has_table_privilege('authenticated', 'beachhero_private.profile_avatars', 'INSERT,UPDATE,DELETE,SELECT')
     or has_function_privilege('authenticated', 'beachhero_private.write_profile_avatar(text,bytea)', 'EXECUTE')

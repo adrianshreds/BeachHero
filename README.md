@@ -357,6 +357,36 @@ direct table or Storage grants. The existing account deletion workflow
 hides the public profile as soon as deletion begins, then removes the profile
 and its avatar when the account deletion finishes.
 
+### Instagram handle and username rules
+
+Settings has one save for username, bio and an optional Instagram handle, a
+separate photo editor and separate visibility controls. The handle is optional,
+accepts a leading `@`, is stored lowercase without it, and can be removed by
+saving it blank. A visible profile shows one outbound link
+(`https://www.instagram.com/<handle>/`, opens in a new tab with
+`noopener noreferrer nofollow ugc`). The app never contacts Instagram, does not
+embed anything from it and does not check that the handle belongs to the
+account holder. A hidden profile shows no link and keeps the saved handle.
+
+New or changed usernames are checked on the server in
+`beachhero_private.profile_name_check` (English and Costa Rican Spanish terms,
+common letter/number swaps, separators, repeats and reserved or
+brand/staff-looking names). `save_public_profile` is the only authenticated
+writer, so the direct RPC and the HTTP route follow the same rule. Names that
+already exist are never re-judged: reads, links, photos and capture credits keep
+working and a legacy name can be saved unchanged while editing bio or handle.
+Bios and Instagram handles are not name-checked, only the handle format and link
+are validated. Apply `20261206100000_profile_instagram_and_name_policy.sql`
+after the earlier profile migrations. The old two-argument
+`save_public_profile` is replaced by a version whose extra arguments default so
+an older two-field save still works and never erases a saved handle.
+
+Limits: the list is a small high-confidence English/es-CR set, not a complete
+filter; other languages and creative evasions are not covered, and no existing
+username is scanned. The app has no profile report queue, moderator profile
+reset, profile deletion or appeal path. Reporting covers media only. The Spanish
+copy needs review by a native speaker.
+
 To roll back the app, use the prior build and leave the migration in place
 so any saved profiles and avatars are retained. The private avatar rows
 belong to their canonical accounts and need no separate file cleanup.
