@@ -14,6 +14,7 @@ import { AVATAR_TYPES, countBioCharacters, isAvatarType, MAX_AVATAR_INPUT_BYTES,
 
 type Operation = "save" | "upload" | "remove" | "visibility" | "instagram";
 type Field = "username" | "bio" | "instagram" | "avatar";
+type Patch = { username?: string; bio?: string; instagram?: string | null };
 type Notice = { message: MessageKey; error?: boolean; field?: Field };
 
 export function ProfileEditor({ initial }: { initial: OwnProfile }) {
@@ -73,16 +74,27 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
       setNotice({ message: handle.error, error: true, field: "instagram" });
       return;
     }
-    void run("save", async () => {
-      await saveDetails(String(form.get("username")), String(form.get("bio")), handle.handle, "profileSaved");
-    });
+    // Only what was edited in this form is sent, so nothing this tab merely remembers
+    // (a handle removed in another tab, an old username) is written back.
+    const nextUsername = String(form.get("username")).trim();
+    const nextBio = validateBio(form.get("bio")).bio ?? "";
+    const patch: Patch = {};
+    if (!profile.username || nextUsername.toLowerCase() !== profile.username.toLowerCase()) patch.username = nextUsername;
+    if (nextBio !== (profile.bio ?? "")) patch.bio = nextBio;
+    if ((handle.handle ?? null) !== (profile.instagram ?? null)) patch.instagram = handle.handle ?? null;
+    if (Object.keys(patch).length === 0) {
+      setNotice({ message: "profileSaved" });
+      return;
+    }
+    void run("save", () => saveDetails(patch, "profileSaved"));
   }
 
-  // One request carries every detail. Typed values stay in the form unless the save succeeds.
-  async function saveDetails(nextUsername: string, nextBio: string, handle: string | null, done: MessageKey) {
+  // The request names only the details being changed. The server answers with the saved
+  // profile: the form takes it for every detail that was sent or left unedited, and keeps
+  // what was typed elsewhere. Typed values also stay in the form when a save is refused.
+  async function saveDetails(patch: Patch, done: MessageKey) {
     const response = await fetch("/api/profile", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: nextUsername, bio: nextBio, instagram: handle }),
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
     });
     if (response.status === 401) return signIn();
     if (!response.ok) {
@@ -93,20 +105,28 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
       return;
     }
     const result = await response.json() as { username: string; bio: string | null; instagram: string | null };
+    const known = { username: profile.username ?? "", bio: profile.bio ?? "", instagram: profile.instagram ?? "" };
+    const latest = { username: result.username, bio: result.bio ?? "", instagram: result.instagram ?? "" };
+    let refreshed = false;
+    const take = (field: keyof typeof known, current: string, set: (value: string) => void) => {
+      const edited = current.trim() !== known[field].trim() && !(field in patch);
+      if (edited) return;
+      if (!(field in patch) && latest[field] !== known[field]) refreshed = true;
+      set(latest[field]);
+    };
+    take("username", username, setUsername);
+    take("bio", bio, setBio);
+    take("instagram", instagram, setInstagram);
     setProfile((previous) => ({ ...previous, username: result.username, bio: result.bio, instagram: result.instagram }));
-    if (done === "profileSaved") {
-      setUsername(result.username);
-      setBio(result.bio ?? "");
-    }
-    setInstagram(result.instagram ?? "");
-    setNotice({ message: done });
+    setNotice({ message: refreshed ? "profileSavedRefreshed" : done });
   }
 
-  // Removing the handle saves what is already saved, so unsaved edits elsewhere are not committed.
+  // Removing the handle sends the handle alone: whatever this tab remembers or has typed
+  // for the username and bio is neither saved nor overwritten.
   function removeInstagram() {
-    if (!profile.username || sending.current) return;
+    if (sending.current) return;
     void run("instagram", async () => {
-      await saveDetails(profile.username!, profile.bio ?? "", null, "profileInstagramRemoved");
+      await saveDetails({ instagram: null }, "profileInstagramRemoved");
       fields.instagram.current?.focus();
     });
   }

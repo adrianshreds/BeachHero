@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { createClient } from "@supabase/supabase-js";
+import { Client } from "pg";
 import sharp from "sharp";
 import { instagramProfileUrl, parseInstagramHandle } from "../src/lib/profile/instagram.ts";
 import { MAX_AVATAR_INPUT_BYTES } from "../src/lib/profile/rules.ts";
@@ -341,4 +342,182 @@ test("HERO-8 follow-up: Instagram handle and username policy hold through the ro
   }
   // A name that has been given up is judged as a new name.
   assert.equal((await patch({ username: legacy, bio: "Back" })).status, 422);
+});
+
+test("HERO-8 follow-up: out-of-date forms, overlapping saves, the five innocent names and profile photos", {
+  skip: !process.env.APP_URL && "Requires the disposable app preview", timeout: 90_000,
+}, async (t) => {
+  const app = loopbackOrigin(process.env.APP_URL ?? "", "APP_URL");
+  const api = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
+  const database = process.env.SUPABASE_DB_URL ?? "";
+  assert.notEqual(fixtureDatabaseUrl(database).port, "54322", "Use a disposable preview stack");
+  const fixtureSql = createFixtureSql(database);
+  const publishable = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const service = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  assert.ok(publishable && service);
+  const opts = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(api) } };
+  const admin = createClient(api, service, opts);
+  const guest = createClient(api, publishable, opts);
+  const sessions = await createBetterAuthSessionFixture(app, fixtureSql);
+  const ids = new Set<string>();
+  const connections: Client[] = [];
+  t.after(async () => {
+    try {
+      await Promise.allSettled(connections.map((connection) => connection.end()));
+      await sessions.close();
+    } finally {
+      for (const id of ids) await deleteAccountAndMedia(admin, id);
+    }
+  });
+  const http = pinnedFetch(app);
+
+  const email = `hero8-stale-${randomUUID()}@example.test`;
+  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
+  assert.ifError(error);
+  assert.ok(data.user);
+  const id = data.user.id;
+  ids.add(id);
+  const client = createClient(api, publishable!, opts);
+  await signInFixtureByEmail(admin, client, email);
+  const cookie = await sessions.cookie(id, email);
+  const patch = (body: unknown) => http(app + "/api/profile", { method: "PATCH", headers: {
+    Origin: app, "Content-Type": "application/json", Cookie: cookie }, body: JSON.stringify(body) });
+  const own = async () => (await client.rpc("own_public_profile").single()).data as
+    { username: string | null; bio: string | null; instagram: string | null; avatar_version: string | null; hidden: boolean };
+  const publicPage = async (name: string) => {
+    const response = await http(`${app}/u/${name}`);
+    return { status: response.status, html: await response.text() };
+  };
+  const unique = randomUUID().replaceAll("-", "").slice(0, 8);
+  const name = `stale_${unique}`;
+
+  // Names that merely look like refused words are allowed; stretched spellings are not.
+  // (Each is judged on the authoritative write path: the route and the direct RPC.)
+  for (const innocent of ["penne_lover", "putto", "rappe", "kunta", "cys"]) {
+    const direct = await client.rpc("save_public_profile", { p_username: innocent, p_bio: "Innocent" });
+    assert.equal(direct.data, "saved", innocent);
+    assert.equal((await patch({ username: innocent })).status, 200, innocent);
+  }
+  for (const refused of ["kkkk", "kkkkk", "k_k_k_k", "fuuck", "kunt"]) {
+    assert.equal((await client.rpc("save_public_profile", { p_username: refused, p_bio: "No" })).data, "inappropriate", refused);
+    const result = await patch({ username: refused });
+    assert.equal(result.status, 422, refused);
+    assert.deepEqual(await result.json(), { error: "profileUsernameInappropriate" });
+  }
+  assert.equal((await own()).username, "cys", "Refusals changed nothing");
+
+  // A request must name something to change; each name is optional and the rest stays as it was.
+  assert.equal((await patch({})).status, 400);
+  let result = await patch({ username: name, bio: "First bio", instagram: "Old.Handle" });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { username: name, bio: "First bio", instagram: "old.handle" });
+
+  // Another tab removes the handle. This tab still shows it and only edits the bio:
+  // the request carries the bio alone, so the handle stays removed and is not republished.
+  result = await patch({ instagram: null });
+  assert.deepEqual(await result.json(), { username: name, bio: "First bio", instagram: null });
+  result = await patch({ bio: "Edited in a stale tab" });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { username: name, bio: "Edited in a stale tab", instagram: null });
+  let page = await publicPage(name);
+  assert.equal(page.status, 200);
+  assert.ok(!page.html.includes("instagram.com"), "A stale bio save republished the removed handle");
+
+  // The reverse: the handle is removed from a stale tab, whose username and bio are old.
+  assert.equal((await patch({ username: name, bio: "Newer bio", instagram: "back.again" })).status, 200);
+  result = await patch({ instagram: null });
+  assert.deepEqual(await result.json(), { username: name, bio: "Newer bio", instagram: null },
+    "Removing the handle must not rewrite the username or bio");
+  assert.deepEqual(await patch({ instagram: "again.handle" }).then((response) => response.json()),
+    { username: name, bio: "Newer bio", instagram: "again.handle" });
+  const renamed = `${name}_b`;
+  assert.equal((await patch({ username: renamed })).status, 200);
+  // A stale tab that still knows the old username and edits only the bio does not rename it back.
+  result = await patch({ bio: "Third bio" });
+  assert.deepEqual(await result.json(), { username: renamed, bio: "Third bio", instagram: "again.handle" });
+  assert.equal((await publicPage(name)).status, 404);
+  assert.ok((await publicPage(renamed)).html.includes('href="https://www.instagram.com/again.handle/"'));
+
+  // The earlier two-field call still works and keeps the handle, with the route's field flags unset.
+  const old = await client.rpc("save_public_profile", { p_username: renamed, p_bio: "Two fields" });
+  assert.equal(old.data, "saved");
+  assert.equal((await own()).instagram, "again.handle");
+  assert.equal((await own()).bio, "Two fields");
+
+  // Overlapping saves of different details both land, whichever runs first.
+  for (let round = 0; round < 6; round++) {
+    const [a, b] = await Promise.all([patch({ bio: `Bio ${round}` }), patch({ instagram: `Handle.${round}` })]);
+    assert.deepEqual([a.status, b.status], [200, 200]);
+    assert.deepEqual([(await own()).bio, (await own()).instagram], [`Bio ${round}`, `handle.${round}`]);
+  }
+  const [removed, edited] = await Promise.all([patch({ instagram: null }), patch({ bio: "Last bio" })]);
+  assert.deepEqual([removed.status, edited.status], [200, 200]);
+  assert.deepEqual([(await own()).bio, (await own()).instagram], ["Last bio", null]);
+  page = await publicPage(renamed);
+  assert.equal(page.status, 200);
+  assert.ok(!page.html.includes("instagram.com"), "Guests see no handle after the overlapping removal");
+
+  // Overlapping saves of the username: the owner row is locked before the saved name is
+  // read, so a save that follows another judges the name it finds, never the one just given up.
+  const legacy = `fuck_${unique}`;
+  fixtureSql("update public.profiles set username = :'name' where id = :'id';", { id, name: legacy });
+  assert.equal((await own()).username, legacy);
+  const connect = async () => {
+    const connection = new Client({ connectionString: fixtureDatabaseUrl(database).href });
+    await connection.connect();
+    connections.push(connection);
+    return connection;
+  };
+  const [first, second, observer] = [await connect(), await connect(), await connect()];
+  const asOwner = async (connection: Client) => {
+    await connection.query("begin");
+    await connection.query("set local role authenticated");
+    await connection.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ role: "authenticated", sub: id })]);
+  };
+  await asOwner(first);
+  await asOwner(second);
+  const clean = `clean_${unique}`;
+  // The first save renames the legacy name away and stays uncommitted.
+  assert.equal((await first.query("select public.save_public_profile($1, $2) as r", [clean, "Renamed"])).rows[0].r, "saved");
+  const { rows: [{ pid }] } = await second.query("select pg_backend_pid() as pid");
+  // The second save asks to go back to the legacy name, which only a stale reader would let through.
+  const back = second.query("select public.save_public_profile($1, $2) as r", [legacy, "Back again"]);
+  let waiting = false;
+  for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
+    waiting = (await observer.query("select wait_event_type from pg_stat_activity where pid = $1", [pid])).rows[0]?.wait_event_type === "Lock";
+    if (!waiting) await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(waiting, "The second save did not wait for the first");
+  await first.query("commit");
+  assert.equal((await back).rows[0].r, "inappropriate", "The legacy exception restored a name that had been given up");
+  await second.query("rollback");
+  assert.deepEqual([(await own()).username, (await own()).bio], [clean, "Renamed"]);
+  assert.equal((await publicPage(legacy)).status, 404);
+  assert.equal((await publicPage(clean)).status, 200);
+
+  // Profile photos: shown normally from the profile route, never through the image optimizer, gone when hidden.
+  const photo = await sharp({ create: { width: 64, height: 48, channels: 3, background: "teal" } }).jpeg().toBuffer();
+  const uploaded = await http(app + "/api/profile/avatar", { method: "PUT", headers: {
+    Origin: app, "Content-Type": "image/jpeg", Cookie: cookie }, body: photo });
+  assert.equal(uploaded.status, 200);
+  const { version } = await uploaded.json() as { version: string };
+  const source = `/api/profile/avatar/${clean}?v=${version}`;
+  const shown = await http(app + source);
+  assert.equal(shown.status, 200);
+  assert.equal(shown.headers.get("content-type"), "image/webp");
+  assert.equal(shown.headers.get("cache-control"), "private, no-store");
+  assert.ok((await publicPage(clean)).html.includes(`/api/profile/avatar/${clean}?v=${version}`));
+  const optimized = (url: string) => http(`${app}/_next/image?url=${encodeURIComponent(url)}&w=64&q=75`);
+  for (const url of [source, `/api/profile/avatar/${clean}`, `/api/media/${randomUUID()}?preview=card`,
+    `http://127.0.0.1:1${source}`, `//example.invalid${source}`]) {
+    const response = await optimized(url);
+    assert.notEqual(response.status, 200, `The image optimizer served ${url.split("?")[0]}`);
+    assert.ok(!(response.headers.get("content-type") ?? "").startsWith("image/"), "The optimizer returned an image");
+  }
+  assert.equal((await optimized("/coastal/beachhero-coastal.png")).status, 200, "Static brand images stay optimizable");
+  assert.equal((await client.rpc("set_public_profile_hidden", { p_hidden: true })).data, "saved");
+  assert.equal((await http(app + source)).status, 404, "A hidden profile's photo is gone");
+  assert.equal((await publicPage(clean)).status, 404);
+  assert.notEqual((await optimized(source)).status, 200);
+  assert.equal((await guest.rpc("public_profile_avatar", { p_username: clean, p_version: version })).data, null);
 });

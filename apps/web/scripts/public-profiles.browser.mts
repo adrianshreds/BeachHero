@@ -421,3 +421,117 @@ test("HERO-8 follow-up: Instagram handle, naming rules and the redesigned profil
   assert.equal(await phone.locator("[name=instagram]").inputValue(), "again_here", "Hidden profiles keep their saved handle");
   assert.deepEqual(outbound, [], "No page requested Instagram");
 });
+
+test("HERO-8 follow-up: two open tabs cannot republish a removed handle or rewrite the other's details", { timeout: 120_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const inbox = localUrl("MAILPIT_URL");
+  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  assert.ok(key);
+  const admin = createClient(api, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: pinnedFetch(api) },
+  });
+  const sql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
+  const accountFor = (email: string) => sql(`select i.account_id from beachhero_private.better_auth_identities i
+    join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
+  const mailboxes = fixtureMailboxes(accountFor, (id) => deleteAccountAndMedia(admin, id));
+  t.after(() => mailboxes.cleanUp());
+  const email = mailboxes.next("hero8-tabs");
+  const browser = await launchTestBrowser(t);
+  // One browser profile, one session, two tabs.
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "en-US", isMobile: true, hasTouch: true });
+  const tabA = await context.newPage();
+  const tabB = await context.newPage();
+  tabA.setDefaultTimeout(8_000);
+  tabB.setDefaultTimeout(8_000);
+  const guest = await newMobilePage(browser, { width: 390, height: 844 });
+  const input = (page: Page, name: string) => page.locator(`[name=${name}]`);
+  const save = async (page: Page, expected: string) => {
+    await page.getByRole("button", { name: "Save profile", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: expected }).waitFor();
+  };
+  const refreshed = "Saved. Your profile had changed in another tab, so the form now shows the latest.";
+  const handleLink = (page: Page) => page.getByRole("link", { name: /Instagram ·/ });
+
+  await tabA.goto(app + "/login?next=" + encodeURIComponent("/settings"));
+  await requestLink(tabA, email);
+  await redeem(tabA, (await mailLink(inbox, app, email)).link, "/settings");
+  const name = `two_tabs_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
+  await input(tabA, "username").fill(name);
+  await input(tabA, "bio").fill("First bio");
+  await input(tabA, "instagram").fill("@tab.one");
+  await save(tabA, "Profile saved.");
+  await tabB.goto(app + "/settings");
+  assert.equal(await input(tabB, "instagram").inputValue(), "tab.one");
+  await guest.goto(`${app}/u/${name}`);
+  await handleLink(guest).waitFor();
+
+  // 1. Tab B removes the handle. Tab A still shows it, and saves a new bio.
+  await tabB.getByRole("button", { name: "Remove Instagram handle", exact: true }).click();
+  await tabB.getByRole("status").filter({ hasText: "Instagram handle removed." }).waitFor();
+  assert.equal(await input(tabA, "instagram").inputValue(), "tab.one", "Tab A is out of date");
+  await input(tabA, "bio").fill("Bio from the out-of-date tab");
+  await save(tabA, refreshed);
+  assert.equal(await input(tabA, "instagram").inputValue(), "", "The form shows the handle is gone");
+  assert.equal(await input(tabA, "bio").inputValue(), "Bio from the out-of-date tab");
+  await tabA.reload();
+  assert.equal(await input(tabA, "instagram").inputValue(), "");
+  assert.equal(await input(tabA, "bio").inputValue(), "Bio from the out-of-date tab");
+  await guest.reload();
+  await guest.getByText("Bio from the out-of-date tab").waitFor();
+  assert.equal(await handleLink(guest).count(), 0, "Guests must not see a handle that was removed");
+
+  // 2. Tab A adds a handle and a newer bio. Tab B, out of date, removes the handle:
+  //    only the handle changes, and the draft typed in tab B stays unsaved.
+  await input(tabA, "instagram").fill("again.one");
+  await input(tabA, "bio").fill("Newer bio");
+  await save(tabA, "Profile saved.");
+  await tabB.reload();
+  assert.equal(await input(tabB, "instagram").inputValue(), "again.one");
+  assert.equal(await input(tabB, "bio").inputValue(), "Newer bio");
+  await input(tabA, "bio").fill("Newest bio");
+  await save(tabA, "Profile saved.");
+  await input(tabB, "bio").fill("A draft that was never saved");
+  await tabB.getByRole("button", { name: "Remove Instagram handle", exact: true }).click();
+  await tabB.getByRole("status").filter({ hasText: "Instagram handle removed." }).waitFor();
+  assert.equal(await input(tabB, "instagram").inputValue(), "");
+  assert.equal(await input(tabB, "bio").inputValue(), "A draft that was never saved", "Removing the handle keeps the draft");
+  await tabA.reload();
+  assert.equal(await input(tabA, "bio").inputValue(), "Newest bio", "Removing the handle did not save the other tab's draft or bio");
+  assert.equal(await input(tabA, "username").inputValue(), name);
+  await guest.reload();
+  await guest.getByText("Newest bio").waitFor();
+  assert.equal(await handleLink(guest).count(), 0);
+
+  // 3. Tab A renames the profile. Tab B, out of date, saves only a bio: the new name stays.
+  const renamed = `${name}_b`;
+  await input(tabA, "username").fill(renamed);
+  await save(tabA, "Profile saved.");
+  await input(tabB, "bio").fill("Bio saved after the rename");
+  assert.equal(await input(tabB, "username").inputValue(), name, "Tab B is out of date");
+  await save(tabB, refreshed);
+  assert.equal(await input(tabB, "username").inputValue(), renamed);
+  await tabA.reload();
+  assert.equal(await input(tabA, "username").inputValue(), renamed);
+  assert.equal(await input(tabA, "bio").inputValue(), "Bio saved after the rename");
+  assert.equal((await guest.goto(`${app}/u/${name}`))?.status(), 404, "The old name was not restored");
+  await guest.goto(`${app}/u/${renamed}`);
+  await guest.getByText("Bio saved after the rename").waitFor();
+  assert.equal(await handleLink(guest).count(), 0);
+
+  // 4. Both tabs save different details at once; both land.
+  await tabB.reload();
+  await input(tabA, "instagram").fill("both.tabs");
+  await input(tabB, "bio").fill("Bio from tab B");
+  await Promise.all([
+    tabA.getByRole("button", { name: "Save profile", exact: true }).click(),
+    tabB.getByRole("button", { name: "Save profile", exact: true }).click(),
+  ]);
+  await tabA.getByRole("status").first().waitFor();
+  await tabB.getByRole("status").first().waitFor();
+  await guest.reload();
+  await guest.getByText("Bio from tab B").waitFor();
+  await handleLink(guest).waitFor();
+  assert.equal(await handleLink(guest).getAttribute("href"), "https://www.instagram.com/both.tabs/");
+});

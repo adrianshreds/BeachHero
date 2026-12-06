@@ -31,21 +31,27 @@ export async function PATCH(request: Request) {
     const form: unknown = parseFields(input.bytes);
     if (!form || typeof form !== "object") return failed("profileSaveFailed", 400);
     const fields = form as Record<string, unknown>;
-    const username = parseUsername(fields.username);
-    if (username.error) return failed(username.error, 422);
-    const bio = validateBio(fields.bio);
-    if (bio.error) return failed(bio.error, 422);
-
-    // Instagram is changed only when the request carries it, so an older form can
-    // neither erase nor publish a saved handle.
+    // Each detail is changed only when the request carries it, so a form that is out of
+    // date (another tab removed the handle or renamed the profile) cannot write back
+    // values its owner did not touch. An older form sends username and bio and nothing
+    // else: that still saves both and neither erases nor publishes a saved handle.
+    const changesUsername = Object.hasOwn(fields, "username");
+    const changesBio = Object.hasOwn(fields, "bio");
     const changesInstagram = Object.hasOwn(fields, "instagram");
+    if (!changesUsername && !changesBio && !changesInstagram) return failed("profileSaveFailed", 400);
+    const username = changesUsername ? parseUsername(fields.username) : { username: null, error: undefined };
+    if (username.error) return failed(username.error, 422);
+    const bio = changesBio ? validateBio(fields.bio) : { bio: null, error: undefined };
+    if (bio.error) return failed(bio.error, 422);
     const instagram = parseInstagramHandle(fields.instagram);
     if (changesInstagram && instagram.error) return failed(instagram.error, 422);
     const handle = instagram.handle ?? null;
 
-    const { data, error } = await (await createClient()).rpc("save_public_profile", {
+    const supabase = await createClient();
+    const { data, error } = await supabase.rpc("save_public_profile", {
       p_username: username.username, p_bio: bio.bio,
       p_instagram: changesInstagram ? handle : null, p_change_instagram: changesInstagram,
+      p_change_username: changesUsername, p_change_bio: changesBio,
     });
     if (!error && data === "inactive") return new Response(null, { headers, status: 401 });
     if (!error && data === "taken") return failed("profileUsernameTaken", 409);
@@ -55,9 +61,13 @@ export async function PATCH(request: Request) {
     if (!error && data === "instagram_invalid") return failed("profileInstagramInvalid", 422);
     if (!error && data === "bio_invalid") return failed("profileBioInvalid", 422);
     if (error || data !== "saved") return failed("profileSaveFailed", 503);
+    // The saved state, so a form that was out of date shows what is really public now.
+    const { data: current } = await supabase.rpc("own_public_profile").single();
+    const saved = current as { username: string | null; bio: string | null; instagram: string | null } | null;
     return Response.json({
-      username: username.username, bio: bio.bio,
-      ...changesInstagram ? { instagram: handle } : {},
+      username: saved?.username ?? username.username,
+      bio: saved ? saved.bio : bio.bio,
+      instagram: saved ? saved.instagram : changesInstagram ? handle : null,
     }, { headers });
   } catch {
     return failed("profileSaveFailed", 503);

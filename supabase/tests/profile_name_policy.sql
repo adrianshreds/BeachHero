@@ -15,10 +15,10 @@ do $$ begin
     or has_function_privilege('authenticated', 'beachhero_private.clean_instagram_handle(text)', 'EXECUTE')
     or has_column_privilege('authenticated', 'public.profiles', 'instagram_handle', 'UPDATE')
     or has_column_privilege('anon', 'public.profiles', 'instagram_handle', 'SELECT')
-    or has_function_privilege('anon', 'public.save_public_profile(text,text,text,boolean)', 'EXECUTE')
-    or not has_function_privilege('authenticated', 'public.save_public_profile(text,text,text,boolean)', 'EXECUTE')
+    or has_function_privilege('anon', 'public.save_public_profile(text,text,text,boolean,boolean,boolean)', 'EXECUTE')
+    or not has_function_privilege('authenticated', 'public.save_public_profile(text,text,text,boolean,boolean,boolean)', 'EXECUTE')
     or exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-               where n.nspname = 'public' and p.proname = 'save_public_profile' and pronargs <> 4)
+               where n.nspname = 'public' and p.proname = 'save_public_profile' and pronargs <> 6)
   then raise exception 'FAIL: name policy privilege boundary or leftover save signature'; end if;
 end $$;
 
@@ -36,7 +36,10 @@ begin
       ('hitler', 'inappropriate'), ('k_k_k', 'inappropriate'), ('kys', 'inappropriate'), ('word_fuck_123', 'inappropriate'),
       ('hijueputa', 'inappropriate'), ('hij0_de_puta', 'inappropriate'), ('malparido', 'inappropriate'),
       ('m13rda', 'inappropriate'), ('pend3j0', 'inappropriate'), ('la_puta', 'inappropriate'), ('pvta', 'inappropriate'),
-      ('kabron', 'inappropriate'), ('kunt', 'inappropriate'), ('verga', 'inappropriate'), ('violador', 'inappropriate'),
+      ('kabron', 'inappropriate'), ('kunt', 'inappropriate'), ('kkkk', 'inappropriate'), ('kkkkk', 'inappropriate'),
+      ('k_k_k_k', 'inappropriate'), ('fuuck', 'inappropriate'), ('shiithead', 'inappropriate'), ('fagg', 'inappropriate'),
+      ('slutt', 'inappropriate'), ('peenis', 'inappropriate'), ('niggger', 'inappropriate'), ('assshole', 'inappropriate'),
+      ('biiitch', 'inappropriate'), ('fuckk', 'inappropriate'), ('puuuta', 'inappropriate'), ('verga', 'inappropriate'), ('violador', 'inappropriate'),
       -- impersonation of staff or the service
       ('admin', 'reserved'), ('Admin', 'reserved'), ('adm1n', 'reserved'), ('a_d_m_i_n', 'reserved'),
       ('beachhero', 'reserved'), ('b34chh3r0', 'reserved'), ('beachhero_support', 'reserved'), ('moderator_cr', 'reserved'),
@@ -48,6 +51,8 @@ begin
       ('scunthorpe', 'ok'), ('sussex', 'ok'), ('penistone', 'ok'), ('peninsula', 'ok'), ('computadora', 'ok'),
       ('vergara', 'ok'), ('calculo', 'ok'), ('pelota', 'ok'), ('pajaro', 'ok'), ('mae', 'ok'), ('dick_dale', 'ok'),
       ('kike', 'ok'), ('maricarmen', 'ok'), ('niger', 'ok'), ('shiitake', 'ok'), ('therapist', 'ok'),
+      ('penne_lover', 'ok'), ('putto', 'ok'), ('rappe', 'ok'), ('kunta', 'ok'), ('cys', 'ok'), ('kunta_kinte', 'ok'),
+      ('mass', 'ok'), ('hello_world', 'ok'), ('ross', 'ok'), ('cysteine', 'ok'), ('cyst', 'ok'), ('kyle', 'ok'), ('zoo', 'ok'),
       ('mod_squad', 'ok'), ('team_surf', 'ok'), ('wave_rider_99', 'ok'), ('pura_vida', 'ok'), ('surf_cr', 'ok')
     ) v(name, expect)
   ) r where expect <> got;
@@ -128,6 +133,30 @@ do $$ begin
   then raise exception 'FAIL: could not remove the handle'; end if;
   if (select instagram from public.own_public_profile()) is not null
   then raise exception 'FAIL: handle still present after removal'; end if;
+  -- Field flags: a save changes only what it names. This is what keeps a form that is out
+  -- of date (its handle was removed or its username changed in another tab) from writing
+  -- those values back.
+  if public.save_public_profile(null, null, 'back.in', true, false, false) <> 'saved'
+  then raise exception 'FAIL: handle-only save'; end if;
+  if (select instagram from public.own_public_profile()) is distinct from 'back.in'
+     or (select username from public.own_public_profile()) is distinct from 'fuck_legacy'
+     or (select bio from public.own_public_profile()) is distinct from 'Edited again'
+  then raise exception 'FAIL: a handle-only save changed something else'; end if;
+  if public.save_public_profile(null, null, '', true, false, false) <> 'saved'
+  then raise exception 'FAIL: handle-only removal'; end if;
+  if (select instagram from public.own_public_profile()) is not null
+     or (select username from public.own_public_profile()) is distinct from 'fuck_legacy'
+     or (select bio from public.own_public_profile()) is distinct from 'Edited again'
+  then raise exception 'FAIL: a handle-only removal changed something else'; end if;
+  if public.save_public_profile(null, 'Only the bio', null, false, false, true) <> 'saved'
+  then raise exception 'FAIL: bio-only save'; end if;
+  if (select instagram from public.own_public_profile()) is not null
+     or (select username from public.own_public_profile()) is distinct from 'fuck_legacy'
+     or (select bio from public.own_public_profile()) is distinct from 'Only the bio'
+  then raise exception 'FAIL: a bio-only save published the handle or changed the name'; end if;
+  if public.save_public_profile(null, repeat('x', 281), null, false, false, true) <> 'bio_invalid'
+     or public.save_public_profile('f_u_c_k_you', null, null, false, true, false) <> 'inappropriate'
+  then raise exception 'FAIL: field-only saves skipped validation'; end if;
   -- A new name must pass; the old one is no longer grandfathered once it has been given up.
   if public.save_public_profile('f_u_c_k_you', 'x') <> 'inappropriate'
      or public.save_public_profile('adm1n', 'x') <> 'reserved'
@@ -168,6 +197,9 @@ select set_config('request.jwt.claims', '{"role":"authenticated","sub":"61209000
 do $$ begin
   if (select count(*) from public.own_public_profile()) <> 1 or (select instagram from public.own_public_profile()) is not null
   then raise exception 'FAIL: a bare account reads an unexpected profile'; end if;
+  if public.save_public_profile(null, 'bio only', null, false, false, true) <> 'invalid'
+     or public.save_public_profile(null, null, 'someone', true, false, false) <> 'invalid'
+  then raise exception 'FAIL: a field-only save on an account without a username'; end if;
 end $$;
 reset role;
 do $$ begin

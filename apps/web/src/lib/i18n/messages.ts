@@ -307,6 +307,7 @@ export const messages = {
   profileBioInvalid: ["Enter a plain-text bio of 280 characters or fewer.", "Ingrese una biografía de hasta 280 caracteres en texto sin formato."],
   profileSave: ["Save profile", "Guardar perfil"],
   profileSaved: ["Profile saved.", "Se guardó el perfil."],
+  profileSavedRefreshed: ["Saved. Your profile had changed in another tab, so the form now shows the latest.", "Se guardó. Su perfil había cambiado en otra pestaña, así que el formulario muestra lo más reciente."],
   profileSaveFailed: ["Could not save your profile. Try again.", "No se pudo guardar su perfil. Intente de nuevo."],
   profileVisibility: ["Profile visibility", "Visibilidad del perfil"],
   profileHiddenHelp: ["Your profile is hidden. Your username stays reserved and you can show your profile again anytime.", "Su perfil está oculto. Su nombre de usuario sigue reservado y puede volver a mostrar su perfil cuando quiera."],
@@ -354,13 +355,10 @@ export const messages = {
   profileInstagramRemove: ["Remove Instagram handle", "Quitar usuario de Instagram"],
   profileInstagramRemoving: ["Removing…", "Quitando…"],
   profileInstagramRemoved: ["Instagram handle removed.", "Se quitó el usuario de Instagram."],
-  profileInstagramNeedsUsername: ["Save a username before adding an Instagram handle.", "Guarde un nombre de usuario antes de agregar un usuario de Instagram."],
-  profileDetails: ["Details", "Detalles"],
   profileEdit: ["Edit profile", "Editar perfil"],
   profileStatusPublic: ["Public", "Público"],
   profileVisibilityPublicHelp: ["Anyone can view your profile and follow your Instagram link if you add one.", "Cualquier persona puede ver su perfil y seguir su enlace de Instagram si agrega uno."],
   profileStatusHidden: ["Hidden", "Oculto"],
-  profileNoUsername: ["No username yet", "Aún sin nombre de usuario"],
 
   // Beach map and check-in
   mapTitle: ["Beach activity · BeachHero", "Actividad en las playas · BeachHero"],

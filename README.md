@@ -370,16 +370,39 @@ account holder. A hidden profile shows no link and keeps the saved handle.
 
 New or changed usernames are checked on the server in
 `beachhero_private.profile_name_check` (English and Costa Rican Spanish terms,
-common letter/number swaps, separators, repeats and reserved or
-brand/staff-looking names). `save_public_profile` is the only authenticated
-writer, so the direct RPC and the HTTP route follow the same rule. Names that
-already exist are never re-judged: reads, links, photos and capture credits keep
-working and a legacy name can be saved unchanged while editing bio or handle.
-Bios and Instagram handles are not name-checked, only the handle format and link
-are validated. Apply `20261206100000_profile_instagram_and_name_policy.sql`
-after the earlier profile migrations. The old two-argument
-`save_public_profile` is replaced by a version whose extra arguments default so
-an older two-field save still works and never erases a saved handle.
+common letter/number swaps, separators, stretched spellings and reserved or
+brand/staff-looking names). Stretched spellings are read by general rules: three
+or more of a letter count as one, two or three; a doubled vowel and a doubled final
+consonant count as one. Ordinary doubled consonants inside a word (penne, putto,
+rappe) are judged as written. The Spanish `k`/`c` and `v`/`u` spelling swaps apply
+only to Spanish terms, so names such as kunta or cys are not read as English words.
+`save_public_profile` is the only authenticated writer, so the direct RPC and the
+HTTP route follow the same rule. Names that already exist are never re-judged:
+reads, links, photos and capture credits keep working and a legacy name can be
+saved unchanged while editing bio or handle. Bios and Instagram handles are not
+name-checked, only the handle format and link are validated.
+
+Saves name the details they change. The form sends only what was edited, and the
+route and `save_public_profile(p_username, p_bio, p_instagram, p_change_instagram,
+p_change_username, p_change_bio)` leave everything else as it is in the database, so
+a tab that is out of date cannot republish a removed handle, rename a profile back
+or overwrite a newer bio; after a save the form takes the saved profile for the
+details it did not edit and says so. Removing the handle sends the handle alone.
+The function locks the owner's profile row before it reads the saved username, so
+two overlapping saves of one account run one after the other and the "this name is
+already yours" exception is judged against the latest name. The older two-argument
+call (username and bio) still saves both and never changes a saved handle.
+
+Apply `20261206100000_profile_instagram_and_name_policy.sql` after the earlier
+profile migrations. To roll the app back, use the prior build and leave the
+migration in place. The previous build's save call keeps working and keeps saved
+handles; for a prohibited name it shows its generic "could not save" error, because
+that build does not know the `inappropriate` result.
+
+The Next.js image optimizer is limited to the static brand files in `/coastal`
+(`images.localPatterns` in `next.config.ts`). Pages use plain `<img>`, and profile
+photos are served only by `/api/profile/avatar/<username>` with `private, no-store`,
+so no resized copy of a profile photo can be kept or served after it is hidden.
 
 Limits: the list is a small high-confidence English/es-CR set, not a complete
 filter; other languages and creative evasions are not covered, and no existing
