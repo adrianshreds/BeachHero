@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { MAX_CLIP_SECONDS, MAX_UPLOAD_BYTES } from "./rules.ts";
+import { MAX_CLIP_SECONDS, MAX_CLIP_BYTES } from "./rules.ts";
 import { declaredClipDuration, toNanoseconds } from "./clip-container.ts";
 
 const execute = promisify(execFile);
@@ -109,7 +109,7 @@ export async function probeClip(contentType: string): Promise<ClipDuration> {
   if (!mov && contentType !== "video/webm") return { ok: false, reason: "unreadable" };
   try {
     const bytes = await readFile("/input");
-    if (!bytes.length || bytes.length > MAX_UPLOAD_BYTES) return { ok: false, reason: "unreadable" };
+    if (!bytes.length || bytes.length > MAX_CLIP_BYTES) return { ok: false, reason: "unreadable" };
     const declared = declaredClipDuration(bytes, mov);
     const { stdout, stderr } = await execute("/tools/prlimit", [
       "--as=536870912:536870912", "--cpu=6:6", "--nofile=64:64", "--core=0:0", "--", "/tools/ffprobe",

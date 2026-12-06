@@ -2,7 +2,7 @@ import type { MessageKey, Translator } from "../i18n/messages.ts";
 import { MAX_CLIP_SECONDS } from "./rules.ts";
 
 const publishErrors = [
-  "uploadUnknown", "publishSignIn", "clipTooLong", "clipUnreadable", "clipVerifyFailed",
+  "uploadUnknown", "publishSignIn", "clipTooLong", "clipUnreadable", "publicCopyRetry", "photoPublishUnreadable", "photoPublishResolution", "storedUploadSize",
   "publishHidden", "uploadUnfinished", "uploadTypeMismatch", "publishDeleting", "publishFailed",
 ] as const satisfies readonly MessageKey[];
 

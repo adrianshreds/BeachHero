@@ -4,13 +4,14 @@ import { deleteMediaFlow, DELETE_RETRY, type DeleteClient } from "../src/lib/med
 
 type Step = { data: unknown; error: { code?: string; message?: string } | null };
 
-function fakeClient(script: { begin: Step; remove?: Step; finish?: Step[] }) {
+function fakeClient(script: { begin: Step; rendition?: Step; remove?: Step; finish?: Step[] }) {
   const calls: string[] = [];
   const finishes = [...(script.finish ?? [])];
   const client: DeleteClient = {
     rpc(fn, args) {
       calls.push(`${fn}:${String(args.p_media_id)}`);
       if (fn === "begin_media_deletion") return Promise.resolve(script.begin);
+      if (fn === "media_rendition_for_deletion") return Promise.resolve(script.rendition ?? { data: null, error: null });
       if (fn === "finish_media_deletion") {
         const next = finishes.shift();
         if (!next) throw new Error("unexpected finish call");
@@ -43,7 +44,7 @@ test("happy path: begin, remove the stored path, finish", async () => {
     finish: [{ data: "deleted", error: null }],
   });
   assert.deepEqual(await deleteMediaFlow(client, ID), { ok: true, result: "deleted" });
-  assert.deepEqual(calls, [`begin_media_deletion:${ID}`, `remove:${PATH}`, `finish_media_deletion:${ID}`]);
+  assert.deepEqual(calls, [`begin_media_deletion:${ID}`, `media_rendition_for_deletion:${ID}`, `remove:${PATH}`, `finish_media_deletion:${ID}`]);
 });
 
 test("storage failure never reports success and never finishes", async () => {
@@ -96,4 +97,15 @@ test("begin failing for another reason stops before Storage", async () => {
   const out = await deleteMediaFlow(client, ID);
   assert.equal(out.ok, false);
   assert.ok(!calls.some((c) => c.startsWith("remove")));
+});
+
+test("removes the tracked rendition with the original before finalizing", async () => {
+  const rendition = "11111111-1111-4111-8111-111111111111/rendition-fixture.webp";
+  const { client, calls } = fakeClient({
+    begin: { data: PATH, error: null },
+    rendition: { data: rendition, error: null },
+    finish: [{ data: "deleted", error: null }],
+  });
+  assert.equal((await deleteMediaFlow(client, ID)).ok, true);
+  assert.equal(calls[2], `remove:${PATH},${rendition}`);
 });

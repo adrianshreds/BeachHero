@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { pinnedFetch } from "../loopback-policy.ts";
-import { isUuid, MAX_UPLOAD_BYTES } from "./rules.ts";
+import { checkUpload, isUuid } from "./rules.ts";
 
 export type StoredClip = {
   object_id: string;
@@ -61,7 +61,7 @@ export async function readClipRevision(
   const size = object.object_size;
   const tag = typeof object.object_etag === "string" && strongTag(object.object_etag);
   if (!tag || !isUuid(object.object_id) || !isUuid(object.object_version) ||
-      !Number.isSafeInteger(size) || size < 1 || size > MAX_UPLOAD_BYTES) return null;
+      !checkUpload({ type: object.content_type, size }).ok) return null;
   const get = pinnedFetch(origin, transport);
   const headers = { apikey: key, authorization: `Bearer ${accessToken}`, "cache-control": "no-cache", "accept-encoding": "identity" };
 

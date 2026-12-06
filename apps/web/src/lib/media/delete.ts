@@ -38,7 +38,10 @@ export async function deleteMediaFlow(client: DeleteClient, mediaId: string): Pr
   const path = typeof begin.data === "string" ? begin.data : "";
   if (!path) return { ok: false, stage: "begin", error: DELETE_RETRY };
 
-  const removed = await client.storage.from("media").remove([path]);
+  const rendition = await client.rpc("media_rendition_for_deletion", { p_media_id: mediaId });
+  if (rendition.error) return { ok: false, stage: "storage", error: DELETE_RETRY };
+  const paths = typeof rendition.data === "string" ? [path, rendition.data] : [path];
+  const removed = await client.storage.from("media").remove(paths);
   if (removed.error) return { ok: false, stage: "storage", error: DELETE_RETRY };
 
   const finish = await client.rpc("finish_media_deletion", { p_media_id: mediaId });

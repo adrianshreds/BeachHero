@@ -12,7 +12,7 @@ identity claims and matching.
 
 | Issue | What it covers | Where |
 | --- | --- | --- |
-| TES-1 | Photographer signs in, uploads a photo (JPEG/PNG/WebP) or clip (MP4/WebM/MOV, at most 20 s, 50 MB) with a beach and date, and publishes it once | `/login`, `/settings`, `/upload`, `publish_media()` |
+| TES-1 | Photographer signs in, uploads a photo (JPEG/PNG/WebP) or clip (MP4/WebM/MOV, at most 20 s and 150 MB) with a beach and date, and publishes it once | `/login`, `/settings`, `/upload`, `publish_media()` |
 | HERO-2 | Coastal landing page with a surf hero, six newest published captures, and **Find my footage** into the gallery | `/` |
 | TES-2 | Anonymous gallery by beach and date, detail page, clip playback with seeking (HTTP range) | `/`, `/gallery`, `/media/[id]`, `/api/media/[id]` |
 | TES-3 | Report (signed-in, once per viewer), moderator hide with a reason, audit log, owner-only edit/delete | `/media/[id]`, `/mod`, `hide_media()`, `dismiss_report()` |
@@ -72,32 +72,45 @@ seeking with `ffprobe`/`ffmpeg` when they are installed (`REQUIRE_FFPROBE=1` mak
 and removes its synthetic accounts and files afterward with the account cleanup below. The separate
 reader remains available to the local preview until you discard its stack.
 
-### Clip duration
+### Upload limits and public copies
 
-New MP4, MOV and WebM publications require a server measurement of the exact stored object. Exactly 20 seconds passes. The measure is what the file presents: AAC audio is coded in whole frames, so the encoder's last frame may run less than one frame (at most 128 ms) past an audio track's declared end, after the edit list has cut the priming frame, and that padding is not counted. Anything the container itself declares or presents beyond 20 seconds is refused, including a file that understates its audio. Photos and existing publications keep their current behavior. Unpublished drafts are measured when published. A temporary read or verifier failure leaves the draft available from **My uploads**.
+Clips accept at most **150,000,000 bytes** (150 MB) and 20 seconds. Photos retain the
+52,428,800-byte limit (50 MiB). Profile photo limits are separate. The browser prechecks each
+file. The app verifies the declared byte count before streaming and verifies the received count
+during streaming. Storage checks the kind-specific limit on admission and on its final write.
+The private bucket and the local Storage service both cap uploads at 150,000,000 bytes.
 
-The verifier reads the explicit Storage `versionId` at the same authenticated endpoint. It checks
-that the endpoint refuses a missing version and that the response matches the Storage entity tag,
-type and byte length before measuring. The database rechecks the current version and entity tag
-before recording the result and again before first publication. Bucket history stays disabled.
+Publication measures the exact stored clip. An AAC encoder can round the last frame up by less
+than one frame (up to 128 ms) beyond the audio track's declared presentation. That unpresented
+padding is excluded. A real presentation or declared timeline over 20 seconds is refused.
 
-Verification admits up to two jobs and 64 MiB of input per app process. Concurrent requests for the
-same revision share a job in one process. Postgres also caps the project at two active workers and
-one per revision across app processes. Busy, missing and uncertain revisions remain private and
-retryable. The measurement requires Linux namespaces, `bwrap` on PATH, `/usr/bin/prlimit`,
-`/usr/bin/ffprobe`, Node 22 and writable temporary space. Its worker gets one read-only input,
-read-only tools and libraries, an empty application environment, and a separate network namespace.
-Its address space is capped at 1.5 GiB, its FFprobe child at 512 MiB, and the parent kills the isolated
-job after 12 seconds. `ffmpeg` is used only to generate synthetic fixtures. Recordings without enough
-timing to establish an end are refused with a readable-file error.
+The original stays private. The public copy for viewing and downloads is re-encoded from the
+exact Storage version and published only after its MIME, length, and revision are recorded.
+Photos use WebP and preserve rotation and transparency. Clips use H.264 MP4 and AAC where audio
+exists. Camera rotation is applied to the pixels. Extra audio, subtitles, data, cover art,
+chapters, and source metadata are not copied. Public photos are limited to 4096 pixels on the
+long side and public clips fit within 1920 × 1920. Beach, date, and caption entered into the app
+remain visible with the capture.
 
-Apply `20261203100500_verified_clip_duration.sql` and `20261203100600_clip_revision_evidence.sql`
-before starting the updated app. Keep the existing server database login scoped to
-`beachhero_clip_verifier` for this capability. Draft proofs from the earlier verifier require
-remeasurement. Already-published clips and photos keep their current behavior. An app rollback
-leaves the newer gate in place. Hosted rollout needs separate verification of the Storage
-revision API, disabled bucket history, and worker prerequisites. A missing prerequisite keeps
-new clips private.
+Apply `20261206120000_private_originals_public_renditions.sql` together with a delivery build
+that uses `public.published_media_rendition(uuid)`. The reader cannot get the original, even
+if an older app asks for it. Existing public records preserve IDs and published dates. Their
+bytes are unavailable until **Prepare public copy** in **My uploads** succeeds. A failed
+attempt leaves the media eligible for retry when the original is usable. Review the number
+of existing unprepared items and coordinate their transition before hosted rollout. A rollback
+target needs to continue serving validated copies only.
+
+The publication worker uses one slot project-wide and reads only the exact version and strong
+entity tag. Clip processing needs Node 22, `bwrap`, `prlimit`, FFprobe and FFmpeg (with libx264
+and AAC), writable temporary space and Linux namespaces. Its isolated input probe has a 2 GiB
+address-space cap, a 512 MiB FFprobe sub-limit and a 12-second timeout. Clip transcoding has a
+1.5 GiB address-space cap, a 45-second CPU cap and a 75-second wall-clock timeout. An unavailable
+worker leaves an upload private and retryable.
+
+On hosted Supabase, the global limit must allow 150,000,000 bytes, the bucket limit must be
+150,000,000 bytes, and bucket history must stay disabled. Verify the provider plan, reverse proxy
+request-size and timeout rules, exact-version Storage API, and both Storage admission checks in
+staging. No operator credential is needed in the app. See [Supabase Storage upload limits](https://supabase.com/docs/guides/storage/uploads/file-limits).
 
 ## Mobile browser checks
 
@@ -167,7 +180,7 @@ Owners delete in three steps, all retryable (`apps/web/src/lib/media/delete.ts`)
 
 1. `begin_media_deletion(id)` marks the row (`deleting_at`). It disappears from the gallery, detail
    page, reports and the media route at once, for everyone including moderators.
-2. The file is removed through the Storage API (never by deleting `storage.objects` rows directly).
+2. The original and any public copy are removed through the Storage API (never by deleting `storage.objects` rows directly).
 3. `finish_media_deletion(id)` deletes the row only after the database confirms the stored file is gone.
    It refuses while the file still exists, so a failed or skipped Storage step is never reported as success.
 

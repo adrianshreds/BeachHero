@@ -66,7 +66,7 @@ export function runSqlChecks(database: URL, file: string, path: string, signal: 
 type AppChecks = {
   web: string; privateDir: string; path: string; home: string | undefined; signal: AbortSignal;
   publicConfig: Record<string, string>; appConfig: Record<string, string | undefined>;
-  appOrigin: string; inboxOrigin: string; databaseUrl: string; serviceKey: string; shakaFault: string;
+  appOrigin: string; inboxOrigin: string; databaseUrl: string; serviceKey: string; fixtureSigningKey: string; shakaFault: string;
 };
 
 export async function runAppChecks(options: AppChecks) {
@@ -85,7 +85,7 @@ export async function runAppChecks(options: AppChecks) {
   maskSecrets(reader.SUPABASE_MEDIA_READER_PASSWORD);
 
   const lifecycle = environment("lifecycle", {
-    ...operator, ...reader, SUPABASE_DB_URL: options.databaseUrl, APP_URL: appOrigin, REQUIRE_FFPROBE: "1",
+    ...operator, ...reader, SUPABASE_DB_URL: options.databaseUrl, BEACHHERO_FIXTURE_JWT_SECRET: options.fixtureSigningKey, APP_URL: appOrigin, REQUIRE_FFPROBE: "1",
     APP_ORIGIN: appConfig.APP_ORIGIN, BEACHHERO_OIDC_ISSUER: appConfig.BEACHHERO_OIDC_ISSUER,
     BEACHHERO_AUTH_DB_URL: appConfig.BEACHHERO_AUTH_DB_URL, BETTER_AUTH_SECRET: appConfig.BETTER_AUTH_SECRET,
     BEACHHERO_TEST_SMTP_PORT: appConfig.BEACHHERO_TEST_SMTP_PORT,
@@ -94,12 +94,14 @@ export async function runAppChecks(options: AppChecks) {
     [...script("require-all-tests.mts"), "test:integration"], web, lifecycle, signal);
 
   const browser = environment("browser", {
-    ...operator, SUPABASE_DB_URL: options.databaseUrl, APP_URL: appOrigin, MAILPIT_URL: inboxOrigin,
+    ...operator, SUPABASE_DB_URL: options.databaseUrl, BEACHHERO_FIXTURE_JWT_SECRET: options.fixtureSigningKey, APP_URL: appOrigin, MAILPIT_URL: inboxOrigin,
     BEACHHERO_AUTH_DB_URL: appConfig.BEACHHERO_AUTH_DB_URL,
     BEACHHERO_READER_CLIENT_ID: appConfig.BEACHHERO_READER_CLIENT_ID,
     BEACHHERO_READER_CLIENT_SECRET: appConfig.BEACHHERO_READER_CLIENT_SECRET,
   });
   const browserEnv = { ...browser, BEACHHERO_TEST_SHAKA_FAULT: options.shakaFault };
+  await runCheck("Real upload and publication limits", process.execPath,
+    [...script("require-all-tests.mts"), "test:browser:publication"], web, browserEnv, signal);
   await runCheck("Mobile browser tests", process.execPath,
     [...script("require-all-tests.mts"), "test:browser"], web, browserEnv, signal);
 

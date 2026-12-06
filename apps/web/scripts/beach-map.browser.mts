@@ -20,7 +20,7 @@ import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
 import { HERO_6_INCLUDED, requireHighlightRows } from "./lib/shaka-expectation.mts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
-import { verifyClipFixture } from "./lib/verified-clip-fixture.mts";
+import { fixtureUpload, publishRenditionFixture } from "./lib/published-rendition-fixture.mts";
 
 const VIEWPORT = { width: 390, height: 844 };
 const BEACHES = ["Pavones", "Playa Dominical", "Playa Uvita", "Santa Teresa", "Tamarindo"];
@@ -266,9 +266,8 @@ async function shakaFixtures(t: TestContext, count: number) {
       id, kind, content_type: contentType, storage_path: path,
       beach_id: "santa-teresa", captured_on: "2000-05-01", caption,
     })).error);
-    assert.ifError((await owner.api.storage.from("media").upload(path, bytes, { contentType })).error);
-    if (kind === "clip") await verifyClipFixture(fixtures().sql, owner.api, owner.id, id);
-    assert.equal((await owner.api.rpc("publish_media", { p_media_id: id })).data, "published");
+    assert.ifError((await fixtureUpload(owner.id, path, bytes, contentType)).error);
+    assert.ok(await publishRenditionFixture(owner.api, owner.id, id));
     return id;
   };
   const react = async (person: number, media: string, active: boolean) => {

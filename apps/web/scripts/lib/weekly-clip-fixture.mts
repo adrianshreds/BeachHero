@@ -7,7 +7,7 @@ import { deleteAccountAndMedia } from "./account-cleanup.mts";
 import { signInFixtureByEmail } from "./email-auth.mts";
 import { fixtureDatabaseUrl, loopbackOrigin, pinnedFetch } from "./integration-url-policy.mts";
 import { createFixtureSql } from "./lifecycle-fixture-sql.mts";
-import { verifyClipFixture } from "./verified-clip-fixture.mts";
+import { fixtureUpload, publishRenditionFixture } from "./published-rendition-fixture.mts";
 
 export async function weeklyClipFixtures() {
   const url = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
@@ -34,9 +34,8 @@ export async function weeklyClipFixtures() {
       const path = storagePathFor(accountId, id, "mp4");
       assert.ifError((await owner.from("media").insert({ id, beach_id: beach, captured_on: "2025-12-04",
         kind: "clip", content_type: "video/mp4", storage_path: path, caption })).error);
-      assert.ifError((await owner.storage.from("media").upload(path, bytes, { contentType: "video/mp4" })).error);
-      await verifyClipFixture(sql, owner, accountId, id);
-      assert.equal((await owner.rpc("publish_media", { p_media_id: id })).data, "published");
+      assert.ifError((await fixtureUpload(accountId, path, bytes, "video/mp4")).error);
+      assert.ok(await publishRenditionFixture(owner, accountId, id));
       const reaction = await owner.rpc("set_capture_shaka", { p_media_id: id, p_active: true });
       assert.ifError(reaction.error);
       sql("update beachhero_private.shaka_reactions set reacted_at = clock_timestamp() - make_interval(hours => :'hours'::integer) where media_id = :'id' and account_id = :'user';",

@@ -226,6 +226,69 @@ select beachhero_private.record_clip_verification(
   object_id, object_version, object_size, 20000000000, object_etag)
 from beachhero_private.clip_object_for_verification('11111111-1111-4111-8111-111111111111', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
 
+-- The old duration-only proof cannot publish a clip or a photo.
+set local role authenticated;
+do $$ begin
+  begin
+    perform public.publish_media('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    raise exception 'FAIL: a photo published without its verified public copy';
+  exception when sqlstate 'BH001' then null; end;
+  begin
+    perform public.publish_media('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    raise exception 'FAIL: a duration-only proof published raw video';
+  exception when sqlstate 'BH001' then null; end;
+end $$;
+reset role;
+do $$ begin
+  if has_function_privilege('authenticated', 'public.published_media_rendition(uuid)', 'execute')
+    or has_function_privilege('authenticated', 'beachhero_private.reserve_media_rendition(uuid,uuid)', 'execute')
+    or has_function_privilege('authenticated', 'beachhero_private.finish_media_publication(uuid,uuid,uuid,text,text,integer,uuid,integer,bigint)', 'execute') then
+    raise exception 'FAIL: client can retrieve or attest private copies';
+  end if;
+end $$;
+reset role;
+
+-- Synthetic Storage rows exercise permissions, version binding and state
+-- transitions. The application/browser tests exercise the actual encoders.
+create function pg_temp.publish_fixture(p_media uuid)
+returns text language plpgsql as $$
+declare
+  v_owner uuid;
+  v_path text;
+  source record;
+  output record;
+  output_id uuid;
+  ns bigint;
+  result text;
+begin
+  select owner_id, storage_path into strict v_owner, v_path from public.media where id = p_media;
+  update storage.objects set version = gen_random_uuid()::text, metadata = metadata || '{"eTag":"synthetic-source"}'::jsonb
+    where bucket_id = 'media' and name = v_path;
+  select * into strict source from beachhero_private.publication_source(v_owner, p_media);
+  select * into strict output from beachhero_private.reserve_media_rendition(v_owner, p_media);
+  if output.content_type = 'video/mp4' then ns := 20000000000; end if;
+  insert into storage.objects (bucket_id, name, owner, version, metadata)
+    values ('media', output.storage_path, v_owner, gen_random_uuid()::text,
+      jsonb_build_object('mimetype', output.content_type, 'size', 100, 'eTag', 'synthetic-public'))
+    returning id into output_id;
+  if beachhero_private.finish_media_publication(v_owner, p_media, source.object_id, gen_random_uuid()::text,
+    source.object_etag, source.object_size, output_id, 100, ns) is not null then
+    raise exception 'FAIL: stale original became a public copy';
+  end if;
+  if ns is not null and beachhero_private.finish_media_publication(v_owner, p_media, source.object_id,
+    source.object_version, source.object_etag, source.object_size, output_id, 100, ns + 1) is not null then
+    raise exception 'FAIL: a clip over 20 seconds became a public copy';
+  end if;
+  result := beachhero_private.finish_media_publication(v_owner, p_media, source.object_id, source.object_version,
+    source.object_etag, source.object_size, output_id, 100, ns);
+  if result is distinct from 'published' then raise exception 'FAIL: publication was not completed'; end if;
+  return output.storage_path;
+end $$;
+revoke all on function pg_temp.publish_fixture(uuid) from public;
+
+select set_config('tests.photo_rendition', pg_temp.publish_fixture('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'), true);
+select set_config('tests.clip_rendition', pg_temp.publish_fixture('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'), true);
+
 -- Publish once; retries are harmless.
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
@@ -234,13 +297,11 @@ do $$
 declare r text; n int;
 begin
   r := public.publish_media('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
-  if r <> 'published' then raise exception 'FAIL: first publish returned %', r; end if;
-  r := public.publish_media('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
   if r <> 'already_published' then raise exception 'FAIL: retry publish returned %', r; end if;
   if (select byte_size from public.media where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') <> 1234 then
     raise exception 'FAIL: byte_size not taken from the stored object';
   end if;
-  if public.publish_media('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') <> 'published' then
+  if public.publish_media('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') <> 'already_published' then
     raise exception 'FAIL: clip did not publish';
   end if;
 
@@ -332,8 +393,8 @@ do $$ begin
     perform storage_path from public.media limit 1;
     raise exception 'FAIL: anon can read storage_path';
   exception when insufficient_privilege then null; end;
-  if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is null then
-    raise exception 'FAIL: anon cannot resolve published content';
+  if public.media_content_path('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') is not null then
+    raise exception 'FAIL: anon can resolve a published original';
   end if;
   if exists (select 1 from storage.objects where bucket_id = 'media') then
     raise exception 'FAIL: anon can read published objects directly';
@@ -364,13 +425,15 @@ end $$;
 set local role beachhero_media_reader;
 select set_config('storage.operation', 'object.get_authenticated', true);
 do $$ begin
-  if (select array_agg(name order by name) from storage.objects
-      where bucket_id = 'media' and name like '11111111-1111-4111-8111-111111111111/%')
-    is distinct from array[
-      '11111111-1111-4111-8111-111111111111/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg',
-      '11111111-1111-4111-8111-111111111111/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.mp4'
-    ] then
-    raise exception 'FAIL: delivery reader does not see exactly the published fixture objects';
+  if (select count(*) from storage.objects
+      where bucket_id = 'media' and name like '11111111-1111-4111-8111-111111111111/%') <> 2
+     or not exists (select 1 from storage.objects where bucket_id = 'media' and name = current_setting('tests.photo_rendition'))
+     or not exists (select 1 from storage.objects where bucket_id = 'media' and name = current_setting('tests.clip_rendition')) then
+    raise exception 'FAIL: delivery reader did not see exactly the two verified copies';
+  end if;
+  if (select storage_path from public.published_media_rendition('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'))
+      is distinct from current_setting('tests.photo_rendition') then
+    raise exception 'FAIL: reader did not get the specific verified rendition';
   end if;
   if has_table_privilege(current_user, 'public.media', 'INSERT, UPDATE, DELETE')
     or has_function_privilege(current_user, 'public.hide_media(uuid, text)', 'EXECUTE') then
@@ -515,9 +578,8 @@ values ('99999999-9999-4999-8999-999999999999', 'dominical', date '2026-11-20', 
 reset role;
 insert into storage.objects (bucket_id, name, owner, metadata) values
   ('media', '11111111-1111-4111-8111-111111111111/99999999-9999-4999-8999-999999999999.jpg', '11111111-1111-4111-8111-111111111111', '{"size": 7, "mimetype": "image/jpeg"}');
+select pg_temp.publish_fixture('99999999-9999-4999-8999-999999999999');
 set local role authenticated;
-select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
-select public.publish_media('99999999-9999-4999-8999-999999999999');
 select set_config('request.jwt.claims', '{"sub":"44444444-4444-4444-8444-444444444444","role":"authenticated"}', true);
 select public.hide_media('99999999-9999-4999-8999-999999999999', 'Synthetic: second pending hide');
 
@@ -669,10 +731,11 @@ reset role;
 insert into storage.objects (bucket_id, name, owner, metadata) values
   ('media', '11111111-1111-4111-8111-111111111111/cccccccc-cccc-4ccc-8ccc-cccccccccccc.png',
    '11111111-1111-4111-8111-111111111111', '{"size": 99, "mimetype": "image/png"}');
+select pg_temp.publish_fixture('cccccccc-cccc-4ccc-8ccc-cccccccccccc');
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
 do $$ begin
-  if public.publish_media('cccccccc-cccc-4ccc-8ccc-cccccccccccc') <> 'published' then
+  if public.publish_media('cccccccc-cccc-4ccc-8ccc-cccccccccccc') <> 'already_published' then
     raise exception 'FAIL: fresh upload after hide did not publish';
   end if;
   -- Published bytes cannot be swapped: no new upload into a published record.
@@ -731,6 +794,11 @@ begin
     raise exception 'FAIL: refused deletion lost its pending state';
   end if;
   r := public.begin_media_deletion('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+
+  if public.media_rendition_for_deletion('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+      is distinct from current_setting('tests.photo_rendition') then
+    raise exception 'FAIL: owner was not given the copy to remove during deletion';
+  end if;
 
   -- Published clip being deleted leaves every view at once.
   perform public.begin_media_deletion('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
@@ -1074,7 +1142,7 @@ begin
   end if;
 end $$;
 select 'Better Auth identity bridge: all checks passed' as result;
--- A legacy publication stays visible and the owner retry remains idempotent.
+-- Legacy metadata is preserved, with no readable bytes until a validated rendition exists.
 reset role;
 insert into public.media (id, owner_id, beach_id, captured_on, kind, content_type, storage_path, status, published_at)
 values ('a0430000-0000-4000-8000-000000000001', 'ad2509e7-93aa-40d0-9f2f-9dd1d95b3627',
@@ -1090,9 +1158,10 @@ end $$;
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","role":"authenticated"}', true);
 do $$ begin
-  if public.publish_media('a0430000-0000-4000-8000-000000000001') <> 'already_published' then
-    raise exception 'FAIL: legacy publication retry was not idempotent';
-  end if;
+  begin
+    perform public.publish_media('a0430000-0000-4000-8000-000000000001');
+    raise exception 'FAIL: legacy publication with no original was treated as ready';
+  exception when no_data_found then null; end;
 end $$;
 select 'clip duration policy: all checks passed' as result;
 

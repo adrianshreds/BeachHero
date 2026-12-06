@@ -3,7 +3,12 @@
 
 export type MediaKind = "photo" | "clip";
 
-export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+export const MAX_PHOTO_BYTES = 50 * 1024 * 1024;
+export const MAX_CLIP_BYTES = 150_000_000;
+
+export function uploadByteLimit(kind: MediaKind) {
+  return kind === "clip" ? MAX_CLIP_BYTES : MAX_PHOTO_BYTES;
+}
 export const MAX_CLIP_SECONDS = 20;
 export const MAX_CAPTION = 280;
 
@@ -66,13 +71,15 @@ export function normalizeCaption(value: unknown): string | null {
 
 export type UploadCheck =
   | { ok: true; kind: MediaKind; ext: string }
-  | { ok: false; message: "uploadType" | "uploadEmpty" | "uploadSize" };
+  | { ok: false; message: "uploadType" | "uploadEmpty" | "uploadPhotoSize" | "uploadClipSize" };
 
 export function checkUpload(file: { type: string; size: number }): UploadCheck {
   const info = mediaTypeInfo(file.type);
   if (!info) return { ok: false, message: "uploadType" };
-  if (file.size <= 0) return { ok: false, message: "uploadEmpty" };
-  if (file.size > MAX_UPLOAD_BYTES) return { ok: false, message: "uploadSize" };
+  if (!Number.isSafeInteger(file.size) || file.size <= 0) return { ok: false, message: "uploadEmpty" };
+  if (file.size > uploadByteLimit(info.kind)) {
+    return { ok: false, message: info.kind === "clip" ? "uploadClipSize" : "uploadPhotoSize" };
+  }
   return { ok: true, ...info };
 }
 

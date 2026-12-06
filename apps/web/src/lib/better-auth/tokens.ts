@@ -42,13 +42,16 @@ function hostedOidcValidated(): boolean {
   return false;
 }
 
-export async function photographerGatewayToken(accountId: string) {
+type StorageScope = { upload_path: string } | { publication_source: string } | { rendition_path: string };
+
+export async function photographerGatewayToken(accountId: string, storageScope?: StorageScope) {
   const { auth } = betterAuthRuntime();
   const { token } = await auth.api.signJWT({
-    body: { payload: { sub: accountId, role: "authenticated", scope: DATA_SCOPE, iat: Math.floor(Date.now() / 1000) } },
+    body: { payload: { sub: accountId, role: "authenticated", scope: DATA_SCOPE, ...storageScope, iat: Math.floor(Date.now() / 1000) } },
   });
   const claims = await verifyIssuerToken(token);
-  if (claims.sub !== accountId || claims.role !== "authenticated" || claims.scope !== DATA_SCOPE) {
+  if (claims.sub !== accountId || claims.role !== "authenticated" || claims.scope !== DATA_SCOPE ||
+      Object.entries(storageScope ?? {}).some(([key, path]) => claims[key] !== path)) {
     throw new Error("Invalid photographer token");
   }
   return gatewayCredential(token);

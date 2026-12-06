@@ -233,7 +233,7 @@ Private work directory ${privateDir}`);
       await Promise.race([runAppChecks({
         web, privateDir, path: tooling.PATH, home: process.env.HOME, signal: controller.signal,
         publicConfig, appConfig, appOrigin, inboxOrigin: localOrigin(ports.inbox),
-        databaseUrl: DB_URL!, serviceKey: SERVICE_ROLE_KEY!, shakaFault,
+        databaseUrl: DB_URL!, serviceKey: SERVICE_ROLE_KEY!, fixtureSigningKey: JWT_SECRET, shakaFault,
       }), ended, stopped]);
       checksPassed = !controller.signal.aborted;
     } finally {

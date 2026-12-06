@@ -17,6 +17,7 @@ export async function launchTestBrowser(t: TestContext) {
   delete browserEnv.SUPABASE_DB_URL;
   delete browserEnv.BEACHHERO_AUTH_DB_URL;
   delete browserEnv.BEACHHERO_LOCAL_JWT_SECRET;
+  delete browserEnv.BEACHHERO_FIXTURE_JWT_SECRET;
   delete browserEnv.BEACHHERO_TOKEN_BRIDGE_KEY;
   delete browserEnv.BEACHHERO_READER_CLIENT_SECRET;
   delete browserEnv.BETTER_AUTH_SECRET;

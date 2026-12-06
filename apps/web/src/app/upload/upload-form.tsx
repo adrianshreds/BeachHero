@@ -56,7 +56,10 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
     if (check.kind === "clip") {
       setPhase({ step: "working", label: "checkingClip" });
       const seconds = await clipSeconds(file);
-      if (Number.isFinite(seconds) && seconds > MAX_CLIP_SECONDS) {
+      // Browsers may round up the final AAC frame in MP4/MOV.
+      // The server verifies the presented timeline against exactly 20 seconds.
+      const clientLimit = MAX_CLIP_SECONDS + (file.type === "video/webm" ? 0 : 0.128);
+      if (Number.isFinite(seconds) && seconds > clientLimit) {
         setPhase({ step: "error", message: "clipTooLong" });
         return;
       }
@@ -85,6 +88,10 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
         const response = await fetch(`/api/upload/${id}`, {
           method: "PUT", headers: { "Content-Type": file.type }, body: file,
         });
+        if (response.status === 413) {
+          setPhase({ step: "error", message: check.kind === "clip" ? "uploadClipSize" : "uploadPhotoSize" });
+          return;
+        }
         if (!response.ok && response.status !== 409) throw new Error("Upload failed");
       } catch {
         setPhase({ step: "error", message: "uploadNetworkFailed" });
@@ -149,6 +156,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
         {t("optionalCaption")}
         <textarea name="caption" maxLength={MAX_CAPTION} />
       </label>
+      <p className="muted">{t("publicCopyNotice")}</p>
       <button type="submit" disabled={busy}>
         {phase.step === "error" ? t("tryAgain") : t("uploadPublish")}
       </button>

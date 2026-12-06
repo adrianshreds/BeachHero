@@ -1,6 +1,10 @@
+import { createClient as createStorageClient } from "@supabase/supabase-js";
 import { identityOrigin } from "@/lib/better-auth/config";
+import { photographerGatewayToken } from "@/lib/better-auth/tokens";
+import { pinnedFetch } from "@/lib/loopback-policy";
+import { getPublicSupabaseKey, getPublicSupabaseUrl } from "@/lib/supabase/env";
 import { currentAccount } from "@/lib/better-auth/viewer";
-import { checkUpload, isUuid, MAX_UPLOAD_BYTES } from "@/lib/media/rules";
+import { checkUpload, isUuid, uploadByteLimit } from "@/lib/media/rules";
 import { createClient } from "@/lib/supabase/server";
 
 type Context = { params: Promise<{ id: string }> };
@@ -14,7 +18,10 @@ export async function PUT(request: Request, context: Context) {
   const type = request.headers.get("content-type") ?? "";
   const size = Number(request.headers.get("content-length"));
   const check = checkUpload({ type, size });
-  if (!check.ok || !Number.isSafeInteger(size) || size <= 0 || !request.body) {
+  if (!check.ok && (check.message === "uploadClipSize" || check.message === "uploadPhotoSize")) {
+    return new Response(null, { status: 413 });
+  }
+  if (!check.ok || !request.body) {
     return new Response(null, { status: 400 });
   }
   const supabase = await createClient();
@@ -26,15 +33,22 @@ export async function PUT(request: Request, context: Context) {
   const stream = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       received += chunk.byteLength;
-      if (received > MAX_UPLOAD_BYTES || received > size) throw new Error("Upload exceeds declared size");
+      if (received > uploadByteLimit(check.kind) || received > size) throw new Error("Upload exceeds declared size");
       controller.enqueue(chunk);
     },
     flush() {
       if (received !== size) throw new Error("Incomplete upload");
     },
   }));
-  const { error } = await supabase.storage.from("media").upload(draft.storage_path, stream, {
-    contentType: type, upsert: false, cacheControl: "0", duplex: "half",
+  const token = await photographerGatewayToken(account.id, { upload_path: draft.storage_path });
+  const origin = getPublicSupabaseUrl();
+  const fetcher = pinnedFetch(origin);
+  const storage = createStorageClient(origin, getPublicSupabaseKey(), {
+    accessToken: async () => token,
+    global: { fetch: (input, init) => fetcher(input, { ...init, signal: request.signal }) },
+  }).storage;
+  const { error } = await storage.from("media").upload(draft.storage_path, stream, {
+    contentType: type, upsert: false, cacheControl: "0", duplex: "half", headers: { "Content-Length": String(size) },
   });
   if (error) return new Response(null, { status: /exist|duplicate/i.test(error.message) ? 409 : 502 });
   return new Response(null, { status: 204 });

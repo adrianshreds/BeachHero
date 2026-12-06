@@ -137,6 +137,6 @@ test("the launched worker has resource limits, private files and a separate netw
   assert.equal(observed.rootWritable, false);
   assert.notEqual(observed.network, hostNetwork);
   assert.ok(observed.interfaces.every((name: string) => name === "lo"));
-  assert.match(observed.limits, /Max address space\s+1610612736\s+1610612736/);
+  assert.match(observed.limits, /Max address space\s+2147483648\s+2147483648/);
   assert.match(observed.limits, /Max cpu time\s+8\s+8/);
 });

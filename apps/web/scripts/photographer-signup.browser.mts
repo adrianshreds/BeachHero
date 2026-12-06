@@ -10,11 +10,13 @@ import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { Pool } from "pg";
+import sharp from "sharp";
 import type { Page, Route } from "playwright";
 import {
   assertDecodedFixturePhoto, assertGuest, assertNoOverflow, launchTestBrowser, localUrl, newMobilePage, searchForm,
 } from "./lib/browser-harness.mts";
 import { clipFixture, fixtureMediaTools } from "./lib/clip-duration-media.mts";
+import { fixtureUpload, publishRenditionFixture } from "./lib/published-rendition-fixture.mts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { betterAuthDatabaseUrl, fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
 import { storagePathFor } from "../src/lib/media/rules.ts";
@@ -464,14 +466,19 @@ async function publishedDownloadFixture(t: TestContext) {
 
   const mediaId = randomUUID();
   const storagePath = storagePathFor(owner, mediaId, "jpg");
-  const bytes = readFileSync(PHOTO);
+  const marker = "synthetic-private-location-marker";
+  const bytes = await sharp(readFileSync(PHOTO)).withExif({
+    IFD0: { Artist: marker }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "9/1 30/1 0/1" },
+  }).jpeg().toBuffer();
+  assert.equal(bytes.includes(marker), true);
   assert.ifError((await native.from("media").insert({
     id: mediaId, beach_id: "pavones", captured_on: "2000-03-02",
     kind: "photo", content_type: "image/jpeg", storage_path: storagePath,
   })).error);
-  assert.ifError((await native.storage.from("media").upload(storagePath, bytes, { contentType: "image/jpeg" })).error);
-  assert.ifError((await native.rpc("publish_media", { p_media_id: mediaId })).error);
-  return { mediaId, bytes, native };
+  assert.ifError((await fixtureUpload(owner, storagePath, bytes, "image/jpeg")).error);
+  const published = await publishRenditionFixture(native, owner, mediaId);
+  assert.ok(published);
+  return { mediaId, bytes: published.bytes, native, marker };
 }
 
 async function assertLandingAccountLinks(page: Page, moderator: boolean) {
@@ -498,7 +505,7 @@ async function assertLandingAccountLinks(page: Page, moderator: boolean) {
 test("HERO-2: one BeachHero account can download, publish, and sign out", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const mail = localUrl("MAILPIT_URL");
-  const { mediaId, bytes } = await publishedDownloadFixture(t);
+  const { mediaId, bytes, marker } = await publishedDownloadFixture(t);
   const detail = `/media/${mediaId}`;
   const downloadPath = `/api/media/${mediaId}?download=1`;
 
@@ -521,8 +528,11 @@ test("HERO-2: one BeachHero account can download, publish, and sign out", { time
   const downloading = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download photo", exact: true }).tap();
   const file = await downloading;
-  assert.equal(file.suggestedFilename(), `beachhero-${mediaId}.jpg`);
-  assert.deepEqual(readFileSync(await file.path()), bytes);
+  assert.equal(file.suggestedFilename(), `beachhero-${mediaId}.webp`);
+  const download = readFileSync(await file.path());
+  assert.deepEqual(download, bytes);
+  assert.equal(download.includes(marker), false);
+  assert.equal((await sharp(download).metadata()).exif, undefined);
 
   await page.goto(app);
   await assertLandingAccountLinks(page, false);
@@ -589,7 +599,7 @@ test("HERO-1: default sign-in requires both proofs and preserves existing owners
   const caption = `Synthetic prior owner draft ${draft}`;
   assert.ifError((await nativeUser.from("media").insert({ id: draft, beach_id: "pavones", captured_on: "2000-03-02",
     kind: "photo", content_type: "image/jpeg", storage_path: path, caption })).error);
-  assert.ifError((await nativeUser.storage.from("media").upload(path, readFileSync(PHOTO), { contentType: "image/jpeg" })).error);
+  assert.ifError((await fixtureUpload(owner, path, readFileSync(PHOTO), "image/jpeg")).error);
 
   await db.query("update public.profiles set is_moderator = true where id = $1", [owner]);
 
@@ -803,7 +813,7 @@ test("HERO-1: a Better Auth-only account is revoked at deletion start and cleans
   assert.equal(bytes.status(), 401);
   assert.equal((await page.request.get(`${app}/api/media/${mediaId}`, { maxRedirects: 0 })).status(), 404);
 
-  assert.deepEqual(await deleteAccountAndMedia(admin, owner), { mediaRows: 1, filesRemoved: 1, userDeleted: true });
+  assert.deepEqual(await deleteAccountAndMedia(admin, owner), { mediaRows: 1, filesRemoved: 2, userDeleted: true });
   assert.deepEqual(await deleteAccountAndMedia(admin, owner), { mediaRows: 0, filesRemoved: 0, userDeleted: false });
   const { rows: [removed] } = await db.query(`select
     exists (select 1 from better_auth."user" where id = $1) better,
@@ -891,7 +901,7 @@ test("HERO-1: 20-second uploads and saved drafts use the stored clip limit", { t
   const limitMessage = "Clips must be 20 seconds or shorter.";
   await page.getByRole("button", { name: "Upload and publish" }).tap();
   await page.getByRole("status").getByText(limitMessage, { exact: true }).waitFor();
-  assert.deepEqual((await db.query("select id from public.media where owner_id = $1", [owner])).rows, []);
+  assert.deepEqual((await db.query("select id from public.media where owner_id = $1 and status = 'published'", [owner])).rows, []);
 
   await file.setInputFiles(exact);
   await page.getByLabel("Caption (optional)").fill("Exact browser upload");

@@ -28,6 +28,7 @@ import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
 import { createOriginFetch, loopbackOrigin, pinnedFetch, resolveOnOrigin } from "./lib/integration-url-policy.mts";
 import { readClipRevision, type StoredClip } from "../src/lib/media/clip-storage-revision.ts";
+import { fixtureUpload, publishRenditionFixture } from "./lib/published-rendition-fixture.mts";
 import { verifyClipFixture } from "./lib/verified-clip-fixture.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
 import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
@@ -72,6 +73,19 @@ async function makeUser(name: string): Promise<Actor> {
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
 const photo = { id: randomUUID(), bytes: fixture("synthetic-photo.jpg"), type: "image/jpeg", ext: "jpg" };
 const clip = { id: randomUUID(), bytes: fixture("synthetic-clip.mp4"), type: "video/mp4", ext: "mp4" };
+type PreparedFixture = NonNullable<Awaited<ReturnType<typeof publishRenditionFixture>>>;
+const publicCopies = new Map<string, PreparedFixture>();
+async function prepare(actor: Actor, media: string) {
+  const result = await publishRenditionFixture(actor.client, actor.id, media);
+  assert.ok(result);
+  publicCopies.set(media, result);
+  return result;
+}
+const prepared = (id: string) => {
+  const copy = publicCopies.get(id);
+  assert.ok(copy, "Missing prepared synthetic copy");
+  return copy;
+};
 
 const mediaToolEnv = { PATH: process.env.PATH };
 const hasTool = (bin: string) => spawnSync(bin, ["-version"], { stdio: "ignore", env: mediaToolEnv }).status === 0;
@@ -166,7 +180,7 @@ test("TES-1: photographer uploads a photo and a clip as private drafts", async (
       caption: `Synthetic ${m.ext} ${run}`,
     });
     assert.equal(ins.error, null, ins.error?.message);
-    const up = await p.storage.from("media").upload(path(m), m.bytes, { contentType: m.type, upsert: false });
+    const up = await fixtureUpload(actors.photographer.id, path(m), m.bytes, m.type);
     assert.equal(up.error, null, up.error?.message);
   }
   // Retrying the upload cannot replace the bytes.
@@ -198,15 +212,18 @@ test("TES-1: other users cannot upload into the photographer's folder", async ()
 
 test("TES-1: publish happens once even with concurrent retries", async () => {
   const p = actors.photographer.client;
-  const results = await Promise.all([1, 2, 3].map(() => p.rpc("publish_media", { p_media_id: photo.id })));
-  for (const r of results) assert.equal(r.error, null, r.error?.message);
-  const values = results.map((r) => r.data).sort();
-  assert.deepEqual(values, ["already_published", "already_published", "published"]);
-  const pending = await p.rpc("publish_media", { p_media_id: clip.id });
-  assert.equal(pending.error?.code, "BH001");
+  assert.equal((await p.rpc("publish_media", { p_media_id: photo.id })).error?.code, "BH001");
+  await prepare(actors.photographer, photo.id);
+  const retries = await Promise.all([1, 2, 3].map(() => p.rpc("publish_media", { p_media_id: photo.id })));
+  for (const retry of retries) {
+    assert.ifError(retry.error);
+    assert.equal(retry.data, "already_published");
+  }
+
+  assert.equal((await p.rpc("publish_media", { p_media_id: clip.id })).error?.code, "BH001");
   await verifyClipFixture(fixtureSql, p, actors.photographer.id, clip.id);
-  const clipPub = await p.rpc("publish_media", { p_media_id: clip.id });
-  assert.equal(clipPub.data, "published");
+  assert.equal((await p.rpc("publish_media", { p_media_id: clip.id })).error?.code, "BH001");
+  await prepare(actors.photographer, clip.id);
   const row = await p.from("media").select("byte_size, status").eq("id", clip.id).single();
   assert.equal(row.data?.byte_size, clip.bytes.length);
 });
@@ -230,7 +247,7 @@ test("HERO-1: a same-size ordinary replacement needs a new exact-revision measur
   assert.ifError((await photographer.client.from("media").insert({
     id, kind: "clip", content_type: clip.type, storage_path: relative, beach_id: BEACH, captured_on: "2000-01-01",
   })).error);
-  assert.ifError((await photographer.client.storage.from("media").upload(relative, original, { contentType: clip.type })).error);
+  assert.ifError((await fixtureUpload(photographer.id, relative, original, clip.type)).error);
   const revision = () => JSON.parse(fixtureSql(
     "select row_to_json(o) from beachhero_private.clip_object_for_verification(:'owner', :'media') o;",
     { owner: photographer.id, media: id },
@@ -251,8 +268,7 @@ test("HERO-1: a same-size ordinary replacement needs a new exact-revision measur
   assert.ok(previousBytes === null || previousBytes.equals(original), "An old-version read may never return replacement bytes");
   assert.deepEqual(await read(after), replacement);
   assert.equal((await photographer.client.rpc("publish_media", { p_media_id: id })).error?.code, "BH001");
-  await verifyClipFixture(fixtureSql, photographer.client, photographer.id, id);
-  assert.equal((await photographer.client.rpc("publish_media", { p_media_id: id })).data, "published");
+  await prepare(photographer, id);
 });
 
 test("TES-2: anonymous visitors find media by beach and date", async () => {
@@ -273,9 +289,9 @@ test("TES-2: anonymous visitors find media by beach and date", async () => {
   const leak = await anon.from("media").select("owner_id").eq("id", photo.id);
   assert.notEqual(leak.error, null, "owner_id must not be readable anonymously");
 
-  const bytes = await mediaReader.storage.from("media").download(path(clip));
+  const bytes = await mediaReader.storage.from("media").download(prepared(clip.id).path);
   assert.equal(bytes.error, null);
-  assert.equal(bytes.data?.size, clip.bytes.length);
+  assert.equal(bytes.data?.size, prepared(clip.id).bytes.length);
 });
 
 test("HERO-3: only the scoped reader can download published bytes directly", async () => {
@@ -298,9 +314,15 @@ test("HERO-3: only the scoped reader can download published bytes directly", asy
   assert.equal(attemptToDelete.error?.code, "42501");
   const report = await mediaReader.from("reports").insert({ media_id: photo.id, reason: "other" });
   assert.equal(report.error?.code, "42501");
-  const allowed = await bucket.download(path(photo));
+  assert.notEqual((await bucket.download(path(photo))).error, null);
+  const copy = prepared(photo.id);
+  const visible = await mediaReader.rpc("published_media_rendition", { p_media_id: photo.id });
+  assert.ifError(visible.error);
+  assert.equal(visible.data?.[0].storage_path, copy.path);
+  assert.equal(visible.data?.[0].byte_size, copy.bytes.length);
+  const allowed = await bucket.download(copy.path);
   assert.equal(allowed.error, null, allowed.error?.message);
-  assert.deepEqual(Buffer.from(await allowed.data!.arrayBuffer()), photo.bytes);
+  assert.deepEqual(Buffer.from(await allowed.data!.arrayBuffer()), copy.bytes);
 });
 
 test("TES-2: app gallery, wrong date/beach, detail and clip playback/seek over HTTP", { skip: !appUrl && "APP_URL not set" }, async () => {
@@ -323,11 +345,12 @@ test("TES-2: app gallery, wrong date/beach, detail and clip playback/seek over H
   assert.match(clipHtml, /<video[^>]+controls/);
   assert.ok(clipHtml.includes(`/api/media/${clip.id}`));
 
+  const publicClip = prepared(clip.id).bytes;
   const img = await fetch(`${appUrl}/api/media/${photo.id}`);
   assert.equal(img.status, 200);
   assert.match(img.headers.get("cache-control") ?? "", /no-store/);
-  assert.equal(img.headers.get("content-type"), "image/jpeg");
-  assert.equal(Buffer.from(await img.arrayBuffer()).equals(photo.bytes), true);
+  assert.equal(img.headers.get("content-type"), "image/webp");
+  assert.equal(Buffer.from(await img.arrayBuffer()).equals(prepared(photo.id).bytes), true);
 
   const preview = await fetch(`${appUrl}/api/media/${photo.id}?preview=card`);
   assert.equal(preview.status, 200);
@@ -340,18 +363,18 @@ test("TES-2: app gallery, wrong date/beach, detail and clip playback/seek over H
   assert.equal(full.status, 200);
   assert.equal(full.headers.get("accept-ranges"), "bytes");
   assert.equal(full.headers.get("content-type"), "video/mp4");
-  assert.equal(Buffer.from(await full.arrayBuffer()).equals(clip.bytes), true);
+  assert.equal(Buffer.from(await full.arrayBuffer()).equals(publicClip), true);
 
-  const mid = Math.floor(clip.bytes.length / 2);
+  const mid = Math.floor(publicClip.length / 2);
   const seek = await fetch(`${appUrl}/api/media/${clip.id}`, { headers: { Range: `bytes=${mid}-${mid + 99}` } });
   assert.equal(seek.status, 206);
   assert.match(seek.headers.get("cache-control") ?? "", /no-store/);
-  assert.equal(seek.headers.get("content-range"), `bytes ${mid}-${mid + 99}/${clip.bytes.length}`);
-  assert.equal(Buffer.from(await seek.arrayBuffer()).equals(clip.bytes.subarray(mid, mid + 100)), true);
+  assert.equal(seek.headers.get("content-range"), `bytes ${mid}-${mid + 99}/${publicClip.length}`);
+  assert.equal(Buffer.from(await seek.arrayBuffer()).equals(publicClip.subarray(mid, mid + 100)), true);
 
   const tail = await fetch(`${appUrl}/api/media/${clip.id}`, { headers: { Range: "bytes=-100" } });
   assert.equal(tail.status, 206);
-  assert.equal(Buffer.from(await tail.arrayBuffer()).equals(clip.bytes.subarray(clip.bytes.length - 100)), true);
+  assert.equal(Buffer.from(await tail.arrayBuffer()).equals(publicClip.subarray(publicClip.length - 100)), true);
 
   const upload = await fetch(`${appUrl}/upload`, { redirect: "manual" });
   assert.ok([302, 303, 307, 308].includes(upload.status));
@@ -379,7 +402,7 @@ test(
     assert.equal(seek.status, 0, `seek decode failed: ${seek.stderr}`);
 
     const photoInfo = ffprobe(`${appUrl}/api/media/${photo.id}`);
-    assert.equal(photoInfo.streams[0]?.codec_name, "mjpeg");
+    assert.equal(photoInfo.streams[0]?.codec_name, "webp");
     assert.equal(photoInfo.streams[0]?.width, 320);
     assert.equal(photoInfo.streams[0]?.height, 180);
   },
@@ -399,7 +422,7 @@ test("Owner-only changes: another user cannot edit or delete", async () => {
   assert.deepEqual(rm.data ?? [], []);
   const ownerDirect = await actors.photographer.client.from("media").delete().eq("id", photo.id).select("id");
   assert.notEqual(ownerDirect.error, null, "owners delete only through the deletion RPCs");
-  const stillThere = await mediaReader.storage.from("media").download(path(photo));
+  const stillThere = await mediaReader.storage.from("media").download(prepared(photo.id).path);
   assert.equal(stillThere.error, null, "non-owner removed the bytes");
   const status = await o.from("media").update({ status: "hidden" } as never).eq("id", photo.id);
   assert.notEqual(status.error, null);
@@ -584,9 +607,9 @@ test("Account cleanup removes an owner with hidden media, keeps the audit", asyn
     storage_path: itemPath,
   });
   assert.equal(ins.error, null, ins.error?.message);
-  const up = await leaver.client.storage.from("media").upload(itemPath, photo.bytes, { contentType: "image/jpeg" });
+  const up = await fixtureUpload(leaver.id, itemPath, photo.bytes, "image/jpeg");
   assert.equal(up.error, null, up.error?.message);
-  assert.equal((await leaver.client.rpc("publish_media", { p_media_id: item.id })).data, "published");
+  await prepare(leaver, item.id);
   const hide = await actors.moderator.client.rpc("hide_media", { p_media_id: item.id, p_reason: "Synthetic cleanup check" });
   assert.equal(hide.data, "hidden");
 
@@ -648,10 +671,14 @@ async function uploadOnce(owner: Actor): Promise<"published" | "draft_refused" |
       storage_path: target,
     });
     if (ins.error) return "draft_refused";
-    const up = await owner.client.storage.from("media").upload(target, photo.bytes, { contentType: "image/jpeg", upsert: false });
+    const up = await fixtureUpload(owner.id, target, photo.bytes, "image/jpeg");
     if (up.error) return "bytes_refused";
-    const pub = await owner.client.rpc("publish_media", { p_media_id: id });
-    return pub.error ? "publish_refused" : "published";
+    try {
+      await prepare(owner, id);
+      return "published";
+    } catch {
+      return "publish_refused";
+    }
   } catch {
     return "error";
   }
@@ -722,15 +749,14 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
   assert.equal(controlAfter.length, 1 + delays.length, "control owner keeps the item from before and one per round");
   for (const row of controlAfter) {
     assert.equal(row.status, "published");
-    const bytes = await mediaReader.storage.from("media").download(row.storage_path);
+    const bytes = await mediaReader.storage.from("media").download(prepared(row.id).path);
     assert.equal(bytes.error, null, bytes.error?.message);
     const stored = Buffer.from(await bytes.data!.arrayBuffer());
-    assert.equal(stored.length, photo.bytes.length, `${row.storage_path} size changed`);
-    assert.ok(stored.equals(photo.bytes), `${row.storage_path} bytes differ from the uploaded original`);
+    assert.deepEqual(stored, prepared(row.id).bytes);
   }
   const controlFiles = (await admin.storage.from("media").list(control.id, { limit: 1000 })).data ?? [];
-  assert.equal(controlFiles.length, controlAfter.length, "control owner's stored files all remain");
-  assert.deepEqual(controlFiles.map((f) => `${control.id}/${f.name}`).sort(), controlAfter.map((r) => r.storage_path).sort(), "control files match control rows");
+  assert.equal(controlFiles.length, controlAfter.length * 2, "both copies of each control upload remain");
+  assert.deepEqual(controlFiles.map((f) => `${control.id}/${f.name}`).sort(), controlAfter.flatMap((r) => [r.storage_path, prepared(r.id).path]).sort(), "control files match control rows");
   assert.ok(controlAfter.some((r) => r.id === controlBefore[0].id));
 
   assert.deepEqual(problems, [], "every round must overlap uploads and settle to zero rows, zero files and no auth user, with one cleanup call");
@@ -770,10 +796,9 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
       id, beach_id: BEACH, captured_on: DATE, kind: "photo", content_type: "image/jpeg", storage_path: path(item),
     });
     assert.equal(inserted, null, inserted?.message);
-    const upload = await owner.client.storage.from("media").upload(path(item), photo.bytes, { contentType: "image/jpeg" });
+    const upload = await fixtureUpload(owner.id, path(item), photo.bytes, "image/jpeg");
     assert.equal(upload.error, null, upload.error?.message);
-    const publish = await owner.client.rpc("publish_media", { p_media_id: id });
-    assert.equal(publish.error, null, publish.error?.message);
+    await prepare(owner, id);
     const hide = await moderator.rpc("hide_media", { p_media_id: id, p_reason: "Synthetic retry test" });
     assert.equal(hide.data, "hidden", hide.error?.message);
     const updated = fixtureSql(
@@ -940,14 +965,12 @@ test("HERO-2: restricted captures cannot be downloaded as attachments", { skip: 
     assert.ifError((await owner.from("media").insert({
       id, beach_id: BEACH, captured_on: DATE, kind: "photo", content_type: photo.type, storage_path: storagePath,
     })).error);
-    assert.ifError((await owner.storage.from("media").upload(storagePath, photo.bytes, { contentType: photo.type })).error);
+    assert.ifError((await fixtureUpload(actors.photographer.id, storagePath, photo.bytes, photo.type)).error);
     return id;
   }
 
   async function publish(id: string) {
-    const result = await owner.rpc("publish_media", { p_media_id: id });
-    assert.ifError(result.error);
-    assert.equal(result.data, "published");
+    await prepare(actors.photographer, id);
   }
 
   async function assertInlinePhoto(id: string, headers: HeadersInit) {
@@ -1003,8 +1026,8 @@ test("HERO-6: concurrent desired-state retries remain one Shaka and cleanup revo
     id, beach_id: "tamarindo", captured_on: DATE, kind: "photo",
     content_type: "image/jpeg", storage_path: storagePath,
   })).error);
-  assert.ifError((await owner.client.storage.from("media").upload(storagePath, photo.bytes, { contentType: "image/jpeg" })).error);
-  assert.equal((await owner.client.rpc("publish_media", { p_media_id: id })).data, "published");
+  assert.ifError((await fixtureUpload(owner.id, storagePath, photo.bytes, "image/jpeg")).error);
+  await prepare(owner, id);
 
   async function set(actor: Actor, active: boolean, count: number) {
     const result = await actor.client.rpc("set_capture_shaka", { p_media_id: id, p_active: active });
@@ -1045,7 +1068,7 @@ test("HERO-9: homepage clip requests retain public visibility for guests, owners
     const storagePath = `${owner.id}/${id}.mp4`;
     assert.ifError((await owner.client.from("media").insert({ id, beach_id: "dominical", captured_on: DATE,
       kind: "clip", content_type: "video/mp4", storage_path: storagePath })).error);
-    assert.ifError((await owner.client.storage.from("media").upload(storagePath, clip.bytes, { contentType: "video/mp4" })).error);
+    assert.ifError((await fixtureUpload(owner.id, storagePath, clip.bytes, "video/mp4")).error);
     return id;
   }
   const url = (id: string) => `/api/landing-clip/${id}`;
@@ -1066,11 +1089,10 @@ test("HERO-9: homepage clip requests retain public visibility for guests, owners
   const deleting = await draft();
   await denied(hidden);
   for (const id of [hidden, deleting]) {
-    await verifyClipFixture(fixtureSql, owner.client, owner.id, id);
-    assert.equal((await owner.client.rpc("publish_media", { p_media_id: id })).data, "published");
+    await prepare(owner, id);
     const result = await fetchApp(url(id), { headers: { Range: "bytes=0-63" } });
     assert.equal(result.status, 206);
-    assert.deepEqual(Buffer.from(await result.arrayBuffer()), clip.bytes.subarray(0, 64));
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), prepared(id).bytes.subarray(0, 64));
   }
   assert.ifError((await moderator.client.rpc("hide_media", { p_media_id: hidden, p_reason: "Synthetic weekly clip test" })).error);
   assert.ifError((await owner.client.rpc("begin_media_deletion", { p_media_id: deleting })).error);

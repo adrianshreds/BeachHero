@@ -8,8 +8,7 @@ import { formatDate } from "../src/lib/beaches.ts";
 import { storagePathFor } from "../src/lib/media/rules.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { pinnedFetch } from "../src/lib/loopback-policy.ts";
-import { verifyClipFixture } from "./lib/verified-clip-fixture.mts";
-import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+import { fixtureUpload, publishRenditionFixture } from "./lib/published-rendition-fixture.mts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
 import {
   assertDecodedFixturePhoto,
@@ -68,13 +67,8 @@ async function publishFixtures(t: TestContext, supabaseUrl: string, capturedOn =
       caption: captions[kind],
     });
     assert.ifError(draft.error);
-    assert.ifError((await publisher.storage.from("media").upload(path, bytes, { contentType })).error);
-    if (kind === "clip") {
-      await verifyClipFixture(createFixtureSql(process.env.SUPABASE_DB_URL ?? ""), publisher, ownerId, id);
-    }
-    const published = await publisher.rpc("publish_media", { p_media_id: id });
-    assert.ifError(published.error);
-    assert.equal(published.data, "published");
+    assert.ifError((await fixtureUpload(ownerId, path, bytes, contentType)).error);
+    assert.ok(await publishRenditionFixture(publisher, ownerId, id));
   }
   return captions;
 }
@@ -102,12 +96,12 @@ async function landingPhotographer(t: TestContext, supabaseUrl: string, appUrl: 
     assert.ifError((await publisher.from("media").insert({
       id, beach_id: "dominical", captured_on: capturedOn, kind: "photo", content_type: "image/jpeg", storage_path: path,
     })).error);
-    assert.ifError((await publisher.storage.from("media").upload(path, bytes, { contentType: "image/jpeg" })).error);
+    assert.ifError((await fixtureUpload(ownerId, path, bytes, "image/jpeg")).error);
     if (state === "draft") {
       assert.equal(await previewStatus(id), 404, "A draft has no public preview");
       return id;
     }
-    assert.ifError((await publisher.rpc("publish_media", { p_media_id: id })).error);
+    assert.ok(await publishRenditionFixture(publisher, ownerId, id));
     if (state === "deleting") {
       assert.equal(await previewStatus(id), 200);
       assert.ifError((await publisher.rpc("begin_media_deletion", { p_media_id: id })).error);

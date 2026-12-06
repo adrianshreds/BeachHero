@@ -33,6 +33,10 @@ export default async function MyUploadsPage({ searchParams }: Props) {
     .order("created_at", { ascending: false })
     .limit(200);
   const rows = (data ?? []) as unknown as Row[];
+  const ready = rows.some((r) => r.status === "published" && !r.deleting_at)
+    ? await supabase.rpc("my_ready_media_renditions")
+    : null;
+  const readyIds = new Set(((ready?.data ?? []) as { media_id: string }[]).map((row) => row.media_id));
 
   return (
     <section className="stack" aria-labelledby="uploads-heading">
@@ -59,7 +63,9 @@ export default async function MyUploadsPage({ searchParams }: Props) {
         <div className="panel coastal-note"><p>{t("uploadsEmpty")}</p></div>
       ) : (
         <ul className="record-list" aria-label={t("yourCaptures")}>
-          {rows.map((r) => (
+          {rows.map((r) => {
+            const needsCopy = r.status === "published" && ready !== null && !ready.error && !readyIds.has(r.id);
+            return (
             <li key={r.id} className="panel upload-record">
               <div className="upload-record-description">
                 <h2><Link href={`/media/${r.id}`}>{r.caption ?? (r.kind === "clip" ? t("surfClip") : t("surfPhoto"))}</Link></h2>
@@ -79,15 +85,16 @@ export default async function MyUploadsPage({ searchParams }: Props) {
                 ) : (
                   <span className={`badge ${r.status}`}>{t(mediaStatuses[r.status])}</span>
                 )}
-                {r.status === "draft" && !r.deleting_at ? (
+                {(r.status === "draft" || needsCopy) && !r.deleting_at ? (
                   <form action={publishFormAction}>
                     <input type="hidden" name="id" value={r.id} />
-                    <button type="submit" className="secondary">{t("publish")}</button>
+                    <button type="submit" className="secondary">{t(needsCopy ? "preparePublicCopy" : "publish")}</button>
                   </form>
                 ) : null}
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </section>

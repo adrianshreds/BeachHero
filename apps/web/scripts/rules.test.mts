@@ -10,7 +10,8 @@ import {
   parseCaptureDate,
   safeNextPath,
   storagePathFor,
-  MAX_UPLOAD_BYTES,
+  MAX_CLIP_BYTES,
+  MAX_PHOTO_BYTES,
 } from "../src/lib/media/rules.ts";
 
 const today = new Date(Date.UTC(2026, 11, 1, 12));
@@ -36,8 +37,13 @@ test("upload types map to kind and extension", () => {
 });
 
 test("upload size limits", () => {
-  assert.equal(checkUpload({ type: "video/mp4", size: MAX_UPLOAD_BYTES }).ok, true);
-  assert.equal(checkUpload({ type: "video/mp4", size: MAX_UPLOAD_BYTES + 1 }).ok, false);
+  assert.equal(checkUpload({ type: "video/mp4", size: MAX_CLIP_BYTES }).ok, true);
+  assert.equal(MAX_CLIP_BYTES, 150_000_000);
+  assert.deepEqual(checkUpload({ type: "video/mp4", size: MAX_CLIP_BYTES + 1 }),
+    { ok: false, message: "uploadClipSize" });
+  assert.equal(checkUpload({ type: "image/jpeg", size: MAX_PHOTO_BYTES }).ok, true);
+  assert.deepEqual(checkUpload({ type: "image/jpeg", size: MAX_PHOTO_BYTES + 1 }),
+    { ok: false, message: "uploadPhotoSize" });
   assert.equal(checkUpload({ type: "image/png", size: 0 }).ok, false);
   assert.equal(checkUpload({ type: "application/pdf", size: 10 }).ok, false);
 });

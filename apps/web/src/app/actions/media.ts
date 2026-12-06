@@ -15,7 +15,7 @@ import { createClient } from "@/lib/supabase/server";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import type { MessageKey } from "@/lib/i18n/messages";
 import type { PublishError } from "@/lib/media/errors";
-import { verifyStoredClip } from "@/lib/media/verify-clip";
+import { preparePublication } from "@/lib/media/prepare-publication";
 
 export type DraftInput = {
   id: string;
@@ -83,25 +83,24 @@ export type PublishResult =
 export async function publishAction(id: string): Promise<PublishResult> {
   if (!isUuid(id)) return { ok: false, error: "uploadUnknown" };
   const supabase = await createClient();
-  const publish = () => supabase.rpc("publish_media", { p_media_id: id });
-  let { data, error } = await publish();
+  let { data, error } = await supabase.rpc("publish_media", { p_media_id: id });
   if (error?.code === "BH001") {
     const account = await currentAccount();
     if (!account) return { ok: false, error: "publishSignIn" };
-    const verification = await verifyStoredClip(account.id, id);
-    if (verification === "too_long") return { ok: false, error: "clipTooLong" };
-    if (verification === "unreadable") return { ok: false, error: "clipUnreadable" };
-
-    // A concurrent publish may have finished while verification was running.
-    ({ data, error } = await publish());
-    if (error?.code === "BH001") {
-      return { ok: false, error: "clipVerifyFailed" };
-    }
+    const result = await preparePublication(account.id, id);
+    if (result === "too_long") return { ok: false, error: "clipTooLong" };
+    if (result === "unreadable") return { ok: false, error: "clipUnreadable" };
+    if (result === "photo_unreadable") return { ok: false, error: "photoPublishUnreadable" };
+    if (result === "photo_resolution") return { ok: false, error: "photoPublishResolution" };
+    if (result === "temporary") return { ok: false, error: "publicCopyRetry" };
+    data = result;
+    error = null;
   }
   if (error) {
     if (error.code === "28000") return { ok: false, error: "publishSignIn" };
     if (error.code === "42501") return { ok: false, error: "publishHidden" };
     if (error.code === "P0002") return { ok: false, error: "uploadUnfinished" };
+    if (error.code === "BH002") return { ok: false, error: "storedUploadSize" };
     if (error.code === "22023") return { ok: false, error: "uploadTypeMismatch" };
     if (error.code === "55000") return { ok: false, error: "publishDeleting" };
     return { ok: false, error: "publishFailed" };
