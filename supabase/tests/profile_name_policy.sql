@@ -6,6 +6,10 @@ insert into auth.users (id, aud, role, email) values
   ('61209000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', 'policy-new@example.test'),
   ('61209000-0000-4000-8000-000000000003', 'authenticated', 'authenticated', 'policy-bare@example.test');
 
+-- The forward migration is safe to apply again on a database that already has it
+-- (the same upgrade is how a snapshot of the corrected 20261206100000 reaches this state).
+\ir ../migrations/20261206110000_profile_saves_and_name_normalization.sql
+
 -- The policy data and helpers are private.
 do $$ begin
   if has_table_privilege('anon', 'beachhero_private.name_policy_terms', 'SELECT')
@@ -133,6 +137,15 @@ do $$ begin
   then raise exception 'FAIL: could not remove the handle'; end if;
   if (select instagram from public.own_public_profile()) is not null
   then raise exception 'FAIL: handle still present after removal'; end if;
+  -- An explicit NULL is not "no": a change flag that is NULL is refused before anything is written.
+  if public.save_public_profile('fuck_legacy', 'null flag', null, false, null, true) <> 'invalid_request'
+     or public.save_public_profile('fuck_legacy', 'null flag', null, false, true, null) <> 'invalid_request'
+     or public.save_public_profile('fuck_legacy', 'null flag', 'x', null, true, true) <> 'invalid_request'
+     or public.save_public_profile('fuck_legacy', 'null flag', null, null, null, null) <> 'invalid_request'
+  then raise exception 'FAIL: a NULL change flag was accepted'; end if;
+  if (select bio from public.own_public_profile()) is distinct from 'Edited again'
+     or (select username from public.own_public_profile()) is distinct from 'fuck_legacy'
+  then raise exception 'FAIL: a refused NULL flag changed the profile'; end if;
   -- Field flags: a save changes only what it names. This is what keeps a form that is out
   -- of date (its handle was removed or its username changed in another tab) from writing
   -- those values back.

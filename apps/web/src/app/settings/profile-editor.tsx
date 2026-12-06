@@ -82,8 +82,9 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
     if (!profile.username || nextUsername.toLowerCase() !== profile.username.toLowerCase()) patch.username = nextUsername;
     if (nextBio !== (profile.bio ?? "")) patch.bio = nextBio;
     if ((handle.handle ?? null) !== (profile.instagram ?? null)) patch.instagram = handle.handle ?? null;
+    // Nothing was edited, so nothing was sent and nothing was saved: say that, not "saved".
     if (Object.keys(patch).length === 0) {
-      setNotice({ message: "profileSaved" });
+      setNotice({ message: "profileNoChanges" });
       return;
     }
     void run("save", () => saveDetails(patch, "profileSaved"));
@@ -104,9 +105,25 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
       setNotice({ message: error, error: true, field });
       return;
     }
-    const result = await response.json() as { username: string; bio: string | null; instagram: string | null };
+    const result = await response.json() as { verified?: false; username?: string; bio?: string | null; instagram?: string | null };
+    // The save went through but the saved profile could not be read back. Take only the
+    // details this request wrote, keep everything typed, and ask for a refresh to verify.
+    if (result.verified === false) {
+      setProfile((previous) => ({
+        ...previous,
+        ...result.username === undefined ? {} : { username: result.username },
+        ...result.bio === undefined ? {} : { bio: result.bio },
+        ...result.instagram === undefined ? {} : { instagram: result.instagram },
+      }));
+      if (result.username !== undefined) setUsername(result.username);
+      if (result.bio !== undefined) setBio(result.bio ?? "");
+      if (result.instagram !== undefined) setInstagram(result.instagram ?? "");
+      setNotice({ message: "profileSavedUnverified" });
+      return;
+    }
+    const saved = result as { username: string; bio: string | null; instagram: string | null };
     const known = { username: profile.username ?? "", bio: profile.bio ?? "", instagram: profile.instagram ?? "" };
-    const latest = { username: result.username, bio: result.bio ?? "", instagram: result.instagram ?? "" };
+    const latest = { username: saved.username, bio: saved.bio ?? "", instagram: saved.instagram ?? "" };
     let refreshed = false;
     const take = (field: keyof typeof known, current: string, set: (value: string) => void) => {
       const edited = current.trim() !== known[field].trim() && !(field in patch);
@@ -117,7 +134,7 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
     take("username", username, setUsername);
     take("bio", bio, setBio);
     take("instagram", instagram, setInstagram);
-    setProfile((previous) => ({ ...previous, username: result.username, bio: result.bio, instagram: result.instagram }));
+    setProfile((previous) => ({ ...previous, username: saved.username, bio: saved.bio, instagram: saved.instagram }));
     setNotice({ message: refreshed ? "profileSavedRefreshed" : done });
   }
 

@@ -307,6 +307,8 @@ export const messages = {
   profileBioInvalid: ["Enter a plain-text bio of 280 characters or fewer.", "Ingrese una biografía de hasta 280 caracteres en texto sin formato."],
   profileSave: ["Save profile", "Guardar perfil"],
   profileSaved: ["Profile saved.", "Se guardó el perfil."],
+  profileNoChanges: ["No changes to save.", "No hay cambios que guardar."],
+  profileSavedUnverified: ["Saved. We couldn’t reload your profile to confirm it, so refresh the page to check.", "Se guardó. No pudimos volver a cargar su perfil para confirmarlo; actualice la página para verificar."],
   profileSavedRefreshed: ["Saved. Your profile had changed in another tab, so the form now shows the latest.", "Se guardó. Su perfil había cambiado en otra pestaña, así que el formulario muestra lo más reciente."],
   profileSaveFailed: ["Could not save your profile. Try again.", "No se pudo guardar su perfil. Intente de nuevo."],
   profileVisibility: ["Profile visibility", "Visibilidad del perfil"],

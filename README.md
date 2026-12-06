@@ -393,16 +393,22 @@ two overlapping saves of one account run one after the other and the "this name 
 already yours" exception is judged against the latest name. The older two-argument
 call (username and bio) still saves both and never changes a saved handle.
 
-Apply `20261206100000_profile_instagram_and_name_policy.sql` after the earlier
-profile migrations. To roll the app back, use the prior build and leave the
+Apply `20261206100000_profile_instagram_and_name_policy.sql` and then
+`20261206110000_profile_saves_and_name_normalization.sql` after the earlier profile
+migrations. The first is unchanged from its first version; the second is safe to apply
+to a database that has the first as originally written, to a clean install, and to a
+local snapshot whose copy of the first was edited in place, and it can be applied
+again. A change flag that is NULL is refused (`invalid_request`). To roll the app back, use the prior build and leave the
 migration in place. The previous build's save call keeps working and keeps saved
 handles; for a prohibited name it shows its generic "could not save" error, because
 that build does not know the `inappropriate` result.
 
 The Next.js image optimizer is limited to the static brand files in `/coastal`
 (`images.localPatterns` in `next.config.ts`). Pages use plain `<img>`, and profile
-photos are served only by `/api/profile/avatar/<username>` with `private, no-store`,
-so no resized copy of a profile photo can be kept or served after it is hidden.
+photos are served only by `/api/profile/avatar/<username>` with `private, no-store`.
+On the updated app, fresh requests for a photo through the optimizer are refused.
+Copies that an earlier build, a proxy or a browser already cached are outside this
+change and are not purged.
 
 Limits: the list is a small high-confidence English/es-CR set, not a complete
 filter; other languages and creative evasions are not covered, and no existing

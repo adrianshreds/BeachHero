@@ -62,13 +62,19 @@ export async function PATCH(request: Request) {
     if (!error && data === "bio_invalid") return failed("profileBioInvalid", 422);
     if (error || data !== "saved") return failed("profileSaveFailed", 503);
     // The saved state, so a form that was out of date shows what is really public now.
-    const { data: current } = await supabase.rpc("own_public_profile").single();
+    // If the write succeeded but reading it back did not, say so and report only the
+    // details this request wrote: a missing detail must never read as a removed one.
+    const { data: current, error: readError } = await supabase.rpc("own_public_profile").single();
     const saved = current as { username: string | null; bio: string | null; instagram: string | null } | null;
-    return Response.json({
-      username: saved?.username ?? username.username,
-      bio: saved ? saved.bio : bio.bio,
-      instagram: saved ? saved.instagram : changesInstagram ? handle : null,
-    }, { headers });
+    if (readError || !saved) {
+      return Response.json({
+        verified: false,
+        ...changesUsername ? { username: username.username } : {},
+        ...changesBio ? { bio: bio.bio } : {},
+        ...changesInstagram ? { instagram: handle } : {},
+      }, { headers });
+    }
+    return Response.json({ username: saved.username, bio: saved.bio, instagram: saved.instagram }, { headers });
   } catch {
     return failed("profileSaveFailed", 503);
   }

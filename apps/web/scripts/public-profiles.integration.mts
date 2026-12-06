@@ -444,6 +444,30 @@ test("HERO-8 follow-up: out-of-date forms, overlapping saves, the five innocent 
   assert.equal((await own()).instagram, "again.handle");
   assert.equal((await own()).bio, "Two fields");
 
+  // An explicit NULL is not "no": every change flag refuses it before anything is written.
+  for (const flags of [{ p_change_username: null }, { p_change_bio: null }, { p_change_instagram: null }]) {
+    const refused = await client.rpc("save_public_profile", {
+      p_username: renamed, p_bio: "Must not be written", p_instagram: "must.not", ...flags });
+    assert.ifError(refused.error);
+    assert.equal(refused.data, "invalid_request", JSON.stringify(flags));
+  }
+  assert.deepEqual([(await own()).bio, (await own()).instagram], ["Two fields", "again.handle"]);
+
+  // The write succeeds but reading the saved profile back fails: the answer says so and names only
+  // what this request wrote, so a missing detail is never mistaken for a removed one.
+  fixtureSql("revoke execute on function public.own_public_profile() from authenticated;");
+  try {
+    const unverified = await patch({ bio: "Saved without a readback" });
+    assert.equal(unverified.status, 200);
+    assert.deepEqual(await unverified.json(), { verified: false, bio: "Saved without a readback" });
+    const removedUnverified = await patch({ instagram: null });
+    assert.deepEqual(await removedUnverified.json(), { verified: false, instagram: null });
+  } finally {
+    fixtureSql("grant execute on function public.own_public_profile() to authenticated;");
+  }
+  assert.deepEqual([(await own()).bio, (await own()).instagram], ["Saved without a readback", null]);
+  assert.equal((await patch({ instagram: "again.handle", bio: "Two fields" })).status, 200);
+
   // Overlapping saves of different details both land, whichever runs first.
   for (let round = 0; round < 6; round++) {
     const [a, b] = await Promise.all([patch({ bio: `Bio ${round}` }), patch({ instagram: `Handle.${round}` })]);

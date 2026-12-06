@@ -535,3 +535,70 @@ test("HERO-8 follow-up: two open tabs cannot republish a removed handle or rewri
   await handleLink(guest).waitFor();
   assert.equal(await handleLink(guest).getAttribute("href"), "https://www.instagram.com/both.tabs/");
 });
+
+test("HERO-8 follow-up: a save with nothing to save and a save that cannot be read back are reported honestly", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const inbox = localUrl("MAILPIT_URL");
+  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  assert.ok(key);
+  const admin = createClient(api, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: pinnedFetch(api) },
+  });
+  const sql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
+  const accountFor = (email: string) => sql(`select i.account_id from beachhero_private.better_auth_identities i
+    join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
+  const mailboxes = fixtureMailboxes(accountFor, (id) => deleteAccountAndMedia(admin, id));
+  t.after(() => mailboxes.cleanUp());
+  // Whatever happens, the grant this test removes is put back.
+  t.after(() => { sql("grant execute on function public.own_public_profile() to authenticated;"); });
+  const email = mailboxes.next("hero8-honest");
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, { width: 390, height: 844 });
+  const saves: string[] = [];
+  page.on("request", (request) => { if (request.method() === "PATCH" && request.url().endsWith("/api/profile")) saves.push(request.postData() ?? ""); });
+  await page.goto(app + "/login?next=" + encodeURIComponent("/settings"));
+  await requestLink(page, email);
+  await redeem(page, (await mailLink(inbox, app, email)).link, "/settings");
+  const name = `honest_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
+  const field = (n: string) => page.locator(`[name=${n}]`);
+  await field("username").fill(name);
+  await field("bio").fill("Saved bio");
+  await field("instagram").fill("@keep.me");
+  await page.getByRole("button", { name: "Save profile", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "Profile saved." }).waitFor();
+  assert.equal(saves.length, 1);
+
+  // Nothing edited: nothing is sent and the page does not claim a save.
+  await page.getByRole("button", { name: "Save profile", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "No changes to save." }).waitFor();
+  assert.equal(await page.getByText("Profile saved.").count(), 0, "A save with no edits must not be confirmed");
+  assert.equal(saves.length, 1, "A save with no edits sent a request");
+  await choose(page, "es-CR");
+  await page.getByRole("status").filter({ hasText: "No hay cambios que guardar." }).waitFor();
+  await choose(page, "en");
+
+  // The write goes through but the saved profile cannot be read back.
+  sql("revoke execute on function public.own_public_profile() from authenticated;");
+  await field("bio").fill("Bio saved without a readback");
+  await field("instagram").fill("@still.typing");
+  await page.getByRole("button", { name: "Save profile", exact: true }).click();
+  const unconfirmed = "Saved. We couldn’t reload your profile to confirm it, so refresh the page to check.";
+  await page.getByRole("status").filter({ hasText: unconfirmed }).waitFor();
+  assert.deepEqual(JSON.parse(saves.at(-1) ?? "{}"), { bio: "Bio saved without a readback", instagram: "still.typing" });
+  assert.equal(await field("username").inputValue(), name, "The username is not shown as removed");
+  assert.equal(await field("bio").inputValue(), "Bio saved without a readback");
+  assert.equal(await field("instagram").inputValue(), "still.typing", "What was typed stays in the form");
+  await page.getByRole("button", { name: "Remove Instagram handle", exact: true }).waitFor();
+  await choose(page, "es-CR");
+  await page.getByRole("status").filter({ hasText: "Se guardó. No pudimos volver a cargar su perfil para confirmarlo; actualice la página para verificar." }).waitFor();
+  await choose(page, "en");
+
+  // The page can be refreshed to verify once reading works again.
+  sql("grant execute on function public.own_public_profile() to authenticated;");
+  await page.reload();
+  assert.equal(await field("username").inputValue(), name);
+  assert.equal(await field("bio").inputValue(), "Bio saved without a readback");
+  assert.equal(await field("instagram").inputValue(), "still.typing");
+});
