@@ -4,11 +4,15 @@ import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth } from "better-auth";
 import { nextCookies } from "better-auth/next-js";
 import { jwt, magicLink } from "better-auth/plugins";
-import { createTransport } from "nodemailer";
 import { Pool } from "pg";
 import { parseLocale } from "../i18n/locale.ts";
 import { translations } from "../i18n/messages.ts";
 import { betterAuthDatabaseUrl, loopbackOrigin } from "../loopback-policy.ts";
+import {
+  classifyMailFailure, createMailer, logMailFailure, mayReceive, parseMailConfig, senderFor, signInMessage,
+} from "./mail.ts";
+
+export { isPreviewMailbox } from "./mail.ts";
 
 export const IDENTITY_REALM = "urn:beachhero:identity:better-auth:primary";
 export const DATA_SCOPE = "beachhero:data";
@@ -39,10 +43,6 @@ export function dataAudience() {
   return "https://beachhero-preview.invalid/supabase";
 }
 
-export function isPreviewMailbox(email: string) {
-  return /^[a-z0-9._+-]+@example\.test$/i.test(email);
-}
-
 export function proofSignature(purpose: string, ...parts: string[]) {
   return createHmac("sha256", requiredEnv("BETTER_AUTH_SECRET"))
     .update(JSON.stringify([purpose, ...parts])).digest("base64url");
@@ -60,9 +60,8 @@ export function buildConfig(provisionReader = false) {
   const origin = identityOrigin();
   const dbUrl = betterAuthDatabaseUrl(requiredEnv("BEACHHERO_AUTH_DB_URL"));
   const pool = new Pool({ connectionString: dbUrl.href, options: "-c search_path=better_auth", max: 6 });
-  const smtpPort = Number(requiredEnv("BEACHHERO_TEST_SMTP_PORT"));
-  if (!Number.isInteger(smtpPort) || smtpPort < 1024 || smtpPort > 65535) throw new Error("Invalid SMTP port");
-  const mail = createTransport({ host: "127.0.0.1", port: smtpPort, secure: false, ignoreTLS: true });
+  const mailConfig = parseMailConfig(process.env);
+  const mail = createMailer(mailConfig);
 
   const auth = betterAuth({
     appName: "BeachHero",
@@ -92,7 +91,10 @@ export function buildConfig(provisionReader = false) {
         expiresIn: LINK_SECONDS,
         storeToken: "hashed",
         async sendMagicLink({ email, token, metadata }) {
-          if (!isPreviewMailbox(email)) throw new Error("Synthetic addresses only");
+          if (!mayReceive(mailConfig, email)) {
+            logMailFailure("not-allowed");
+            throw new Error("Recipient is not approved");
+          }
 
           const link = new URL("/auth/callback", origin);
           if (typeof metadata?.browser !== "string") throw new Error("Missing browser intent");
@@ -109,11 +111,16 @@ export function buildConfig(provisionReader = false) {
             link.searchParams.set("proof", proofSignature("settings-link", subject, token));
           }
           const t = translations(parseLocale(metadata.locale));
-          await mail.sendMail({ from: "BeachHero preview <signin@example.test>", to: email,
-            subject: t("emailSubject"),
-            text: `${t("emailIntro")}\n\n${link.href}\n`,
-            html: `<p><a href="${link.href.replaceAll("&", "&amp;")}">${t("emailButton")}</a></p>`,
-          });
+          try {
+            await mail.sendMail(signInMessage({
+              from: senderFor(mailConfig), to: email, link: link.href,
+              subject: t("emailSubject"), intro: t("emailIntro"), button: t("emailButton"),
+            }));
+          } catch (error) {
+            // The visitor sees the same notice either way. The operator sees a category.
+            logMailFailure(classifyMailFailure(error));
+            throw new Error("Sign-in email was not sent");
+          }
         },
       }),
       jwt({
@@ -141,7 +148,7 @@ export function buildConfig(provisionReader = false) {
       nextCookies(),
     ],
   });
-  return { auth, pool };
+  return { auth, pool, mailConfig };
 }
 
 let instance: ReturnType<typeof buildConfig> | undefined;

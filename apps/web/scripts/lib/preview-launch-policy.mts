@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
+import { MAIL_ENV_KEYS } from "../../src/lib/better-auth/mail.ts";
 
 export class PreviewLaunchError extends Error {}
 
@@ -25,9 +26,10 @@ const launchKeys = {
   mobileBrowser: [...browserKeys, "APP_ORIGIN", "BEACHHERO_OIDC_ISSUER", "BETTER_AUTH_SECRET",
     "BEACHHERO_TEST_SMTP_PORT"],
 };
-// A browser key the operator may inject. Only the app process receives it.
+// Settings the operator may inject. Only the app process receives them: the Maps
+// browser key, and the real-mail settings, which --checks and every test process never get.
 export const MAPS_KEY = "NEXT_PUBLIC_GOOGLE_MAPS_API_KEY";
-const optionalKeys: Partial<Record<keyof typeof launchKeys, string[]>> = { app: [MAPS_KEY] };
+const optionalKeys: Partial<Record<keyof typeof launchKeys, string[]>> = { app: [MAPS_KEY, ...MAIL_ENV_KEYS] };
 type Role = keyof typeof launchKeys;
 type Env = Record<string, string | undefined>;
 

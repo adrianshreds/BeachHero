@@ -24,17 +24,62 @@ Database-backed fixed windows admit 24 mail requests and 30 password attempts pe
 
 Hosted operation needs a trusted proxy that strips incoming client-address headers, derives a normalized address from a verified peer and forwards it through a protected ingress. Block direct access to the app server and validate proxy topology before using network addresses for client allowances.
 
+## Real email sign-in (smtp mode, Phase 1)
+
+By default (`BEACHHERO_MAIL_MODE` unset or `fixture`) sign-in email goes to the preview's own loopback inbox and only `@example.test` addresses work. `smtp` mode sends the sign-in link through a real provider to a short, admin-provisioned list of addresses. It is for an isolated local preview only. Any other mode value stops the launcher, and the two modes never fall back to each other.
+
+Set these in the launcher's private shell environment. Nothing goes in a file, an argument, the repo, the chat or a shared folder.
+
+| Name | Meaning |
+|---|---|
+| `BEACHHERO_MAIL_MODE` | `smtp` |
+| `BEACHHERO_SMTP_HOST`, `BEACHHERO_SMTP_PORT` | Provider host name and port. 465 is implicit TLS. Every other port must upgrade with STARTTLS and is refused if the server will not |
+| `BEACHHERO_SMTP_USER`, `BEACHHERO_SMTP_PASS` | Provider login |
+| `BEACHHERO_MAIL_FROM` | One bare sender address the provider lets that login send from. `@example.test` is refused |
+| `BEACHHERO_MAIL_ALLOWED_RECIPIENTS` | Exact approved addresses separated by commas or spaces: at most 10, no wildcards or domains, no `@example.test` |
+| `BEACHHERO_SMTP_CA_FILE` | Optional. A PEM file that adds trust for one private certificate authority to the SMTP connection only. Certificate checks stay on. Needed only to rehearse against a synthetic server |
+
+A missing or invalid value stops the launcher before anything starts and names the variable, never its value. Only the app process receives these settings: the build, setup, bridge and every test process refuse them, and `--checks` ignores them and always uses the synthetic inbox.
+
+From `apps/web`, use approved provider settings and the approved recipient in a private shell. Read credentials and addresses without echoing them or putting them in shell history:
+
+```sh
+read -rsp 'SMTP password: ' BEACHHERO_SMTP_PASS; echo
+read -rsp 'SMTP login: ' BEACHHERO_SMTP_USER; echo
+read -rsp 'Approved sender address: ' BEACHHERO_MAIL_FROM; echo
+read -rsp 'Approved recipient address: ' BEACHHERO_MAIL_ALLOWED_RECIPIENTS; echo
+export BEACHHERO_MAIL_MODE=smtp BEACHHERO_SMTP_HOST=smtp.example-provider.com BEACHHERO_SMTP_PORT=587
+export BEACHHERO_SMTP_USER BEACHHERO_SMTP_PASS BEACHHERO_MAIL_FROM BEACHHERO_MAIL_ALLOWED_RECIPIENTS
+node --experimental-strip-types scripts/launch-better-auth-preview.mts APP_PORT SUPABASE_PORT_BASE
+```
+
+Replace `smtp.example-provider.com` and `587` with the provider’s host and port. Use unused ports so the earlier preview can stay running. Exit the private shell to clear these values after stopping the preview. The launcher prints only `Real mail: smtp mode, N approved recipients`. Anyone who is not on the list can still type an address on the sign-in page: they get the same notice and no email, and the attempt still counts against the usual limits. There is no self-enrolment. To change the list, stop and start the preview.
+
+What to expect:
+
+- The emailed link points at the preview's own address (`APP_ORIGIN`, on 127.0.0.1). It opens only on this computer and only in the browser that requested it. A phone needs the hosted work below.
+- The email is in English or Spanish to match the language chosen on the sign-in page, with the link as plain text and as one button, and no images or tracking.
+- The usual limits apply before anything is sent: 6 per address and 24 per client per 15 minutes, 40 per hour and 90 per day overall. The provider's own limits may be lower and would then win: this is unverified.
+- If the provider refuses (wrong password, closed port, refused certificate, timeout), the visitor still sees the neutral notice. The launcher prints one line, `[mail] sign-in email not sent: connect|auth|rejected|timeout|tls|other` (or `not-allowed`), with no address, link or password. A refused certificate on port 465 can show as `timeout`.
+- An approved address is answered a little slower than an unapproved one because the email is sent during the request, so response time can reveal who is on the list. The list is small and private, so this is accepted for Phase 1.
+- "Link my existing account" (`sendLegacyLinkAction`, the confirmation sent by Supabase Auth) stays synthetic-only. Real delivery of that email needs Supabase Auth SMTP and belongs to Phase 2.
+- Every start creates a fresh disposable project, so accounts, demo data and Google Maps origins tied to an earlier port are not carried over. Choose the same `APP_PORT` as an origin you have already approved with Google; the data starts empty.
+
+Rehearse the whole flow with nothing real: `node --experimental-strip-types scripts/real-mail-rehearsal.mts APP_PORT SUPABASE_PORT_BASE` starts a synthetic TLS mail server and the preview in smtp mode, then checks English and Spanish links, same-browser sign-in, another browser being refused, sign-out and repeat, an unapproved address, and a wrong provider password. It prints no address or password.
+
+Not in Phase 1: hosted sign-in (the hosted identity and token trust are still blocked, see HERO-1), real existing accounts, a chosen mail provider and its SPF, DKIM and DMARC setup, per-visitor rate limits behind a proxy, and open registration.
+
 ## Beach map and check-ins
 
 `/map` shows recent check-in totals to guests and lets a signed-in account check in at one beach, change, or leave. A check-in lasts two hours by default. An operator can set 15 minutes to 12 hours with `update beachhero_private.check_in_settings set lifetime = interval '3 hours';`. It applies to check-ins confirmed afterwards. No position is sent or stored: the browser compares one foreground reading with the OpenStreetMap outlines in `src/lib/beach-geography.ts`, which are estimates. Uvita has no mapped beach outline and is chosen by hand.
 
 The interactive map needs `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` in the launcher's environment, supplied by a secret store. A Google Maps demo key is enough for testing. The launcher passes it only to the app process. It is a browser key, so every visitor's browser can read it: restrict it in Google's console before any wider use. Google receives the public beach positions and the map area on screen. Without the key, or when Google fails, the beach list and every action still work. `--checks` ignores a real key and stands in for Google.
 
-`--checks` runs the beach map browser tests (`test:browser:beach`) last. The earlier suites use the whole local mail allowance, so the runner clears the allowance counters of its own disposable stack between the two. The tests themselves never edit them.
+The runner clears the mail allowance counters in its own disposable stack before the beach map, language and public-profile suites. The tests themselves never edit the counters.
 
 ## One-shot verification (CI and local)
 
-`--checks` uses the same disposable project to run the SQL policy tests, the lifecycle suite and the mobile browser suite once, then removes it. It exits non-zero if any step fails, any test is skipped or the run is interrupted. Each process receives only its own generated credentials. The Node mobile browser test runner provisions a signed-in synthetic account for the clip-duration workflow. Its signing credentials stay outside Chromium. It also needs `psql`, FFmpeg, bubblewrap, `prlimit` and Playwright's Chromium.
+`--checks` uses the same disposable project to run the SQL policy tests, the lifecycle suite and the publication, mobile, landing, beach map, language and public-profile browser suites once, then removes it. It exits non-zero if any step fails, any test is skipped or the run is interrupted. Each process receives only its own generated credentials. The Node mobile browser test runner provisions a signed-in synthetic account for the clip-duration workflow. Its signing credentials stay outside Chromium. It also needs `psql`, FFmpeg, bubblewrap, `prlimit` and Playwright's Chromium.
 
 ```sh
 cd apps/web

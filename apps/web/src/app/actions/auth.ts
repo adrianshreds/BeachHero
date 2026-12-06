@@ -8,6 +8,7 @@ import { signUpPasswordError } from "@/lib/auth-password";
 import type { MessageKey } from "@/lib/i18n/messages";
 import { getLocale } from "@/lib/i18n/server";
 import { betterAuthRuntime, isPreviewMailbox, proofSignature, replacePassword } from "@/lib/better-auth/config";
+import { logMailFailure, mayReceive } from "@/lib/better-auth/mail";
 import { authSession, currentAccount } from "@/lib/better-auth/viewer";
 import { betterAccount, withActiveMailbox } from "@/lib/better-auth/account";
 import { takeAuthBudget } from "@/lib/better-auth/throttle";
@@ -25,7 +26,7 @@ function emailAddress(formData: FormData) {
 }
 
 async function sendLink(email: string, next: string, settingsSubject?: string, linkExisting = false) {
-  const { auth } = betterAuthRuntime();
+  const { auth, mailConfig } = betterAuthRuntime();
   const browser = Buffer.from(JSON.stringify([randomBytes(32).toString("base64url"), email])).toString("base64url");
   const store = await cookies();
   const locale = await getLocale();
@@ -34,7 +35,13 @@ async function sendLink(email: string, next: string, settingsSubject?: string, l
   store.set("bh-link-intent", browser, cookieOptions);
   store.set(AUTH_RETURN_COOKIE, next, cookieOptions);
   try {
+    // The allowance is spent first, and an address that is not approved gets
+    // the same notice and no email, so the page shows nothing about the list.
     if (await takeAuthBudget("mail", email)) {
+      if (!mayReceive(mailConfig, email)) {
+        logMailFailure("not-allowed");
+        return { info: LINK_NOTICE };
+      }
       await withActiveMailbox(email, async () => {
         await auth.api.signInMagicLink({
           headers: await headers(),

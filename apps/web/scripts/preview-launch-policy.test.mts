@@ -7,6 +7,8 @@ import {
   previewPorts, previewSupabaseConfig,
 } from "./lib/preview-launch-policy.mts";
 
+import { MAIL_ENV_KEYS } from "../src/lib/better-auth/mail.ts";
+
 const sentinel = "harmless-local-test-sentinel";
 const publicConfig = { NEXT_PUBLIC_SUPABASE_URL: sentinel, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sentinel };
 const sharedConfig = { BEACHHERO_OIDC_ISSUER: sentinel, BEACHHERO_TOKEN_BRIDGE_ORIGIN: sentinel };
@@ -129,6 +131,10 @@ test("each verification process receives only the secrets its role needs", () =>
     assert.deepEqual(childEnvironment(role, config, "/usr/bin"), { ...config, PATH: "/usr/bin" });
     assert.throws(() => childEnvironment(role, { ...config, BEACHHERO_LOCAL_JWT_SECRET: sentinel }, "/usr/bin"),
       new RegExp(`Unexpected or missing ${role}`));
+    for (const key of MAIL_ENV_KEYS) {
+      assert.throws(() => childEnvironment(role, { ...config, [key]: sentinel }, "/usr/bin"),
+        new RegExp(`Unexpected or missing ${role}`));
+    }
   }
   assert.throws(() => childEnvironment("browser", { ...values(...browserNames), BETTER_AUTH_SECRET: sentinel }, "/usr/bin"),
     /Unexpected or missing browser/);
@@ -143,4 +149,72 @@ test("only the app process may receive an injected Maps browser key", () => {
   assert.equal(childEnvironment("app", appConfig, "/usr/bin")[key], undefined);
   assert.throws(() => childEnvironment("app", { ...appConfig, [key]: "" }, "/usr/bin"), /Unexpected or missing app/);
   assert.throws(() => childEnvironment("build", { ...publicConfig, [key]: sentinel }, "/usr/bin"), /Unexpected or missing build/);
+});
+
+test("only the app process may receive real-mail settings, and only from the operator's shell", () => {
+  const path = "/usr/bin:/bin";
+  const mail = {
+    BEACHHERO_MAIL_MODE: "smtp", BEACHHERO_SMTP_HOST: sentinel, BEACHHERO_SMTP_PORT: sentinel, BEACHHERO_SMTP_USER: sentinel,
+    BEACHHERO_SMTP_PASS: sentinel, BEACHHERO_MAIL_FROM: sentinel, BEACHHERO_MAIL_ALLOWED_RECIPIENTS: sentinel,
+    BEACHHERO_SMTP_CA_FILE: sentinel,
+  };
+  const app = childEnvironment("app", { ...appConfig, ...mail }, path);
+  for (const [name, value] of Object.entries(mail)) assert.equal(app[name], value);
+  const bridgeConfig = { ...sharedConfig, ...readerConfig, BEACHHERO_LOCAL_JWT_SECRET: sentinel };
+  const roles: [Parameters<typeof childEnvironment>[0], Record<string, string>][] = [
+    ["build", publicConfig], ["bridge", bridgeConfig],
+    ["setup", { ...publicConfig, ...sharedConfig, APP_ORIGIN: sentinel, BEACHHERO_TEST_SMTP_PORT: sentinel, SUPABASE_DB_URL: sentinel }],
+  ];
+  for (const [role, config] of roles) {
+    const own = childEnvironment(role, config, path);
+    for (const name of Object.keys(mail)) assert.equal(own[name], undefined, `${role} has no ${name}`);
+    for (const name of Object.keys(mail)) {
+      assert.throws(() => childEnvironment(role, { ...config, [name]: sentinel }, path), /Unexpected or missing/, `${role} refuses ${name}`);
+    }
+  }
+  assert.throws(() => childEnvironment("app", { ...appConfig, BEACHHERO_SMTP_PASS: "" }, path), /Unexpected or missing app/);
+});
+
+test("--checks ignores real-mail settings from the shell and prints none of them", () => {
+  const result = spawnSync(process.execPath, [
+    "--experimental-strip-types", new URL("./launch-better-auth-preview.mts", import.meta.url).pathname, "--checks", "38999", "65390",
+  ], { encoding: "utf8", env: { PATH: "/nonexistent", BEACHHERO_MAIL_MODE: "smtp", BEACHHERO_SMTP_PASS: sentinel }, timeout: 20_000 });
+  assert.match(result.stdout, /Ignoring real-mail settings/);
+  assert.ok(!(result.stdout + result.stderr).includes(sentinel));
+});
+
+test("a bad real-mail setting stops the launcher before any stack exists, without echoing values", () => {
+  const secretWord = "private-allow-list-sentinel";
+  for (const env of [
+    { BEACHHERO_MAIL_MODE: "smtp" },
+    { BEACHHERO_MAIL_MODE: "smtp", BEACHHERO_SMTP_HOST: "smtp.mail.example", BEACHHERO_SMTP_PORT: "465", BEACHHERO_SMTP_USER: secretWord,
+      BEACHHERO_SMTP_PASS: sentinel, BEACHHERO_MAIL_FROM: "signin@mail.example", BEACHHERO_MAIL_ALLOWED_RECIPIENTS: "*" },
+    { BEACHHERO_MAIL_MODE: "real" },
+  ]) {
+    const result = spawnSync(process.execPath, [
+      "--experimental-strip-types", new URL("./launch-better-auth-preview.mts", import.meta.url).pathname,
+    ], { encoding: "utf8", env: { PATH: "/nonexistent", ...env }, timeout: 20_000 });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /BEACHHERO_(?:MAIL|SMTP)/);
+    assert.ok(!(result.stdout + result.stderr).includes(sentinel) && !(result.stdout + result.stderr).includes(secretWord));
+    assert.doesNotMatch(result.stdout, /Disposable project/);
+  }
+});
+
+test("SMTP credentials and recipient values are absent from launcher output even in a CI shell", () => {
+  const login = "synthetic-smtp-login";
+  const from = "sender@rehearsal.invalid";
+  const recipient = "recipient@rehearsal.invalid";
+  const result = spawnSync(process.execPath, [
+    "--experimental-strip-types", new URL("./launch-better-auth-preview.mts", import.meta.url).pathname,
+  ], { encoding: "utf8", env: {
+    PATH: "/nonexistent", GITHUB_ACTIONS: "true", BEACHHERO_MAIL_MODE: "smtp",
+    BEACHHERO_SMTP_HOST: "smtp.rehearsal.invalid", BEACHHERO_SMTP_PORT: "587", BEACHHERO_SMTP_USER: login,
+    BEACHHERO_SMTP_PASS: sentinel, BEACHHERO_MAIL_FROM: from, BEACHHERO_MAIL_ALLOWED_RECIPIENTS: recipient,
+  }, timeout: 20_000 });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /Real mail: smtp mode, 1 approved recipient/);
+  for (const value of [login, sentinel, from, recipient]) {
+    assert.ok(!(result.stdout + result.stderr).includes(value), "The launcher emitted a private mail setting");
+  }
 });

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseEnv, promisify } from "node:util";
@@ -15,7 +16,8 @@ import {
   cleanupPreview, previewErrorMessage, PreviewLaunchInterrupted, previewNetworkLabel, runWithPreviewCleanup,
   type PreviewResources, type PreviewRuntime,
 } from "./lib/preview-launch-cleanup.mts";
-import { logTail, maskSecrets } from "./lib/diagnostics.mts";
+import { logTail, maskSecrets, redactSecrets, sanitizeLine } from "./lib/diagnostics.mts";
+import { MAIL_ENV_KEYS, MailConfigError, parseMailConfig } from "../src/lib/better-auth/mail.ts";
 import { runAppChecks, runSqlChecks } from "./lib/preview-checks.mts";
 
 const execute = promisify(execFile);
@@ -39,12 +41,22 @@ async function run(
   }
 }
 
+// Without a log file the runtime's output is dropped, except lines the app itself
+// marks as operator notices ("[mail] ..." carries a category and nothing else).
 function startRuntime(
-  name: PreviewRuntime["name"], args: string[], env: NodeJS.ProcessEnv, log?: string,
+  name: PreviewRuntime["name"], args: string[], env: NodeJS.ProcessEnv, log?: string, notices = false,
 ): PreviewRuntime {
   const output = log ? openSync(log, "w", 0o600) : "ignore";
-  const child = spawn(process.execPath, args, { cwd: web, env, stdio: ["ignore", output, output] });
+  const child = spawn(process.execPath, args, {
+    cwd: web, env, stdio: notices && !log ? ["ignore", "pipe", "pipe"] : ["ignore", output, output],
+  });
   if (typeof output === "number") closeSync(output);
+  for (const stream of [child.stdout, child.stderr]) {
+    if (!stream) continue;
+    createInterface({ input: stream }).on("line", (line) => {
+      if (/^\[mail\] sign-in email not sent: (?:connect|auth|rejected|timeout|tls|other|not-allowed)$/.test(line)) console.log(sanitizeLine(line));
+    });
+  }
   let finished = false;
   const exited = new Promise<void>((resolve) => {
     const settled = () => {
@@ -74,6 +86,22 @@ async function launch() {
     throw new PreviewLaunchError("Usage: launch-better-auth-preview.mts [--checks] [APP_PORT SUPABASE_PORT_BASE]");
   }
   const ports = previewPorts(portArgs[0], portArgs[1]);
+  // Real-mail settings come only from this shell's private environment, go only to
+  // the app process and are checked here, before anything is started. --checks
+  // always uses the synthetic inbox, whatever this shell holds.
+  const requested = Object.fromEntries(MAIL_ENV_KEYS.flatMap((name) => process.env[name] ? [[name, process.env[name]]] : []));
+  if (checks && Object.keys(requested).length) console.log("Ignoring real-mail settings: --checks uses only the synthetic inbox");
+  const mailEnv: Record<string, string> = checks ? {} : requested;
+  try {
+    const mail = parseMailConfig({ ...mailEnv, BEACHHERO_TEST_SMTP_PORT: String(ports.smtp) });
+    if (mail.mode === "smtp") {
+      redactSecrets(mail.host, mail.user, mail.pass, mail.from, mail.caFile, ...mail.allowed);
+      console.log(`Real mail: smtp mode, ${mail.allowed.size} approved recipient${mail.allowed.size === 1 ? "" : "s"}`);
+    }
+  } catch (error) {
+    if (error instanceof MailConfigError) throw new PreviewLaunchError(error.message);
+    throw error;
+  }
   let checksPassed = false;
   await assertNoNextEnvFiles(web);
   const project = `bhpreview${randomBytes(6).toString("hex")}`;
@@ -182,7 +210,7 @@ Private work directory ${privateDir}`);
     // Verification never uses a real key: its browser tests stand in for Google.
     const mapsKey = checks ? "synthetic-maps-test-key" : process.env[MAPS_KEY];
     maskSecrets(checks ? undefined : mapsKey);
-    const appEnv = childEnvironment("app", mapsKey ? { ...appConfig, [MAPS_KEY]: mapsKey } : appConfig, tooling.PATH);
+    const appEnv = childEnvironment("app", { ...appConfig, ...mailEnv, ...(mapsKey ? { [MAPS_KEY]: mapsKey } : {}) }, tooling.PATH);
     const bridgeEnv = childEnvironment("bridge", {
       BEACHHERO_OIDC_ISSUER: appOrigin,
       BEACHHERO_TOKEN_BRIDGE_ORIGIN: bridgeOrigin,
@@ -208,7 +236,7 @@ Private work directory ${privateDir}`);
     const logs = checks ? { app: join(privateDir, "app.log"), bridge: join(privateDir, "bridge.log") } : undefined;
     const bridge = startRuntime("bridge", ["--import", "tsx", join(web, "scripts/local-token-bridge.mts")], bridgeEnv, logs?.bridge);
     resources.runtimes.push(bridge);
-    const app = startRuntime("app", [...appPreloads, next, "start", "--hostname", "127.0.0.1", "--port", String(ports.app)], appEnv, logs?.app);
+    const app = startRuntime("app", [...appPreloads, next, "start", "--hostname", "127.0.0.1", "--port", String(ports.app)], appEnv, logs?.app, !checks);
     resources.runtimes.push(app);
     const ended = Promise.race(resources.runtimes.map((runtime) => runtime.exited)).then(() => {
       if (!controller.signal.aborted) throw new PreviewLaunchError("A local preview process exited");

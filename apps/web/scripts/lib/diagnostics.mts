@@ -10,12 +10,20 @@ const maxLine = 2_000;
 const maxBuffered = 64 * 1024;
 const known = new Set<string>();
 
-// Registers values for local redaction and, in Actions, for GitHub's own mask.
-export function maskSecrets(...values: (string | undefined)[]) {
+// Registers values for the launcher's own output filter without emitting them.
+export function redactSecrets(...values: (string | undefined)[]) {
   for (const value of values) {
     if (!value) continue;
     known.add(value);
     known.add(encodeURIComponent(value));
+  }
+}
+
+// Registers values for local redaction and, in Actions, for GitHub's own mask.
+export function maskSecrets(...values: (string | undefined)[]) {
+  redactSecrets(...values);
+  for (const value of values) {
+    if (!value) continue;
     if (process.env.GITHUB_ACTIONS === "true") {
       console.log(`::add-mask::${value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A")}`);
     }
