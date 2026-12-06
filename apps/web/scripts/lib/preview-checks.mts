@@ -72,7 +72,7 @@ type AppChecks = {
 export async function runAppChecks(options: AppChecks) {
   const { web, privateDir, path, home, signal, publicConfig, appConfig, appOrigin, inboxOrigin } = options;
   const operator = { ...publicConfig, SUPABASE_SERVICE_ROLE_KEY: options.serviceKey };
-  const environment = (role: "reader" | "lifecycle" | "browser", config: Record<string, string | undefined>) =>
+  const environment = (role: "reader" | "lifecycle" | "browser" | "mobileBrowser", config: Record<string, string | undefined>) =>
     // npm and Playwright locate their caches through HOME.
     ({ ...childEnvironment(role, config, path), HOME: home });
   const script = (name: string) => ["--experimental-strip-types", join(web, "scripts", name)];
@@ -93,17 +93,25 @@ export async function runAppChecks(options: AppChecks) {
   await runCheck("Lifecycle tests", process.execPath,
     [...script("require-all-tests.mts"), "test:integration"], web, lifecycle, signal);
 
-  const browser = environment("browser", {
+  const browserConfig = {
     ...operator, SUPABASE_DB_URL: options.databaseUrl, BEACHHERO_FIXTURE_JWT_SECRET: options.fixtureSigningKey, APP_URL: appOrigin, MAILPIT_URL: inboxOrigin,
     BEACHHERO_AUTH_DB_URL: appConfig.BEACHHERO_AUTH_DB_URL,
     BEACHHERO_READER_CLIENT_ID: appConfig.BEACHHERO_READER_CLIENT_ID,
     BEACHHERO_READER_CLIENT_SECRET: appConfig.BEACHHERO_READER_CLIENT_SECRET,
-  });
-  const browserEnv = { ...browser, BEACHHERO_TEST_SHAKA_FAULT: options.shakaFault };
+  };
+  const browserEnv = { ...environment("browser", browserConfig), BEACHHERO_TEST_SHAKA_FAULT: options.shakaFault };
+  // The Node test runner provisions a disposable Better Auth session for the
+  // duration workflow. launchTestBrowser excludes its credentials from Chromium.
+  const mobileBrowserEnv = {
+    ...environment("mobileBrowser", { ...browserConfig, APP_ORIGIN: appConfig.APP_ORIGIN,
+      BEACHHERO_OIDC_ISSUER: appConfig.BEACHHERO_OIDC_ISSUER, BETTER_AUTH_SECRET: appConfig.BETTER_AUTH_SECRET,
+      BEACHHERO_TEST_SMTP_PORT: appConfig.BEACHHERO_TEST_SMTP_PORT }),
+    BEACHHERO_TEST_SHAKA_FAULT: options.shakaFault,
+  };
   await runCheck("Real upload and publication limits", process.execPath,
     [...script("require-all-tests.mts"), "test:browser:publication"], web, browserEnv, signal);
   await runCheck("Mobile browser tests", process.execPath,
-    [...script("require-all-tests.mts"), "test:browser"], web, browserEnv, signal);
+    [...script("require-all-tests.mts"), "test:browser"], web, mobileBrowserEnv, signal);
 
   // Only this runner owns the disposable project and its mail counters.
   // Give each suite an independent allowance without changing app limits.

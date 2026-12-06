@@ -3,8 +3,8 @@ import { betterAuth } from "better-auth";
 import { testUtils } from "better-auth/plugins";
 import type { createFixtureSql } from "./lifecycle-fixture-sql.mts";
 
-// The lifecycle suite exercises native Supabase actors directly for existing
-// RLS coverage. Only its app HTTP checks need a separate Better Auth session.
+// Give synthetic actors a real Better Auth session for app tests whose focus
+// is outside email delivery.
 export async function createBetterAuthSessionFixture(
   appUrl: string,
   fixtureSql: ReturnType<typeof createFixtureSql>,
@@ -14,21 +14,30 @@ export async function createBetterAuthSessionFixture(
   const { auth, pool } = buildConfig();
   const fixture = betterAuth({ ...auth.options, plugins: [...auth.options.plugins, testUtils()] });
   const { test } = await fixture.$context;
-  const sessions = new Map<string, { subject: string; cookie: string }>();
+  type Session = { subject: string; cookie: string; cookies: Awaited<ReturnType<typeof test.login>>["cookies"] };
+  const sessions = new Map<string, Session>();
+
+  async function sessionFor(accountId: string, email: string) {
+    assert.match(email, /@example\.test$/);
+    const prior = sessions.get(accountId);
+    if (prior) return prior;
+    const user = await test.saveUser(test.createUser({ email, emailVerified: true }));
+    fixtureSql(`insert into beachhero_private.better_auth_identities (issuer, subject, account_id)
+      values (:'issuer', :'subject', :'id');`, { issuer: IDENTITY_REALM, subject: user.id, id: accountId });
+    const { headers, cookies } = await test.login({ userId: user.id });
+    const cookie = headers.get("cookie");
+    assert.ok(cookie && cookies.length, "Better Auth did not generate the fixture session cookie");
+    const session = { subject: user.id, cookie, cookies };
+    sessions.set(accountId, session);
+    return session;
+  }
 
   return {
     async cookie(accountId: string, email: string) {
-      assert.match(email, /@example\.test$/);
-      const prior = sessions.get(accountId);
-      if (prior) return prior.cookie;
-      const user = await test.saveUser(test.createUser({ email, emailVerified: true }));
-      fixtureSql(`insert into beachhero_private.better_auth_identities (issuer, subject, account_id)
-        values (:'issuer', :'subject', :'id');`, { issuer: IDENTITY_REALM, subject: user.id, id: accountId });
-      const { headers } = await test.login({ userId: user.id });
-      const cookie = headers.get("cookie");
-      assert.ok(cookie, "Better Auth did not generate the fixture session cookie");
-      sessions.set(accountId, { subject: user.id, cookie });
-      return cookie;
+      return (await sessionFor(accountId, email)).cookie;
+    },
+    async browserCookies(accountId: string, email: string) {
+      return (await sessionFor(accountId, email)).cookies;
     },
     async close() {
       try {

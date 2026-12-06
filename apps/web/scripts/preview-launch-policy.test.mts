@@ -113,14 +113,16 @@ test("loopback binding checks fail closed with synthetic network and port metada
 test("each verification process receives only the secrets its role needs", () => {
   const values = (...names: string[]) => Object.fromEntries(names.map((name) => [name, sentinel]));
   const publicNames = Object.keys(publicConfig);
+  const browserNames = [...publicNames, "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL", "APP_URL", "MAILPIT_URL",
+    "BEACHHERO_AUTH_DB_URL", "BEACHHERO_READER_CLIENT_ID", "BEACHHERO_READER_CLIENT_SECRET", "BEACHHERO_FIXTURE_JWT_SECRET"];
   const roles = {
     sql: ["PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD"],
     reader: [...publicNames, "SUPABASE_SERVICE_ROLE_KEY"],
     lifecycle: [...publicNames, "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL", "APP_URL", "APP_ORIGIN",
       "BEACHHERO_OIDC_ISSUER", "BEACHHERO_AUTH_DB_URL", "BETTER_AUTH_SECRET", "BEACHHERO_TEST_SMTP_PORT",
       "SUPABASE_MEDIA_READER_EMAIL", "SUPABASE_MEDIA_READER_PASSWORD", "REQUIRE_FFPROBE", "BEACHHERO_FIXTURE_JWT_SECRET"],
-    browser: [...publicNames, "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL", "APP_URL", "MAILPIT_URL",
-      "BEACHHERO_AUTH_DB_URL", "BEACHHERO_READER_CLIENT_ID", "BEACHHERO_READER_CLIENT_SECRET", "BEACHHERO_FIXTURE_JWT_SECRET"],
+    browser: browserNames,
+    mobileBrowser: [...browserNames, "APP_ORIGIN", "BEACHHERO_OIDC_ISSUER", "BETTER_AUTH_SECRET", "BEACHHERO_TEST_SMTP_PORT"],
   } as const;
   for (const [role, names] of Object.entries(roles) as [keyof typeof roles, readonly string[]][]) {
     const config = values(...names);
@@ -128,6 +130,8 @@ test("each verification process receives only the secrets its role needs", () =>
     assert.throws(() => childEnvironment(role, { ...config, BEACHHERO_LOCAL_JWT_SECRET: sentinel }, "/usr/bin"),
       new RegExp(`Unexpected or missing ${role}`));
   }
+  assert.throws(() => childEnvironment("browser", { ...values(...browserNames), BETTER_AUTH_SECRET: sentinel }, "/usr/bin"),
+    /Unexpected or missing browser/);
   // The signing key stays with the bridge, and operator keys never reach the app.
   assert.throws(() => childEnvironment("app", { ...appConfig, SUPABASE_SERVICE_ROLE_KEY: sentinel }, "/usr/bin"));
 });

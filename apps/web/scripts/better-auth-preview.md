@@ -34,7 +34,7 @@ The interactive map needs `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` in the launcher's en
 
 ## One-shot verification (CI and local)
 
-`--checks` uses the same disposable project to run the SQL policy tests, the lifecycle suite and the mobile browser suite once, then removes it. It exits non-zero if any step fails, any test is skipped or the run is interrupted. Each process receives only its own generated credentials. It also needs `psql`, FFmpeg, bubblewrap, `prlimit` and Playwright's Chromium.
+`--checks` uses the same disposable project to run the SQL policy tests, the lifecycle suite and the mobile browser suite once, then removes it. It exits non-zero if any step fails, any test is skipped or the run is interrupted. Each process receives only its own generated credentials. The Node mobile browser test runner provisions a signed-in synthetic account for the clip-duration workflow. Its signing credentials stay outside Chromium. It also needs `psql`, FFmpeg, bubblewrap, `prlimit` and Playwright's Chromium.
 
 ```sh
 cd apps/web

@@ -18,6 +18,8 @@ import {
 import { clipFixture, fixtureMediaTools } from "./lib/clip-duration-media.mts";
 import { fixtureUpload, publishRenditionFixture } from "./lib/published-rendition-fixture.mts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
+import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
+import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
 import { betterAuthDatabaseUrl, fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
 import { storagePathFor } from "../src/lib/media/rules.ts";
 import { signInFixtureByEmail } from "./lib/email-auth.mts";
@@ -877,7 +879,7 @@ test("HERO-1: SDK password attempts and email/Settings delivery obey durable acc
 
 test("HERO-1: 20-second uploads and saved drafts use the stored clip limit", { timeout: 90_000, skip: !fixtureMediaTools }, async (t) => {
   const app = localUrl("APP_URL");
-  const mail = localUrl("MAILPIT_URL");
+  const { admin } = fixtureClients(localUrl("NEXT_PUBLIC_SUPABASE_URL"));
   const db = fixtureDb();
   t.after(() => db.end());
   const directory = await mkdtemp(join(tmpdir(), "beachhero-clip-browser-"));
@@ -887,12 +889,20 @@ test("HERO-1: 20-second uploads and saved drafts use the stored clip limit", { t
   const webm = clipFixture(directory, { name: "exact", ext: "webm", seconds: 20, recorder: true });
   const browser = await launchTestBrowser(t);
   const page = await newMobilePage(browser, VIEWPORT);
+  const sessions = await createBetterAuthSessionFixture(app, createFixtureSql(process.env.SUPABASE_DB_URL ?? ""));
+  t.after(() => sessions.close());
   const email = `clip-limit-${randomUUID()}@example.test`;
-  await page.goto(`${app}/login`);
-  await requestLink(page, email);
-  await redeem(page, (await mailLink(mail, app, email)).link, "/upload");
-  const { rows: [{ account_id: owner }] } = await db.query(`select i.account_id from beachhero_private.better_auth_identities i
-    join better_auth."user" u on u.id = i.subject where u.email = $1`, [email]);
+  const account = await admin.auth.admin.createUser({ email, email_confirm: true });
+  assert.ifError(account.error);
+  assert.ok(account.data.user);
+  const owner = account.data.user.id;
+  t.after(() => deleteAccountAndMedia(admin, owner));
+  const cookies = await sessions.browserCookies(owner, email);
+  await page.context().addCookies(cookies).catch(() => {
+    throw new Error("Could not install the synthetic photographer session.");
+  });
+  await page.goto(`${app}/upload`);
+  await page.waitForURL(`${app}/upload`);
 
   const file = page.getByLabel("Photo or short clip");
   await file.setInputFiles(over);
