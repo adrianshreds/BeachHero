@@ -7,17 +7,17 @@ export type RenditionResult =
   | { ok: false; reason: "too_long" | "unreadable" | "photo_unreadable" | "photo_resolution" | "temporary" };
 
 export async function makePublicRendition(
-  source: Buffer, contentType: string, signal?: AbortSignal,
+  source: Buffer, contentType: string, signal?: AbortSignal, legacy = false,
 ): Promise<RenditionResult> {
   const check = checkUpload({ type: contentType, size: source.length });
   if (!check.ok) return { ok: false, reason: "temporary" };
 
   if (check.kind === "clip") {
-    const measured = await measureClip(source, contentType, signal);
+    const measured = await measureClip(source, contentType, signal, legacy);
     if (!measured.ok) return measured;
     const bytes = await encodePublicClip(source, contentType, measured.nanoseconds, signal);
     if (!bytes || signal?.aborted) return { ok: false, reason: "temporary" };
-    const output = await measureClip(bytes, "video/mp4", signal);
+    const output = await measureClip(bytes, "video/mp4", signal, legacy);
     if (!output.ok) return { ok: false, reason: "temporary" };
     return { ok: true, bytes, durationNs: measured.nanoseconds };
   }

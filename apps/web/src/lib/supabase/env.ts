@@ -1,4 +1,4 @@
-import { loopbackOrigin } from "../loopback-policy";
+import { loopbackOrigin } from "../loopback-policy.ts";
 
 export function getPublicSupabaseUrl(): string {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;

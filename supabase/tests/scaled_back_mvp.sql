@@ -1190,6 +1190,17 @@ do $$ begin
     raise exception 'FAIL: legacy publication with no original was treated as ready';
   exception when no_data_found then null; end;
 end $$;
+reset role;
+do $$ begin
+  if has_function_privilege('authenticated', 'beachhero_private.legacy_publication_batch(uuid,integer)', 'execute')
+    or has_function_privilege('beachhero_clip_verifier', 'beachhero_private.legacy_publication_batch(uuid,integer)', 'execute')
+    or has_function_privilege('beachhero_clip_verifier', 'beachhero_private.finish_legacy_publication(uuid,uuid,uuid,text,text,integer,uuid,integer,bigint)', 'execute')
+    or has_function_privilege('beachhero_legacy_backfill', 'beachhero_private.finish_media_publication(uuid,uuid,uuid,text,text,integer,uuid,integer,bigint)', 'execute')
+    or has_table_privilege('beachhero_legacy_backfill', 'beachhero_private.media_renditions', 'SELECT, INSERT, UPDATE')
+    or not has_function_privilege('beachhero_legacy_backfill', 'beachhero_private.legacy_publication_batch(uuid,integer)', 'execute') then
+    raise exception 'FAIL: backfill and normal publishing share broader privileges than intended';
+  end if;
+end $$;
 select 'clip duration policy: all checks passed' as result;
 
 rollback;

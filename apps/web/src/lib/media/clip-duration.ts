@@ -70,7 +70,9 @@ export async function clipSandboxArgs(input: string) {
   ];
 }
 
-export async function measureClip(bytes: Buffer, contentType: string, signal?: AbortSignal): Promise<ClipDuration> {
+export async function measureClip(
+  bytes: Buffer, contentType: string, signal?: AbortSignal, legacy = false,
+): Promise<ClipDuration> {
   if (!bytes.length || bytes.length > MAX_CLIP_BYTES) return { ok: false, reason: "unreadable" };
   let dir: string | undefined;
   try {
@@ -78,14 +80,15 @@ export async function measureClip(bytes: Buffer, contentType: string, signal?: A
     const input = join(dir, "clip");
     await writeFile(input, bytes, { mode: 0o600, signal });
     const { stdout } = await execute("bwrap", [
-      ...await clipSandboxArgs(input), "--experimental-strip-types", "/worker/scripts/measure-clip-worker.mts", contentType,
+      ...await clipSandboxArgs(input), "--experimental-strip-types", "/worker/scripts/measure-clip-worker.mts",
+      contentType, ...(legacy ? ["legacy"] : []),
     ], {
       signal, timeout: 12_000, killSignal: "SIGKILL", maxBuffer: 8_192,
       env: { PATH: process.env.PATH, NODE_ENV: process.env.NODE_ENV },
     });
     const result = JSON.parse(stdout);
     if (result?.ok === true && Number.isSafeInteger(result.nanoseconds) &&
-        result.nanoseconds > 0 && result.nanoseconds <= MAX_CLIP_SECONDS * 1e9) {
+        result.nanoseconds > 0 && (legacy || result.nanoseconds <= MAX_CLIP_SECONDS * 1e9)) {
       return { ok: true, nanoseconds: result.nanoseconds };
     }
     if (result?.ok === false && (result.reason === "too_long" || result.reason === "unreadable")) {

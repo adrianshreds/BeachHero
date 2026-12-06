@@ -97,7 +97,7 @@ that uses `public.published_media_rendition(uuid)`. The reader cannot get the or
 if an older app asks for it. Existing public records preserve IDs and published dates. Their
 bytes are unavailable until **Prepare public copy** in **My uploads** succeeds. A failed
 attempt leaves the media eligible for retry when the original is usable. Review the number
-of existing unprepared items and coordinate their transition before hosted rollout. A rollback
+of existing unprepared items with the operator backfill before hosted rollout. A rollback
 target needs to continue serving validated copies only.
 
 The publication worker uses one slot project-wide and reads only the exact version and strong
@@ -111,6 +111,35 @@ On hosted Supabase, the global limit must allow 150,000,000 bytes, the bucket li
 150,000,000 bytes, and bucket history must stay disabled. Verify the provider plan, reverse proxy
 request-size and timeout rules, exact-version Storage API, and both Storage admission checks in
 staging. No operator credential is needed in the app. See [Supabase Storage upload limits](https://supabase.com/docs/guides/storage/uploads/file-limits).
+
+
+### Preparing existing publications
+
+Apply `20261206121000_legacy_media_backfill.sql` after the rendition migration. In the isolated
+preview database, provision a separate login named `bh_legacy_backfill` and grant it
+`beachhero_legacy_backfill`. Set `BEACHHERO_BACKFILL_DB_URL` securely to that login on the same
+preview that provides the existing private app environment. The app's own database login
+does not receive the backfill grant. The command currently validates the disposable loopback
+gateway and database pairing. Production execution needs a validated hosted identity gateway
+and separate rollout authorization.
+
+From `apps/web` run:
+
+```bash
+npm run backfill-public-media -- --limit 100
+npm run backfill-public-media -- --apply --limit 100
+npm run backfill-public-media -- --apply --after <nextAfter> --limit 100
+```
+
+The default run is read-only. An apply run handles one published capture at a time with the
+same resource limits as normal publication. It keeps the existing metadata row, original,
+and publish date, excludes drafts, hidden items and deletions, and skips verified copies.
+Older clips may exceed 20 seconds. They are measured and processed with the same resource
+limits. Files that exceed resource or file limits, are damaged, or cannot be read securely
+are reported by media ID and reason. Their original bytes remain private. A nonzero batch
+status means at least one item needs attention. Other eligible items in the batch still run.
+Use `nextAfter` to advance, or repeat the same range after a failure. Repeating a completed
+batch leaves the existing copies in place.
 
 ## Mobile browser checks
 

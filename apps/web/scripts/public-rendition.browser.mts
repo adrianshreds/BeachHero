@@ -115,6 +115,12 @@ test("real browser and Storage enforce the decimal clip limit and prepare a priv
     const tooBig = await fixtureUpload(owner.id, photo, Buffer.alloc(MAX_PHOTO_BYTES + 1), "image/jpeg");
     assert.ok(tooBig.error, "Direct Storage upload accepted a photo over its current cap");
     assert.equal(sql("select count(*) from storage.objects where bucket_id = 'media' and name = :'photo';", { photo }), "0");
+    // A trusted import can put an oversized original into the raised bucket.
+    // Publication must still use its actual stored size and refuse that draft.
+    assert.ifError((await admin.storage.from("media").upload(photo, Buffer.alloc(MAX_PHOTO_BYTES + 1),
+      { contentType: "image/jpeg" })).error);
+    assert.equal((await client.rpc("publish_media", { p_media_id: id })).error?.code, "BH002");
+    assert.equal(sql("select status from public.media where id = :'id';", { id }), "draft");
     assert.notEqual((await client.storage.from("media").download(info.original)).error, null);
     assert.notEqual((await client.storage.from("media").download(info.publicPath)).error, null);
 

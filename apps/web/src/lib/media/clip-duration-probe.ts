@@ -104,7 +104,7 @@ function timeline(
   return longest;
 }
 
-export async function probeClip(contentType: string): Promise<ClipDuration> {
+export async function probeClip(contentType: string, legacy = false): Promise<ClipDuration> {
   const mov = contentType === "video/mp4" || contentType === "video/quicktime";
   if (!mov && contentType !== "video/webm") return { ok: false, reason: "unreadable" };
   try {
@@ -120,9 +120,10 @@ export async function probeClip(contentType: string): Promise<ClipDuration> {
     ], { timeout: 9_000, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 });
     if (stderr.trim()) return { ok: false, reason: "unreadable" };
     const actual = timeline(JSON.parse(stdout), mov ? zero : declared);
-    if (actual > limit || declared > limit) return { ok: false, reason: "too_long" };
-    if (actual <= zero) return { ok: false, reason: "unreadable" };
-    return { ok: true, nanoseconds: Number(actual > declared ? actual : declared) };
+    const duration = actual > declared ? actual : declared;
+    if (!legacy && duration > limit) return { ok: false, reason: "too_long" };
+    if (actual <= zero || duration > BigInt(Number.MAX_SAFE_INTEGER)) return { ok: false, reason: "unreadable" };
+    return { ok: true, nanoseconds: Number(duration) };
   } catch (error) {
     const code = (error as { code?: string | number }).code;
     return { ok: false, reason: code === undefined || code === 1 ? "unreadable" : "temporary" };
