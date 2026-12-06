@@ -126,20 +126,34 @@ and separate rollout authorization.
 From `apps/web` run:
 
 ```bash
-npm run backfill-public-media -- --limit 100
-npm run backfill-public-media -- --apply --limit 100
-npm run backfill-public-media -- --apply --after <nextAfter> --limit 100
+npm --silent run backfill-public-media -- --check-coverage > coverage-before.jsonl
+npm --silent run backfill-public-media -- --limit 100
+npm --silent run backfill-public-media -- --apply --limit 100 > apply-001.jsonl
+npm --silent run backfill-public-media -- --apply --after <nextAfter> --limit 100 > apply-002.jsonl
+npm --silent run backfill-public-media -- --check-coverage > coverage-after.jsonl
 ```
 
-The default run is read-only. An apply run handles one published capture at a time with the
-same resource limits as normal publication. It keeps the existing metadata row, original,
-and publish date, excludes drafts, hidden items and deletions, and skips verified copies.
-Older clips may exceed 20 seconds. They are measured and processed with the same resource
-limits. Files that exceed resource or file limits, are damaged, or cannot be read securely
-are reported by media ID and reason. Their original bytes remain private. A nonzero batch
-status means at least one item needs attention. Other eligible items in the batch still run.
-Use `nextAfter` to advance, or repeat the same range after a failure. Repeating a completed
-batch leaves the existing copies in place.
+Apply processes one capture at a time using the existing worker limits and preserves the
+publication record, original file, and publish date. It processes compatible legacy clips
+over 20 seconds and skips verified copies. The default dry run previews only one batch.
+Keep each apply report. Its `built`, `skipped`, and `failed` counts describe that batch.
+Advance with `nextAfter` while a cursor is returned. A deterministic failure, such as a
+damaged image, needs a repair or a recorded exception. Investigate temporary failures before
+making another apply attempt. Preserve the capture ID and reason for any unresolved failure.
+
+Dry run and coverage require only the separate operator database login. Coverage starts at
+the beginning of the catalog on every run and reads one database snapshot. It counts each
+published, non-deleting capture once, including captures excluded from apply because their
+account is missing or inactive. Readiness uses the same validated Storage object and
+revision check as public delivery. Exit 0 with a final coverage summary means zero
+outstanding. Exit 1 with a summary means some captures are outstanding. Exit 2 means
+coverage could not be determined.
+
+Keep any exceptions alongside the final audit using only the capture ID, kind, and reason.
+`known_unavailable` reports a condition observed in the snapshot, such as a missing original.
+`queued_or_unknown` means the original's stored metadata looks compatible and no verified
+copy is ready. It can include captures that failed to decode. Match the IDs to your apply
+reports for the known processing failures and their deterministic or transient classification.
 
 ## Mobile browser checks
 

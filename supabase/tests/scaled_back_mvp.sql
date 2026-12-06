@@ -1194,11 +1194,24 @@ reset role;
 do $$ begin
   if has_function_privilege('authenticated', 'beachhero_private.legacy_publication_batch(uuid,integer)', 'execute')
     or has_function_privilege('beachhero_clip_verifier', 'beachhero_private.legacy_publication_batch(uuid,integer)', 'execute')
+    or has_function_privilege('beachhero_clip_verifier', 'beachhero_private.legacy_publication_coverage_page(uuid)', 'execute')
+    or has_function_privilege('anon', 'beachhero_private.legacy_publication_coverage_page(uuid)', 'execute')
+    or has_function_privilege('authenticated', 'beachhero_private.legacy_publication_coverage_page(uuid)', 'execute')
+    or not has_function_privilege('beachhero_legacy_backfill', 'beachhero_private.legacy_publication_coverage_page(uuid)', 'execute')
     or has_function_privilege('beachhero_clip_verifier', 'beachhero_private.finish_legacy_publication(uuid,uuid,uuid,text,text,integer,uuid,integer,bigint)', 'execute')
     or has_function_privilege('beachhero_legacy_backfill', 'beachhero_private.finish_media_publication(uuid,uuid,uuid,text,text,integer,uuid,integer,bigint)', 'execute')
     or has_table_privilege('beachhero_legacy_backfill', 'beachhero_private.media_renditions', 'SELECT, INSERT, UPDATE')
     or not has_function_privilege('beachhero_legacy_backfill', 'beachhero_private.legacy_publication_batch(uuid,integer)', 'execute') then
     raise exception 'FAIL: backfill and normal publishing share broader privileges than intended';
+  end if;
+end $$;
+-- A missing account is normally prevented by the media foreign key.
+-- Exercise the classification without disabling constraints in the fixtures.
+do $$ begin
+  if beachhero_private.legacy_publication_state(
+    '76000000-0000-4000-8000-000000000001', '76000000-0000-4000-8000-000000000002', 'photo', 'image/jpeg', 'synthetic'
+  ) <> 'missing_account' then
+    raise exception 'FAIL: unavailable media with a missing account has the wrong coverage reason';
   end if;
 end $$;
 select 'clip duration policy: all checks passed' as result;
