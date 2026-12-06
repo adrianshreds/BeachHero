@@ -390,6 +390,7 @@ test("HERO-9: switching beaches aborts a pending lookup or Storage read", { time
   const fixtures = await weeklyClipFixtures();
   t.after(fixtures.cleanup);
   const clip = await fixtures.publish("dominical", "Synthetic preview cancellation", 30);
+  const renditionPath = fixtures.renditionPath(clip);
   const fault = process.env.BEACHHERO_TEST_SHAKA_FAULT;
   assert.ok(fault, "Use the disposable launcher fault fixture");
   const page = await browser.newPage({ viewport: DESKTOP });
@@ -408,7 +409,7 @@ test("HERO-9: switching beaches aborts a pending lookup or Storage read", { time
 
   try {
     for (const phase of ["lookup", "storage"]) {
-      await writeFile(fault, JSON.stringify({ landingCancel: { phase, id: clip } }));
+      await writeFile(fault, JSON.stringify({ landingCancel: { phase, id: clip, renditionPath } }));
       await pin(page, "dominical").click();
       await clipIs(page, "Playa Dominical", clip);
       await waitForLog(`landing-${phase}-started`, 2_500);

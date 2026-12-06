@@ -8,6 +8,8 @@ if (!fixture) throw new Error("The Shaka test preload needs a private fixture pa
 
 const origin = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const weeklyRpc = `${origin}/rest/v1/rpc/landing_weekly_clips`;
+const deliveryRpc = `${origin}/rest/v1/rpc/media_delivery_target`;
+const mediaStorage = "/storage/v1/object/authenticated/media/";
 const readRpc = `${origin}/rest/v1/rpc/capture_shakas`;
 const writeRpc = `${origin}/rest/v1/rpc/set_capture_shaka`;
 // HERO-5's map highlight is a public read, selected by beach rather than actor.
@@ -16,12 +18,13 @@ const fetchUpstream = globalThis.fetch;
 
 globalThis.fetch = async (input, init) => {
   const url = input instanceof Request ? input.url : String(input);
-  if (url.startsWith(`${origin}/rest/v1/media?`) || url.startsWith(`${origin}/storage/v1/object/`)) {
+  if (url === deliveryRpc || url.startsWith(`${origin}${mediaStorage}`)) {
     const held = JSON.parse(await readFile(fixture, "utf8"))?.landingCancel;
     if (held) {
-      const parsed = new URL(url);
-      const matchingLookup = held.phase === "lookup" && parsed.searchParams.get("id") === `eq.${held.id}`;
-      const matchingStorage = held.phase === "storage" && parsed.pathname.endsWith(`/${held.id}.mp4`);
+      const matchingLookup = held.phase === "lookup" && url === deliveryRpc && init?.method === "POST"
+        && typeof init.body === "string" && JSON.parse(init.body).p_media_id === held.id;
+      const matchingStorage = held.phase === "storage" && typeof held.renditionPath === "string"
+        && new URL(url).pathname === `${mediaStorage}${held.renditionPath.split("/").map(encodeURIComponent).join("/")}`;
       if (matchingLookup || matchingStorage) {
         const activeSignal = init?.signal ?? (input instanceof Request ? input.signal : null);
         if (!activeSignal) throw new Error("Landing clip fetch has no abort signal");
