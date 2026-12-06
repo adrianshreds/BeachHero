@@ -263,6 +263,10 @@ button:disabled { background: var(--coastal-surface); border-color: var(--coasta
 .language-switch { position: relative; }
 .language-options { display: flex; align-items: center; gap: 2px; }
 .language-options button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   min-width: 44px;
   min-height: 44px;
   padding: 0 6px;
@@ -274,10 +278,16 @@ button:disabled { background: var(--coastal-surface); border-color: var(--coasta
   font-weight: 650;
   white-space: nowrap;
 }
-.language-options button:hover { background: var(--coastal-surface); }
-.language-options button[aria-pressed="true"] {
-  background: var(--coastal-surface);
-  border-color: var(--coastal-control);
+.language-options button img { display: block; width: 19px; height: 13px; object-fit: contain; }
+.language-options button:hover:not(:disabled) { background: var(--coastal-surface); }
+.language-options button[aria-pressed="true"], .language-options button[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--coastal-seafoam) 54%, var(--coastal-surface));
+  border-color: var(--coastal-ink);
+}
+.language-options button[aria-disabled="true"] { cursor: progress; }
+@media (max-width: 380px) {
+  .language-options button { padding-inline: 4px; gap: 3px; font-size: .75rem; }
+  .language-options button img { width: 16px; }
 }
 .language-status {
   position: absolute;

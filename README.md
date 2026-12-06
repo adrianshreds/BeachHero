@@ -360,3 +360,26 @@ and its avatar when the account deletion finishes.
 To roll back the app, use the prior build and leave the migration in place
 so any saved profiles and avatars are retained. The private avatar rows
 belong to their canonical accounts and need no separate file cleanup.
+
+## Homepage beach clips
+
+Apply `20261204130000_landing_weekly_clips.sql` before running the new homepage.
+Its public ranking returns up to one currently published clip per beach by
+active Shakas received in the past 168 hours. Publication time and media ID
+break ties. The app's beach activity map still has its separate 12-hour
+highlight. To roll back the homepage, restore the previous app build and leave
+the additive function and existing reactions in place.
+
+The homepage map uses locally served coastline from [Natural Earth](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-0-countries/)
+and public beach positions from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+The optional nearby-beach button asks the browser for one fresh position and
+compares it to those public points in memory. BeachHero receives and stores no
+visitor coordinates through that feature. A match centers and selects the beach
+locally. The matching clip is requested only after an explicit Play or a separate
+manual beach selection. The lookup does not check the visitor in and pending
+lookups are discarded if the page is hidden or closed. Original media uploaded by photographers is
+separate and can contain camera location metadata.
+
+The homepage preview checks public visibility on every clip request, including
+byte ranges. Like the main clip player, it currently buffers the object from
+Storage before serving a range.

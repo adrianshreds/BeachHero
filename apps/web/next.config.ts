@@ -2,6 +2,9 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  async headers() {
+    return [{ source: "/", headers: [{ key: "Permissions-Policy", value: "geolocation=(self)" }] }];
+  },
   outputFileTracingIncludes: { "/*": [
     "./scripts/measure-clip-worker.mts", "./src/lib/media/clip-duration-probe.ts",
     "./src/lib/media/clip-container.ts", "./src/lib/media/rules.ts",

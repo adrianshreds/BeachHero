@@ -88,7 +88,7 @@ async function redeem(page: Page, link: URL, destination: string) {
 async function signOut(page: Page) {
   await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Sign out" }).tap();
   await page.waitForURL((url) => url.pathname === "/");
-  await page.getByRole("banner").getByRole("link", { name: "Publish a capture", exact: true }).tap();
+  await page.getByRole("main").getByRole("link", { name: "Share a capture", exact: true }).tap();
   await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/upload");
   await assertGuest(page);
 }

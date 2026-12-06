@@ -1,41 +1,47 @@
 import { getLocale } from "@/lib/i18n/server";
 import { translations } from "@/lib/i18n/messages";
 import Link from "next/link";
-import { LandingHeroPhoto } from "@/components/landing-hero-photo";
+import { LandingBeachMap } from "@/components/landing-beach-map";
 import { LandingPhoto } from "@/components/landing-photo";
 import { formatDate } from "@/lib/beaches";
-import { latestCaptures } from "@/lib/landing";
+import { latestCaptures, weeklyBeachClips } from "@/lib/landing";
 import { createClient } from "@/lib/supabase/server";
 import "./landing.css";
 
 export default async function Home() {
   const locale = await getLocale();
   const t = translations(locale);
-  const { captures, failed, heroPhoto } = await latestCaptures(await createClient());
+  const supabase = await createClient();
+  const [{ captures, failed }, weekly] = await Promise.all([latestCaptures(supabase), weeklyBeachClips(supabase)]);
 
   return (
     <div className="coastal-landing">
       <div className="landing-width landing-content">
         <section className="landing-hero" id="landing-hero" aria-labelledby="landing-title" tabIndex={-1}>
           <div className="landing-hero-copy">
-            <h1 id="landing-title"><span>{t("heroFirst")}</span> <span>{t("heroSecond")}</span></h1>
-            <p>{t("heroHelp")}</p>
-            <Link className="landing-open-app" href="/gallery">
-              {t("heroAction")} <span aria-hidden="true">→</span>
-            </Link>
+            <p className="landing-coast">{t("landingCoast")}</p>
+            <h1 id="landing-title"><span>{t("heroFirst")}</span>{" "}<span>{t("heroSecond")}</span></h1>
+            <p className="landing-intro">{t("heroHelp")}</p>
+            <div className="landing-actions">
+              <Link className="landing-open-app" href="/gallery">
+                {t("heroAction")} <span aria-hidden="true">→</span>
+              </Link>
+              <Link className="landing-share" href="/upload" prefetch={false}>{t("landingShare")}</Link>
+            </div>
             <p className="landing-guest-note">{t("guestBrowse")}</p>
           </div>
-          <LandingHeroPhoto
-            key={heroPhoto?.id ?? "editorial"}
-            capture={heroPhoto ? {
-              src: `/api/media/${heroPhoto.id}?preview=lead`,
-              beach: heroPhoto.beaches.name,
-              date: formatDate(heroPhoto.captured_on, locale),
-              capturedOn: heroPhoto.captured_on,
-              caption: heroPhoto.caption,
-            } : undefined}
-          />
+          <figure className="landing-poster">
+            <div className="landing-print">
+              {/* eslint-disable-next-line @next/next/no-img-element -- fixed, pre-optimized and responsive local source */}
+              <img src="/landing/beachhero-poster-640.webp"
+                srcSet="/landing/beachhero-poster-640.webp 640w, /landing/beachhero-poster-1280.webp 1280w"
+                sizes="(max-width: 675px) 77vw, (max-width: 1380px) 38vw, 515px"
+                width={1280} height={1809} alt={t("landingPosterAlt")} fetchPriority="high" />
+            </div>
+          </figure>
         </section>
+
+        <LandingBeachMap beaches={weekly.beaches} failed={weekly.failed} />
 
         <section className="landing-latest" aria-labelledby="latest-heading">
           <h2 id="latest-heading">{t("latestCaptures")}</h2>

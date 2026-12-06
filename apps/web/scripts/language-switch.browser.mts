@@ -52,7 +52,7 @@ test("HERO-7: first paint, keyboard, mobile routes, history and connection failu
   response = await page.request.get(app);
   const html = await response.text();
   assert.match(html, /<html lang="es-CR">/);
-  assert.match(html, /<h1 id="landing-title"><span>Vuelva a ver<\/span> <span>su ola\.<\/span><\/h1>/);
+  assert.match(html, /<h1 id="landing-title"><span>Su sesión,<\/span> <span>desde la orilla\.<\/span><\/h1>/);
   assert.match(html, /Fotos y videos de surf por playa y fecha/);
   await page.goto(app);
   await languageIs(page, "es-CR");

@@ -162,3 +162,5 @@ exception when insufficient_privilege then null; end $$;
 
 select 'Shaka reaction policies and 12-hour ranking: all checks passed' as result;
 rollback;
+
+\ir landing_weekly_clips.sql

@@ -7,6 +7,7 @@ const fixture = new URL(import.meta.url).searchParams.get("fixture");
 if (!fixture) throw new Error("The Shaka test preload needs a private fixture path");
 
 const origin = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const weeklyRpc = `${origin}/rest/v1/rpc/landing_weekly_clips`;
 const readRpc = `${origin}/rest/v1/rpc/capture_shakas`;
 const writeRpc = `${origin}/rest/v1/rpc/set_capture_shaka`;
 // HERO-5's map highlight is a public read, selected by beach rather than actor.
@@ -15,6 +16,34 @@ const fetchUpstream = globalThis.fetch;
 
 globalThis.fetch = async (input, init) => {
   const url = input instanceof Request ? input.url : String(input);
+  if (url.startsWith(`${origin}/rest/v1/media?`) || url.startsWith(`${origin}/storage/v1/object/`)) {
+    const held = JSON.parse(await readFile(fixture, "utf8"))?.landingCancel;
+    if (held) {
+      const parsed = new URL(url);
+      const matchingLookup = held.phase === "lookup" && parsed.searchParams.get("id") === `eq.${held.id}`;
+      const matchingStorage = held.phase === "storage" && parsed.pathname.endsWith(`/${held.id}.mp4`);
+      if (matchingLookup || matchingStorage) {
+        const activeSignal = init?.signal ?? (input instanceof Request ? input.signal : null);
+        if (!activeSignal) throw new Error("Landing clip fetch has no abort signal");
+        await appendFile(`${fixture}.log`, `landing-${held.phase}-started\n`, { mode: 0o600 });
+        return new Promise((_, reject) => {
+          const abort = () => {
+            void appendFile(`${fixture}.log`, `landing-${held.phase}-aborted\n`, { mode: 0o600 })
+              .then(() => reject(activeSignal.reason), reject);
+          };
+          if (activeSignal.aborted) abort();
+          else activeSignal.addEventListener("abort", abort, { once: true });
+        });
+      }
+    }
+  }
+  if (url === weeklyRpc && init?.method === "POST") {
+    const scope = JSON.parse(await readFile(fixture, "utf8"));
+    // This preload runs only in the disposable check launcher.
+    if (scope?.weekly) {
+      return Response.json({ message: "Synthetic landing weekly read failure" }, { status: 503 });
+    }
+  }
   if (url === highlightRpc && init?.method === "POST" && typeof init.body === "string") {
     const selected = JSON.parse(await readFile(fixture, "utf8"))?.highlightBeach;
     if (selected && JSON.parse(init.body).p_beach_id === selected) {

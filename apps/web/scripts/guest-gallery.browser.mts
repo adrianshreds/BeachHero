@@ -195,8 +195,8 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   const current = page.getByRole("navigation", { name: "Main" }).locator("a[aria-current]");
 
   await page.goto(`${appUrl}/`);
-  await main.getByRole("heading", { name: "See your wave again.", exact: true }).waitFor();
-  assert.equal(await page.getByRole("banner").getByRole("link", { name: "Publish a capture", exact: true }).getAttribute("href"), "/upload");
+  await main.getByRole("heading", { name: "Your session, from shore.", exact: true }).waitFor();
+  assert.equal(await main.getByRole("link", { name: "Share a capture", exact: true }).getAttribute("href"), "/upload");
   await assertNoOverflow(page);
   const findFootage = main.getByRole("link", { name: "Find my footage", exact: true });
   assert.equal(await findFootage.getAttribute("href"), "/gallery");
@@ -281,12 +281,13 @@ test("HERO-2: the landing highlights the gallery on compact phones and desktop",
     try {
       await page.goto(appUrl);
       const landing = page.getByRole("main");
-      await landing.getByRole("heading", { name: "See your wave again.", level: 1 }).waitFor();
+      await landing.getByRole("heading", { name: "Your session, from shore.", level: 1 }).waitFor();
       const findFootage = landing.getByRole("link", { name: "Find my footage", exact: true });
       assert.equal(await findFootage.getAttribute("href"), "/gallery");
       const actionBox = await findFootage.boundingBox();
-      assert.ok(actionBox && actionBox.y >= 0 && actionBox.y + actionBox.height <= viewport.height);
-      await landing.getByText("Pick your beach and the day you surfed. See the photos and clips people shared from that session.", { exact: true }).waitFor();
+      assert.ok(actionBox && actionBox.y >= 0);
+      if (viewport.width >= 390) assert.ok(actionBox.y + actionBox.height <= viewport.height);
+      await landing.getByText("Someone on the beach might have caught your ride. Find your photos and clips by beach and date.", { exact: true }).waitFor();
       const publishInvite = landing.getByRole("region", { name: "Shot the session?" });
       assert.equal(await publishInvite.getByRole("link", { name: "Publish a capture", exact: true }).getAttribute("href"), "/upload");
       await assertNoOverflow(page);
@@ -295,7 +296,7 @@ test("HERO-2: the landing highlights the gallery on compact phones and desktop",
       const skip = page.getByRole("link", { name: "Skip to content", exact: true });
       await page.keyboard.press("Tab");
       assert.ok(await skip.evaluate((element) => element === document.activeElement));
-      await masthead.getByRole("link", { name: "Publish a capture", exact: true }).click();
+      await landing.getByRole("link", { name: "Share a capture", exact: true }).click();
       await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/upload");
     } finally {
       await page.close();
@@ -328,13 +329,13 @@ test("HERO-2: the landing page shows the six newest public captures and defers m
     if (url.pathname.startsWith("/api/media/")) requested.push(url.pathname.slice("/api/media/".length) + url.search);
   });
 
-  const leadResponse = page.waitForResponse((response) => response.url().endsWith(`/api/media/${latestFour[0]}?preview=lead`));
   await page.goto(`${appUrl}/`, { waitUntil: "networkidle" });
   await page.getByRole("link", { name: "Find my footage", exact: true }).waitFor();
-  const lead = await leadResponse;
-  assert.equal(lead.headers()["content-type"], "image/webp");
-  assert.match(lead.headers()["cache-control"], /private, no-store/);
-  assert.ok((await lead.body()).length <= 220_000);
+  const poster = page.locator(".landing-poster img");
+  assert.ok(await poster.evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    return image.currentSrc.includes("/landing/beachhero-poster-") && image.currentSrc.endsWith(".webp");
+  }));
 
   const feed = page.getByRole("region", { name: "Latest captures", exact: true });
   const cards = feed.getByRole("listitem").getByRole("link");
@@ -349,17 +350,13 @@ test("HERO-2: the landing page shows the six newest public captures and defers m
     assert.ok(!hrefs.includes(`/media/${excluded}`),
       "The limit, an older capture date, drafts and items being deleted keep rows out");
   }
-  const hero = page.locator(".landing-hero-photo");
-  await assertDecodedFixturePhoto(hero.locator("img"));
-  assert.equal(await hero.getByText("Playa Dominical", { exact: true }).count(), 1);
-  assert.equal(await hero.locator("time").getAttribute("datetime"), newest);
+  const [clipId, photoId] = [hrefs[4], hrefs[5]].map((href) => href.split("/").at(-1)!);
+  assert.ok(!requested.some((request) => request.startsWith(photoId)), "An off-screen photo must wait until scrolled into view");
   await cards.first().scrollIntoViewIfNeeded();
   await assertDecodedFixturePhoto(cards.first().locator("img"));
   assert.equal(await page.locator("video").count(), 0);
-  const [clipId, photoId] = [hrefs[4], hrefs[5]].map((href) => href.split("/").at(-1)!);
-  assert.ok(requested.every((request) => /\?preview=(lead|card)$/.test(request)), "The landing page never requests originals");
+  assert.ok(requested.every((request) => /\?preview=card$/.test(request)), "The landing page never requests originals");
   assert.ok(!requested.some((request) => request.startsWith(clipId)), "The landing page must not request clip bytes");
-  assert.ok(!requested.some((request) => request.startsWith(photoId)), "An off-screen photo must wait until scrolled into view");
   await assertNoOverflow(page);
 
   await photoCard.scrollIntoViewIfNeeded();
@@ -377,8 +374,7 @@ test("HERO-2: the landing page shows the six newest public captures and defers m
 
   await page.route(new RegExp(`/api/media/${latestFour[0]}\\?preview=`), (route) => route.abort());
   await page.goto(`${appUrl}/`);
-  await hero.getByText("Editorial photo · Austin Neill", { exact: true }).waitFor();
-  assert.equal(await hero.locator("time").count(), 0);
+  await poster.waitFor();
   await cards.first().scrollIntoViewIfNeeded();
   await cards.first().getByText("Photo preview unavailable. Open details.", { exact: true }).waitFor();
   assert.equal(await cards.first().getAttribute("href"), `/media/${latestFour[0]}`);

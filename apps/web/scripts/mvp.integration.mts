@@ -1031,3 +1031,49 @@ test("HERO-6: concurrent desired-state retries remain one Shaka and cleanup revo
   assert.deepEqual((await anon.rpc("capture_shakas", { p_media_id: id })).data, []);
   assert.deepEqual((await other.client.rpc("set_capture_shaka", { p_media_id: id, p_active: false })).data, []);
 });
+
+test("HERO-9: homepage clip requests retain public visibility for guests, owners, and moderators", {
+  skip: !appUrl && "Requires the disposable app preview",
+}, async () => {
+  const owner = actors.photographer;
+  const moderator = actors.moderator;
+  const fetchApp = createOriginFetch(appUrl);
+  const [ownerCookie, moderatorCookie] = await Promise.all([sessionCookie(owner.client), sessionCookie(moderator.client)]);
+
+  async function draft() {
+    const id = randomUUID();
+    const storagePath = `${owner.id}/${id}.mp4`;
+    assert.ifError((await owner.client.from("media").insert({ id, beach_id: "dominical", captured_on: DATE,
+      kind: "clip", content_type: "video/mp4", storage_path: storagePath })).error);
+    assert.ifError((await owner.client.storage.from("media").upload(storagePath, clip.bytes, { contentType: "video/mp4" })).error);
+    return id;
+  }
+  const url = (id: string) => `/api/landing-clip/${id}`;
+  async function denied(id: string) {
+    for (const cookie of [null, ownerCookie, moderatorCookie]) {
+      for (const range of [null, "bytes=0-63"]) {
+        const response = await fetchApp(url(id), { headers: {
+          ...(cookie ? { cookie } : {}), ...(range ? { Range: range } : {}),
+        } });
+        assert.equal(response.status, 404);
+        assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+        assert.equal((await response.arrayBuffer()).byteLength, 0);
+      }
+    }
+  }
+
+  const hidden = await draft();
+  const deleting = await draft();
+  await denied(hidden);
+  for (const id of [hidden, deleting]) {
+    await verifyClipFixture(fixtureSql, owner.client, owner.id, id);
+    assert.equal((await owner.client.rpc("publish_media", { p_media_id: id })).data, "published");
+    const result = await fetchApp(url(id), { headers: { Range: "bytes=0-63" } });
+    assert.equal(result.status, 206);
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), clip.bytes.subarray(0, 64));
+  }
+  assert.ifError((await moderator.client.rpc("hide_media", { p_media_id: hidden, p_reason: "Synthetic weekly clip test" })).error);
+  assert.ifError((await owner.client.rpc("begin_media_deletion", { p_media_id: deleting })).error);
+  await denied(hidden);
+  await denied(deleting);
+});

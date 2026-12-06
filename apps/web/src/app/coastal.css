@@ -32,6 +32,9 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   border-bottom: 1px solid var(--coastal-line);
   background: var(--coastal-paper);
 }
+@media (max-width: 380px) {
+  .coastal-header { flex-wrap: wrap; }
+}
 .coastal-brand { display: flex; align-items: center; min-height: 44px; }
 .coastal-brand img { display: block; width: clamp(108px, 34.6vw, 164px); height: auto; }
 .coastal-account {

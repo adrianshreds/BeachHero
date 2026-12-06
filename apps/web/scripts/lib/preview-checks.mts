@@ -112,6 +112,8 @@ export async function runAppChecks(options: AppChecks) {
       PGHOST: auth.hostname, PGPORT: auth.port, PGDATABASE: "postgres",
       PGUSER: decodeURIComponent(auth.username), PGPASSWORD: decodeURIComponent(auth.password),
     }, path), signal);
+  await runCheck("Homepage weekly clips browser tests", process.execPath,
+    [...script("require-all-tests.mts"), "test:browser:landing"], web, browserEnv, signal);
   await renewMailAllowance();
   await runCheck("Beach map browser tests", process.execPath,
     [...script("require-all-tests.mts"), "test:browser:beach"], web, browserEnv, signal);

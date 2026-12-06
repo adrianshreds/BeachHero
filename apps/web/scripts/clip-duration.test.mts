@@ -40,12 +40,20 @@ require("node:fs").appendFileSync(${JSON.stringify(seen)},
     ["ffmpeg PATH", "ffprobe PATH", "bwrap PATH", "prlimit PATH", "ffmpeg PATH"]);
 });
 
-test("stored MP4, MOV and WebM honor the exact clip limit", { skip: !fixtureMediaTools }, async (t) => {
+test("stored AAC in MP4 honors the exact clip limit", { skip: !fixtureMediaTools }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "beachhero-aac-cutoff-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exact = await readFile(clipFixture(directory, { name: "exact", ext: "mp4", seconds: 20, audioSeconds: 20 }));
+  assert.deepEqual(await measureClip(exact, "video/mp4"), { ok: true, nanoseconds: 20_000_000_000 });
+});
+
+test("stored MP4, MOV and WebM honor the exact clip limit and reject overlong tracks", { skip: !fixtureMediaTools }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "beachhero-clip-fixtures-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   for (const [ext, contentType] of [["mp4", "video/mp4"], ["mov", "video/quicktime"], ["webm", "video/webm"]] as const) {
+    // ALAC supplements the AAC case with an exact, unpadded terminal packet.
     const exact = await readFile(clipFixture(directory, { name: "exact", ext, seconds: 20,
-      audioSeconds: ext === "webm" ? undefined : 20 }));
+      audioSeconds: ext === "webm" ? undefined : 20, audioCodec: "alac" }));
     assert.deepEqual(await measureClip(exact, contentType), { ok: true, nanoseconds: 20_000_000_000 }, ext);
     const over = await readFile(clipFixture(directory, { name: "over", ext, seconds: 20.04 }));
     assert.deepEqual(await measureClip(over, contentType), { ok: false, reason: "too_long" }, ext);

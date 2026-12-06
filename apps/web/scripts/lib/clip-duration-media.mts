@@ -14,15 +14,15 @@ export function hasFixtureMediaTools() {
 export const fixtureMediaTools = hasFixtureMediaTools();
 
 export function clipFixture(directory: string, options: {
-  name: string; ext: "mp4" | "mov" | "webm"; seconds: number; audioSeconds?: number; recorder?: boolean;
+  name: string; ext: "mp4" | "mov" | "webm"; seconds: number; audioSeconds?: number; audioCodec?: "aac" | "alac"; recorder?: boolean;
 }) {
-  const { name, ext, seconds, audioSeconds, recorder } = options;
+  const { name, ext, seconds, audioSeconds, audioCodec = "aac", recorder } = options;
   const file = join(directory, `${name}.${ext}`);
   const webm = ext === "webm";
   const result = spawnSync("ffmpeg", [
     "-v", "error", "-f", "lavfi", "-i", `color=c=blue:s=64x48:r=25:d=${seconds}`,
     ...(audioSeconds ? ["-f", "lavfi", "-i", `anullsrc=r=48000:cl=mono:d=${audioSeconds}`,
-      "-c:a", webm ? "libopus" : "aac"] : []),
+      "-c:a", webm ? "libopus" : audioCodec] : []),
     "-c:v", webm ? "libvpx" : "libx264", "-threads", "1",
     ...(webm ? (recorder ? ["-live", "1"] : []) : ["-bf", "0", "-movflags",
       recorder ? "empty_moov+frag_keyframe+default_base_moof" : "faststart"]),

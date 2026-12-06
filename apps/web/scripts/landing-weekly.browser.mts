@@ -1,0 +1,354 @@
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { test } from "node:test";
+import type { Locator, Page } from "playwright";
+import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
+import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
+import { weeklyClipFixtures } from "./lib/weekly-clip-fixture.mts";
+
+const PHONE = { width: 390, height: 844 };
+const DESKTOP = { width: 1280, height: 800 };
+const panel = (page: Page) => page.locator("#landing-beach-preview");
+const pin = (page: Page, id: string) => page.locator(`button[data-beach="${id}"]`);
+const video = (page: Page) => panel(page).locator("video");
+const source = (id: string) => `/api/landing-clip/${id}`;
+const name = (page: Page) => panel(page).getByRole("heading", { level: 3 });
+
+async function active(element: Locator) {
+  return element.evaluate((node) => document.activeElement === node);
+}
+
+async function clipIs(page: Page, beach: string, id: string) {
+  await name(page).filter({ hasText: beach }).waitFor();
+  assert.equal(await video(page).count(), 1);
+  assert.equal(await video(page).getAttribute("src"), source(id));
+}
+
+test("HERO-9: framed poster, bilingual touch targets, and stable list and player", { timeout: 95_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const fixtures = await weeklyClipFixtures();
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic Dominical weekly clip", 30);
+  const uvita = await fixtures.publish("uvita", "Synthetic Uvita weekly clip", 1);
+  const page = await newMobilePage(browser, PHONE);
+  const requested: string[] = [];
+  page.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/api/landing-clip/")) requested.push(request.url()); });
+  await page.goto(app, { waitUntil: "networkidle" });
+  assert.deepEqual(requested, []);
+  assert.equal(await video(page).count(), 0);
+  assert.deepEqual(await page.locator(".landing-map-pin").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach"))),
+    [...LANDING_BEACH_IDS]);
+
+  for (const locale of ["en", "es-CR"]) {
+    if (locale === "es-CR") {
+      await page.getByRole("button", { name: "Español", exact: true }).click();
+      await page.waitForFunction(() => document.documentElement.lang === "es-CR");
+    }
+    for (const viewport of [{ width: 320, height: 750 }, { width: 375, height: 812 }, PHONE, DESKTOP]) {
+      await page.setViewportSize(viewport);
+      await assertNoOverflow(page);
+      const languagePicker = page.locator("header .language-options");
+      assert.equal(await languagePicker.getByRole("button", { name: locale === "en" ? "English" : "Español", exact: true }).getAttribute("aria-pressed"), "true");
+      assert.deepEqual(await languagePicker.locator("img").evaluateAll((images) => images.map((image) => image.getAttribute("src"))),
+        ["/coastal/flag-us.svg", "/coastal/flag-cr.svg"]);
+      for (const button of await languagePicker.getByRole("button").all()) {
+        const target = await button.boundingBox();
+        assert.ok(target && target.width >= 44 && target.height >= 44);
+      }
+      const art = await page.locator(".landing-map-art").boundingBox();
+      const dock = await panel(page).boundingBox();
+      const plane = await page.locator(".landing-map").boundingBox();
+      assert.ok(art && dock && plane);
+      assert.ok(dock.x >= art.x && dock.y >= art.y && dock.x + dock.width <= art.x + art.width &&
+        dock.y + dock.height <= art.y + art.height, "The preview floats over the same full map artwork");
+      if (viewport.width === DESKTOP.width) {
+        assert.ok(art.height >= 520 && plane.x + plane.width <= dock.x);
+      } else assert.ok(plane.y + plane.height <= dock.y);
+      const poster = page.locator(".landing-poster img");
+      assert.ok(await poster.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.currentSrc.endsWith(".webp"); }));
+      if (viewport.width === PHONE.width) {
+        const primary = await page.locator(".landing-open-app").boundingBox();
+        assert.ok(primary && primary.y >= 0 && primary.y + primary.height <= PHONE.height);
+      }
+      const [a, b] = await Promise.all([pin(page, "dominical").boundingBox(), pin(page, "uvita").boundingBox()]);
+      assert.ok(a && b && a.width >= 44 && a.height >= 44 && b.width >= 44 && b.height >= 44);
+      assert.ok(a.y + a.height + 8 <= b.y, "The neighboring beach buttons must have distinct touch areas");
+    }
+  }
+  await page.setViewportSize(PHONE);
+  await pin(page, "dominical").tap();
+  await clipIs(page, "Playa Dominical", dominical);
+  await panel(page).getByText("En reproducción · Playa Dominical", { exact: true }).waitFor();
+  const previous = await video(page).elementHandle();
+  assert.ok(previous);
+  assert.deepEqual(await previous.evaluate((element: HTMLVideoElement) => [element.muted, element.playsInline, element.controls, element.loop]),
+    [true, true, true, false]);
+  await pin(page, "uvita").tap();
+  await clipIs(page, "Playa Uvita", uvita);
+  assert.deepEqual(await previous.evaluate((element: HTMLVideoElement) => [element.paused, element.hasAttribute("src")]), [true, false]);
+  await panel(page).getByText("En reproducción · Playa Uvita", { exact: true }).waitFor();
+  const selected = await video(page).elementHandle();
+  assert.ok(selected);
+  await selected.evaluate((element: HTMLVideoElement) => { element.pause(); element.currentTime = 0.5; });
+  await page.getByRole("button", { name: "Lista", exact: true }).tap();
+  assert.equal(await page.locator(".landing-map-list button").count(), 5);
+  assert.equal(await pin(page, "uvita").getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: "English", exact: true }).click();
+  await page.waitForFunction(() => document.documentElement.lang === "en");
+  assert.deepEqual(await selected.evaluate((element: HTMLVideoElement) => [element.isConnected, element.paused, element.currentTime]), [true, true, 0.5]);
+  await page.getByRole("button", { name: "Map", exact: true }).tap();
+  assert.equal(await pin(page, "uvita").getAttribute("aria-pressed"), "true");
+  await selected.evaluate((element: HTMLVideoElement) => { void element.play().catch(() => {}); });
+  await panel(page).getByText("Playing · Playa Uvita", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Español", exact: true }).click();
+  await page.waitForFunction(() => document.documentElement.lang === "es-CR");
+  assert.ok(await selected.evaluate((element: HTMLVideoElement) => element.isConnected && element.currentTime >= 0.5));
+  await page.getByRole("button", { name: "English", exact: true }).click();
+  await page.waitForFunction(() => document.documentElement.lang === "en");
+  await pin(page, "tamarindo").tap();
+  await panel(page).getByText(/No clips at this beach received Shakas/).waitFor();
+  assert.equal(await video(page).count(), 0);
+  assert.equal(await panel(page).getByRole("link", { name: "Find footage here" }).getAttribute("href"), "/gallery?edit=1&beach=tamarindo");
+  await page.locator(".landing-map-dock-line").waitFor();
+  await panel(page).getByRole("button", { name: "Close beach preview" }).tap();
+  assert.equal(await pin(page, "tamarindo").getAttribute("aria-pressed"), "false");
+  assert.ok(await active(pin(page, "tamarindo")));
+  assert.equal(await page.locator(".landing-map-dock-line").count(), 0);
+});
+
+test("HERO-9: hover, keyboard, reduced motion, and a withdrawn weekly clip", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const fixtures = await weeklyClipFixtures();
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic keyboard clip", 30);
+  const uvita = await fixtures.publish("uvita", "Synthetic withdrawn clip", 1);
+  let page = await browser.newPage({ viewport: DESKTOP, reducedMotion: "reduce" });
+  page.setDefaultTimeout(8_000);
+  await page.goto(app);
+  await pin(page, "dominical").hover();
+  await clipIs(page, "Playa Dominical", dominical);
+  assert.equal(await video(page).evaluate((element: HTMLVideoElement) => element.paused && !element.autoplay), true);
+  await page.locator(".landing-pin-hint").hover();
+  await clipIs(page, "Playa Dominical", dominical);
+  await pin(page, "dominical").click();
+  await pin(page, "uvita").hover();
+  await delay(260);
+  await clipIs(page, "Playa Dominical", dominical);
+  await page.keyboard.press("Escape");
+  await video(page).waitFor({ state: "detached" });
+
+  // Exercise pure keyboard navigation in a new document. Native media
+  // controls can retain pointer focus after a hover interaction.
+  await page.close();
+  page = await browser.newPage({ viewport: DESKTOP, reducedMotion: "reduce" });
+  page.setDefaultTimeout(8_000);
+  await page.goto(app);
+  for (let presses = 0; presses < 20 && !await active(pin(page, "dominical")); presses++) await page.keyboard.press("Tab");
+  assert.ok(await active(pin(page, "dominical")));
+  await clipIs(page, "Playa Dominical", dominical);
+  await page.keyboard.press("Enter");
+  assert.ok(await active(name(page)));
+  await page.keyboard.press("Tab");
+  assert.ok(await active(video(page)));
+  await page.keyboard.press("Space");
+  await panel(page).getByText("Playing · Playa Dominical", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await video(page).waitFor({ state: "detached" });
+  assert.ok(await active(pin(page, "dominical")));
+  assert.equal(await pin(page, "dominical").getAttribute("aria-pressed"), "false");
+
+  await fixtures.beginDeletion(uvita);
+  await page.mouse.move(0, 0);
+  await pin(page, "uvita").hover();
+  await clipIs(page, "Playa Uvita", uvita);
+  assert.equal(await video(page).evaluate((element: HTMLVideoElement) => element.paused), true);
+  await video(page).evaluate((element: HTMLVideoElement) => { void element.play().catch(() => {}); });
+  await panel(page).getByText(/This clip is unavailable/).waitFor();
+  assert.equal(await video(page).count(), 0);
+  assert.equal(await panel(page).getByRole("link", { name: "Open clip" }).count(), 0);
+  assert.equal(await panel(page).getByRole("link", { name: "Find footage here" }).getAttribute("href"), "/gallery?edit=1&beach=uvita");
+});
+
+test("HERO-9: location runs once per press and the weekly read can fail safely", { timeout: 65_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const fixtures = await weeklyClipFixtures();
+  t.after(fixtures.cleanup);
+  const id = await fixtures.publish("dominical", "Synthetic location match clip", 30);
+  const page = await browser.newPage({ viewport: DESKTOP, permissions: ["geolocation"] });
+  page.setDefaultTimeout(8_000);
+  const near = { latitude: 9.251234567, longitude: -83.864321987, accuracy: 25 };
+  const far = { latitude: 48.862345671, longitude: 2.352345679, accuracy: 25 };
+  await page.addInitScript(({ near, far }) => {
+    const controls: { calls: number; mode: string; hidden: boolean; finish?: () => void } =
+      { calls: 0, mode: "near", hidden: false };
+    Object.assign(window, { locationFixture: controls });
+    Object.defineProperty(document, "visibilityState", { get: () => controls.hidden ? "hidden" : "visible" });
+    Object.defineProperty(navigator, "geolocation", { value: {
+      watchPosition() { throw new Error("Unexpected watchPosition"); },
+      getCurrentPosition(success: PositionCallback, error: PositionErrorCallback, options: PositionOptions) {
+        controls.calls++;
+        if (options.maximumAge !== 0 || options.timeout !== 10_000 || options.enableHighAccuracy !== false) {
+          throw new Error("Incorrect location request options");
+        }
+        const state = controls.mode;
+        const finish = () => {
+          if (state === "denied" || state === "timeout" || state === "unavailable") {
+            error({ code: state === "denied" ? 1 : state === "timeout" ? 3 : 2 } as GeolocationPositionError);
+          } else {
+            const coords = state === "far" ? far : state === "imprecise" ? { ...near, accuracy: 26_000 } : near;
+            success({ coords } as GeolocationPosition);
+          }
+        };
+        if (state === "pending") controls.finish = finish;
+        else queueMicrotask(finish);
+      },
+    } });
+  }, { near, far });
+  const requests: { url: string; method: string; content: string }[] = [];
+  const readings = new Set([...Object.values(near), ...Object.values(far)].filter((value) => value !== 25).map(String));
+  page.on("request", (request) => requests.push({ url: request.url(), method: request.method(),
+    content: JSON.stringify([request.headers(), request.postData()]) }));
+  await page.goto(app);
+  const calls = () => page.evaluate(() => (window as unknown as { locationFixture: { calls: number } }).locationFixture.calls);
+  assert.equal(await calls(), 0);
+  await pin(page, "uvita").hover();
+  await pin(page, "tamarindo").click();
+  assert.equal(await calls(), 0);
+  const locate = page.getByRole("button", { name: "Use my location", exact: true });
+  await locate.click();
+  assert.equal(await calls(), 1);
+  await page.getByText("Nearest listed beach: Playa Dominical.", { exact: true }).waitFor();
+  assert.equal(await page.locator(".landing-map").getAttribute("data-centered-beach"), "dominical");
+  assert.ok(await active(locate));
+  assert.equal(await video(page).count(), 0);
+  assert.equal(await panel(page).getByRole("link", { name: "Open clip" }).count(), 0);
+  assert.ok(!requests.some(({ url }) => url.endsWith(source(id)) || new URL(url).searchParams.has("beach")));
+  await panel(page).getByRole("button", { name: "Play clip", exact: true }).click();
+  await clipIs(page, "Playa Dominical", id);
+  await panel(page).getByText("Playing · Playa Dominical", { exact: true }).waitFor();
+
+  for (const [index, [mode, expected]] of Object.entries({ far: /No supported beach/, denied: /access denied/,
+    timeout: /request timed out/, unavailable: /Location is unavailable/, imprecise: /too imprecise/ }).entries()) {
+    await page.evaluate((next) => { (window as unknown as { locationFixture: { mode: string } }).locationFixture.mode = next; }, mode);
+    await locate.click();
+    await page.locator(".landing-location [role='status']").filter({ hasText: expected }).waitFor();
+    assert.equal(await calls(), index + 2);
+    assert.equal(await page.locator(".landing-map button[aria-pressed='true']").count(), 0);
+    assert.equal(await page.locator(".landing-map-pin").count(), 5);
+    assert.equal(await video(page).count(), 0);
+  }
+  await page.evaluate(() => { (window as unknown as { locationFixture: { mode: string } }).locationFixture.mode = "pending"; });
+  await locate.click();
+  await pin(page, "uvita").click();
+  await page.evaluate(() => (window as unknown as { locationFixture: { finish: () => void } }).locationFixture.finish());
+  await name(page).filter({ hasText: "Playa Uvita" }).waitFor();
+  assert.equal(await calls(), 7);
+  for (const [index, event] of ["visibilitychange", "pagehide"].entries()) {
+    await locate.click();
+    await page.getByText("Locating…", { exact: true }).waitFor();
+    await page.evaluate((hideEvent) => {
+      const controls = (window as unknown as { locationFixture: { hidden: boolean; finish: () => void } }).locationFixture;
+      controls.hidden = true;
+      if (hideEvent === "visibilitychange") document.dispatchEvent(new Event(hideEvent));
+      else window.dispatchEvent(new PageTransitionEvent(hideEvent));
+      controls.hidden = false;
+      controls.finish();
+    }, event);
+    await page.getByText("Locating…", { exact: true }).waitFor({ state: "hidden" });
+    assert.equal(await locate.getAttribute("aria-disabled"), null);
+    assert.equal(await calls(), 8 + index);
+    assert.equal(await name(page).textContent(), "Playa Uvita");
+    assert.equal(await video(page).count(), 0);
+  }
+  const clipReads = () => requests.filter(({ url }) => url.endsWith(source(id))).length;
+  const beforeMatch = clipReads();
+  await page.evaluate(() => { (window as unknown as { locationFixture: { mode: string } }).locationFixture.mode = "near"; });
+  await locate.click();
+  await page.getByText("Nearest listed beach: Playa Dominical.", { exact: true }).waitFor();
+  assert.equal(await calls(), 10);
+  assert.equal(await video(page).count(), 0);
+  assert.equal(clipReads(), beforeMatch);
+  await pin(page, "dominical").click();
+  await clipIs(page, "Playa Dominical", id);
+  await panel(page).getByText("Playing · Playa Dominical", { exact: true }).waitFor();
+  // Playback can reuse bytes from the earlier explicit Play in this document.
+  assert.equal(new URL(page.url()).search, "");
+  assert.ok(beforeMatch > 0, "The clip is requested after explicit Play");
+  assert.ok(requests.every(({ url, method }) => new URL(url).origin === app && method === "GET"));
+  assert.equal(await page.evaluate(async () => (await indexedDB.databases()).length), 0);
+  const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.cookie]));
+  for (const reading of readings) assert.ok(!storage.includes(reading) &&
+    !requests.some(({ url, content }) => url.includes(reading) || content.includes(reading)), "Coordinates must stay on the device");
+  await page.reload();
+  assert.equal(await calls(), 0);
+  assert.equal(await page.locator(".landing-map button[aria-pressed='true']").count(), 0);
+  await page.evaluate(() => { (window as unknown as { locationFixture: { mode: string } }).locationFixture.mode = "pending"; });
+  await locate.click();
+  await page.getByText("Locating…", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByText("Locating…", { exact: true }).waitFor({ state: "hidden" });
+  await page.evaluate(() => (window as unknown as { locationFixture: { finish: () => void } }).locationFixture.finish());
+  assert.equal(await calls(), 1);
+  assert.equal(await page.locator(".landing-map button[aria-pressed='true']").count(), 0);
+  assert.equal(await video(page).count(), 0);
+
+  const fault = process.env.BEACHHERO_TEST_SHAKA_FAULT;
+  assert.ok(fault, "Use the disposable launcher fault fixture");
+  await writeFile(fault, JSON.stringify({ weekly: true }));
+  try {
+    await page.reload();
+    await panel(page).getByRole("alert").waitFor();
+    assert.equal(await page.locator(".landing-map-pin").count(), 5);
+    await pin(page, "dominical").click();
+    assert.equal(await video(page).count(), 0);
+    assert.equal(await panel(page).getByRole("link", { name: "Find footage here" }).getAttribute("href"), "/gallery?edit=1&beach=dominical");
+  } finally {
+    await writeFile(fault, "null");
+  }
+  await panel(page).getByRole("button", { name: "Try again" }).click();
+  await pin(page, "dominical").getByText("Playa Dominical", { exact: true }).waitFor();
+  assert.match(await pin(page, "dominical").getAttribute("aria-label") ?? "", /1 Shaka this week/);
+});
+
+
+test("HERO-9: switching beaches aborts a pending lookup or Storage read", { timeout: 40_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const fixtures = await weeklyClipFixtures();
+  t.after(fixtures.cleanup);
+  const clip = await fixtures.publish("dominical", "Synthetic preview cancellation", 30);
+  const fault = process.env.BEACHHERO_TEST_SHAKA_FAULT;
+  assert.ok(fault, "Use the disposable launcher fault fixture");
+  const page = await browser.newPage({ viewport: DESKTOP });
+  page.setDefaultTimeout(5_000);
+  await page.goto(app);
+
+  async function waitForLog(entry: string, timeout: number) {
+    const cutoff = performance.now() + timeout;
+    while (performance.now() < cutoff) {
+      const log = await readFile(`${fault}.log`, "utf8").catch(() => "");
+      if (log.includes(entry)) return;
+      await delay(30);
+    }
+    assert.fail(`Did not receive the cancellation event ${entry}`);
+  }
+
+  try {
+    for (const phase of ["lookup", "storage"]) {
+      await writeFile(fault, JSON.stringify({ landingCancel: { phase, id: clip } }));
+      await pin(page, "dominical").click();
+      await clipIs(page, "Playa Dominical", clip);
+      await waitForLog(`landing-${phase}-started`, 2_500);
+      await pin(page, "tamarindo").click();
+      await waitForLog(`landing-${phase}-aborted`, 2_500);
+      assert.equal(await video(page).count(), 0);
+      assert.equal(await name(page).textContent(), "Tamarindo");
+    }
+  } finally {
+    await writeFile(fault, "null");
+  }
+});
