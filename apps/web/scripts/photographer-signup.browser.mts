@@ -730,3 +730,65 @@ test("HERO-1: 20-second uploads and saved drafts use the stored clip limit", { t
   assert.deepEqual((await db.query("select distinct status from public.media where id in ($1, $2)", [longDraft, brokenDraft])).rows,
     [{ status: "draft" }]);
 });
+
+test("HERO-1: when the server cannot be reached the upload form recovers, keeps the file and retries", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, VIEWPORT);
+  const account = await fx.account("unreachable");
+  t.after(() => fx.cleanup(account));
+  await page.context().addCookies(fx.cookies(account));
+  await page.goto(`${app}/upload`);
+
+  // One submit makes three requests: a POST to /upload that saves the draft, a PUT to /api/upload/<id>
+  // with the bytes, and a second POST to /upload that publishes. Each can be made to fail on its own.
+  const unreachable = "Could not reach BeachHero. Check your connection and try again. Your file is still selected.";
+  const fail = { draft: false, upload: false, publish: false };
+  let posts = 0;
+  await page.route((url) => url.pathname === "/upload" || url.pathname.startsWith("/api/upload/"), async (route) => {
+    const method = route.request().method();
+    if (method === "POST") {
+      const which = ++posts === 1 ? "draft" : "publish";
+      if (fail[which]) return route.abort("connectionrefused");
+    }
+    if (method === "PUT" && fail.upload) return route.abort("connectionrefused");
+    return route.continue();
+  });
+
+  const file = page.getByLabel("Photo or short clip", { exact: true });
+  await file.setInputFiles(PHOTO);
+  await page.getByRole("combobox", { name: "Beach", exact: true }).selectOption("pavones");
+  await page.getByLabel("Date you shot it", { exact: true }).fill("2000-03-02");
+  const status = page.getByRole("status");
+  const submit = page.getByRole("button", { name: /^(Upload and publish|Try again)$/ });
+  const chosen = () => file.evaluate((input: HTMLInputElement) => input.files?.[0]?.name ?? null);
+  async function recovered(message: string) {
+    await status.getByText(message, { exact: true }).waitFor({ timeout: 15_000 });
+    assert.equal(await file.isDisabled(), false, "the file control is usable again");
+    assert.equal(await submit.isDisabled(), false, "the button is usable again");
+    assert.equal(await submit.textContent(), "Try again", "the button offers a retry");
+    assert.equal(await chosen(), "synthetic-photo.jpg", "the chosen file is kept");
+    assert.equal(await page.getByText("Saving details", { exact: false }).count(), 0, "no spinner is left behind");
+  }
+
+  const attempt = async () => { posts = 0; await submit.tap(); };
+  // 1. Saving the draft fails.
+  fail.draft = true;
+  await attempt();
+  await recovered(unreachable);
+  // 2. The details are saved but the connection drops during the upload.
+  fail.draft = false; fail.upload = true;
+  await attempt();
+  await recovered("Upload failed. Check your connection and try again.");
+  // 3. The upload completes, then publishing cannot reach the server. The draft is safe.
+  fail.upload = false; fail.publish = true;
+  await attempt();
+  await recovered(unreachable);
+  assert.equal((await fx.operator.query("select count(*)::int as n from public.media where owner_id = $1 and status = 'draft'", [account.id])).rows[0].n, 1,
+    "one draft, never duplicated by the retries");
+  // 4. The server is back: the same click finishes the job.
+  fail.publish = false;
+  await attempt();
+  await status.getByText("Published.", { exact: false }).waitFor({ timeout: 20_000 });
+  assert.equal((await fx.operator.query("select count(*)::int as n from public.media where owner_id = $1", [account.id])).rows[0].n, 1);
+});

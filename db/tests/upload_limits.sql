@@ -226,8 +226,8 @@ do $$ begin
     raise exception 'FAIL: one clip was refused for a new account';
   end if;
   if beachhero_private.upload_admission('63100000-0000-4000-8000-000000000002',
-       '63100000-0000-4000-8000-000000000002/63100000-0000-4000-8001-0000000000b2.mp4', 150000001) is distinct from 'account_bytes' then
-    raise exception 'FAIL: a new account stored more than one clip';
+       '63100000-0000-4000-8000-000000000002/63100000-0000-4000-8001-0000000000b2.mp4', 150000001) is distinct from 'unproven_bytes' then
+    raise exception 'FAIL: a new account stored more than one clip, or got the wrong answer';
   end if;
   -- Account A has published items: not capped by the first-publish rule.
   if beachhero_private.upload_admission('63100000-0000-4000-8000-000000000001',

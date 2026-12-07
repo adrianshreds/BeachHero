@@ -7,6 +7,8 @@ export default async function PrivacyPage() {
   const t = await getTranslations();
   const sections = [
     ["privacyKeepHeading", "privacyKeepBody"],
+    ["privacyDeviceHeading", "privacyDeviceBody"],
+    ["privacyServicesHeading", "privacyServicesBody"],
     ["privacyDraftsHeading", "privacyDraftsBody"],
     ["privacyPublishedHeading", "privacyPublishedBody"],
     ["privacyRemovalHeading", "privacyRemovalBody"],
@@ -22,6 +24,11 @@ export default async function PrivacyPage() {
         <div key={heading}>
           <h2>{t(heading)}</h2>
           <p>{t(body, { days: DRAFT_RETENTION_DAYS })}</p>
+          {heading === "privacyServicesHeading" && (
+            <p>
+              <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">{t("privacyGoogleLink")}</a>
+            </p>
+          )}
         </div>
       ))}
     </section>
