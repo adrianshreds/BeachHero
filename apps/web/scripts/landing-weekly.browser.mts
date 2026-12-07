@@ -5,6 +5,7 @@ import { after, before, test } from "node:test";
 import type { Locator, Page } from "playwright";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
+import { toScreen, WORLD_BAND } from "../src/lib/maps/camera.ts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { backgroundTab, fakeGoogle, mapsState, showTab } from "./lib/fake-google-maps.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
@@ -61,11 +62,23 @@ test("map-world: the whole world first, one Costa Rica marker, the question card
       assert.equal(scripts.length, 1);
       assert.equal(scripts[0].searchParams.get("language"), locale === "en" ? "en" : "es-419", `Google's own labels in Latin American Spanish (${where})`);
       assert.equal(await mapFrame(page).getAttribute("data-map-view"), "world");
-      // The whole world fits the width once: zoom = log2(width / 256), fractional, and no zooming out past it.
+      // The whole world in both directions (every longitude, Svalbard and Greenland to Cape Horn), as large as
+      // the map allows, fractional, and no zooming out past it. (Fake Google: the real renderer is a separate check.)
       const frame = (await mapFrame(page).boundingBox())!;
-      const options = (await mapsState(page)).options[0] as Record<string, unknown> & { zoom: number; minZoom: number;
+      const options = (await mapsState(page)).options[0] as Record<string, unknown> & { zoom: number; minZoom: number; center: { lat: number; lng: number };
         restriction: { latLngBounds: { north: number; south: number; east: number; west: number } }; zoomControlOptions: { position: number } };
-      assert.ok(Math.abs(256 * 2 ** options.zoom - frame.width) <= 1, `one world wide at ${where}: zoom ${options.zoom}, ${frame.width}px`);
+      // Where the camera is now (after the page measured the question card along a phone map's top).
+      const cameras = (await mapsState(page)).cameras;
+      const opening = cameras.at(-1) ?? { zoom: options.zoom, center: options.center };
+      const cardEnd = phone ? await page.evaluate(() => document.querySelector(".landing-ask")!.getBoundingClientRect().bottom - document.querySelector(".landing-map")!.getBoundingClientRect().top) : 0;
+      const size = { w: frame.width, h: frame.height };
+      const across = [toScreen({ lat: 0, lng: -179.999 }, opening, size).x, toScreen({ lat: 0, lng: 179.999 }, opening, size).x];
+      const down = [toScreen({ lat: WORLD_BAND.north, lng: 0 }, opening, size).y, toScreen({ lat: WORLD_BAND.south, lng: 0 }, opening, size).y];
+      assert.ok(across[0] >= -1 && across[1] <= size.w + 1, `every longitude at ${where}: ${across}`);
+      assert.ok(down[0] >= cardEnd - 1 && down[1] <= size.h - 40 + 1, `the land band, clear of the question card, at ${where}: ${down} (card to ${cardEnd})`);
+      if (phone) assert.ok(Math.abs(256 * 2 ** opening.zoom - size.w) <= 1, `a phone is one world wide at ${where}`);
+      else assert.ok(down[1] - down[0] >= size.h - 40 - 2, `a desktop's height is the land band at ${where}: ${down}`);
+      t.diagnostic(`world view ${where}: zoom ${opening.zoom.toFixed(3)}, longitudes ${across.map(Math.round)}, band ${down.map(Math.round)} (card to ${Math.round(cardEnd)}) in ${Math.round(size.w)}x${Math.round(size.h)}`);
       assert.equal(options.minZoom, options.zoom);
       assert.equal(options.isFractionalZoomEnabled, true);
       assert.deepEqual(options.restriction.latLngBounds, { north: 85, south: -85, west: -180, east: 180 });

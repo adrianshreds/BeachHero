@@ -21,19 +21,22 @@ export function unproject({ x, y }: { x: number; y: number }): Position {
   return { lat, lng: ((((lng + 180) % 360) + 360) % 360) - 180 };
 }
 
-// The opening world view: the whole width of the world exactly fills the map, so no copy of it repeats
-// beside itself, with the date line at the edges. A map that cannot show fractional zoom rounds up,
-// which crops a little longitude instead of tiling. `top` and `bottom` are room that cards and
-// Google's attribution cover: the world is centred in the rest.
+// The band of the world with all its land but Antarctica (Svalbard and Greenland to Cape Horn).
+export const WORLD_BAND = { north: 80, south: -58 };
+
+// The opening world view: every longitude and the whole land band, both at once, as large as the map allows.
+// A wide desktop map is limited by its height (the band fills it, and the Pacific beside the date line shows
+// again at the far edges); a tall phone map by its width (the date line at both edges, sea above and below).
+// A map that cannot show fractional zoom rounds down, so the whole world still fits. `top` and `bottom`
+// are room that cards and Google's attribution cover: the band is centred in the rest.
 export function worldCamera(size: Size, { top = 0, bottom = 0, fractional = true }: { top?: number; bottom?: number; fractional?: boolean } = {}): Camera {
-  const exact = Math.max(0, Math.log2(Math.max(1, size.w) / TILE));
-  const zoom = fractional ? exact : Math.ceil(exact - 1e-9);
-  const world = TILE * 2 ** zoom;
   const visible = Math.max(1, size.h - bottom - top);
-  // A world taller than the room left shows the northern land masses rather than the Southern Ocean.
-  const focus = world > visible * 1.2 ? project({ lat: 18, lng: 0 }).y * 2 ** zoom : world / 2;
-  const centreY = focus + (bottom - top) / 2;
-  return { zoom, center: unproject({ x: TILE / 2, y: Math.max(0, Math.min(world, centreY)) / 2 ** zoom }) };
+  const north = project({ lat: WORLD_BAND.north, lng: 0 }).y, south = project({ lat: WORLD_BAND.south, lng: 0 }).y;
+  const exact = Math.max(0, Math.min(Math.log2(Math.max(1, size.w) / TILE), Math.log2(visible / (south - north))));
+  const zoom = fractional ? exact : Math.floor(exact + 1e-9);
+  const scale = 2 ** zoom;
+  const centreY = ((north + south) / 2) * scale + (bottom - top) / 2;
+  return { zoom, center: unproject({ x: TILE / 2, y: Math.max(0, Math.min(TILE * scale, centreY)) / scale }) };
 }
 
 // The camera that shows every point inside the padded part of the map, centred in it, as close as

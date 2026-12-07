@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
-import { between, fitCamera, toScreen, worldCamera } from "../src/lib/maps/camera.ts";
+import { between, fitCamera, toScreen, WORLD_BAND, worldCamera } from "../src/lib/maps/camera.ts";
 import { clusterPins, inCostaRica, mergeClosest, mergeUntilClean, type Group } from "../src/lib/maps/cluster-pins.ts";
 import { isUsable, labelWidth, layoutLabels, placePins, type PinArea } from "../src/lib/maps/place-pins.ts";
 import { placePopover, type Box } from "../src/lib/maps/popover-place.ts";
@@ -11,26 +11,29 @@ import { zoomBox, ZOOM_KEEP_OUT, ZOOM_SIDE_PADDING } from "../src/lib/maps/previ
 const positions = LANDING_BEACH_IDS.map((id) => ({ id, ...BEACH_PLACES[id].position }));
 const near = (a: number, b: number, within = 0.5) => Math.abs(a - b) <= within;
 
-test("world camera: the world fills the width once at phone, tablet and desktop sizes", () => {
-  for (const size of [{ w: 390, h: 660 }, { w: 320, h: 660 }, { w: 820, h: 620 }, { w: 1238, h: 650 }, { w: 1280, h: 650 }]) {
-    const camera = worldCamera(size);
-    assert.ok(near(256 * 2 ** camera.zoom, size.w), `${size.w}px: one world wide`);
-    // The date line is at both edges, so nothing repeats.
-    assert.ok(near(toScreen({ lat: 0, lng: -179.999 }, camera, size).x, 0, 1));
-    assert.ok(near(toScreen({ lat: 0, lng: 179.999 }, camera, size).x, size.w, 1));
+test("world camera: every longitude and the whole land band, in both directions, at phone, tablet and desktop sizes", () => {
+  for (const [size, top, bottom] of [[{ w: 390, h: 660 }, 0, 0], [{ w: 320, h: 660 }, 0, 0], [{ w: 353, h: 473 }, 170, 40], [{ w: 820, h: 620 }, 0, 40],
+    [{ w: 1236, h: 650 }, 0, 40], [{ w: 1278, h: 627 }, 0, 40], [{ w: 1280, h: 650 }, 0, 0]] as const) {
+    const camera = worldCamera(size, { top, bottom });
+    const where = `${size.w}x${size.h}`;
+    // Across: the date line on both sides is on the map, so every longitude shows.
+    const west = toScreen({ lat: 0, lng: -179.999 }, camera, size).x, east = toScreen({ lat: 0, lng: 179.999 }, camera, size).x;
+    assert.ok(west >= -1 && east <= size.w + 1, `${where}: all longitudes (${west}..${east})`);
+    // Up and down: Svalbard and Greenland to Cape Horn, inside the room the cards leave.
+    const north = toScreen({ lat: WORLD_BAND.north, lng: 0 }, camera, size).y, south = toScreen({ lat: WORLD_BAND.south, lng: 0 }, camera, size).y;
+    assert.ok(north >= top - 1 && south <= size.h - bottom + 1, `${where}: the land band (${north}..${south})`);
+    // As large as that allows: one of the two fills the map.
+    assert.ok(near(256 * 2 ** camera.zoom, size.w, 1) || near(south - north, size.h - top - bottom, 1), `${where}: as large as it fits`);
     assert.ok(near(camera.center.lng, 0, 1e-6));
-    // Costa Rica is on screen, in the western half.
     const cr = toScreen(BEACH_PLACES.dominical.position, camera, size);
-    assert.ok(cr.x > 0 && cr.x < size.w / 2 && cr.y > 0 && cr.y < size.h, `${size.w}px: Costa Rica at ${cr.x},${cr.y}`);
+    assert.ok(cr.x > 0 && cr.x < size.w / 2 && cr.y > top && cr.y < size.h - bottom, `${where}: Costa Rica at ${cr.x},${cr.y}`);
   }
-  // A phone sheet along the bottom: the world is centred in the room above it.
-  const phone = worldCamera({ w: 390, h: 660 }, { bottom: 230 });
-  const equator = toScreen({ lat: 0, lng: 0 }, phone, { w: 390, h: 660 }).y;
-  assert.ok(near(equator, (660 - 230) / 2, 2), `equator at ${equator}`);
-  // Without fractional zoom the map rounds up: it crops a little rather than repeating.
-  const whole = worldCamera({ w: 1238, h: 650 }, { fractional: false });
-  assert.equal(whole.zoom, 3);
-  assert.equal(worldCamera({ w: 1024, h: 650 }, { fractional: false }).zoom, 2);
+  // A wide desktop map is limited by its height: the Pacific by the date line shows again at the far edges.
+  const desk = worldCamera({ w: 1236, h: 650 }, { bottom: 40 });
+  assert.ok(256 * 2 ** desk.zoom < 1236, "the land band, not the width, sets the desktop zoom");
+  // Without fractional zoom the map rounds down, so the whole world still fits.
+  assert.equal(worldCamera({ w: 1236, h: 650 }, { bottom: 40, fractional: false }).zoom, 2);
+  assert.equal(worldCamera({ w: 390, h: 660 }, { fractional: false }).zoom, 0);
 });
 
 test("fit camera: points land inside the padded box, centred, also with a big card on the right", () => {
