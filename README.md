@@ -67,6 +67,7 @@ and `startApp` runs the production build against it. Use synthetic data only.
 | `BEACHHERO_ADMIN_DB_URL` | Operator only, for `npm run migrate` (never in the app's environment, never on a command line): the database owner over the local socket |
 | `BEACHHERO_SWEEP_DB_URL` | The `bh_sweep` login for the operator timers (orphan sweep, draft expiry): it may call only `media_object_registered` and the `expire_draft_*` / `stale_drafts` functions; it is NOT a read-only login |
 | `BEACHHERO_MEDIA_ROOT` | Absolute path, owned by the app user, e.g. `/var/lib/beachhero/media` |
+| `BEACHHERO_AUTH_CLIENT_DAY_LIMIT` | Optional: sign-in emails one client address may request per day (default 12, up to 100000; the browser test stack raises it) |
 | `BEACHHERO_MEDIA_RESERVE_PERCENT`, `BEACHHERO_UPLOAD_SLOTS` | Optional: share of the media filesystem kept free (default 20, 5-90) and uploads at a time overall (default 3, 1-8) |
 | `BETTER_AUTH_SECRET`, `BEACHHERO_INGRESS_KEY` | Random secrets (the ingress key is 32 random bytes in hex, shared with the reverse proxy) |
 | `BEACHHERO_MAIL_MODE=smtp`, `BEACHHERO_SMTP_HOST/PORT/USER/PASS`, `BEACHHERO_MAIL_FROM` | Sign-in email |

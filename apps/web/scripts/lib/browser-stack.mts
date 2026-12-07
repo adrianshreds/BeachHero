@@ -34,7 +34,7 @@ export async function startBrowserStack({ extraEnv = {} as Record<string, string
   writeFileSync(faultPath, "null", { mode: 0o600 });
   const preload = new URL("./db-fault.mjs", import.meta.url);
   preload.searchParams.set("fixture", faultPath);
-  const app = await startApp(stack, { extraEnv: { NODE_OPTIONS: `--import=${preload.href}`, NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: "synthetic-maps-test-key", ...extraEnv } });
+  const app = await startApp(stack, { extraEnv: { NODE_OPTIONS: `--import=${preload.href}`, NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: "synthetic-maps-test-key", BEACHHERO_AUTH_CLIENT_DAY_LIMIT: "100000", ...extraEnv } });
   process.env.BEACHHERO_TEST_SHAKA_FAULT = faultPath;
   // The suites read the app address the way the launcher used to hand it over.
   process.env.APP_URL = app.origin;

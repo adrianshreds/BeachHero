@@ -24,6 +24,14 @@ export async function takeDatabaseAuthBudget(
   pool: Pool, kind: AuthAttempt, recipientKey: string, clientKey: string, fixtureTime?: Date,
   override: { clientDay?: number } = {},
 ): Promise<boolean> {
+  // The operator may tune the daily cap per client address (default 12 sign-in emails); the browser
+  // suites send far more mail than that from one loopback address and raise it for their own stack.
+  // A dynamic name keeps Next from inlining the value at build time (same trick as the Maps key).
+  const name = "BEACHHERO_AUTH_CLIENT_DAY_LIMIT";
+  const configured = Number(process.env[name]);
+  if (override.clientDay === undefined && kind === "mail" && Number.isInteger(configured) && configured >= 1 && configured <= 100_000) {
+    override = { clientDay: configured };
+  }
   const db = await pool.connect();
   try {
     const now = fixtureTime ?? (await db.query<{ now: Date }>("select now()")).rows[0].now;
