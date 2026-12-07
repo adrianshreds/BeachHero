@@ -59,6 +59,49 @@ body:has(> main > .coastal-landing) > .site-skip,
 body:has(> main > .coastal[data-guest]) > .site-skip { display: none; }
 main:focus { outline: none; }
 header.site nav { display: flex; flex-wrap: wrap; gap: 0 14px; align-items: center; }
+
+/* Header rows. Where the links go depends on the header's own width and on who is signed in (data-nav), never on
+   the language, so English and Spanish place them alike at every width:
+   - narrow: the brand row, then the links in a grid of equal columns; a long label wraps inside its cell, and
+     two lines still fit the 44 px row, so both languages keep the same rows and columns;
+   - medium: the brand row, then the links on one line, from the width where the longest locale fits on one line;
+   - wide: everything on one row, from the width where the longest locale fits beside the brand row.
+   Each threshold is the width that the Spanish labels need in Geist, plus 16 px for how differently browsers
+   round text; header-layout.browser.mts measures them and fails when a label outgrows its threshold. A container
+   query reads the header's own content width, so a classic scrollbar cannot push the links off their row. */
+header.site { container: site-header / inline-size; }
+header.site > nav {
+  --site-nav-columns: 3;
+  display: grid;
+  flex: 1 1 100%;
+  grid-template-columns: repeat(var(--site-nav-columns), minmax(0, 1fr));
+  gap: 0 12px;
+  min-width: 0;
+}
+header.site > nav > * { justify-self: start; max-width: 100%; overflow-wrap: break-word; }
+header.site > nav :is(a, button) { justify-content: flex-start; line-height: 1.25; text-align: start; }
+header.site:not([data-nav="guest"]) > nav { --site-nav-columns: 2; }
+@container site-header (width >= 340px) {
+  header.site:not([data-nav="guest"]) > nav { --site-nav-columns: 3; }
+}
+@container site-header (width >= 408px) {
+  body:not(:has(> main > .coastal-landing)) > header.site[data-nav="guest"] > nav { display: flex; gap: 0 14px; }
+}
+@container site-header (width >= 782px) {
+  body:not(:has(> main > .coastal-landing)) > header.site[data-nav="guest"] > nav { flex: 0 1 auto; justify-content: flex-end; }
+}
+@container site-header (width >= 848px) {
+  body:not(:has(> main > .coastal-landing)) > header.site[data-nav="member"] > nav { display: flex; gap: 0 14px; }
+}
+@container site-header (width >= 1222px) {
+  body:not(:has(> main > .coastal-landing)) > header.site[data-nav="member"] > nav { flex: 0 1 auto; justify-content: flex-end; }
+}
+@container site-header (width >= 924px) {
+  body:not(:has(> main > .coastal-landing)) > header.site[data-nav="moderator"] > nav { display: flex; gap: 0 14px; }
+}
+@container site-header (width >= 1298px) {
+  body:not(:has(> main > .coastal-landing)) > header.site[data-nav="moderator"] > nav { flex: 0 1 auto; justify-content: flex-end; }
+}
 header.site .brand,
 header.site nav :is(a, button) { display: inline-flex; align-items: center; min-height: 44px; }
 header.site .brand img { display: block; width: clamp(108px, 28vw, 164px); height: auto; }

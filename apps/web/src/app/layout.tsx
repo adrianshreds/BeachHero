@@ -24,7 +24,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <LocaleProvider locale={locale}>
           <a className="coastal-skip site-landing-skip" href="#landing-hero">{t("skip")}</a>
           <a className="coastal-skip site-skip" href="#main-content">{t("skip")}</a>
-          <header className="site">
+          {/* data-nav picks the header's row widths (globals.css); it depends on who is signed in, never on the language. */}
+          <header className="site" data-nav={user ? (isModerator ? "moderator" : "member") : "guest"}>
             <div className="site-brand-row">
               <Link href="/" className="brand">
                 {/* eslint-disable-next-line @next/next/no-img-element -- local brand rendition at a fixed size */}

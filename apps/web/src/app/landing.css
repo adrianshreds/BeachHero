@@ -52,6 +52,25 @@ body:has(> main > .coastal-landing) > .site nav a[href^="/login"] {
   padding-inline: 17px;
 }
 body:has(> main > .coastal-landing) > .site nav .site-landing-publish { display: none; }
+/* The landing's own header rows (see "Header rows" in globals.css): its header is narrower and its labels lighter.
+   Signed-in links keep the app's 14 px gap so that six fit beside the brand; with the moderator's seven they never do
+   within the landing's 1240 px, so a moderator always gets two rows here, in both languages. */
+body:has(> main > .coastal-landing) > .site:not([data-nav="guest"]) nav { gap: 0 14px; }
+@container site-header (width >= 465px) {
+  body:has(> main > .coastal-landing) > .site[data-nav="guest"] > nav { display: flex; }
+}
+@container site-header (width >= 824px) {
+  body:has(> main > .coastal-landing) > .site[data-nav="guest"] > nav { flex: 0 1 auto; justify-content: flex-end; }
+}
+@container site-header (width >= 837px) {
+  body:has(> main > .coastal-landing) > .site[data-nav="member"] > nav { display: flex; }
+}
+@container site-header (width >= 1196px) {
+  body:has(> main > .coastal-landing) > .site[data-nav="member"] > nav { flex: 0 1 auto; justify-content: flex-end; }
+}
+@container site-header (width >= 913px) {
+  body:has(> main > .coastal-landing) > .site[data-nav="moderator"] > nav { display: flex; }
+}
 body:has(> main > .coastal-landing) > .site-landing-skip { display: block; }
 main:has(> .coastal-landing) { max-width: none; padding: 0; }
 

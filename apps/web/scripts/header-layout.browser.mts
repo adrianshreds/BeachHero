@@ -1,0 +1,148 @@
+// HERO-7 header rows: at any one width the shared header places its links alike in English and Spanish. The
+// rows follow the header's width and who is signed in, never the language (see "Header rows" in globals.css).
+// Each page is opened once per language and then resized through a sweep of widths, phone to wide desktop; at
+// every width both languages must give the same rows (and, in the narrow grid, the same columns), with every link
+// whole inside the header and nothing wider than the page.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import type { Browser, Page } from "playwright";
+import { launchTestBrowser } from "./lib/browser-harness.mts";
+import { startBrowserStack, type Account, type BrowserStack } from "./lib/browser-stack.mts";
+import { fakeGoogle } from "./lib/fake-google-maps.mts";
+
+let fx: BrowserStack;
+before(async () => { fx = await startBrowserStack(); });
+after(async () => { await fx?.stop(); });
+
+type Locale = "en" | "es-CR";
+type Mode = "grid" | "line" | "row";
+type Layout = {
+  mode: Mode; height: number; content: number; brandTop: number; navTop: number;
+  items: { text: string; top: number; left: number; height: number }[]; problems: string[];
+};
+
+const WIDTHS = [
+  ...Array.from({ length: (1480 - 320) / 4 + 1 }, (_, index) => 320 + index * 4),
+  375, 390, 990, 1000, 1024, 1920, 2560,
+].sort((a, b) => a - b);
+
+/** Where the header puts things at the current width; `problems` lists anything clipped, hidden or overflowing. */
+function readLayout(page: Page): Promise<Layout> {
+  return page.evaluate(() => {
+    const header = document.querySelector<HTMLElement>("header.site")!;
+    const nav = header.querySelector<HTMLElement>(":scope > nav")!;
+    const brand = header.querySelector<HTMLElement>(".site-brand-row")!;
+    const box = header.getBoundingClientRect();
+    const style = getComputedStyle(header);
+    const inner = { left: box.left + parseFloat(style.paddingLeft), right: box.right - parseFloat(style.paddingRight) };
+    const navStyle = getComputedStyle(nav);
+    const brandBox = brand.getBoundingClientRect();
+    const navBox = nav.getBoundingClientRect();
+    const mode = navStyle.display === "grid" ? "grid" : Math.abs(navBox.top - brandBox.top) < 1 ? "row" : "line";
+    const problems: string[] = [];
+    const doc = document.documentElement;
+    if (Math.max(doc.scrollWidth, document.body.scrollWidth) > doc.clientWidth) problems.push(`page overflow ${doc.scrollWidth} > ${doc.clientWidth}`);
+    if (brandBox.left < inner.left - 0.5 || brandBox.right > inner.right + 0.5) problems.push("brand row outside the header");
+    const shown = [...nav.children].filter((element) => getComputedStyle(element).display !== "none") as HTMLElement[];
+    const items = shown.map((element) => {
+      const control = element.matches("form") ? element.querySelector("button")! : element;
+      const rect = control.getBoundingClientRect();
+      const text = control.textContent ?? "";
+      if (rect.left < inner.left - 0.5 || rect.right > inner.right + 0.5) problems.push(`"${text}" outside the header`);
+      if (rect.height < 44 || rect.width < 1) problems.push(`"${text}" is ${rect.width}x${rect.height}`);
+      if (control.scrollWidth > control.clientWidth + 1 || control.scrollHeight > control.clientHeight + 1) problems.push(`"${text}" is cropped`);
+      return { text, top: Math.round(rect.top - box.top), left: Math.round(rect.left - box.left), height: Math.round(rect.height) };
+    });
+    return {
+      mode, height: Math.round(box.height), content: Math.round(inner.right - inner.left),
+      brandTop: Math.round(brandBox.top - box.top), navTop: Math.round(navBox.top - box.top), items, problems,
+    };
+  });
+}
+
+async function sweep(browser: Browser, account: Account | null, path: string, locale: Locale) {
+  const context = account ? await fx.signedInContext(browser, account) : await browser.newContext();
+  await context.addCookies([{ name: "bh-locale", value: locale, url: fx.origin }]);
+  const page = await context.newPage();
+  await fakeGoogle(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(fx.origin + path);
+  assert.equal(await page.evaluate(() => document.documentElement.lang), locale);
+  await page.evaluate(() => document.fonts.ready);
+  assert.ok(await page.evaluate(() => document.fonts.check("650 14px Geist")), "Geist must be loaded before measuring");
+  const layouts = new Map<number, Layout>();
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 800 });
+    layouts.set(width, await readLayout(page));
+  }
+  await context.close();
+  return layouts;
+}
+
+const CASES: { name: string; who: "guest" | "member" | "moderator"; path: string; links: number;
+  wide: Mode; at1000: Mode }[] = [
+  { name: "guest home", who: "guest", path: "/", links: 3, wide: "row", at1000: "row" },
+  { name: "guest sign-in page", who: "guest", path: "/login", links: 3, wide: "row", at1000: "row" },
+  { name: "member home", who: "member", path: "/", links: 6, wide: "row", at1000: "line" },
+  { name: "member map", who: "member", path: "/map", links: 6, wide: "row", at1000: "line" },
+  { name: "member settings", who: "member", path: "/settings", links: 6, wide: "row", at1000: "line" },
+  // Seven Spanish links never fit beside the brand within the landing's 1240 px, so the moderator keeps two rows there.
+  { name: "moderator home", who: "moderator", path: "/", links: 7, wide: "line", at1000: "grid" },
+  { name: "moderator map", who: "moderator", path: "/map", links: 7, wide: "row", at1000: "line" },
+  { name: "moderator settings", who: "moderator", path: "/settings", links: 7, wide: "row", at1000: "line" },
+];
+
+test("HERO-7: the shared header places English and Spanish alike at every width", { timeout: 600_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  const accounts = { guest: null, member: await fx.account("header-member"), moderator: await fx.account("header-moderator", { moderator: true }) };
+  for (const item of CASES) {
+    const [english, spanish] = [await sweep(browser, accounts[item.who], item.path, "en"),
+      await sweep(browser, accounts[item.who], item.path, "es-CR")];
+    for (const width of WIDTHS) {
+      const en = english.get(width)!, es = spanish.get(width)!;
+      const where = `${item.name} at ${width}px`;
+      assert.deepEqual([...en.problems, ...es.problems], [], where);
+      assert.equal(en.items.length, item.links, `${where}: links`);
+      assert.equal(es.items.length, item.links, `${where}: links`);
+      assert.equal(es.mode, en.mode, `${where}: layout`);
+      assert.equal(es.height, en.height, `${where}: header height`);
+      assert.equal(es.navTop, en.navTop, `${where}: link row`);
+      assert.deepEqual(es.items.map(({ top }) => top), en.items.map(({ top }) => top), `${where}: link rows`);
+      if (en.mode === "grid") assert.deepEqual(es.items.map(({ left }) => left), en.items.map(({ left }) => left), `${where}: link columns`);
+      // One line of links in the medium and wide layouts.
+      if (en.mode !== "grid") assert.equal(new Set(en.items.map(({ top }) => top)).size, 1, `${where}: links on one line`);
+    }
+    assert.equal(english.get(1000)!.mode, item.at1000, `${item.name} at 1000px`);
+    for (const width of [1920, 2560]) assert.equal(english.get(width)!.mode, item.wide, `${item.name} at ${width}px`);
+    for (const width of [320, 390]) assert.equal(english.get(width)!.mode, "grid", `${item.name} at ${width}px`);
+    // Phones: signed-in links in two columns at 320 px and three at 390 px; a guest's three links share one row.
+    const columns = (layout: Layout) => new Set(layout.items.map(({ left }) => left)).size;
+    assert.equal(columns(english.get(320)!), 2 + Number(item.who === "guest"), `${item.name} columns at 320px`);
+    assert.equal(columns(english.get(390)!), 3, `${item.name} columns at 390px`);
+    // Every mode shows up in the sweep, so each is compared in both languages.
+    const modes = new Set([...english.values()].map(({ mode }) => mode));
+    assert.deepEqual([...modes].sort(), item.wide === "row" ? ["grid", "line", "row"] : ["grid", "line"], `${item.name} layouts`);
+  }
+});
+
+test("HERO-7: a classic scrollbar does not move the header links off their row", { timeout: 120_000 }, async (t) => {
+  const browser = await launchTestBrowser(t, { scrollbars: true });
+  const member = await fx.account("header-scrollbar");
+  for (const locale of ["en", "es-CR"] as const) {
+    const context = await fx.signedInContext(browser, member);
+    await context.addCookies([{ name: "bh-locale", value: locale, url: fx.origin }]);
+    const page = await context.newPage();
+    await fakeGoogle(page);
+    await page.setViewportSize({ width: 1290, height: 500 });
+    await page.goto(fx.origin + "/settings");
+    await page.evaluate(() => document.fonts.ready);
+    assert.ok(await page.evaluate(() => window.innerWidth - document.documentElement.clientWidth) >= 10, "the page shows a classic scrollbar");
+    for (const width of [912, 930, 1240, 1286, 1300, 1320]) {
+      await page.setViewportSize({ width, height: 500 });
+      const layout = await readLayout(page);
+      assert.deepEqual(layout.problems, [], `${locale} at ${width}px with a scrollbar`);
+      assert.equal(new Set(layout.items.map(({ top }) => top)).size, layout.mode === "grid" ? 2 : 1, `${locale} at ${width}px with a scrollbar`);
+    }
+    await context.close();
+  }
+});
