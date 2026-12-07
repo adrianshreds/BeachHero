@@ -121,7 +121,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // `key`: the map target it asked for; any other target (Show all beaches, dismiss, a new location answer)
   // cancels it, as do the List view, another choice, a press or a wheel anywhere (a new input, before any clip
   // is requested), and leaving the page.
-  const pendingPlay = useRef<{ id: string; key: number; from: Element | null; timer: ReturnType<typeof setTimeout> } | null>(null);
+  // `moved`: the visitor has navigated by keyboard since (see `navigate`): the player still opens with its pin,
+  // but it may no longer scroll the page or move the map to find room.
+  const pendingPlay = useRef<{ id: string; key: number; from: Element | null; moved: boolean; timer: ReturnType<typeof setTimeout> } | null>(null);
   const stopPendingPlay = useCallback(() => {
     if (pendingPlay.current) clearTimeout(pendingPlay.current.timer);
     pendingPlay.current = null;
@@ -515,11 +517,12 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     // for its pin, or a player not shown yet (waiting for the map to scroll into view). A player already shown
     // stays (an outside tap closes it below, a drag keeps it). The page no longer scrolls, nor the map moves, by
     // itself for the last choice. Whatever the press then reaches does its own job.
-    const input = () => {
+    const yieldTo = (press: boolean) => {
       // The page's own smooth scroll stops at once, on the frame on screen (the visitor's own scroll goes on).
       ownScroll.current?.();
       fresh.current = null;
-      stopPendingPlay();
+      if (press) stopPendingPlay();
+      else if (pendingPlay.current) pendingPlay.current.moved = true;
       const waiting = unshown.current;
       unshown.current = null;
       const scrolling = Boolean(pendingScroll.current);
@@ -527,13 +530,36 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       if (waiting && current.current?.id === waiting && isMini(current.current)) clearSelection();
       else if (scrolling) setTick((value) => value + 1);
     };
+    const input = () => yieldTo(true);
     const down = () => { pressing.current = true; input(); };
+    // Keyboard navigation the page itself performs (Tab, a scroll key; not one a control or the map uses for
+    // itself, nor Enter or Space on a button) is the visitor's too: the page's own scroll and a player not shown
+    // yet give way to it, as to a press. A Play waiting for its pin still opens there, without scrolling.
+    const navigate = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      const on = event.target instanceof Element ? event.target : null;
+      const consumes = on?.closest("input, select, textarea, video, audio, [contenteditable]:not([contenteditable='false']), "
+        + "[role='slider'], [role='spinbutton'], [role='listbox'], [role='menu'], [role='tablist'], [role='radiogroup'], [role='grid']");
+      const presses = on?.closest("button, a[href], summary, [role='button'], [role='link'], [role='checkbox'], [role='switch'], [role='tab'], [role='option'], [role='menuitem']");
+      const scrolls = ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key) && !consumes;
+      if (event.key === "Tab" || scrolls || (event.key === " " && !consumes && !presses)) yieldTo(false);
+    };
+    // Focus moved elsewhere (by a screen reader, say) while the page scrolls by itself for a player.
+    const refocus = (event: FocusEvent) => {
+      if (!ownScroll.current && !pendingScroll.current) return;
+      if (event.target instanceof Node && mini.current?.contains(event.target)) return;
+      yieldTo(false);
+    };
     const up = (event: PointerEvent) => { if (event.isPrimary) pressing.current = false; };
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointerup", up, true);
     document.addEventListener("pointercancel", up, true);
     document.addEventListener("wheel", input, { capture: true, passive: true });
+    window.addEventListener("keydown", navigate);
+    document.addEventListener("focusin", refocus, true);
     return () => {
+      window.removeEventListener("keydown", navigate);
+      document.removeEventListener("focusin", refocus, true);
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("pointerup", up, true);
       document.removeEventListener("pointercancel", up, true);
@@ -873,7 +899,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     if (button) { originPin.current = button; focusMini.current = { from: document.activeElement }; activate(id, "pinned", true); return; }
     stopPendingPlay();
     clearSelection();
-    const entry = { id, key: target.key + 1, from: document.activeElement, timer: undefined as unknown as ReturnType<typeof setTimeout> };
+    const entry = { id, key: target.key + 1, from: document.activeElement, moved: false, timer: undefined as unknown as ReturnType<typeof setTimeout> };
     entry.timer = setTimeout(() => {
       // Never clear on the map (under the zoom buttons, say): the List view plays it, with focus in its player.
       // Only this very request, if nothing replaced or cancelled it meanwhile.
@@ -897,6 +923,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     originPin.current = button;
     focusMini.current = { from: waiting.from };
     activate(waiting.id, "pinned", true);
+    if (waiting.moved) fresh.current = null;
   });
 
   // Any use of the player keeps it open after the pointer leaves.

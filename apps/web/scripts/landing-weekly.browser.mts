@@ -1341,6 +1341,113 @@ test("map-world: a press stops the page's own smooth scroll where it is; the vis
   }
 });
 
+test("map-world: keyboard navigation during the page's own scroll for a Play wins; Play alone still opens", { timeout: 180_000 }, async (t) => {
+  // Review of c864642: at 320 × 640, default motion, Enter on a card's Play with only the map's bottom in view
+  // started the page's reveal scroll; Tab reached the map credit link at y 550 and the scroll carried it to
+  // y 813, below the screen; End during that scroll was overridden too, and the player then took focus.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic keyboard reveal clip", 2);
+  const browser = await launchTestBrowser(t);
+  const allow = { en: "Allow location check", "es-CR": "Permitir la verificación de ubicación" } as const;
+  const playName = { en: "Play clip", "es-CR": "Reproducir video" } as const;
+  const viewport = { width: 320, height: 640 };
+  const keys = { "Tab ×4": ["Tab", "Tab", "Tab", "Tab"], "Shift+Tab ×2": ["Shift+Tab", "Shift+Tab"], End: ["End"] } as const;
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const scenario of ["Play alone", "Tab ×4", "Shift+Tab ×2", "End", "End during the camera flight"] as const) {
+      const where = `${locale} 320px ${scenario}`;
+      const context = await browser.newContext({ viewport, locale: "en-US", reducedMotion: "no-preference" });
+      try {
+        if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+        const page = await context.newPage();
+        page.setDefaultTimeout(8_000);
+        await fakeGoogle(page);
+        await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+        const clips = clipRequests(page);
+        await page.goto(app, { waitUntil: "networkidle" });
+        await settled(page);
+        await page.getByRole("button", { name: allow[locale], exact: true }).click();
+        await page.waitForFunction(() => Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+        await settled(page);
+        const flight = scenario === "End during the camera flight";
+        if (flight) {
+          await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+          await settled(page);
+        }
+        // Only the bottom of the map in view; the card's Play on screen and focused, as Tab would leave it.
+        const play = page.locator("[data-nearby='dominical']").getByRole("button", { name: playName[locale], exact: true });
+        await mapFrame(page).evaluate((frame) => window.scrollBy({ top: frame.getBoundingClientRect().bottom - 110, behavior: "instant" }));
+        await play.scrollIntoViewIfNeeded();
+        await settled(page);
+        await play.focus();
+        if (!flight) assert.ok(await pin(page, "dominical").count(), `Dominical's pin is on the map, ${where}`);
+        await page.evaluate(() => {
+          const record = window as unknown as { __keyAt: number[] };
+          record.__keyAt = [];
+          addEventListener("keydown", (event) => { if (event.key !== "Enter" && event.key !== "Shift") record.__keyAt.push(scrollY); }, { capture: true });
+        });
+        const start = await page.evaluate(() => scrollY);
+        await page.keyboard.press("Enter");
+        if (scenario === "Play alone") {
+          // Uninterrupted: the map comes into view, the player opens there and takes focus.
+          await miniIs(page, "Playa Dominical", dominical);
+          await page.waitForFunction(() => document.activeElement?.id === "landing-mini-title");
+          const frame = await mapFrame(page).evaluate((element) => { const box = element.getBoundingClientRect(); return { top: box.top, bottom: box.bottom }; });
+          assert.ok(frame.top >= -1 && frame.top < viewport.height, `the map came into view, ${where}: ${JSON.stringify(frame)}`);
+          t.diagnostic(`keyboard reveal ${where}: the page scrolled ${Math.round(Math.abs((await page.evaluate(() => scrollY)) - start))} px, the player opened with focus on its heading`);
+          continue;
+        }
+        if (flight) {
+          // The camera is still flying to the pin: the page has not moved yet.
+          assert.equal(await page.locator(".landing-map").getAttribute("data-moving"), "true", `the camera is in flight, ${where}`);
+        } else {
+          // The page's own scroll has really started.
+          await page.waitForFunction((from) => Math.abs(scrollY - from) > 30, start, { polling: "raf" });
+        }
+        const pressed = flight ? ["End"] : [...keys[scenario as keyof typeof keys]];
+        for (const key of pressed) await page.keyboard.press(key);
+        const bottom = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+        if (pressed[0] === "End") {
+          // The native End scroll goes all the way, and stays there.
+          await page.waitForFunction((end) => scrollY >= end - 1, bottom, { timeout: 4_000 }).catch(() => undefined);
+          const at = await page.evaluate(() => scrollY);
+          assert.ok(at >= bottom - 1, `End reached the end of the page, ${where}: ${JSON.stringify({ start, at, bottom })}`);
+          if (flight) await page.waitForFunction(() => !document.querySelector(".landing-map")?.hasAttribute("data-moving"));
+          await delay(700);
+          assert.ok(await page.evaluate((end) => scrollY >= end - 1, bottom), `nothing scrolled the page back, ${where}`);
+        } else {
+          await delay(700);
+          const focus = await page.evaluate(() => {
+            const element = document.activeElement as HTMLElement | null;
+            const box = element?.getBoundingClientRect();
+            return { what: element?.outerHTML.slice(0, 60), top: box?.top ?? -1, bottom: box?.bottom ?? -1, y: scrollY };
+          });
+          assert.ok(focus.top >= -1 && focus.bottom <= viewport.height + 1, `the element ${pressed.length} keys reached is on screen, ${where}: ${JSON.stringify(focus)}`);
+          await delay(500);
+          const later = await page.evaluate(() => ({ what: document.activeElement?.outerHTML.slice(0, 60), y: scrollY }));
+          assert.deepEqual(later, { what: focus.what, y: focus.y }, `focus and page stayed there, ${where}`);
+        }
+        const keyAt = await page.evaluate(() => (window as unknown as { __keyAt: number[] }).__keyAt[0]);
+        assert.notEqual(await page.evaluate(() => document.activeElement?.id), "landing-mini-title", `the player took no focus, ${where}`);
+        const shown = await page.evaluate(() => ({ focus: document.activeElement?.outerHTML.slice(0, 90), player: document.querySelector("#landing-mini")?.getAttribute("data-mini-player") ?? null,
+          visible: Boolean(document.querySelector<HTMLElement>("#landing-mini")?.checkVisibility()),
+          onPin: document.activeElement?.closest(".landing-map-pin")?.getAttribute("data-beach") ?? null }));
+        if (shown.onPin) {
+          // Shift+Tab came to rest on a pin: its own focus preview is the ordinary result, not the Play's player.
+          assert.ok(!shown.visible || shown.player === shown.onPin, `only the focused pin's own preview, ${where}: ${JSON.stringify(shown)}`);
+        } else {
+          assert.equal(shown.visible, false, `no player came over the visitor's place, ${where}: ${JSON.stringify(shown)}`);
+          assert.deepEqual(clips, [], `and no clip was requested, ${where}`);
+        }
+        t.diagnostic(`keyboard reveal ${where}: ${flight ? "during the flight" : `${Math.round(Math.abs(keyAt - start))} px into the page's scroll`}, ${pressed.join(" ")} won; ${shown.onPin ? `focus rests on the ${shown.onPin} pin (its own preview ${shown.visible ? "shown" : "not shown"})` : "no player, no clip"}`);
+      } finally {
+        await context.close();
+      }
+    }
+  }
+});
+
 test("map-world: Enter on a focused pin whose preview had no room opens it; focus that moved on stays", { timeout: 120_000 }, async (t) => {
   // Accessibility review of f8c6f69 (AC-32): at 320 × 640 with reduced motion and the pin near the bottom of the
   // screen, the focus rest opened a preview with no room; Enter then did nothing. And a player arriving after
