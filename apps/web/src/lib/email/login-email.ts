@@ -1,17 +1,21 @@
 // The login email: a button for the link and the verification code, in one message.
 // Pure function. It sends nothing, reads nothing and logs nothing; the caller owns the address,
-// the sender and the transport and takes `subject`, `html` and `text` from the result.
+// the sender and the transport and passes `subject`, `html`, `text` and `attachments` to Nodemailer.
 //
 // Email-client rules: table layout, inline CSS (the <style> block only adds dark mode and the narrow
 // phone padding, so a client that drops it still shows a complete light email), no script, no web
-// fonts, no tracking pixel. The button is the only link (the logo and the contact address are not
-// links, so a client may auto-link the address itself). The only remote file is the Coastal logo, linked without any identifier.
-// If images are blocked, the alt text shows as a wordmark in the same slate.
+// fonts, no tracking pixel, no remote file. The button is the only link (the logo and the contact address
+// are not links, so a client may auto-link the address itself). The Coastal logo travels inside the message
+// as an inline Content-ID image, so the reader's mail app never has to fetch it (a remotely linked logo
+// showed as a broken image). If the bundled logo were ever unusable, the header becomes the BeachHero
+// wordmark as text and the email still goes out. An app that hides the image shows the alt text as that
+// same slate wordmark.
 //
 // Colors are the approved Coastal ones: coral #FF6B6B (action), Coastal Slate #556270 (secondary text),
 // pale neutral #EFF3F2 (page and code box) and dark ink #1F323B (text; also the text on the coral button,
 // 4.8:1; white on coral would be 2.8:1).
 import { CONTACT_EMAIL } from "../contact.ts";
+import { LOGIN_EMAIL_LOGO_PNG_BASE64 } from "./login-email-logo.ts";
 
 export type LoginEmailLocale = "en" | "es-CR";
 
@@ -23,14 +27,19 @@ export type LoginEmailInput = {
   locale: LoginEmailLocale;
   /** How long the link and code stay valid. */
   ttlMinutes: number;
-  /** Where the logo is hosted. Defaults to the live site. */
-  assetOrigin?: string;
+  /** "inline" (default) attaches the Coastal logo inside the message; "text" uses the text wordmark. */
+  logo?: "inline" | "text";
 };
 
-export type LoginEmail = { subject: string; html: string; text: string };
+/** An inline image in the shape Nodemailer takes in `attachments`. */
+export type LoginEmailAttachment = {
+  filename: string; content: Buffer; contentType: "image/png"; cid: string; contentDisposition: "inline";
+};
 
-export const LOGIN_EMAIL_LOGO_PATH = "/coastal/beachhero-logo.png";
-export const DEFAULT_ASSET_ORIGIN = "https://beachhero.app";
+export type LoginEmail = { subject: string; html: string; text: string; attachments: LoginEmailAttachment[] };
+
+/** Content-ID of the inline logo. Fixed and anonymous: it says nothing about the reader or the request. */
+export const LOGIN_EMAIL_LOGO_CID = "beachhero-logo@beachhero.app";
 
 const COLORS = {
   coral: "#FF6B6B", slate: "#556270", neutral: "#EFF3F2", ink: "#1F323B", paper: "#FFFFFF",
@@ -86,11 +95,7 @@ function checkInput(input: LoginEmailInput) {
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new TypeError("login email: link must be http or https");
   if (typeof code !== "string" || code.length < 1 || code.length > 64 || UNSAFE.test(code)) throw new TypeError("login email: code is not usable");
   if (!Number.isInteger(ttlMinutes) || ttlMinutes < 1 || ttlMinutes > 1440) throw new RangeError("login email: ttlMinutes must be 1 to 1440");
-  const origin = input.assetOrigin ?? DEFAULT_ASSET_ORIGIN;
-  let assets: URL;
-  try { assets = new URL(origin); } catch { throw new TypeError("login email: assetOrigin is not an absolute URL"); }
-  if (assets.protocol !== "https:" && assets.protocol !== "http:") throw new TypeError("login email: assetOrigin must be http or https");
-  return assets.origin;
+  if (input.logo !== undefined && input.logo !== "inline" && input.logo !== "text") throw new TypeError("login email: logo must be inline or text");
 }
 
 // One tap or click selects the whole code. Kept out of the template text because the repo's SQL policy test
@@ -99,9 +104,22 @@ const SELECT_ALL = "-webkit-user-select: all; user-select: all;";
 
 const LOGO_WIDTH = 176;
 const LOGO_HEIGHT = 29; // 512 x 84 source, so the original proportions hold
+const LOGO_SOURCE = { width: 512, height: 84 };
+const PNG_SIGNATURE = "89504e470d0a1a0a";
+
+/** The bundled logo, or null when its bytes are not the expected 512 x 84 PNG (the header then falls back to text). */
+export function decodeLoginEmailLogo(base64: string = LOGIN_EMAIL_LOGO_PNG_BASE64): Buffer | null {
+  if (typeof base64 !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null;
+  const png = Buffer.from(base64, "base64");
+  if (png.length < 33 || png.subarray(0, 8).toString("hex") !== PNG_SIGNATURE || png.subarray(12, 16).toString("latin1") !== "IHDR") return null;
+  if (png.readUInt32BE(16) !== LOGO_SOURCE.width || png.readUInt32BE(20) !== LOGO_SOURCE.height) return null;
+  return png;
+}
+
+const LOGO_PNG = decodeLoginEmailLogo();
 
 export function renderLoginEmail(input: LoginEmailInput): LoginEmail {
-  const assetOrigin = checkInput(input);
+  checkInput(input);
   const copy = COPY[input.locale === "es-CR" ? "es-CR" : "en"];
   const ttl = `${input.ttlMinutes} ${input.ttlMinutes === 1 ? copy.minute : copy.minutes}`;
   const body = copy.body.replace("{ttl}", ttl);
@@ -109,8 +127,14 @@ export function renderLoginEmail(input: LoginEmailInput): LoginEmail {
   const { link, code } = input;
 
   const e = escapeHtml;
-  const logo = `${assetOrigin}${LOGIN_EMAIL_LOGO_PATH}`;
   const wordmark = `font-family:${SANS};font-size:26px;line-height:29px;font-weight:700;color:${COLORS.slate};`;
+  const logoPng = input.logo === "text" ? null : LOGO_PNG;
+  const header = logoPng
+    ? `<img src="cid:${LOGIN_EMAIL_LOGO_CID}" width="${LOGO_WIDTH}" height="${LOGO_HEIGHT}" alt="${e(copy.logoAlt)}" style="display:block;border:0;outline:none;text-decoration:none;width:${LOGO_WIDTH}px;height:${LOGO_HEIGHT}px;${wordmark}">`
+    : `<span class="bh-wordmark" style="display:block;${wordmark}">${e(copy.logoAlt)}</span>`;
+  const attachments: LoginEmailAttachment[] = logoPng
+    ? [{ filename: "beachhero-logo.png", content: Buffer.from(logoPng), contentType: "image/png", cid: LOGIN_EMAIL_LOGO_CID, contentDisposition: "inline" }]
+    : [];
 
   const html = `<!DOCTYPE html>
 <html lang="${copy.lang}" xmlns="http://www.w3.org/1999/xhtml">
@@ -142,7 +166,7 @@ export function renderLoginEmail(input: LoginEmailInput): LoginEmail {
   <tr><td class="bh-card" style="padding:40px;background-color:${COLORS.paper};border-radius:12px;font-family:${SANS};color:${COLORS.ink};">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
       <tr><td align="left" style="padding:0 0 36px 0;">
-        <img src="${e(logo)}" width="${LOGO_WIDTH}" height="${LOGO_HEIGHT}" alt="${e(copy.logoAlt)}" style="display:block;border:0;outline:none;text-decoration:none;width:${LOGO_WIDTH}px;height:${LOGO_HEIGHT}px;${wordmark}">
+        ${header}
       </td></tr>
       <tr><td style="padding:0 0 28px 0;"><h1 class="bh-heading" style="margin:0;padding:0;font-family:${SANS};font-size:28px;line-height:34px;font-weight:700;color:${COLORS.ink};mso-line-height-rule:exactly;">${e(copy.heading)}</h1></td></tr>
       <tr><td align="left" style="padding:0 0 28px 0;">
@@ -192,5 +216,5 @@ export function renderLoginEmail(input: LoginEmailInput): LoginEmail {
     "",
   ].join("\n");
 
-  return { subject: copy.subject, html, text };
+  return { subject: copy.subject, html, text, attachments };
 }

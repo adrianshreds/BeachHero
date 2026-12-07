@@ -1,0 +1,149 @@
+# BeachHero developer and operator guide
+
+Photographers sign in with an emailed code (or its button) and publish surf photos and short clips once, tagged with a beach and a date.
+Anyone can browse a beach/date gallery, open a photo or play and seek a clip. The same BeachHero account can download published captures and publish new ones.
+Signed-in viewers can report media, and moderators can hide it. Only the owner can change their own media, and the owner can always delete it, including after a moderator hid it.
+
+## Scope (Linear TES-1 to TES-4)
+
+| Issue | What it covers | Where |
+| --- | --- | --- |
+| TES-1 | Photographer signs in, uploads a photo (JPEG/PNG/WebP) or clip (MP4/WebM/MOV, at most 20 s and 150 MB) with a beach and date, and publishes it once | `/login`, `/settings`, `/upload`, `publish_media()` |
+| HERO-2 | Coastal landing page with a surf hero, six newest published captures, and **Find my footage** into the gallery | `/` |
+| TES-2 | Anonymous gallery by beach and date, detail page, clip playback with seeking (HTTP range) | `/`, `/gallery`, `/media/[id]`, `/api/media/[id]` |
+| TES-3 | Report (signed-in, once per viewer), moderator hide with a reason, audit log, owner-only edit/delete | `/media/[id]`, `/mod`, `hide_media()`, `dismiss_report()` |
+| TES-4 | End-to-end journey check | `npm run test:integration` and `npm run test:browser` in CI (see `apps/web/scripts/TESTING.md`, which also lists what is not ported) |
+
+The landing hero uses the newest public photo. Its responsive editorial fallback is "Riding the rolling wave" by Austin Neill ([CC0 source](https://commons.wikimedia.org/wiki/File:Riding_the_rolling_wave_(Unsplash).jpg)). It is credited on the page and does not create a capture or appear in search.
+
+## Architecture
+
+One Ubuntu VPS runs everything: the Next.js app, plain PostgreSQL, Better Auth (sessions and email-link sign-in), the media
+files on local disk, and the publication worker inside the app. There is no Supabase and no third-party auth, storage or API
+gateway.
+
+| Part | Where | Notes |
+| --- | --- | --- |
+| Privacy model | `db/migrations`, `db/tests` | RLS, column grants and SECURITY DEFINER functions, unchanged from the reviewed set. `00000000000000_platform_shim.sql` supplies the roles `anon`, `authenticated`, `service_role`, `auth.uid()/jwt()` and a `storage.objects` registry table that the policies read. |
+| Data access | `apps/web/src/lib/db` | Each call is one transaction: the `bh_app` login runs `SET LOCAL ROLE anon|authenticated|beachhero_media_reader` with the caller's claims, so the policies decide. `bh_app` owns nothing, bypasses nothing and is never `service_role`. |
+| Sign-in | `apps/web/src/lib/better-auth` | Better Auth with magic links plus an 8-character code per link (`sign-in-code*.ts`), in its own `better_auth` schema, through the `bh_better_auth_app` login. A password is the second way in (set in Settings). |
+| Files | `apps/web/src/lib/storage` | One immutable file per object id under `BEACHHERO_MEDIA_ROOT` (`originals/`, `renditions/`, `quarantine/`, `tmp/`), mode 0600/0700. Bytes are written first, then registered in `storage.objects` under the uploader's policies; a refused row removes the file; the sweep removes unregistered leftovers. |
+| Delivery | `apps/web/src/lib/db/media-delivery.ts`, `src/app/api/media/[id]` | Every request asks Postgres afresh. Published bytes come from the validated public rendition through the reader role, never the original. |
+| Abuse limits | `db/migrations/20261209010000_*`, `src/lib/media/upload-slot.ts`, `src/lib/storage/disk-guard.ts` | Per account: at most 5 unpublished drafts, 450 MB of draft bytes and 3 GB of originals (row `beachhero_private.upload_limits`, tune with SQL), one upload at a time (cut off after a deadline that scales with size, or when slower than 100 KB/s after 30 s), 12 publish attempts an hour and a 30-minute cooldown for media that failed for good; three uploads at a time overall. An account that has never published may store one clip (150 MB) until its first publish. The upload route answers before reading a byte (statuses below); new uploads stop while less than 20% of the media filesystem is free (`BEACHHERO_MEDIA_RESERVE_PERCENT`). Drafts older than 7 days are deleted daily (`deploy/media/beachhero-draft-expiry.timer`). Published photos and clips are deleted about 30 days after publication (`db/migrations/20261210050000_published_media_expiry.sql`, `deploy/media/beachhero-media-expiry.timer`, mode `BEACHHERO_MEDIA_EXPIRY`, dry run by default, overdue alarm in every mode; see `deploy/media/README.md`). |
+| Hide and delete | `src/lib/media/hide.ts`, `delete.ts` | Hide blocks every NEW request at once; a transfer already open may finish within the transfer deadline (at most 15 minutes). After deletion, copies may remain in backups for up to 30 days (pgBackRest keeps up to 4 fulls within 28 days; Hostinger keeps 2 daily and 2 weekly VPS backups). The public text is `/privacy` (`src/app/privacy`), which states that upper bound (`BACKUP_RETENTION_DAYS` in `src/lib/media/rules.ts`). |
+
+Layout:
+
+- `db/migrations`: ordered, forward-only SQL (run by the operator, never by the app). `db/provision-roles.sql` creates the three application logins afterwards (passwords from the environment, never the command line: `BEACHHERO_APP_PASSWORD`, `BEACHHERO_AUTH_PASSWORD`, `BEACHHERO_SWEEP_PASSWORD`). `deploy/postgres/pg_hba.conf.example` pins them to the one database. `db/tests`: transactional policy tests.
+- `apps/web`: the app. `apps/web/scripts`: tests and operator tools.
+
+## Local development and tests
+
+Needs Node 22 or 24, Docker (disposable `postgres:17` on loopback, data in RAM), `psql`, `ffmpeg`/`ffprobe`.
+
+```sh
+cd apps/web && npm ci
+npm run typecheck && npm run lint
+npm test                 # unit tests
+npm run test:db          # all SQL policy suites on a disposable PostgreSQL
+npm run build && npm run test:integration   # real app, real policies, real files
+```
+
+`scripts/lib/stack.mts` starts the disposable stack (PostgreSQL, migrations, both logins, a private media root, Better Auth tables)
+and `startApp` runs the production build against it. Use synthetic data only.
+
+## Configuration (server environment, never in the browser or the repository)
+
+| Variable | Purpose |
+| --- | --- |
+| `BEACHHERO_DEPLOYMENT` | `hosted` on the VPS, `local` otherwise |
+| `APP_ORIGIN` | Public origin, bare `https://` in hosted mode |
+| `BEACHHERO_DB_URL` | `postgresql://bh_app:...@127.0.0.1:5432/beachhero` (loopback; any remote host must present a verifiable certificate) |
+| `BEACHHERO_AUTH_DB_URL` | Same database as `bh_better_auth_app` |
+| `BEACHHERO_ADMIN_DB_URL` | Operator only, for `npm run migrate` (never in the app's environment, never on a command line): the database owner over the local socket |
+| `BEACHHERO_SWEEP_DB_URL` | The `bh_sweep` login for the operator timers (orphan sweep, draft expiry): it may call only `media_object_registered`, the `expire_draft_*` / `stale_drafts` functions and the `expire_media_*` / `due_published_media` / `expiry_overview` functions; it is NOT a read-only login |
+| `BEACHHERO_MEDIA_ROOT` | Absolute path, owned by the app user, e.g. `/var/lib/beachhero/media` |
+| `BEACHHERO_AUTH_CLIENT_DAY_LIMIT` | Optional: sign-in emails one client address may request per day (default 30, 1 to 100000: shared mobile-carrier addresses carry many people; the browser test stack raises it) |
+| `BEACHHERO_AUTH_GLOBAL_DAY_LIMIT` | Optional: sign-in emails the whole site sends per day (default 1000, 10 to 100000). Match it to the mail provider's daily send allowance. The hourly limit follows (a fifth of it, at least 40). One mailbox receives at most 12 sign-in emails a day, from anyone, and at most 6 fresh requests in 15 minutes (a resend from a browser that already holds a live code for that address uses a separate 3 per 15 minutes, still within the 12 a day). Someone who knows an address can use up its 12 for the day and keep the person from getting a code until the next day; a password, if set, still works. Accepted for launch, watch the first week |
+| `BEACHHERO_REQUEST_TIMEOUT_SECONDS` | Optional, read by `scripts/http-timeouts.cjs`: how long Node lets one request take to arrive (default 1920, 60 to 7200) |
+| `BEACHHERO_MEDIA_RESERVE_PERCENT`, `BEACHHERO_UPLOAD_SLOTS` | Optional: share of the media filesystem kept free (default 20, 5-90) and uploads at a time overall (default 3, 1-8) |
+| `BETTER_AUTH_SECRET`, `BEACHHERO_INGRESS_KEY` | Random secrets (the ingress key is 32 random bytes in hex, shared with the reverse proxy) |
+| `BEACHHERO_MAIL_MODE=smtp`, `BEACHHERO_SMTP_HOST/PORT/USER/PASS`, `BEACHHERO_MAIL_FROM` | Sign-in email |
+| `BEACHHERO_SMTP_CA_FILE` | Optional: PEM file with the CA that signed the SMTP server's certificate |
+| `BEACHHERO_MAIL_ALLOWED_RECIPIENTS` | Comma-separated exact addresses; while it is set only these addresses receive email (a staging allow-list). Public sign-up leaves it unset |
+| `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | Optional browser key for the beach map, read at request time (restrict it by HTTP referrer in Google Cloud); without it the map shows the fallback |
+
+## Operator tools (run on the VPS as the database owner)
+
+```sh
+npm run delete-account -- <account-uuid>   # needs BEACHHERO_OPERATOR_DB_URL and BEACHHERO_MEDIA_ROOT
+BEACHHERO_ADMIN_DB_URL=... npm run migrate            # applies db/migrations in order; --status lists them (npm run migrate -- --status)
+npm run auth-schema                                    # creates the sign-in tables in the better_auth schema; run once after the migrations and the logins, safe to repeat (BEACHHERO_AUTH_DB_URL, APP_ORIGIN, BETTER_AUTH_SECRET)
+npm run sweep-media -- --apply                         # removes files no registry row names (older than one hour); BEACHHERO_SWEEP_DB_URL
+npm run expire-drafts -- --apply                       # deletes drafts older than 7 days (BEACHHERO_SWEEP_DB_URL)
+BEACHHERO_MEDIA_EXPIRY=dry-run npm run expire-media     # lists published items past their expiry date; deletes only with BEACHHERO_MEDIA_EXPIRY=apply and --apply (tripwire: --accept-due=<count>)
+```
+
+### Order for a new database
+
+1. `npm run migrate` (the database owner, `BEACHHERO_ADMIN_DB_URL`): schemas, policies and functions.
+2. `db/provision-roles.sql` (passwords in the environment): the three logins and an empty `better_auth` schema owned by `bh_better_auth_app`.
+3. `npm run auth-schema` (the app's environment: `BEACHHERO_AUTH_DB_URL` as `bh_better_auth_app`, `APP_ORIGIN`, `BETTER_AUTH_SECRET`): Better Auth's tables and BeachHero's three helper tables. Without this step no one can sign in. It sends no mail and needs no SMTP, media or ingress settings. `scripts/auth-schema.integration.mts` provisions a database exactly this way and sends a sign-in email (button and code) through it. The script also creates `sign_in_code`: **rerun `npm run auth-schema` on deploy**, it is idempotent and needs no SQL migration.
+
+### Upload route answers (`PUT /api/upload/<id>`)
+
+| Status | Meaning | What the page tells the person |
+| --- | --- | --- |
+| 204 | stored | continues to publish |
+| 401 / 403 / 404 | no session, wrong origin or ingress, not their draft | sign in again |
+| 409 | the draft already has its file | continues to publish (a retry) |
+| 413 | over 150 MB (clip) or 50 MB (photo) | file too large |
+| 507 | a limit or the disk: the account's drafts or total storage, or the server's free space; with header `x-beachhero-reason: first-capture` the account has not published yet and its earlier unfinished capture still counts | storage message; for `first-capture`: publish or delete the unfinished capture in My uploads |
+| 429 | another upload is running for this account, this draft, or every upload slot is taken | busy, try in a minute |
+| 408 | the body stalled, or averaged under 100 KB/s after 30 s, or passed the deadline `min(30 min, 60 s + size / 100 KB/s)` (the slot is released at once) | connection too slow: use Wi-Fi; a clip needs about 1 Mbps |
+| 503 | no database connection could be had for the upload (the small lease pool or the database) | server busy, try in a minute |
+| 502 | storage or database error while storing | upload failed, check your connection |
+
+Minimum uplink: the app promises 100 KB/s (about 1 Mbps), so a 150 MB clip can take up to 26 minutes. Node itself cuts a request after 300 s unless told otherwise, so the app server runs with `--require apps/web/scripts/http-timeouts.cjs` (it raises `requestTimeout` to 32 minutes, `BEACHHERO_REQUEST_TIMEOUT_SECONDS`); the systemd unit sets `NODE_OPTIONS=--require=/opt/beachhero/current/apps/web/scripts/http-timeouts.cjs`. The reverse proxy must allow the same time (see the runbook: `proxy_request_buffering off`, `proxy_read_timeout` and `client_body_timeout` for the upload location).
+
+Deploying, DNS, HTTPS ingress, backups and the restore drill belong to the VPS runbook, not this file.
+
+## Google map of the surf beaches
+
+The homepage and `/map` show a real Google map (Maps JavaScript API) of the five
+MVP surf beaches, and only those: Tamarindo, Santa Teresa, Dominical, Uvita and
+Pavones (public positions in `src/lib/beach-geography.ts`, OpenStreetMap
+contributors; the Uvita point is the village, as no beach outline is mapped). The map is
+a styled raster map in the Coastal palette. Its style (`src/lib/maps/surf-style.ts`) hides
+points of interest, businesses, transit, roads and town and neighbourhood labels, and
+the map is restricted to the Pacific coast. The beach buttons are ordinary page buttons
+placed over the map from its own projection (`src/lib/maps/use-surf-map.ts`), so they keep
+their accessible names, keyboard focus ring and Coastal colors, and they move apart when
+two labels would overlap (`src/lib/maps/place-pins.ts`). If the map cannot load (no key,
+a blocked script, a refused key, or no first draw within one 10 second deadline that covers the script, the
+library and the first draw), the page says so, moves focus to the heading if a beach button had it, and shows the
+plain beach list, which selects beaches and plays clips exactly like the map.
+
+On the homepage the beach preview card floats over the Google map (a card on the right on a desktop, a sheet
+along the bottom on a phone). The map fits the five beaches into the part the card leaves free
+(`src/lib/maps/preview-inset.ts`, matching `landing.css`), centres a chosen beach there and moves Google's zoom
+buttons to the top left so the card never hides them. A beach zoomed out of sight or under the card has no button:
+focus only reaches what can be seen, and the map frame never scrolls (`overflow: clip`). Known limit: Google
+draws its own controls and attribution in the language the page had when the map first loaded, so after
+switching language they keep that language until the page is reloaded; the beach buttons and the map's name change at once.
+
+The key is a browser key (`NEXT_PUBLIC_GOOGLE_MAPS_API_KEY`). The server pages read it
+from the process environment on each request and hand it to the page, so it only has to
+be present when the app starts: no rebuild is needed to add or rotate it, and a
+build with the key present also works. Never commit it. In Google Cloud, restrict it to
+the **Maps JavaScript API** only and to **HTTP referrers**: the production site
+(`https://beachhero.app/*` plus any `www` or staging host actually used) and, for a
+demo, the exact local origins used such as `http://127.0.0.1:<port>/*`. The Cloud
+project needs billing and the Maps JavaScript API enabled; neither can be checked from
+this repository. An unrestricted key can be used by anyone who reads the page source.
+The app sets no Content-Security-Policy today. If the host adds one, the map needs
+`script-src` and `connect-src` `https://maps.googleapis.com`, `img-src`
+`https://maps.gstatic.com https://*.googleapis.com https://*.ggpht.com`, inline styles and
+`font-src` `https://fonts.gstatic.com`. Google draws its own logo and attribution; the page
+adds only the OpenStreetMap credit for beach positions. Google receives the five public
+beach positions and the area on screen; a visitor's reading for the nearby-beach button is never given to it.

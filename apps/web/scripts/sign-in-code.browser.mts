@@ -4,6 +4,7 @@
 // Synthetic addresses only; nothing leaves the machine.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { after, before, beforeEach, test, type TestContext } from "node:test";
 import { hashPassword } from "better-auth/crypto";
@@ -27,6 +28,24 @@ const accountFor = (email: string) => fx.sql(`select i.account_id from beachhero
 function forget(t: TestContext, ...emails: string[]) {
   t.after(async () => { for (const email of emails) { const id = accountFor(email); if (id) await fx.cleanup(id); } });
 }
+/**
+ * The email as the built app sent it carries the approved Coastal logo inside the message (an inline image under
+ * one fixed Content-ID) and asks the reader's mail app for no remote file.
+ */
+function assertInlineLogo(email: string) {
+  const { raw, html } = fx.inbox.to(email).at(-1)!;
+  assert.match(raw, /^content-type:\s*multipart\/related/im, "html and logo travel together");
+  const part = raw.split(/\r\n--[^\r\n]+\r\n/).find((piece) => /^content-type:\s*image\/png/im.test(piece));
+  assert.ok(part, "the message has the logo image");
+  const [headers, body] = [part.slice(0, part.indexOf("\r\n\r\n")), part.slice(part.indexOf("\r\n\r\n") + 4)];
+  assert.match(headers, /^content-id:\s*<beachhero-logo@beachhero\.app>/im);
+  assert.match(headers, /^content-disposition:\s*inline/im);
+  assert.match(headers, /^content-transfer-encoding:\s*base64/im);
+  const logo = readFileSync(new URL("../public/coastal/beachhero-logo.png", import.meta.url));
+  assert.ok(Buffer.from(body.split(/\r\n--/)[0].replace(/\s+/g, ""), "base64").equals(logo), "the approved logo, byte for byte");
+  assert.deepEqual([...html.matchAll(/\bsrc="([^"]*)"/g)].map((match) => match[1]), ["cid:beachhero-logo@beachhero.app"]);
+  assert.ok(!html.includes("/coastal/") && !/\b(?:background|srcset)=/i.test(html), "no remote image");
+}
 const rows = async () => Number((await fx.operator.query("select count(*) n from better_auth.sign_in_code")).rows[0].n);
 const codeForm = (page: Page) => page.getByRole("form", { name: "Check your email" });
 /** Types a code and presses Sign in, then waits for the server's answer (an earlier error stays on screen until it comes). */
@@ -47,6 +66,7 @@ test("cross-device: the code is typed where it was asked for, the button elsewhe
   await a.goto(`${app}/login?next=%2Fupload`);
   await requestLink(a, email);
   const mail = await mailLink(fx.inbox, app, email);
+  assertInlineLogo(email);
 
   // B opens the button: no cookie. It is told where to go, nothing about the token or the address, and the code lives on.
   await redeem(b, mail.link, "/login?next=%2Fupload&error=browser");
@@ -633,6 +653,7 @@ test("Spanish: the code step, its labels and its answers are in es-CR", { timeou
   await page.getByRole("heading", { name: "Revise su correo" }).waitFor();
   const mail = await mailLink(fx.inbox, app, email);
   assert.equal(mail.subject, "Su código para ingresar a BeachHero");
+  assertInlineLogo(email);
   await page.getByLabel("Código para ingresar").fill("AAAAAAAA");
   await page.getByRole("button", { name: "Ingresar", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "Ese código no funcionó." }).waitFor();

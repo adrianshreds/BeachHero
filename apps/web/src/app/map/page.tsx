@@ -1,5 +1,5 @@
 import { getLocale } from "@/lib/i18n/server";
-import { formatDuration, formatNumber, messageParts, plural, translations } from "@/lib/i18n/messages";
+import { formatNumber, messageParts, plural, translations } from "@/lib/i18n/messages";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CoastalShell } from "@/components/coastal-shell";
@@ -21,7 +21,14 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 type Props = { searchParams: Promise<{ beach?: string | string[] }> };
+// lifetime_minutes is the legacy default for the old two-argument check-in; durations are now chosen per check-in.
 type Totals = { beach_id: string; surfing: number; filming: number; lifetime_minutes: number };
+
+// The time left as the server sees it when the page is made. The browser counts it down on its own monotonic
+// clock, so a device whose date or time is wrong neither ends the countdown early nor keeps asking again.
+function timeLeftFrom(expiresAt: string) {
+  return { remainingMs: Math.max(0, Date.parse(expiresAt) - Date.now()), checkedAt: Date.now() };
+}
 
 export default async function MapPage({ searchParams }: Props) {
   const locale = await getLocale();
@@ -48,7 +55,7 @@ export default async function MapPage({ searchParams }: Props) {
   const row = (mine?.data as { beach_id: string; activity: Activity; expires_at: string }[] | null)?.[0];
   const checkIn: CheckIn | null = row ? {
     beachId: row.beach_id, beachName: beaches.find((b) => b.id === row.beach_id)?.name ?? row.beach_id,
-    activity: row.activity, expiresAt: row.expires_at,
+    activity: row.activity, expiresAt: row.expires_at, ...timeLeftFrom(row.expires_at),
   } : null;
 
   const pins: MapPin[] = beaches.flatMap(({ id, name }) =>
@@ -88,15 +95,16 @@ export default async function MapPage({ searchParams }: Props) {
         <div className={styles.column} id="beach-quick-view">
           <div aria-live="polite">
             <h2 id="beach-heading" tabIndex={-1}>{beach.name}</h2>
-            <p className="muted">
-              {selected ? t("recentCheckInsSince", { duration: formatDuration(locale, selected.lifetime_minutes) }) : t("recentCheckIns")}
-            </p>
+            <p className="muted">{t("activeCheckIns")}</p>
           </div>
           {selected ? (
-            <dl className={styles.counts}>
-              <div><dt>{t("surfing")}</dt><dd>{formatNumber(locale, selected.surfing)}</dd></div>
-              <div><dt>{t("filming")}</dt><dd>{formatNumber(locale, selected.filming)}</dd></div>
-            </dl>
+            <>
+              <dl className={styles.counts}>
+                <div><dt>{t("surfing")}</dt><dd>{formatNumber(locale, selected.surfing)}</dd></div>
+                <div><dt>{t("filming")}</dt><dd>{formatNumber(locale, selected.filming)}</dd></div>
+              </dl>
+              <p className="muted">{t("activeCheckInsHelp")}</p>
+            </>
           ) : (
             <>
               <p className="error" role="alert">{t("recentCheckInsFailed")}</p>
@@ -115,7 +123,7 @@ export default async function MapPage({ searchParams }: Props) {
           ) : (
             <>
               <BeachSuggestion names={Object.fromEntries(beaches.map(({ id, name }) => [id, name]))} selected={beach.id} />
-              <CheckInPanel beachId={beach.id} beachName={beach.name} checkIn={checkIn} lifetimeMinutes={selected?.lifetime_minutes} />
+              <CheckInPanel beachId={beach.id} beachName={beach.name} checkIn={checkIn} />
             </>
           )}
         </div>

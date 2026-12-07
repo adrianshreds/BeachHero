@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { loginPath } from "@/lib/auth-links";
 import { currentAccount } from "@/lib/better-auth/viewer";
+import { isActivity, parseCheckInHours } from "@/lib/check-in-hours";
 import { isBeachId } from "@/lib/media/rules";
 import type { MessageKey } from "@/lib/i18n/messages";
 import { createClient } from "@/lib/db/server";
@@ -12,15 +13,18 @@ export type CheckInState = { error?: MessageKey };
 
 const FAILED = "checkInFailed";
 
-// Only the confirmed beach and activity arrive here. No position is accepted.
+// Only the confirmed beach, activity and duration arrive here. No position is accepted.
+// The duration is whole hours within the role's limit; the database checks the same limits again.
 export async function checkInAction(_prev: CheckInState, formData: FormData): Promise<CheckInState> {
   const beach = formData.get("beach");
   const activity = formData.get("activity");
   if (typeof beach !== "string" || !isBeachId(beach)) return { error: "beachFromList" };
-  if (activity !== "surfing" && activity !== "filming") return { error: "chooseActivity" };
+  if (!isActivity(activity)) return { error: "chooseActivity" };
+  const hours = parseCheckInHours(activity, formData.get("hours"));
+  if (hours === null) return { error: "chooseDuration" };
   if (!await currentAccount()) redirect(loginPath(`/map?beach=${beach}`));
 
-  const { error } = await (await createClient()).rpc("check_in_to_beach", { p_beach_id: beach, p_activity: activity });
+  const { error } = await (await createClient()).rpc("check_in_to_beach", { p_beach_id: beach, p_activity: activity, p_hours: hours });
   if (error) return { error: FAILED };
   revalidatePath("/map");
   return {};
