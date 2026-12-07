@@ -200,9 +200,9 @@ test("HERO-7: one account, bilingual emails, retained forms and a single mid-swi
   // The "opened in another browser" message, on its own page so the typed values above stay untouched.
   const elsewhere = await newMobilePage(browser, VIEWPORT);
   await elsewhere.goto(app + "/login?next=%2Fupload&error=browser");
-  await elsewhere.getByRole("alert").filter({ hasText: "Open the page where you asked for the code and type the code there, or request a new one." }).waitFor();
+  await elsewhere.getByRole("alert").filter({ hasText: "This button works only in the browser where you asked for the code, for 5 minutes." }).waitFor();
   await choose(elsewhere, "es-CR");
-  await elsewhere.getByRole("alert").filter({ hasText: "Abra la página donde solicitó el código y escríbalo ahí, o solicite uno nuevo." }).waitFor();
+  await elsewhere.getByRole("alert").filter({ hasText: "Este botón solo funciona en el navegador donde solicitó el código, durante 5 minutos." }).waitFor();
   assert.equal(await owner.locator("details").getAttribute("open"), "");
   assert.equal(await owner.locator("details input[name=email]").inputValue(), email);
   assert.equal(await owner.locator("details input[name=password]").inputValue(), "SyntheticPassword19");

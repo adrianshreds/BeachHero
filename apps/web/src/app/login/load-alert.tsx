@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type ReactNode } from "react";
+import styles from "../auth-forms.module.css";
 
 /**
  * A message that is already in the page when it loads (a link opened in the wrong browser, or a used link).
@@ -8,7 +9,7 @@ import { useEffect, useRef, type ReactNode } from "react";
  * so focus moves to it once the page is ready, which reads it out.
  */
 export function LoadAlert({ children }: { children: ReactNode }) {
-  const alert = useRef<HTMLParagraphElement>(null);
+  const alert = useRef<HTMLDivElement>(null);
   useEffect(() => { alert.current?.focus(); }, []);
-  return <p ref={alert} className="error" role="alert" tabIndex={-1}>{children}</p>;
+  return <div ref={alert} className={`error ${styles.loadAlert}`} role="alert" tabIndex={-1}>{children}</div>;
 }

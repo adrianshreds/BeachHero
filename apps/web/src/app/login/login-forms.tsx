@@ -6,6 +6,7 @@ import {
   differentEmailAction, emailCodeAction, passwordSignInAction, resendCodeAction, verifyCodeAction, type AuthState,
 } from "@/app/actions/auth";
 import { CodeEntry } from "../code-entry";
+import { LoadAlert } from "./load-alert";
 import styles from "../auth-forms.module.css";
 
 const ADDRESS_KEY = "bh-code-address";
@@ -34,7 +35,11 @@ const keptEmail = (raw: string) => (raw ? (JSON.parse(raw) as { email: string })
  * it comes from the code cookie alone (never from the address or from whether a code exists), so the page looks
  * the same for every address and a reload brings the person back to typing the code.
  */
-export function LoginForms({ next, awaitingCode, waitSeconds }: { next: string; awaitingCode: boolean; waitSeconds: number }) {
+export function LoginForms({ next, awaitingCode, waitSeconds, refused }: {
+  next: string; awaitingCode: boolean; waitSeconds: number;
+  /** Why an emailed button sent the person here: opened in another browser (or too late), or a used or expired code. */
+  refused?: "browser" | "link";
+}) {
   const t = useTranslations();
   const [asked, ask, asking] = useActionState<AuthState, FormData>(emailCodeAction, {});
   const [signIn, signInWithPassword, signingIn] = useActionState<AuthState, FormData>(passwordSignInAction, {});
@@ -81,8 +86,10 @@ export function LoginForms({ next, awaitingCode, waitSeconds }: { next: string; 
     if (!inCode) return;
     const destination = asked.next ?? next;
     const url = new URL(window.location.href);
-    if (url.searchParams.get("next") === destination) return;
+    if (url.searchParams.get("next") === destination && !url.searchParams.has("error")) return;
     url.searchParams.set("next", destination);
+    // A refused button's message is over once a code is on its way: a reload does not bring it back.
+    url.searchParams.delete("error");
     window.history.replaceState(window.history.state, "", url);
   }, [inCode, asked.next, next]);
   const codeError = last === "code" ? asked.error : undefined;
@@ -90,6 +97,20 @@ export function LoginForms({ next, awaitingCode, waitSeconds }: { next: string; 
   const passwordError = last === "password" ? signIn.error : undefined;
   return (
     <>
+      {/* The button was refused before anything was looked up or used: say how to go on, with no address and no
+          email sent. The form below sends a new code for this browser only when the person asks, with the usual
+          limits; the message goes once they have. */}
+      {refused && asked.step !== "code" ? (
+        refused === "browser" ? (
+          <LoadAlert>
+            <p><strong>{t("linkOtherBrowser")}</strong></p>
+            <ul className={styles.recovery}>
+              <li>{t("linkOtherBrowserBack")}</li>
+              <li>{t("linkOtherBrowserFresh")}</li>
+            </ul>
+          </LoadAlert>
+        ) : <LoadAlert><p>{t("expiredLink")}</p></LoadAlert>
+      ) : null}
       {inCode ? (
         <CodeEntry verify={verifyCodeAction} resend={resendCodeAction} next={asked.next ?? next} email={email || kept || undefined}
           initialWait={asked.waitSeconds ?? waitSeconds}

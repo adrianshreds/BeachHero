@@ -9,6 +9,12 @@ export const CODE_LENGTH = 8;
 /** 31^8 is about 8.5e11 (39.6 bits). A code allows MAX_CODE_ATTEMPTS tries, then it and its link are dead. */
 export const MAX_CODE_ATTEMPTS = 5;
 export const CODE_TTL_SECONDS = 300;
+/**
+ * How long the emailed button's browser binding (and the destination beside it) stays in the browser that asked:
+ * a day, much longer than the code, so that a button pressed late in that browser is answered "this code expired"
+ * rather than "wrong browser". The binding is an opaque value that opens nothing without a live code row.
+ */
+export const LINK_BINDING_SECONDS = 24 * 60 * 60;
 /** A second request from the same browser inside this time is answered without sending another email. */
 export const RESEND_COOLDOWN_SECONDS = 30;
 

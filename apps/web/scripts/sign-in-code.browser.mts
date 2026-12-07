@@ -50,7 +50,7 @@ test("cross-device: the code is typed where it was asked for, the button elsewhe
 
   // B opens the button: no cookie. It is told where to go, nothing about the token or the address, and the code lives on.
   await redeem(b, mail.link, "/login?next=%2Fupload&error=browser");
-  await b.getByRole("alert").filter({ hasText: "Open the page where you asked for the code and type the code there, or request a new one." }).waitFor();
+  await b.getByRole("alert").filter({ hasText: "This button works only in the browser where you asked for the code, for 5 minutes." }).waitFor();
   const shown = await b.content();
   assert.equal(shown.includes(mail.link.searchParams.get("token")!), false, "the page does not echo the token");
   assert.equal(shown.includes(email), false, "or the address");
@@ -206,7 +206,7 @@ test("focus and messages: a link opened elsewhere, 'forgot password' with no add
   const elsewhere = await newMobilePage(browser, VIEWPORT);
   await elsewhere.goto(`${app}/login?next=%2Fupload&error=browser`);
   await elsewhere.waitForFunction(() => document.activeElement?.getAttribute("role") === "alert");
-  assert.match(await elsewhere.evaluate(() => document.activeElement?.textContent ?? ""), /Open the page where you asked for the code/);
+  assert.match(await elsewhere.evaluate(() => document.activeElement?.textContent ?? ""), /This button works only in the browser where you asked for the code/);
 
   // "Forgot your password" with no address: one error, next to that button, and focus on the address it needs.
   const page = await newMobilePage(browser, VIEWPORT);
