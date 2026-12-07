@@ -1,38 +1,28 @@
 import assert from "node:assert/strict";
 import { setTimeout } from "node:timers/promises";
 import type { Page } from "playwright";
-import { pinnedFetch } from "../../src/lib/loopback-policy.ts";
-import { localUrl } from "./browser-harness.mts";
+import type { Inbox } from "./plain-inbox.mts";
 
 export const NOTICE = /^Check your email for a sign-in link\./;
 export const PROXY_HEADERS = { "x-forwarded-host": "0.0.0.0:3000", "x-forwarded-proto": "http" };
 
-export async function mailLink(mailUrl: string, appUrl: string, email: string, previous?: string, native = false) {
+/**
+ * The newest sign-in email to `email` in the local inbox, after `previous` (the id an earlier call returned),
+ * with the clickable link checked in both the text and the HTML button.
+ */
+export async function mailLink(inbox: Inbox, appUrl: string, email: string, previous?: string) {
   for (let attempt = 0; attempt < 40; attempt++) {
-    const search = new URL("/api/v1/search", mailUrl);
-    search.searchParams.set("query", `to:${email}`);
-    const results = await pinnedFetch(mailUrl)(search);
-    assert.equal(results.status, 200, "Mailpit search failed");
-    const { messages } = await results.json() as { messages: { ID: string }[] };
-    const message = messages[0];
-    if (message && message.ID !== previous) {
-      const detail = await pinnedFetch(mailUrl)(new URL(`/api/v1/message/${message.ID}`, mailUrl));
-      assert.equal(detail.status, 200, "Mailpit lookup failed");
-      const { Subject, Text, HTML } = await detail.json() as { Subject: string; Text: string; HTML: string };
-      const href = (native
-        ? Text.match(/https?:\/\/\S+\/auth\/v1\/verify\?\S+/)
-        : Text.match(/https?:\/\/\S+\/auth\/callback\?\S+/))?.[0];
+    const all = inbox.to(email);
+    const index = all.length - 1;
+    if (index >= 0 && String(index) !== previous) {
+      const { subject, text, html } = all[index];
+      const href = text.match(/https?:\/\/\S+\/auth\/callback\?\S+/)?.[0];
       if (!href) throw new Error("No clickable authentication link");
-      const anchor = HTML.match(/href="([^"]+)"/)?.[1];
+      const anchor = html.match(/href="([^"]+)"/)?.[1];
       if (!anchor || anchor.replaceAll("&amp;", "&") !== href) throw new Error("Missing clickable email button");
       const link = new URL(href);
       if (link.origin !== appUrl) throw new Error("Email link has an unexpected origin");
-      if (native) {
-        const redirect = new URL(link.searchParams.get("redirect_to") ?? "");
-        assert.equal(redirect.origin, localUrl("APP_URL"));
-        assert.equal(redirect.pathname, "/auth/link-existing/callback");
-      }
-      return { id: message.ID, link, subject: Subject, text: Text, html: HTML };
+      return { id: String(index), link, subject, text, html };
     }
     await setTimeout(250);
   }
