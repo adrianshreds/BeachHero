@@ -8,18 +8,19 @@
 //                             nothing; any other value is refused (exit 1) and nothing is touched.
 //   BEACHHERO_MEDIA_ROOT      media directory (default /var/lib/beachhero/media)
 //   BEACHHERO_SWEEP_DB_URL    the bh_sweep login (db/provision-roles.sql; never printed)
+//   BEACHHERO_MEDIA_EXPIRY_MAX_DUE  the unit's tripwire size (digits only, 1 to 999999; anything else is refused)
 //   --limit N                 items per batch (default 50, at most 500)
 //   --max-items N             items per run in all, over as many batches as needed (default 500, at most 5000)
 //   --max-due N               tripwire: if more than N items are due in the whole library, or at least 3 and
 //                             more than half of all published and hidden items, delete nothing and exit 1
-//                             (default 10)
+//                             (default: BEACHHERO_MEDIA_EXPIRY_MAX_DUE from the env file if set, else 10)
 //   --accept-due=N            by hand only, never in the unit: the operator states the exact number of items
 //                             due now (from a dry run). If it matches, the tripwire is skipped for this run
 //                             only, and the run says so loudly; if it does not match, the run is refused.
 //   --apply                   delete (also needs BEACHHERO_MEDIA_EXPIRY=apply)
 //
 // Exit code 1 when the run was refused, any item was not finished, or (in every mode, "off" included) any
-// due item is more than a day past its date and still stored; the unit's OnFailure then sends the alert.
+// due item is more than 36 hours past its date and still stored; the unit's OnFailure then sends the alert.
 import { Pool } from "pg";
 import { assertPrivateRoot, createObjectStore } from "../src/lib/storage/object-store.ts";
 import {
@@ -46,7 +47,12 @@ const whole = (name: string, fallback: number, min: number, max: number) => {
 };
 const limit = whole("--limit", DEFAULT_BATCH, 1, 500);
 const maxItems = whole("--max-items", DEFAULT_MAX_ITEMS, 1, 5000);
-const maxDue = whole("--max-due", DEFAULT_MAX_DUE, 1, 1_000_000);
+const envMaxDue = process.env.BEACHHERO_MEDIA_EXPIRY_MAX_DUE;
+if (envMaxDue !== undefined && envMaxDue !== "" && !/^[1-9][0-9]{0,5}$/.test(envMaxDue)) {
+  console.error("Media expiry refused: BEACHHERO_MEDIA_EXPIRY_MAX_DUE must be a whole number from 1 to 999999 (digits only). Nothing was checked or deleted.");
+  process.exit(1);
+}
+const maxDue = whole("--max-due", envMaxDue ? Number(envMaxDue) : DEFAULT_MAX_DUE, 1, 1_000_000);
 const acceptDue = option("--accept-due") === undefined ? undefined : whole("--accept-due", 0, 1, 1_000_000);
 const apply = mode === "apply" && process.argv.includes("--apply");
 const root = process.env.BEACHHERO_MEDIA_ROOT?.trim() || "/var/lib/beachhero/media";
@@ -55,7 +61,7 @@ if (mode === "off") console.log("Media expiry disabled (BEACHHERO_MEDIA_EXPIRY=o
 if (!url) throw new Error("BEACHHERO_SWEEP_DB_URL is not set");
 
 const overdueMessage = (overdue: number) =>
-  `Overdue: ${overdue} item(s) are more than a day past their expiry date and still stored, although the site says they are deleted. ` +
+  `Overdue: ${overdue} item(s) are more than 36 hours past their expiry date and still stored, although the site says they are deleted. ` +
   (apply ? "Check the failures above and the tripwire." : "Set BEACHHERO_MEDIA_EXPIRY=apply (after reviewing a dry run), or delete them by hand.");
 
 const pool = new Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 10_000 });

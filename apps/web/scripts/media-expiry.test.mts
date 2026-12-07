@@ -164,6 +164,11 @@ test("an unknown or padded value is refused with exit 1 before the database is o
     assert.equal(typo.status, 1, value);
     assert.match(typo.output, /refused/);
   }
+  for (const value of ["0", " 10", "10 ", "1e3", "-5", "ten", "1000000"]) {
+    const bad = cli({ BEACHHERO_MEDIA_EXPIRY: "dry-run", BEACHHERO_MEDIA_EXPIRY_MAX_DUE: value, BEACHHERO_SWEEP_DB_URL: "x" });
+    assert.equal(bad.status, 1, value);
+    assert.match(bad.output, /BEACHHERO_MEDIA_EXPIRY_MAX_DUE must be a whole number/, value);
+  }
 });
 
 test("off still needs the database (it checks for overdue items) and fails loudly without it, deleting nothing", () => {

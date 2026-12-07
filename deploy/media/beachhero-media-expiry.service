@@ -12,13 +12,14 @@ Type=oneshot
 User=beachhero
 Group=beachhero
 # /etc/beachhero/media-sweep.env (root:root, mode 0600: systemd reads it as root; do not loosen it) holds
-# BEACHHERO_SWEEP_DB_URL, the bh_sweep login, and BEACHHERO_MEDIA_EXPIRY (exactly apply | dry-run | off; unset means dry-run).
-# Every mode, off included, fails the unit (alert) while any item is more than a day past its date and still stored.
-# --max-due 10 suits a young library; raise it as the library grows. --accept-due is for hand runs only, never here.
+# BEACHHERO_SWEEP_DB_URL, the bh_sweep login, BEACHHERO_MEDIA_EXPIRY (exactly apply | dry-run | off; unset means dry-run)
+# and optionally BEACHHERO_MEDIA_EXPIRY_MAX_DUE, the tripwire size (unset means 10, which suits a young library; raise it
+# there as the library grows). Every mode, off included, fails the unit (alert) while any item is more than 36 hours past
+# its date and still stored. --accept-due is for hand runs only, never here.
 EnvironmentFile=/etc/beachhero/media-sweep.env
 Environment=BEACHHERO_MEDIA_ROOT=/var/lib/beachhero/media
 WorkingDirectory=/opt/beachhero/current/apps/web
-ExecStart=/usr/local/bin/node --experimental-strip-types scripts/media-expiry.mts --apply --limit 50 --max-items 500 --max-due 10
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/media-expiry.mts --apply --limit 50 --max-items 500
 TimeoutStartSec=30min
 NoNewPrivileges=yes
 PrivateTmp=yes

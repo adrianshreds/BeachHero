@@ -227,7 +227,7 @@ test("the job: off and dry run touch nothing; apply removes files, registry rows
   for (const mode of ["off", "dry-run", undefined]) {
     const late = job(mode, "--apply");
     assert.equal(late.status, 1, `${mode}: ${late.output}`);
-    assert.match(late.stderr, /Overdue: 1 item\(s\) are more than a day past their expiry date and still stored/);
+    assert.match(late.stderr, /Overdue: 1 item\(s\) are more than 36 hours past their expiry date and still stored/);
   }
   assert.ok(objects.every(onDisk), "the alarm deletes nothing");
   await backdate([photoId]);
@@ -332,6 +332,15 @@ test("the tripwire: more due than --max-due deletes nothing and exits 1; a dry r
   assert.doesNotMatch(refused.stdout, /Expiring/);
   assert.equal(await rowsLeft(ids), 3);
   assert.equal((await stack.operator.query("select count(*)::int as n from public.media where id = any($1::uuid[]) and deleting_at is not null", [ids])).rows[0].n, 0);
+  // The unit takes its tripwire size from the env file; a hand-given --max-due wins.
+  const fromEnv = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/media-expiry.mts"],
+    { cwd: WEB, encoding: "utf8", env: { ...jobEnv("dry-run"), BEACHHERO_MEDIA_EXPIRY_MAX_DUE: "2" } });
+  assert.equal(fromEnv.status, 1, fromEnv.stdout + fromEnv.stderr);
+  assert.match(fromEnv.stderr, /Refused: 3 due is more than --max-due 2/);
+  const flagWins = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/media-expiry.mts", "--max-due", "3"],
+    { cwd: WEB, encoding: "utf8", env: { ...jobEnv("dry-run"), BEACHHERO_MEDIA_EXPIRY_MAX_DUE: "2" } });
+  assert.equal(flagWins.status, 0, flagWins.stdout + flagWins.stderr);
+  assert.match(flagWins.stdout, /max-due 3\./);
   const review = job("dry-run", "--max-due", "2");
   assert.equal(review.status, 1);
   for (const id of ids) assert.match(review.stdout, new RegExp(`Would expire ${id}`));

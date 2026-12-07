@@ -311,8 +311,12 @@ begin
 end $$;
 
 -- ---- 6. the job's steps
--- X1's date passed two days ago: it is overdue (the page promise is broken), the others only due.
+-- X1's date passed two days ago: it is overdue (the page promise is broken). Another due item passed 30 hours
+-- ago (a late daily run on a UTC host): due, not yet overdue. The others are only due.
 update public.media set expires_at = now() - interval '2 days' where id = '65000000-0000-4000-8001-000000000001';
+update public.media set expires_at = now() - interval '30 hours'
+ where id = (select media_id from beachhero_private.due_published_media(500)
+              where media_id <> '65000000-0000-4000-8001-000000000001' order by media_id limit 1);
 set local role beachhero_sweeper;
 do $$
 declare

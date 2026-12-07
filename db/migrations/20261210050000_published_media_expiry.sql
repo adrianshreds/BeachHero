@@ -265,14 +265,15 @@ language sql stable security definer set search_path = '' as $$
 $$;
 
 -- Counts only, for the job's tripwire and its overdue alarm: due now, all published and hidden items,
--- and due items whose date passed more than a day ago (the promise on the page is already broken).
+-- and due items whose date passed more than 36 hours ago (the promise on the page is already broken). 36 hours,
+-- not 24: the daily run lands up to ~23 hours after a Costa Rica midnight on a UTC host, so a late run must not alarm.
 create function beachhero_private.expiry_overview()
 returns table (due bigint, total bigint, overdue bigint)
 language sql stable security definer set search_path = '' as $$
   select count(*) filter (where beachhero_private.media_expiry_due(m.status, m.published_at, m.expires_at)),
          count(*) filter (where m.status in ('published', 'hidden')),
          count(*) filter (where beachhero_private.media_expiry_due(m.status, m.published_at, m.expires_at)
-                            and m.expires_at <= pg_catalog.now() - interval '24 hours')
+                            and m.expires_at <= pg_catalog.now() - interval '36 hours')
   from public.media m;
 $$;
 

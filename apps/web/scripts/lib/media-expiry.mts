@@ -51,7 +51,7 @@ export type ExpiryReport = {
   gone: number;
   files: number;
   failed: number;
-  /** Due items more than a day past their date that are still stored, after this run. */
+  /** Due items more than 36 hours past their date that are still stored, after this run. */
   overdue: number;
 };
 
