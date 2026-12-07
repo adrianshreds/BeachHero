@@ -32,7 +32,7 @@ export type DraftResult =
   | { ok: false; error: MessageKey };
 
 export async function createDraftAction(input: DraftInput): Promise<DraftResult> {
-  const supabase = await createClient();
+  const db = await createClient();
   const user = await currentAccount();
   if (!user) return { ok: false, error: "uploadSignIn" };
 
@@ -47,7 +47,7 @@ export async function createDraftAction(input: DraftInput): Promise<DraftResult>
   // No new draft while the disk is short; a retry of an existing draft is answered below.
   const room = await mediaRoom(input.size);
   const { error } = room.ok
-    ? await supabase.query(
+    ? await db.query(
       `insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path, caption)
        values ($1, $2, $3, $4, $5, $6, $7)`,
       [input.id, input.beachId, capturedOn, check.kind, input.contentType, path, normalizeCaption(input.caption)])
@@ -56,7 +56,7 @@ export async function createDraftAction(input: DraftInput): Promise<DraftResult>
   if (error) {
     // Retry of the same upload: the draft already exists and is ours.
     if (error.code === "23505" || error.code === "53400" || error.code === "NO_ROOM") {
-      const { data: existing } = await supabase
+      const { data: existing } = await db
         .rpc("own_media_upload", { p_media_id: input.id })
         .maybeSingle<{ storage_path: string; status: string; deleting_at: string | null }>();
       if (
@@ -82,8 +82,8 @@ export type PublishResult =
 
 export async function publishAction(id: string): Promise<PublishResult> {
   if (!isUuid(id)) return { ok: false, error: "uploadUnknown" };
-  const supabase = await createClient();
-  let { data, error } = await supabase.rpc("publish_media", { p_media_id: id });
+  const db = await createClient();
+  let { data, error } = await db.rpc("publish_media", { p_media_id: id });
   if (error?.code === "BH001") {
     const account = await currentAccount();
     if (!account) return { ok: false, error: "publishSignIn" };
@@ -119,8 +119,8 @@ export async function publishFormAction(formData: FormData): Promise<void> {
 export async function updateCaptionAction(formData: FormData): Promise<void> {
   const id = String(formData.get("id") ?? "");
   if (!isUuid(id)) redirect("/me");
-  const supabase = await createClient();
-  await supabase.query("update public.media set caption = $1 where id = $2", [normalizeCaption(formData.get("caption")), id]);
+  const db = await createClient();
+  await db.query("update public.media set caption = $1 where id = $2", [normalizeCaption(formData.get("caption")), id]);
   revalidatePath(`/media/${id}`);
   redirect(`/media/${id}`);
 }
@@ -128,13 +128,13 @@ export async function updateCaptionAction(formData: FormData): Promise<void> {
 export async function deleteMediaAction(formData: FormData): Promise<void> {
   const id = String(formData.get("id") ?? "");
   if (!isUuid(id)) redirect("/me");
-  const supabase = await createClient();
+  const db = await createClient();
   const user = await currentAccount();
   if (!user) redirect("/login");
 
   // Works for drafts, published and moderator-hidden items alike. The
   // moderation audit keeps its own copy of the media and owner ids.
-  const outcome = await deleteMediaFlow({ rpc: (fn, args) => supabase.rpc(fn, args), store: mediaStore() }, id);
+  const outcome = await deleteMediaFlow({ rpc: (fn, args) => db.rpc(fn, args), store: mediaStore() }, id);
   revalidatePath("/me");
   revalidatePath(`/media/${id}`);
   if (!outcome.ok) {

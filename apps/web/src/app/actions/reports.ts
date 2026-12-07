@@ -13,11 +13,11 @@ export async function reportMediaAction(formData: FormData): Promise<void> {
   const back = `/media/${mediaId}`;
   if (!isReportReason(reason)) redirect(`${back}?report=invalid`);
 
-  const supabase = await createClient();
+  const db = await createClient();
   const user = await currentAccount();
   if (!user) redirect(`/login?next=${encodeURIComponent(back)}`);
 
-  const { error } = await supabase.query(
+  const { error } = await db.query(
     "insert into public.reports (media_id, reason, details) values ($1, $2, $3)",
     [mediaId, reason, detailsRaw ? detailsRaw.slice(0, 500) : null]);
   // A duplicate means this viewer already reported it: same outcome for them.

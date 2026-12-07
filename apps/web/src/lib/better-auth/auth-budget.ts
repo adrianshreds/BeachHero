@@ -3,8 +3,10 @@ import type { Pool, PoolClient } from "pg";
 export type AuthAttempt = "mail" | "password";
 const minute = 60_000;
 const limits = {
-  mail: { client: 24, recipient: 6, global: 40, day: 90 },
-  password: { client: 30, recipient: 6, global: 150, day: 500 },
+  // clientDay bounds how many sign-in emails, and so how many new accounts, one client address
+  // can create in a day. The global day budget (90 emails) still bounds the whole site.
+  mail: { client: 24, clientDay: 12, recipient: 6, global: 40, day: 90 },
+  password: { client: 30, clientDay: 500, recipient: 6, global: 150, day: 500 },
 };
 
 async function takeBucket(db: PoolClient, now: Date, kind: AuthAttempt, key: string, minutes: number, limit: number) {
@@ -20,6 +22,7 @@ async function takeBucket(db: PoolClient, now: Date, kind: AuthAttempt, key: str
 
 export async function takeDatabaseAuthBudget(
   pool: Pool, kind: AuthAttempt, recipientKey: string, clientKey: string, fixtureTime?: Date,
+  override: { clientDay?: number } = {},
 ): Promise<boolean> {
   const db = await pool.connect();
   try {
@@ -30,6 +33,7 @@ export async function takeDatabaseAuthBudget(
     // Charge the client even if a shared or recipient limit later refuses
     // the attempt. A refused client never consumes a shared allowance.
     if (!await takeBucket(db, now, kind, `client:${clientKey}`, 15, limit.client)) return false;
+    if (!await takeBucket(db, now, kind, `client-day:${clientKey}`, 1_440, override.clientDay ?? limit.clientDay)) return false;
 
     await db.query("begin");
     const allowed = await takeBucket(db, now, kind, "global-day", 1_440, limit.day) &&

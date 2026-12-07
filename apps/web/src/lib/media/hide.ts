@@ -4,7 +4,7 @@
 //   2. The files move to quarantine (out of the live tree). This is housekeeping that also
 //      stops any later open. A transfer that began before the hide may finish: it holds its own
 //      open file, and it is cut at the transfer deadline (at most 15 minutes; a full 150 MB clip
-//      is allowed about 10.5), never longer. Copies in backups follow the 30 day rotation.
+//      is allowed about 10.5), never longer. Copies in backups follow the backup retention (see /privacy).
 //   3. finish_hidden_media_relocation: the database records the quarantine and confirms.
 // Running the flow again on a hidden item skips step 1 and finishes the rest.
 import { storedFiles } from "./delete.ts";

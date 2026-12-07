@@ -10,6 +10,8 @@ export function uploadByteLimit(kind: MediaKind) {
   return kind === "clip" ? MAX_CLIP_BYTES : MAX_PHOTO_BYTES;
 }
 export const MAX_CLIP_SECONDS = 20;
+/** Drafts nobody published are deleted this many days after they were started (deploy/media draft-expiry timer). */
+export const DRAFT_RETENTION_DAYS = 7;
 export const MAX_CAPTION = 280;
 
 const TYPES: Record<string, { kind: MediaKind; ext: string }> = {

@@ -1,15 +1,16 @@
 import { getTranslations } from "@/lib/i18n/server";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getViewer } from "@/lib/auth";
 import { listBeaches } from "@/lib/beaches";
-import { MAX_CLIP_SECONDS } from "@/lib/media/rules";
+import { DRAFT_RETENTION_DAYS, MAX_CLIP_SECONDS } from "@/lib/media/rules";
 import { UploadForm } from "./upload-form";
 
 export default async function UploadPage() {
   const t = await getTranslations();
-  const { supabase, user } = await getViewer();
+  const { db, user } = await getViewer();
   if (!user) redirect("/login?next=/upload");
-  const beaches = await listBeaches(supabase);
+  const beaches = await listBeaches(db);
   return (
     <section className="stack" aria-labelledby="publish-heading">
       <div className="workspace-heading">
@@ -21,6 +22,7 @@ export default async function UploadPage() {
           <h2 id="upload-guide">{t("uploadGuide")}</h2>
           <p>{t("uploadLimits", { seconds: MAX_CLIP_SECONDS })}</p>
           <p>{t("publishedVisibility")}</p>
+          <p>{t("draftExpiryNotice", { days: DRAFT_RETENTION_DAYS })} <Link href="/privacy">{t("privacy")}</Link></p>
         </aside>
         <UploadForm beaches={beaches} />
       </div>

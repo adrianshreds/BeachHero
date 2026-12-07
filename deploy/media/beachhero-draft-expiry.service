@@ -1,4 +1,4 @@
-# Deletes drafts nobody published for 48 hours (file, registry row, draft row). Install with the exact-SHA deploy; see deploy/media/README.md.
+# Deletes drafts nobody published for 7 days (file, registry row, draft row). Install with the exact-SHA deploy; see deploy/media/README.md.
 [Unit]
 Description=BeachHero stale draft expiry
 After=postgresql.service
@@ -11,7 +11,7 @@ Group=beachhero
 EnvironmentFile=/etc/beachhero/media-sweep.env
 Environment=BEACHHERO_MEDIA_ROOT=/var/lib/beachhero/media
 WorkingDirectory=/opt/beachhero/current/apps/web
-ExecStart=/usr/bin/node --experimental-strip-types scripts/draft-expiry.mts --apply --older-than-hours 48 --limit 200
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/draft-expiry.mts --apply --older-than-hours 168 --limit 200
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

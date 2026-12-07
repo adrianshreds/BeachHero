@@ -41,8 +41,8 @@ export async function GET(request: Request, context: RouteContext) {
     return new Response(null, { status: 303, headers: { ...NO_STORE, Location: loginPath(`/media/${id}`) } });
   }
 
-  const supabase = await createClient();
-  const delivery = await resolveDelivery(supabase, id, AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]));
+  const db = await createClient();
+  const delivery = await resolveDelivery(db, id, AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]));
   if (delivery.state !== "ready") return unreadyResponse(delivery);
   const { object } = delivery;
   const published = delivery.audience === "public";

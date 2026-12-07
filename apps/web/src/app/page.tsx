@@ -11,8 +11,8 @@ import "./landing.css";
 export default async function Home() {
   const locale = await getLocale();
   const t = translations(locale);
-  const supabase = await createClient();
-  const [{ captures, failed }, weekly] = await Promise.all([latestCaptures(supabase), weeklyBeachClips(supabase)]);
+  const db = await createClient();
+  const [{ captures, failed }, weekly] = await Promise.all([latestCaptures(db), weeklyBeachClips(db)]);
 
   return (
     <div className="coastal-landing">

@@ -58,15 +58,15 @@ export default async function MediaPage({ params, searchParams }: Props) {
   const query = await searchParams;
   if (!isUuid(id)) notFound();
 
-  const { supabase, user, isModerator } = await getViewer();
-  const { data } = await supabase.query<Record<string, unknown> & { id: string; beach_id: string; captured_on: string; kind: string; caption: string | null; status: string; deleting_at: string | null }>(
+  const { db, user, isModerator } = await getViewer();
+  const { data } = await db.query<Record<string, unknown> & { id: string; beach_id: string; captured_on: string; kind: string; caption: string | null; status: string; deleting_at: string | null }>(
     "select id, beach_id, captured_on, kind, caption, status, deleting_at from public.media where id = $1", [id],
   ).then((r) => ({ data: r.data?.[0] ?? null }));
   // A published capture without a validated public rendition is not readable as a
   // row by visitors. Its id still answers with the same "being prepared" notice
   // for everyone, while hidden, deleted and unknown ids stay a plain 404.
   const awaitingCopy = async () => {
-    const { data: target } = await supabase.rpc("media_delivery_target", { p_media_id: id })
+    const { data: target } = await db.rpc("media_delivery_target", { p_media_id: id })
       .maybeSingle<{ state: string; audience: string }>();
     return target?.state === "preparing" && target.audience === "public";
   };
@@ -90,7 +90,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
   // Ownership and the moderation reason come from a function: owner_id is not a
   // readable column for signed-in visitors.
   if (user) {
-    const { data: state } = await supabase.rpc("media_viewer_state", { p_media_id: id })
+    const { data: state } = await db.rpc("media_viewer_state", { p_media_id: id })
       .maybeSingle<{ is_owner: boolean; hidden_reason: string | null }>();
     item.is_owner = Boolean(state?.is_owner);
     item.hidden_reason = state?.hidden_reason ?? null;
@@ -102,19 +102,19 @@ export default async function MediaPage({ params, searchParams }: Props) {
   // keep their own controls, but no player, image, download, credit or reactions.
   const preparing = Boolean(user && item.status === "published" && !deleting && await awaitingCopy());
   const [{ data: beach }, credit] = await Promise.all([
-    supabase.query<{ name: string }>("select name from public.beaches where id = $1", [item.beach_id])
+    db.query<{ name: string }>("select name from public.beaches where id = $1", [item.beach_id])
       .then((r) => ({ data: r.data?.[0] ?? null })),
-    item.status === "published" && !deleting && !preparing ? captureProfileCredit(supabase, id) : null,
+    item.status === "published" && !deleting && !preparing ? captureProfileCredit(db, id) : null,
   ]);
   let alreadyReported = false;
   if (user && !isOwner && item.status === "published") {
-    const mine = await supabase.query("select id from public.reports where media_id = $1 and reporter_id = $2 limit 1", [id, user.id]);
+    const mine = await db.query("select id from public.reports where media_id = $1 and reporter_id = $2 limit 1", [id, user.id]);
     alreadyReported = Boolean(mine.data?.length);
   }
 
   let shaka = null;
   if (item.status === "published" && !deleting && !preparing) {
-    const { data: summary, error } = await supabase
+    const { data: summary, error } = await db
       .rpc("capture_shakas", { p_media_id: id })
       .maybeSingle<ShakaSummary>();
     if (summary || error) shaka = <CaptureShaka key={id} mediaId={id} guest={!user} summary={summary} />;

@@ -32,6 +32,9 @@ do $$ begin
 end $$;
 reset role;
 
+-- The first-publish cap has its own test below; here it is out of the way.
+update beachhero_private.upload_limits set max_unproven_bytes = 3000000000;
+
 -- ---- bytes: three 150 MB drafts fit, the fourth does not; a registered file refuses a second PUT early.
 update public.media set content_type = 'video/mp4', kind = 'clip',
   storage_path = replace(storage_path, '.jpg', '.mp4')
@@ -213,6 +216,25 @@ begin
   if beachhero_private.begin_publication_attempt(a, m2) <> 'rate' then raise exception 'FAIL: no hourly cap'; end if;
 end $$;
 reset role;
+
+-- ---- an account that never published is capped at one clip; the first publish lifts the cap.
+update beachhero_private.upload_limits set max_unproven_bytes = 150000000;
+do $$ begin
+  -- Account B has one draft and nothing published.
+  if beachhero_private.upload_admission('63100000-0000-4000-8000-000000000002',
+       '63100000-0000-4000-8000-000000000002/63100000-0000-4000-8001-0000000000b2.mp4', 150000000) is distinct from 'ok' then
+    raise exception 'FAIL: one clip was refused for a new account';
+  end if;
+  if beachhero_private.upload_admission('63100000-0000-4000-8000-000000000002',
+       '63100000-0000-4000-8000-000000000002/63100000-0000-4000-8001-0000000000b2.mp4', 150000001) is distinct from 'account_bytes' then
+    raise exception 'FAIL: a new account stored more than one clip';
+  end if;
+  -- Account A has published items: not capped by the first-publish rule.
+  if beachhero_private.upload_admission('63100000-0000-4000-8000-000000000001',
+       '63100000-0000-4000-8000-000000000001/63100000-0000-4000-8001-000000000007.jpg', 1000) is distinct from 'ok' then
+    raise exception 'FAIL: a proven account was held to the first-publish cap';
+  end if;
+end $$;
 
 select 'upload limits: all checks passed' as result;
 rollback;

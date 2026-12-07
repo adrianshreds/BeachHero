@@ -1,7 +1,9 @@
 // Applies db/migrations in order to a PostgreSQL database and records them.
-// Usage: node --experimental-strip-types scripts/db-migrate.mts <admin-database-url> [--status]
-// The URL must name a role that may create roles and schemas (the operator or the
-// disposable test superuser); the application login never runs migrations.
+// Usage: BEACHHERO_ADMIN_DB_URL=postgresql://... node --experimental-strip-types scripts/db-migrate.mts [--status]
+// The URL (it may hold a password) comes from the environment, never the command line, where every
+// account on the machine could read it. It must name a role that may create roles and schemas
+// (the operator over the local socket, or the disposable test superuser); the application login never
+// runs migrations.
 // Each file runs in one transaction. A file that was applied is never run
 // again, and a changed file is refused.
 import { createHash } from "node:crypto";
@@ -58,8 +60,11 @@ export async function migrate(databaseUrl: string, { directory = migrationsDirec
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const [url, flag] = process.argv.slice(2);
-  if (!url) throw new Error("usage: db-migrate.mts <admin-database-url> [--status]");
+  const [flag, ...extra] = process.argv.slice(2);
+  const url = process.env.BEACHHERO_ADMIN_DB_URL;
+  if (!url || extra.length || (flag !== undefined && flag !== "--status")) {
+    throw new Error("usage: BEACHHERO_ADMIN_DB_URL=<url> db-migrate.mts [--status]  (the URL is never taken from the command line)");
+  }
   if (flag === "--status") {
     const client = new pg.Client({ connectionString: url });
     await client.connect();

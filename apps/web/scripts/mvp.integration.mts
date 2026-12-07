@@ -837,7 +837,7 @@ test("HERO-1: client allowance precedes shared budgets and rolls over independen
     const start = new Date("2030-01-01T00:00:00Z");
     const at = (minute: number) => new Date(start.getTime() + minute * 60_000);
     const take = (client: string, recipient: string, minute = 0) =>
-      takeDatabaseAuthBudget(budget, "mail", recipient, client, at(minute));
+      takeDatabaseAuthBudget(budget, "mail", recipient, client, at(minute), { clientDay: 1_000_000 });
     const count = async (key: string) => (await budget.query<{ count: number }>(
       "select count from auth_budget where starts_with(bucket, $1)", [`mail:${key}:`],
     )).rows[0]?.count ?? 0;
@@ -1024,4 +1024,17 @@ test("HERO-9: homepage clip requests retain public visibility for guests, owners
   assert.ifError((await owner.client.rpc("begin_media_deletion", { p_media_id: deleting })).error);
   await denied(hidden);
   await denied(deleting);
+});
+
+test("HERO-1: one client address makes at most 12 sign-in emails a day, however they are spread", async (t) => {
+  const budget = new Pool({ connectionString: suite.stack.postgres.adminUrl, options: "-c search_path=pg_temp,better_auth", max: 1 });
+  t.after(() => budget.end());
+  await budget.query("create temporary table auth_budget (like better_auth.auth_budget including all)");
+  const start = new Date("2031-01-01T00:00:00Z");
+  const at = (minute: number) => new Date(start.getTime() + minute * 60_000);
+  // Twelve emails spread over the day, always within the 15-minute allowance.
+  for (let n = 0; n < 12; n++) assert.ok(await takeDatabaseAuthBudget(budget, "mail", `person-${n}`, "same-address", at(n * 100)));
+  assert.equal(await takeDatabaseAuthBudget(budget, "mail", "person-13", "same-address", at(1_300)), false, "the thirteenth is refused");
+  assert.ok(await takeDatabaseAuthBudget(budget, "mail", "person-13", "another-address", at(1_300)), "another address is unaffected");
+  assert.ok(await takeDatabaseAuthBudget(budget, "mail", "person-13", "same-address", at(1_440)), "the allowance returns the next day");
 });

@@ -39,11 +39,11 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
   }
   const currentPath = cursor && typeof before === "string" ? pagePath(before) : path;
   if (username !== raw) redirect(currentPath);
-  const { supabase, user } = await getViewer();
-  const { data: profile, error } = await publicProfile(supabase, username, cursor, capture);
+  const { db, user } = await getViewer();
+  const { data: profile, error } = await publicProfile(db, username, cursor, capture);
   if (!error && !profile) notFound();
   // The owner sees a way back to settings. If that lookup fails the link is simply left out.
-  const isOwner = Boolean(user && profile && await ownProfile(supabase).then(
+  const isOwner = Boolean(user && profile && await ownProfile(db).then(
     ({ data, error: ownError }) => !ownError && data?.username === profile.username, () => false));
   const instagramUrl = profile ? instagramProfileUrl(profile.instagram) : null;
 

@@ -1,0 +1,29 @@
+import { getTranslations } from "@/lib/i18n/server";
+import { DRAFT_RETENTION_DAYS } from "@/lib/media/rules";
+
+// The one place that says what is kept and for how long. The retention numbers come from the same
+// constants the timers and the upload page use.
+export default async function PrivacyPage() {
+  const t = await getTranslations();
+  const sections = [
+    ["privacyKeepHeading", "privacyKeepBody"],
+    ["privacyDraftsHeading", "privacyDraftsBody"],
+    ["privacyPublishedHeading", "privacyPublishedBody"],
+    ["privacyRemovalHeading", "privacyRemovalBody"],
+    ["privacyBackupsHeading", "privacyBackupsBody"],
+  ] as const;
+  return (
+    <section className="panel account-sheet stack" aria-labelledby="privacy-heading">
+      <div className="workspace-heading">
+        <h1 id="privacy-heading">{t("privacy")}</h1>
+        <p className="muted">{t("privacyHelp")}</p>
+      </div>
+      {sections.map(([heading, body]) => (
+        <div key={heading}>
+          <h2>{t(heading)}</h2>
+          <p>{t(body, { days: DRAFT_RETENTION_DAYS })}</p>
+        </div>
+      ))}
+    </section>
+  );
+}

@@ -4,11 +4,12 @@
 //
 //   BEACHHERO_MEDIA_ROOT      media directory (default /var/lib/beachhero/media)
 //   BEACHHERO_SWEEP_DB_URL    the bh_sweep login (db/provision-roles.sql; never printed)
-//   --older-than-hours N      only drafts created more than N hours ago (default 48, at least 1)
+//   --older-than-hours N      only drafts created more than N hours ago (default: DRAFT_RETENTION_DAYS, 7 days; at least 1)
 //   --limit N                 at most N drafts per run (default 100)
 //   --apply                   delete; without it the script only reports what it would delete
 import { Pool } from "pg";
 import { assertPrivateRoot, createObjectStore } from "../src/lib/storage/object-store.ts";
+import { DRAFT_RETENTION_DAYS } from "../src/lib/media/rules.ts";
 import { expireStaleDrafts } from "./lib/draft-expiry.mts";
 
 function option(name: string) {
@@ -16,7 +17,7 @@ function option(name: string) {
   return index === -1 ? undefined : process.argv[index + 1];
 }
 
-const hours = Number(option("--older-than-hours") ?? 48);
+const hours = Number(option("--older-than-hours") ?? DRAFT_RETENTION_DAYS * 24);
 const limit = Number(option("--limit") ?? 100);
 if (!Number.isFinite(hours) || hours < 1) throw new Error("--older-than-hours must be a number of at least 1");
 if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("--limit must be a whole number from 1 to 500");

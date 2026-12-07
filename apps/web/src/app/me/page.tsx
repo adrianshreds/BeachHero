@@ -6,6 +6,7 @@ import { deleteMediaAction, publishFormAction } from "@/app/actions/media";
 import { getViewer } from "@/lib/auth";
 import { formatDate } from "@/lib/beaches";
 import { mediaUrlError } from "@/lib/media/errors";
+import { DRAFT_RETENTION_DAYS } from "@/lib/media/rules";
 
 type Props = { searchParams: Promise<{ error?: string; deleted?: string }> };
 
@@ -24,15 +25,15 @@ export default async function MyUploadsPage({ searchParams }: Props) {
   const locale = await getLocale();
   const t = translations(locale);
   const query = await searchParams;
-  const { supabase, user } = await getViewer();
+  const { db, user } = await getViewer();
   if (!user) redirect("/login?next=/me");
   // The owner's own rows come from a function: owner_id and the storage path
   // are not readable columns for signed-in visitors.
-  const { data, error } = await supabase.rpc("own_media", { p_limit: 200 });
+  const { data, error } = await db.rpc("own_media", { p_limit: 200 });
   const rows = ((data ?? []) as (Omit<Row, "beaches"> & { beach_name: string })[])
     .map((r) => ({ ...r, beaches: { name: r.beach_name } })) as Row[];
   const ready = rows.some((r) => r.status === "published" && !r.deleting_at)
-    ? await supabase.rpc("my_ready_media_renditions")
+    ? await db.rpc("my_ready_media_renditions")
     : null;
   const readyIds = new Set(((ready?.data ?? []) as { media_id: string }[]).map((row) => row.media_id));
 
@@ -53,6 +54,11 @@ export default async function MyUploadsPage({ searchParams }: Props) {
       {query.deleted ? (
         <p className="ok" role="status">
           {t("deleted")}
+        </p>
+      ) : null}
+      {rows.some((r) => r.status === "draft") ? (
+        <p className="muted" role="note">
+          {t("draftExpiryNotice", { days: DRAFT_RETENTION_DAYS })} <Link href="/privacy">{t("privacy")}</Link>
         </p>
       ) : null}
       {error ? (

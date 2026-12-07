@@ -31,8 +31,8 @@ export async function setShakaAction(
     return { message: "shakaFailed" };
   }
 
-  const supabase = await createClient();
-  const { data, error } = await supabase
+  const db = await createClient();
+  const { data, error } = await db
     .rpc("set_capture_shaka", { p_media_id: mediaId, p_active: active === "true" })
     .maybeSingle<ShakaSummary>();
   if (!error && !data) redirect(back);

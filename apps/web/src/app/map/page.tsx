@@ -33,8 +33,8 @@ export default async function MapPage({ searchParams }: Props) {
   const locale = await getLocale();
   const t = translations(locale);
   const params = await searchParams;
-  const { supabase, user } = await getViewer();
-  const [beaches, activity] = await Promise.all([listBeaches(supabase), supabase.rpc("beach_activity")]);
+  const { db, user } = await getViewer();
+  const [beaches, activity] = await Promise.all([listBeaches(db), db.rpc("beach_activity")]);
   const beach = (isBeachId(params.beach) ? beaches.find((b) => b.id === params.beach) : undefined)
     ?? beaches.find((b) => b.id === "pavones") ?? beaches[0];
   const returnTo = beach ? `/map?beach=${beach.id}` : "/map";
@@ -50,7 +50,7 @@ export default async function MapPage({ searchParams }: Props) {
   // A failed read is "unknown", never zero.
   const totals = activity.error ? null : new Map((activity.data as Totals[]).map((row) => [row.beach_id, row]));
   const selected = totals?.get(beach.id);
-  const mine = user ? await supabase.rpc("my_beach_check_in") : null;
+  const mine = user ? await db.rpc("my_beach_check_in") : null;
   const row = (mine?.data as { beach_id: string; activity: Activity; expires_at: string }[] | null)?.[0];
   const checkIn: CheckIn | null = row ? {
     beachId: row.beach_id, beachName: beaches.find((b) => b.id === row.beach_id)?.name ?? row.beach_id,
@@ -109,7 +109,7 @@ export default async function MapPage({ searchParams }: Props) {
               <a href={returnTo}>{t("tryAgain")}</a>
             </>
           )}
-          <ShakaHighlight supabase={supabase} beachId={beach.id} />
+          <ShakaHighlight db={db} beachId={beach.id} />
           {!user ? (
             <section className="panel" aria-labelledby="join-heading">
               <h3 id="join-heading">{t("joinHeading")}</h3>

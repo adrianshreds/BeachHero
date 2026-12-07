@@ -9,7 +9,7 @@ User=beachhero
 Group=beachhero
 Environment=BEACHHERO_MEDIA_ROOT=/var/lib/beachhero/media
 WorkingDirectory=/opt/beachhero/current/apps/web
-ExecStart=/usr/bin/node --experimental-strip-types scripts/media-root-check.mts --space-only --min-free-percent 25
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/media-root-check.mts --space-only --min-free-percent 25
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

@@ -381,3 +381,9 @@ button.text-button {
   text-decoration: underline; text-underline-offset: 3px; font-weight: 700;
 }
 @media (max-width: 710px) { .profile-settings { grid-template-columns: minmax(0, 1fr); } }
+
+footer.site-footer {
+  padding: 1.25rem 1rem 2rem;
+  text-align: center;
+  font-size: 0.9rem;
+}

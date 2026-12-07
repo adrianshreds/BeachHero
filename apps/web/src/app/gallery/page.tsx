@@ -14,8 +14,8 @@ export default async function GalleryPage({ searchParams }: Props) {
   const locale = await getLocale();
   const t = translations(locale);
   const params = await searchParams;
-  const { supabase, user } = await getViewer();
-  const beaches = await listBeaches(supabase);
+  const { db, user } = await getViewer();
+  const beaches = await listBeaches(db);
   const beach = isBeachId(params.beach) ? beaches.find((b) => b.id === params.beach) : undefined;
   const date = parseCaptureDate(params.date);
   const editing = params.edit === "1";
@@ -52,7 +52,7 @@ export default async function GalleryPage({ searchParams }: Props) {
   }
 
   // Only captures with a validated public rendition are listed, before the limit applies.
-  const { data, error } = await supabase.rpc("public_gallery", { p_beach_id: beach.id, p_date: date, p_limit: 200 });
+  const { data, error } = await db.rpc("public_gallery", { p_beach_id: beach.id, p_date: date, p_limit: 200 });
   const items = (data ?? []) as PublicMedia[];
   const editUrl = `${resultUrl}&edit=1`;
 

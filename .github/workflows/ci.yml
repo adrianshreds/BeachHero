@@ -17,7 +17,6 @@ concurrency:
 # Tool versions are the tested ones. Update them together with a local rehearsal.
 env:
   NODE_VERSION: "22.23.5"
-  SUPABASE_CLI_VERSION: "2.122.0"
   # Upstream versions are fixed; Ubuntu may still ship security rebuilds.
   MEDIA_PACKAGES: "ffmpeg=7:8.0.1-* bubblewrap=0.11.1-*"
 
@@ -29,10 +28,6 @@ jobs:
     defaults:
       run:
         working-directory: apps/web
-    env:
-      # Build-time placeholders only; nothing is contacted during the build.
-      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
-      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: build-placeholder
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -59,10 +54,13 @@ jobs:
         run: node --experimental-strip-types scripts/require-all-tests.mts test
       - run: npm run build
 
-  supabase:
-    name: Local Supabase RLS + Storage + app lifecycle
+  database:
+    name: SQL policies and app integration on plain PostgreSQL and local files
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/web
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -72,10 +70,6 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
-      - uses: supabase/setup-cli@1dedf2c611547ede7232d26866dd3c56ab903bbb # v1.7.3
-        with:
-          version: ${{ env.SUPABASE_CLI_VERSION }}
-
       - name: Install PostgreSQL client and isolated media tooling
         shell: bash
         run: |
@@ -83,22 +77,14 @@ jobs:
           sudo apt-get update
           read -ra packages <<< "$MEDIA_PACKAGES"
           sudo apt-get install -y --no-install-recommends postgresql-client-18 "${packages[@]}"
-
-      - name: Install app dependencies
-        working-directory: apps/web
-        run: npm ci
-
+      - run: npm ci
       - name: Check isolated clip verification
-        working-directory: apps/web
         run: node --experimental-strip-types scripts/check-media-isolation.mts
-
-      - name: Install Chromium for browser tests
-        working-directory: apps/web
-        run: npx playwright install --with-deps --no-shell chromium
-
-      # Starts a disposable loopback stack with generated per-run credentials,
-      # builds and starts the app with local Better Auth, runs the SQL policy,
-      # lifecycle and mobile browser suites with no skips, then removes it all.
-      - name: SQL policies, live lifecycle and mobile browser tests (synthetic accounts and media)
-        working-directory: apps/web
-        run: node --experimental-strip-types scripts/launch-better-auth-preview.mts --checks
+      # Each suite starts a disposable postgres:17 container on loopback with generated per-run
+      # credentials, applies db/migrations and db/provision-roles.sql, and removes it afterwards.
+      - name: SQL policy suites (db/tests)
+        run: npm run test:db
+      - run: npm run build
+      # The real production build against real policies and real files. A skipped test fails the job.
+      - name: Integration suites (synthetic accounts and media, no skips)
+        run: node --experimental-strip-types scripts/require-all-tests.mts test:integration

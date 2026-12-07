@@ -9,12 +9,12 @@ type Highlight = { id: string; kind: "photo" | "clip"; caption: string | null; s
 
 // The ranking is HERO-6's. The capture is then read under the viewer's normal
 // visibility rules. An error is never presented as "no shakas".
-async function highlight(supabase: Db, beachId: string): Promise<Highlight | null | "error"> {
-  const ranked = await supabase.rpc("beach_shaka_highlight", { p_beach_id: beachId });
+async function highlight(db: Db, beachId: string): Promise<Highlight | null | "error"> {
+  const ranked = await db.rpc("beach_shaka_highlight", { p_beach_id: beachId });
   if (ranked.error) return "error";
   const top = (ranked.data as { media_id: string; shaka_count: number }[] | null)?.[0];
   if (!top) return null;
-  const media = await supabase.query<Omit<Highlight, "shakas">>(
+  const media = await db.query<Omit<Highlight, "shakas">>(
     `select id, kind, caption from public.media
       where id = $1 and beach_id = $2 and status = 'published' and deleting_at is null`, [top.media_id, beachId]);
   // The capture was ranked but cannot be shown now, so the truth is unknown.
@@ -25,10 +25,10 @@ async function highlight(supabase: Db, beachId: string): Promise<Highlight | nul
 
 // A photo shows its small rendition. Clips have none, so they get a labelled
 // tile: the original is fetched only on the capture's own page.
-export async function ShakaHighlight({ supabase, beachId }: { supabase: Db; beachId: string }) {
+export async function ShakaHighlight({ db, beachId }: { db: Db; beachId: string }) {
   const locale = await getLocale();
   const t = translations(locale);
-  const item = await highlight(supabase, beachId);
+  const item = await highlight(db, beachId);
   return (
     <section className={`panel ${styles.highlight}`} aria-labelledby="highlight-heading">
       <h3 id="highlight-heading">{t("mostShakas")}</h3>

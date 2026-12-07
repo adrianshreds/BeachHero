@@ -16,7 +16,7 @@ identity claims and matching.
 | HERO-2 | Coastal landing page with a surf hero, six newest published captures, and **Find my footage** into the gallery | `/` |
 | TES-2 | Anonymous gallery by beach and date, detail page, clip playback with seeking (HTTP range) | `/`, `/gallery`, `/media/[id]`, `/api/media/[id]` |
 | TES-3 | Report (signed-in, once per viewer), moderator hide with a reason, audit log, owner-only edit/delete | `/media/[id]`, `/mod`, `hide_media()`, `dismiss_report()` |
-| TES-4 | End-to-end journey check | `npm run test:integration`, `npm run test:browser` and `npm run test:browser:beach` in CI |
+| TES-4 | End-to-end journey check | `npm run test:integration` in CI. The Playwright browser suites run through `npm run test:browser` once branch `hostinger/browser-suites` is merged (see `apps/web/scripts/PORTING.md` for what is ported) |
 
 The landing hero uses the newest public photo. Its responsive editorial fallback is "Riding the rolling wave" by Austin Neill ([CC0 source](https://commons.wikimedia.org/wiki/File:Riding_the_rolling_wave_(Unsplash).jpg)). It is credited on the page and does not create a capture or appear in search.
 
@@ -33,8 +33,8 @@ gateway.
 | Sign-in | `apps/web/src/lib/better-auth` | Better Auth with magic links, in its own `better_auth` schema, through the `bh_better_auth_app` login. |
 | Files | `apps/web/src/lib/storage` | One immutable file per object id under `BEACHHERO_MEDIA_ROOT` (`originals/`, `renditions/`, `quarantine/`, `tmp/`), mode 0600/0700. Bytes are written first, then registered in `storage.objects` under the uploader's policies; a refused row removes the file; the sweep removes unregistered leftovers. |
 | Delivery | `apps/web/src/lib/db/media-delivery.ts`, `src/app/api/media/[id]` | Every request asks Postgres afresh. Published bytes come from the validated public rendition through the reader role, never the original. |
-| Abuse limits | `db/migrations/20261209010000_*`, `src/lib/media/upload-slot.ts`, `src/lib/storage/disk-guard.ts` | Per account: at most 5 unpublished drafts, 450 MB of draft bytes and 3 GB of originals (row `beachhero_private.upload_limits`, tune with SQL), one upload at a time, 12 publish attempts an hour and a 30-minute cooldown for media that failed for good; three uploads at a time overall. The upload route answers 409 (file exists), 507 (limit or disk) or 429 (busy) before reading a byte; new uploads stop while less than 20% of the media filesystem is free (`BEACHHERO_MEDIA_RESERVE_PERCENT`). Drafts older than 48 h are deleted daily (`deploy/media/beachhero-draft-expiry.timer`). |
-| Hide and delete | `src/lib/media/hide.ts`, `delete.ts` | Hide blocks every NEW request at once; a transfer already open may finish within the transfer deadline (at most 15 minutes). Hidden and deleted media may remain in host backups for at most 30 days. |
+| Abuse limits | `db/migrations/20261209010000_*`, `src/lib/media/upload-slot.ts`, `src/lib/storage/disk-guard.ts` | Per account: at most 5 unpublished drafts, 450 MB of draft bytes and 3 GB of originals (row `beachhero_private.upload_limits`, tune with SQL), one upload at a time (cut off after a deadline that scales with size, or when slower than 100 KB/s after 30 s), 12 publish attempts an hour and a 30-minute cooldown for media that failed for good; three uploads at a time overall. The upload route answers 409 (file exists), 507 (limit or disk) or 429 (busy) before reading a byte; new uploads stop while less than 20% of the media filesystem is free (`BEACHHERO_MEDIA_RESERVE_PERCENT`). Drafts older than 7 days are deleted daily (`deploy/media/beachhero-draft-expiry.timer`). |
+| Hide and delete | `src/lib/media/hide.ts`, `delete.ts` | Hide blocks every NEW request at once; a transfer already open may finish within the transfer deadline (at most 15 minutes). After deletion, copies may remain in backups for the verified retention of those backups (the database repository keeps about four weekly fulls; the media tree is covered by Hostinger daily backups and snapshots, whose retention must be read from hPanel before any number is published). The public text is `/privacy` (`src/app/privacy`) and states no number until then. |
 
 Layout:
 
@@ -64,17 +64,23 @@ and `startApp` runs the production build against it. Use synthetic data only.
 | `APP_ORIGIN` | Public origin, bare `https://` in hosted mode |
 | `BEACHHERO_DB_URL` | `postgresql://bh_app:...@127.0.0.1:5432/beachhero` (loopback; any remote host must present a verifiable certificate) |
 | `BEACHHERO_AUTH_DB_URL` | Same database as `bh_better_auth_app` |
+| `BEACHHERO_ADMIN_DB_URL` | Operator only, for `npm run migrate` (never in the app's environment, never on a command line): the database owner over the local socket |
+| `BEACHHERO_SWEEP_DB_URL` | The `bh_sweep` login for the operator timers (orphan sweep, draft expiry): it may call only `media_object_registered` and the `expire_draft_*` / `stale_drafts` functions; it is NOT a read-only login |
 | `BEACHHERO_MEDIA_ROOT` | Absolute path, owned by the app user, e.g. `/var/lib/beachhero/media` |
 | `BEACHHERO_MEDIA_RESERVE_PERCENT`, `BEACHHERO_UPLOAD_SLOTS` | Optional: share of the media filesystem kept free (default 20, 5-90) and uploads at a time overall (default 3, 1-8) |
 | `BETTER_AUTH_SECRET`, `BEACHHERO_INGRESS_KEY` | Random secrets (the ingress key is 32 random bytes in hex, shared with the reverse proxy) |
-| `BEACHHERO_MAIL_MODE=smtp`, `BEACHHERO_SMTP_*`, `BEACHHERO_MAIL_FROM` | Sign-in email |
+| `BEACHHERO_MAIL_MODE=smtp`, `BEACHHERO_SMTP_HOST/PORT/USER/PASS`, `BEACHHERO_MAIL_FROM` | Sign-in email |
+| `BEACHHERO_SMTP_CA_FILE` | Optional: PEM file with the CA that signed the SMTP server's certificate |
+| `BEACHHERO_MAIL_ALLOWED_RECIPIENTS` | Comma-separated exact addresses; while it is set only these addresses receive email (a staging allow-list). Public sign-up leaves it unset |
+| `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | Optional browser key for the beach map, read at request time (restrict it by HTTP referrer in Google Cloud); without it the map shows the fallback |
 
 ## Operator tools (run on the VPS as the database owner)
 
 ```sh
 npm run delete-account -- <account-uuid>   # needs BEACHHERO_OPERATOR_DB_URL and BEACHHERO_MEDIA_ROOT
-npm run sweep-media                        # removes files no registry row names (older than one hour)
-node --experimental-strip-types scripts/draft-expiry.mts --apply   # deletes drafts older than 48 h (BEACHHERO_SWEEP_DB_URL, the bh_sweep login)
+BEACHHERO_ADMIN_DB_URL=... npm run migrate            # applies db/migrations in order; --status lists them (npm run migrate -- --status)
+npm run sweep-media -- --apply                         # removes files no registry row names (older than one hour); BEACHHERO_SWEEP_DB_URL
+npm run expire-drafts -- --apply                       # deletes drafts older than 7 days (BEACHHERO_SWEEP_DB_URL)
 ```
 
 Deploying, DNS, HTTPS ingress, backups and the restore drill belong to the VPS runbook, not this file.

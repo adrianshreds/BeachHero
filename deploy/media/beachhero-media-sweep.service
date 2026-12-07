@@ -7,11 +7,11 @@ After=postgresql.service
 Type=oneshot
 User=beachhero
 Group=beachhero
-# /etc/beachhero/media-sweep.env (root:beachhero, mode 0640) holds BEACHHERO_SWEEP_DB_URL for a read-only login.
+# /etc/beachhero/media-sweep.env (root:beachhero, mode 0640) holds BEACHHERO_SWEEP_DB_URL for the bh_sweep login (not read-only: it may also call the draft-expiry functions).
 EnvironmentFile=/etc/beachhero/media-sweep.env
 Environment=BEACHHERO_MEDIA_ROOT=/var/lib/beachhero/media
 WorkingDirectory=/opt/beachhero/current/apps/web
-ExecStart=/usr/bin/node --experimental-strip-types scripts/media-sweep.mts --apply --older-than-minutes 60
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/media-sweep.mts --apply --older-than-minutes 60
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

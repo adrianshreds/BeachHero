@@ -36,5 +36,14 @@ drop table beachhero_private.hosted_identity_gateway;
 
 -- Supabase's two service roles. The platform shim only created them so that older migrations could
 -- grant to them; nothing logs in as either.
-drop owned by authenticator, supabase_auth_admin;
-drop role authenticator, supabase_auth_admin;
+do $$
+declare
+  v_role text;
+begin
+  foreach v_role in array array['authenticator', 'supabase_auth_admin'] loop
+    if exists (select 1 from pg_catalog.pg_roles where rolname = v_role) then
+      execute format('drop owned by %I', v_role);
+      execute format('drop role %I', v_role);
+    end if;
+  end loop;
+end $$;

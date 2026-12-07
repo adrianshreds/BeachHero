@@ -47,8 +47,8 @@ export async function PATCH(request: Request) {
     if (changesInstagram && instagram.error) return failed(instagram.error, 422);
     const handle = instagram.handle ?? null;
 
-    const supabase = await createClient();
-    const { data, error } = await supabase.rpc("save_public_profile", {
+    const db = await createClient();
+    const { data, error } = await db.rpc("save_public_profile", {
       p_username: username.username, p_bio: bio.bio,
       p_instagram: changesInstagram ? handle : null, p_change_instagram: changesInstagram,
       p_change_username: changesUsername, p_change_bio: changesBio,
@@ -64,7 +64,7 @@ export async function PATCH(request: Request) {
     // The saved state, so a form that was out of date shows what is really public now.
     // If the write succeeded but reading it back did not, say so and report only the
     // details this request wrote: a missing detail must never read as a removed one.
-    const { data: current, error: readError } = await supabase.rpc("own_public_profile").single();
+    const { data: current, error: readError } = await db.rpc("own_public_profile").single();
     const saved = current as { username: string | null; bio: string | null; instagram: string | null } | null;
     if (readError || !saved) {
       return Response.json({

@@ -89,3 +89,28 @@ test("the disk alert check fails below the free-space reserve and passes above i
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("upload pace: a deadline that scales with size and a minimum speed after a grace period", async () => {
+  const { deadlineFor, pacePolicy, startPace } = await import("../src/lib/media/upload-pace.ts");
+  const policy = pacePolicy({});
+  assert.deepEqual(policy, { minBytesPerSecond: 100_000, graceMs: 30_000, maxDeadlineMs: 1_800_000 });
+  assert.equal(deadlineFor(0, policy), 60_000);
+  assert.equal(deadlineFor(150_000_000, policy), 1_560_000, "a full clip at the minimum speed fits");
+  assert.equal(deadlineFor(10_000_000_000, policy), 1_800_000, "never longer than 30 minutes");
+  assert.equal(pacePolicy({ BEACHHERO_UPLOAD_MIN_BPS: "abc" }).minBytesPerSecond, 100_000);
+
+  // A body that sends nothing is cut at the end of the grace period; one at speed is not.
+  const stalled = startPace(5_000_000, { minBytesPerSecond: 100_000, graceMs: 300, maxDeadlineMs: 30_000 });
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.equal(stalled.signal.aborted, true);
+  assert.equal(stalled.reason(), "slow");
+  const steady = startPace(5_000_000, { minBytesPerSecond: 100_000, graceMs: 300, maxDeadlineMs: 30_000 });
+  const feed = setInterval(() => steady.count(50_000), 100);
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  clearInterval(feed);
+  assert.equal(steady.signal.aborted, false);
+  steady.stop();
+  const late = startPace(5_000_000, { minBytesPerSecond: 1_000, graceMs: 100_000, maxDeadlineMs: 500 });
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.equal(late.reason(), "deadline");
+});

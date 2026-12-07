@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { createAppPool } from "../db/pool.ts";
 
 // Session-level advisory locks held on one leased connection while the bytes stream in. They are
 // shared by every process that talks to this database and vanish with the connection, so a crashed
@@ -54,4 +55,21 @@ export async function withUploadSlot<T>(
     // A connection that could not unlock is destroyed: closing it releases every lock it holds.
     lease.release(discard);
   }
+}
+
+let leases: Pool | undefined;
+
+/**
+ * A small pool used for nothing but upload slot leases. A lease stays out of the pool for as long as
+ * an upload takes, so it must never come from the pool that serves page requests: slow uploads
+ * could otherwise starve every other page. One connection per slot, plus two for refused attempts.
+ */
+export function uploadSlotPool(): Pool {
+  if (!leases) {
+    const url = process.env.BEACHHERO_DB_URL;
+    if (!url) throw new Error("BEACHHERO_DB_URL is required");
+    leases = createAppPool(url, { max: globalSlots() + 2, connectionTimeoutMillis: 2_000 });
+    leases.on("error", () => undefined);
+  }
+  return leases;
 }

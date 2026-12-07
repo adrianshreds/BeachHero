@@ -13,8 +13,8 @@ export async function hideMediaAction(formData: FormData): Promise<void> {
   const back = String(formData.get("back") ?? "") === "media" ? `/media/${mediaId}` : "/mod";
   if (!isUuid(mediaId)) redirect("/mod");
   if (reason.length < 3) redirect(`${back}?mod=reason`);
-  const supabase = await createClient();
-  const outcome = await hideMediaFlow({ rpc: (fn, args) => supabase.rpc(fn, args), store: mediaStore() }, mediaId, reason);
+  const db = await createClient();
+  const outcome = await hideMediaFlow({ rpc: (fn, args) => db.rpc(fn, args), store: mediaStore() }, mediaId, reason);
   revalidatePath("/mod");
   redirect(`${back}?mod=${outcome.ok ? "hidden" : outcome.code}`);
 }
@@ -24,8 +24,8 @@ export async function hideMediaAction(formData: FormData): Promise<void> {
 export async function retryRevokeLinksAction(formData: FormData): Promise<void> {
   const mediaId = String(formData.get("media_id") ?? "");
   if (!isUuid(mediaId)) redirect("/mod");
-  const supabase = await createClient();
-  const outcome = await revokeHiddenMediaLinks({ rpc: (fn, args) => supabase.rpc(fn, args), store: mediaStore() }, mediaId);
+  const db = await createClient();
+  const outcome = await revokeHiddenMediaLinks({ rpc: (fn, args) => db.rpc(fn, args), store: mediaStore() }, mediaId);
   revalidatePath("/mod");
   const query = new URLSearchParams({ mod: outcome.ok ? "revoked" : outcome.code });
   const before = formData.get("before");
@@ -36,8 +36,8 @@ export async function retryRevokeLinksAction(formData: FormData): Promise<void> 
 export async function dismissReportAction(formData: FormData): Promise<void> {
   const reportId = String(formData.get("report_id") ?? "");
   if (!isUuid(reportId)) redirect("/mod");
-  const supabase = await createClient();
-  const { error } = await supabase.rpc("dismiss_report", { p_report_id: reportId });
+  const db = await createClient();
+  const { error } = await db.rpc("dismiss_report", { p_report_id: reportId });
   if (error) redirect(`/mod?mod=${error.code === "42501" ? "forbidden" : "failed"}`);
   revalidatePath("/mod");
   redirect("/mod?mod=dismissed");

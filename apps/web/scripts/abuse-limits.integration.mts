@@ -50,15 +50,15 @@ async function draft(accountId: string, kind: "photo" | "clip" = "photo") {
 }
 
 /** A PUT whose body never finishes: the server answers early or it holds its upload slot. */
-function stalledUpload(cookie: string, id: string, declared = 5_000_000) {
-  const url = new URL(`/api/upload/${id}`, app.origin);
+function stalledUpload(cookie: string, id: string, declared = 5_000_000, server = app, waitMs = 1_500) {
+  const url = new URL(`/api/upload/${id}`, server.origin);
   const request = http.request(url, {
-    method: "PUT", headers: { cookie, origin: app.origin, "content-type": "image/jpeg", "content-length": String(declared) },
+    method: "PUT", headers: { cookie, origin: server.origin, "content-type": "image/jpeg", "content-length": String(declared) },
   });
   const status = new Promise<number | "held">((resolve) => {
     request.on("response", (response) => { response.resume(); resolve(response.statusCode ?? 0); });
     request.on("error", () => resolve(0));
-    setTimeout(() => resolve("held"), 1_500).unref();
+    setTimeout(() => resolve("held"), waitMs).unref();
   });
   request.write(Buffer.alloc(1_000, 0xff));
   return { status, stop: () => request.destroy() };
@@ -91,7 +91,7 @@ test("draft count and byte limits answer before any byte is written", async () =
   assert.equal(sixth.error?.code, "53400", "a sixth draft is refused by the database");
 
   // The first draft already holds almost all the allowed draft bytes.
-  await stack.operator.query("update beachhero_private.upload_limits set max_draft_bytes = 150000000, max_account_bytes = 3000000000");
+  await stack.operator.query("update beachhero_private.upload_limits set max_draft_bytes = 150000000, max_account_bytes = 3000000000, max_unproven_bytes = 3000000000");
   await stack.operator.query(
     `insert into storage.objects (id, bucket_id, name, owner, metadata) values ($1, 'media', $2, $3, '{"size": 149999000, "mimetype": "image/jpeg"}')`,
     [randomUUID(), `${owner.id}/${ids[0]}.jpg`, owner.id]);
@@ -271,5 +271,28 @@ test("every response forbids framing and content sniffing", async () => {
     assert.match(response.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/, path);
     assert.equal(response.headers.get("x-frame-options"), "DENY", path);
     assert.equal(response.headers.get("x-content-type-options"), "nosniff", path);
+  }
+});
+
+test("an upload that stalls or crawls is cut off and gives its slot back", async () => {
+  // A server with a 0.5 s grace period and the default minimum speed of 100 KB/s.
+  const strict = await startApp(stack, { extraEnv: { BEACHHERO_UPLOAD_GRACE_MS: "500" } });
+  try {
+    const owner = await stack.signIn("pace");
+    const id = await draft(owner.id);
+    const stalled = stalledUpload(owner.cookie, id, 5_000_000, strict, 8_000);
+    const started = Date.now();
+    assert.equal(await stalled.status, 408, "a body that stops arriving is refused");
+    assert.ok(Date.now() - started < 6_000);
+    stalled.stop();
+    assert.deepEqual(temp(), [], "the partial file is gone");
+    // The slot is free again at once: the same draft uploads normally.
+    const response = await fetch(`${strict.origin}/api/upload/${id}`, {
+      method: "PUT", body: new Uint8Array(photo),
+      headers: { cookie: owner.cookie, origin: strict.origin, "content-type": "image/jpeg", "content-length": String(photo.length) },
+    });
+    assert.equal(response.status, 204);
+  } finally {
+    await strict.stop();
   }
 });

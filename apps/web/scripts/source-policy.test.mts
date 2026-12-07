@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { DRAFT_RETENTION_DAYS } from "../src/lib/media/rules.ts";
 
 const web = fileURLToPath(new URL("..", import.meta.url));
 function sources(dir: string): string[] {
@@ -42,4 +43,24 @@ test("the dead Supabase-era auth route is gone and nothing serves tokens", () =>
   assert.equal(files.some((file) => file.name === "src/app/api/auth/[...path]/route.ts"), false);
   const config = files.find((file) => file.name === "src/lib/better-auth/config.ts")!.text;
   for (const path of ["/token", "/jwks", "/.well-known/openid-configuration"]) assert.ok(config.includes(`"${path}"`), `${path} must stay disabled`);
+});
+
+test("deployment units run the same node the runbook installs, and match the app's retention", () => {
+  const units = join(web, "../../deploy/media");
+  for (const name of readdirSync(units).filter((file) => file.endsWith(".service"))) {
+    const text = readFileSync(join(units, name), "utf8");
+    assert.match(text, /^ExecStart=\/usr\/local\/bin\/node /m, `${name} must use /usr/local/bin/node`);
+    assert.doesNotMatch(text, /\/usr\/bin\/node/, name);
+  }
+  const expiry = readFileSync(join(units, "beachhero-draft-expiry.service"), "utf8");
+  assert.ok(expiry.includes(`--older-than-hours ${DRAFT_RETENTION_DAYS * 24}`), "the timer's window is the 7 days the privacy text states");
+});
+
+test("the migration tool never takes the database URL from the command line", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const run = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/db-migrate.mts", "postgresql://postgres:secret@127.0.0.1:1/x"], {
+    cwd: web, encoding: "utf8", env: { PATH: process.env.PATH },
+  });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /never taken from the command line/);
 });

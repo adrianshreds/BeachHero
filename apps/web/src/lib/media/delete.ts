@@ -6,7 +6,7 @@
 // Any failure leaves the item marked for deletion and invisible to others; running the flow
 // again picks up where it stopped (both removals are idempotent). Success is reported only
 // after step 3 says the row is gone. Copies in the host's backups expire with the backup
-// rotation (at most 30 days) and are described in the privacy text.
+// retention and are described on the privacy page (src/app/privacy).
 import { isUuid } from "./rules.ts";
 import type { ObjectKind, ObjectStore } from "../storage/object-store.ts";
 

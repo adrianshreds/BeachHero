@@ -19,10 +19,10 @@ type LatestRow = { id: string; kind: "photo" | "clip"; caption: string | null; c
  * published captures with a validated public rendition before it orders and
  * limits, the same for guests, owners and moderators.
  */
-export async function latestCaptures(supabase: Db) {
+export async function latestCaptures(db: Db) {
   // Keep the gallery entry usable even when the discovery upstream hangs.
   const deadline = AbortSignal.timeout(4_000);
-  const { data, error } = await supabase.rpc("latest_public_captures", { p_limit: LANDING_LIMIT }).abortSignal(deadline);
+  const { data, error } = await db.rpc("latest_public_captures", { p_limit: LANDING_LIMIT }).abortSignal(deadline);
   if (error) return { captures: [], failed: true };
   const captures = ((data ?? []) as LatestRow[]).map((row): LandingCapture => ({
     id: row.id, kind: row.kind, caption: row.caption, captured_on: row.captured_on, beaches: { name: row.beach_name },
@@ -39,11 +39,11 @@ export type LandingBeach = {
 
 type WeeklyClip = { beach_id: string; media_id: string; shaka_count: number };
 
-export async function weeklyBeachClips(supabase: Db) {
+export async function weeklyBeachClips(db: Db) {
   const deadline = AbortSignal.timeout(4_000);
   const [beaches, ranked] = await Promise.all([
-    supabase.query<{ id: string; name: string }>("select id, name from public.beaches", [], { signal: deadline }),
-    supabase.rpc("landing_weekly_clips").abortSignal(deadline),
+    db.query<{ id: string; name: string }>("select id, name from public.beaches", [], { signal: deadline }),
+    db.rpc("landing_weekly_clips").abortSignal(deadline),
   ]);
   const names = new Map(beaches.data?.map(({ id, name }) => [id, name]));
   const clips = new Map((ranked.data as WeeklyClip[] | null)?.map((clip) => [clip.beach_id, clip]));
