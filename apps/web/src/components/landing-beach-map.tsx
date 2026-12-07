@@ -64,6 +64,11 @@ type Target = { view: MapView; ids: string[]; motion: Motion; expanded: string[]
 const MINI_SOURCES: readonly Source[] = ["hover", "focus", "pinned"];
 const isMini = (selection: Selection | null) => Boolean(selection && MINI_SOURCES.includes(selection.source));
 const calm = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+// Focus is still where a press left it: on that element, or on the page because that element went away.
+const focusStayed = (from: Element | null) => {
+  const active = document.activeElement;
+  return active === from || !active || active === document.body || !from?.isConnected;
+};
 
 function readAsked() {
   try { return window.sessionStorage.getItem(ASKED_KEY) === "1"; } catch { return false; }
@@ -116,7 +121,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // `key`: the map target it asked for; any other target (Show all beaches, dismiss, a new location answer)
   // cancels it, as do the List view, another choice, a press or a wheel anywhere (a new input, before any clip
   // is requested), and leaving the page.
-  const pendingPlay = useRef<{ id: string; key: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const pendingPlay = useRef<{ id: string; key: number; from: Element | null; timer: ReturnType<typeof setTimeout> } | null>(null);
   const stopPendingPlay = useCallback(() => {
     if (pendingPlay.current) clearTimeout(pendingPlay.current.timer);
     pendingPlay.current = null;
@@ -130,6 +135,42 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // no clip: its video comes with the shown player. A new input drops that choice, as it drops a Play still
   // waiting for its pin.
   const unshown = useRef<string | null>(null);
+  // The beach whose player has been on screen for the current selection.
+  const shownFor = useRef<string | null>(null);
+  // Stops the page's own smooth scroll, if one is running, on the frame on screen.
+  const ownScroll = useRef<(() => void) | null>(null);
+  // Scrolls the page until an element is in view, as "nearest" does: the least scroll that shows it whole (its
+  // top if it is taller than the screen). Smooth unless the visitor asked for less motion, frame by frame, so it
+  // can stop exactly where it is: a press or a wheel does that (see `input`). `done` runs once it has arrived
+  // (not when stopped). Returns the stop.
+  const scrollPage = useCallback((element: Element, done?: () => void) => {
+    ownScroll.current?.();
+    const box = element.getBoundingClientRect();
+    const delta = box.top < 0 || box.height > window.innerHeight ? box.top : box.bottom > window.innerHeight ? box.bottom - window.innerHeight : 0;
+    const from = window.scrollY;
+    const to = Math.max(0, Math.min(from + delta, document.documentElement.scrollHeight - window.innerHeight));
+    if (Math.abs(to - from) < 1 || calm()) {
+      if (Math.abs(to - from) >= 1) window.scrollTo({ left: window.scrollX, top: to, behavior: "instant" });
+      done?.();
+      return () => {};
+    }
+    const start = performance.now();
+    const duration = Math.min(600, 200 + Math.abs(to - from) / 2);
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      if (ownScroll.current === stop) ownScroll.current = null;
+    };
+    let frame = requestAnimationFrame(function step(now) {
+      const progress = Math.min(1, (now - start) / duration);
+      window.scrollTo({ left: window.scrollX, top: from + (to - from) * (1 - (1 - progress) ** 3), behavior: "instant" });
+      if (progress < 1) { frame = requestAnimationFrame(step); return; }
+      if (ownScroll.current === stop) ownScroll.current = null;
+      done?.();
+    });
+    ownScroll.current = stop;
+    return stop;
+  }, []);
+  useEffect(() => () => ownScroll.current?.(), []);
   const [asideFor, setAsideFor] = useState<number | null>(null);
   const [topHeight, setTopHeight] = useState(0);
   const body = useRef<HTMLDivElement>(null);
@@ -151,7 +192,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const focusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const video = useRef<HTMLVideoElement>(null);
   const focusPlayer = useRef(false);
-  const focusMini = useRef(false);
+  // Enter or a Play moves focus into the player once it is placed, if focus is still where that press left it
+  // (`from`): a visitor who has tabbed on meanwhile keeps their place.
+  const focusMini = useRef<{ from: Element | null } | null>(null);
   // After a keyboard expand, the first beach; after "Show all beaches", the Costa Rica marker.
   const focusAfterMove = useRef<"pin" | "cluster" | null>(null);
   const attachVideo = useCallback((element: HTMLVideoElement | null) => {
@@ -473,6 +516,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     // stays (an outside tap closes it below, a drag keeps it). The page no longer scrolls, nor the map moves, by
     // itself for the last choice. Whatever the press then reaches does its own job.
     const input = () => {
+      // The page's own smooth scroll stops at once, on the frame on screen (the visitor's own scroll goes on).
+      ownScroll.current?.();
       fresh.current = null;
       stopPendingPlay();
       const waiting = unshown.current;
@@ -644,6 +689,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       setMiniDeferred(false);
       if (fresh.current === miniId) fresh.current = null;
       if (unshown.current === miniId) unshown.current = null;
+      shownFor.current = miniId;
     };
     // While the map scrolls into view for this player, nothing is placed: it appears once, where it stays.
     if (pendingScroll.current?.for === miniId) { setMiniPlace(null); setMiniDeferred(true); return; }
@@ -663,44 +709,16 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       setMiniDeferred(true);
       scrolledFor.current = miniId;
       stopScroll();
-      // Settled at a "scrollend" after this scroll moved the page (an earlier scroll's late "scrollend" does
-      // not count), once no scroll event came for a moment (also when nothing had to move), and at the latest
-      // after 3 s. A smooth scroll the browser dropped is made up at once, so the map is in view after it
-      // (not one the visitor stopped with a press or a wheel: that also ends this wait at once).
-      let quiet: ReturnType<typeof setTimeout> | undefined;
-      let movedOnce = false;
-      const owner = {
-        for: miniId,
-        stop: () => {
-          window.removeEventListener("scrollend", ended);
-          window.removeEventListener("scroll", moved, true);
-          clearTimeout(quiet);
-          clearTimeout(latest);
-        },
-      };
-      function finish() {
-        if (pendingScroll.current !== owner) return;
-        const rect = frame!.getBoundingClientRect();
-        if (fresh.current === owner.for && (rect.top < 0 || rect.bottom - ATTRIBUTION_BAND > window.innerHeight)) {
-          frame!.scrollIntoView({ block: "nearest", behavior: "instant" });
-        }
-        stopScroll();
-        setTick((value) => value + 1);
-      }
-      function moved() {
-        movedOnce = true;
-        clearTimeout(quiet);
-        quiet = setTimeout(finish, 200);
-      }
-      function ended() {
-        if (movedOnce) finish();
-      }
+      // The player is placed once the page's own scroll has ended (at once with reduced motion). A press or a
+      // wheel stops that scroll on the frame on screen (see `input`), as switching beaches or closing does.
+      let cancel = () => {};
+      const owner = { for: miniId, stop: () => cancel() };
       pendingScroll.current = owner;
-      window.addEventListener("scrollend", ended);
-      window.addEventListener("scroll", moved, { passive: true, capture: true });
-      quiet = setTimeout(finish, 300);
-      const latest = setTimeout(finish, 3000);
-      frame.scrollIntoView({ block: "nearest", behavior: calm() ? "instant" : "smooth" });
+      cancel = scrollPage(frame, () => {
+        if (pendingScroll.current !== owner) return;
+        pendingScroll.current = null;
+        setTick((value) => value + 1);
+      });
       return;
     }
     // Still no room beside it on a phone: right after a tap (never under a resting pointer, never once the
@@ -756,16 +774,18 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     setMiniDeferred(true);
     if (cramped && explicit && fresh.current === miniId && scrolledFor.current !== miniId) {
       scrolledFor.current = miniId;
-      frame.scrollIntoView({ block: "nearest", behavior: calm() ? "instant" : "smooth" });
+      scrollPage(frame);
     }
     // The choice has had its one chance to move things; from here the player only follows the visitor.
     if (fresh.current === miniId) fresh.current = null;
-  }, [miniId, anchor, miniWidth, miniHeight, estimatedHeight, tick, showCard, located, checking, cardMakesRoom, barMakesRoom, compact, loadClip, clip, chosen, nudge, moving, stopScroll]);
+  }, [miniId, anchor, miniWidth, miniHeight, estimatedHeight, tick, showCard, located, checking, cardMakesRoom, barMakesRoom, compact, loadClip, clip, chosen, nudge, moving, stopScroll, scrollPage]);
 
   // Enter on a beach moves focus into its player once the player is placed.
   useEffect(() => {
     if (miniId && miniPlace && focusMini.current) {
-      focusMini.current = false;
+      const { from } = focusMini.current;
+      focusMini.current = null;
+      if (!focusStayed(from)) return;
       miniTitle.current?.focus({ preventScroll: true });
     }
   }, [miniId, miniPlace]);
@@ -820,12 +840,18 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     cancelLocation();
     const open = current.current;
     if (open && selectedId.current === id && open.loadClip && open.source !== "location") {
-      if (source === "pinned" && open.source !== "pinned") setSelection({ ...open, source });
+      if (source === "pinned" && open.source !== "pinned") {
+        setSelection({ ...open, source });
+        // A preview that opened on its own (a focus rest, a hover) and has not found room on screen yet is now
+        // an explicit choice: it gets a fresh placement, which may bring the map into view or move it.
+        if (shownFor.current !== id) fresh.current = unshown.current = id;
+      }
       return;
     }
     stopVideo();
     selectedId.current = id;
     fresh.current = unshown.current = source === "hover" || source === "focus" ? null : id;
+    shownFor.current = null;
     setBrokenClip(null);
     setMuted(true);
     focusPlayer.current = explicitPlay && source === "list";
@@ -844,10 +870,10 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   function playNearby(id: string) {
     const button = section.current?.querySelector<HTMLButtonElement>(`button.landing-map-pin[data-beach="${id}"]`);
     if (!onMap) { activate(id, "list", true); return; }
-    if (button) { originPin.current = button; focusMini.current = true; activate(id, "pinned", true); return; }
+    if (button) { originPin.current = button; focusMini.current = { from: document.activeElement }; activate(id, "pinned", true); return; }
     stopPendingPlay();
     clearSelection();
-    const entry = { id, key: target.key + 1, timer: undefined as unknown as ReturnType<typeof setTimeout> };
+    const entry = { id, key: target.key + 1, from: document.activeElement, timer: undefined as unknown as ReturnType<typeof setTimeout> };
     entry.timer = setTimeout(() => {
       // Never clear on the map (under the zoom buttons, say): the List view plays it, with focus in its player.
       // Only this very request, if nothing replaced or cancelled it meanwhile.
@@ -855,6 +881,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       pendingPlay.current = null;
       setView("list");
       activate(id, "list", true);
+      focusPlayer.current = focusStayed(entry.from);
     }, 2500);
     pendingPlay.current = entry;
     frameTo("area", matched.includes(id) ? matched : [id], "fly");
@@ -868,7 +895,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     if (!button || map.moving || applied.current !== target.key) return;
     stopPendingPlay();
     originPin.current = button;
-    focusMini.current = true;
+    focusMini.current = { from: waiting.from };
     activate(waiting.id, "pinned", true);
   });
 
@@ -968,7 +995,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     if (keyboard) {
       previewTitle.current?.focus();
     } else if (window.matchMedia("(max-width: 760px)").matches) {
-      requestAnimationFrame(() => panel.current?.scrollIntoView({ block: "nearest", behavior: calm() ? "auto" : "smooth" }));
+      requestAnimationFrame(() => { if (panel.current) scrollPage(panel.current); });
     }
   };
   const focusListItem = (beach: LandingBeach, button: HTMLButtonElement) => {
@@ -1026,7 +1053,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       miniTitle.current?.focus({ preventScroll: true });
       return;
     }
-    if (keyboard) focusMini.current = true;
+    if (keyboard) focusMini.current = { from: button };
     activate(beach.id, "pinned");
   };
   const pinFocus = (beach: LandingBeach, button: HTMLButtonElement) => {
@@ -1115,10 +1142,10 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
           <h3 id="landing-mini-title" ref={miniTitle} tabIndex={-1} aria-label={t("landingMiniLabel", { beach: beach.name })}>{beach.name}</h3>
         </div>
         {loadClip && clip ? <div className="landing-mini-screen">
-          <video key={clip.id} ref={attachVideo} src={`/api/landing-clip/${clip.id}`}
+          {place ? <video key={clip.id} ref={attachVideo} src={`/api/landing-clip/${clip.id}`}
             aria-label={t("landingClipLabel", { beach: beach.name })}
             muted playsInline autoPlay={selection?.autoPlay} preload={selection?.autoPlay ? "auto" : "metadata"}
-            {...videoEvents} />
+            {...videoEvents} /> : <div className="landing-mini-slot" />}
           {miniState !== "playing" ? <span className="landing-mini-glyph" aria-hidden="true">{miniState === "ended" ? "↻" : miniState === "loading" ? "" : "▶"}</span> : null}
         </div> : null}
         <p className="landing-mini-meta">{meta}</p>
@@ -1202,7 +1229,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
               </div>
             ) : null}
             {/* The page's one polite live region for the location check: always present, empty when unused. */}
-            <div className="landing-bar" data-empty={!resultText} data-tone={tone} data-aside={(barMakesRoom && Boolean(miniId)) || undefined}>
+            <div className="landing-bar" data-empty={!resultText} data-tone={tone} data-compact={(compact && onMap) || undefined}
+              data-aside={(barMakesRoom && Boolean(miniId)) || undefined}>
               <p role="status" aria-atomic="true">{resultText ? <><span className="landing-bar-icon" aria-hidden="true">
                 {tone === "found" ? "✓" : tone === "failure" ? "!" : "ℹ\uFE0E"}</span>{resultText}</> : null}</p>
               {located ? <button type="button" className="landing-bar-dismiss" aria-label={t("landingLocDismiss")} onClick={(event) => dismissLocation("button", event.detail === 0)}>

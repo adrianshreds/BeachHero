@@ -175,12 +175,34 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 }
 .landing-top > * { pointer-events: auto; }
 .landing-top[data-filled] { padding-bottom: 12px; }
-/* On a phone the result bar steps aside while an open player needs its room; it is back when the player closes. */
-/* A result bar stepping aside for a player hides its message only; its buttons stay on the map, in one row. */
-.landing-bar[data-empty][data-aside] { padding: 0; background: transparent; border-color: transparent; box-shadow: none; pointer-events: none; }
-.landing-bar[data-aside] p { position: absolute; visibility: hidden; }
-.landing-bar[data-aside] .landing-show-all { grid-column: 1; grid-row: 1; }
-.landing-bar[data-aside] .landing-bar-dismiss { grid-column: 2; grid-row: 1; background: var(--map-paper); }
+/* On a phone the result bar steps aside while an open player needs its room; it is back when the player closes.
+   Stepping aside hides its message and its box only. Nothing moves: "Show all beaches" and dismiss keep their
+   exact hit areas while a player opens and closes, so a tap on its way to one keeps its target. */
+/* On a narrow map with "Show all beaches", its two buttons sit on the map along the top, as the map's own
+   controls do, and the message card follows below them: the player keeps the room under the buttons. */
+.landing-bar[data-compact]:has(.landing-show-all) {
+  grid-template-areas: "all dismiss" "message message";
+  row-gap: 12px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+.landing-bar[data-compact]:has(.landing-show-all) > * { pointer-events: auto; }
+.landing-bar[data-compact]:has(.landing-show-all) p {
+  grid-area: message;
+  padding: 10px 12px;
+  border: 1px solid var(--coastal-ink);
+  border-radius: 14px;
+  background: var(--map-paper);
+  box-shadow: var(--coastal-shadow);
+}
+.landing-bar[data-compact] .landing-show-all { grid-area: all; }
+.landing-bar[data-compact] .landing-bar-dismiss { grid-area: dismiss; }
+.landing-bar[data-empty][data-aside] { background: transparent; border-color: transparent; box-shadow: none; pointer-events: none; }
+.landing-bar[data-aside] p { visibility: hidden; }
+.landing-bar[data-aside] .landing-bar-dismiss { background: var(--map-paper); }
 .landing-bar[data-aside] button { pointer-events: auto; }
 /* The question card steps aside for a player hidden, its room kept: the cards beside it do not move when it returns. */
 .landing-ask[data-aside] { visibility: hidden; }
@@ -446,7 +468,8 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .landing-mini-head { min-height: 32px; padding-inline-end: 48px; display: flex; align-items: center; }
 .landing-mini-head h3 { margin: 0; overflow: hidden; font: 700 14px/1.3 Geist, system-ui, sans-serif; text-overflow: ellipsis; white-space: nowrap; }
 .landing-mini-screen { position: relative; }
-.landing-mini-screen video { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: var(--coastal-ink); }
+/* Until the player is placed its video waits in a slot of the same size (no clip is fetched for an unplaced player). */
+.landing-mini-screen video, .landing-mini-slot { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: var(--coastal-ink); }
 .landing-mini-glyph {
   position: absolute;
   left: 50%;
@@ -463,7 +486,7 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   pointer-events: none;
 }
 .landing-mini-glyph:empty { display: none; }
-.landing-mini[data-shrink] .landing-mini-screen video { height: var(--mini-video); aspect-ratio: auto; object-fit: contain; }
+.landing-mini[data-shrink] .landing-mini-screen video, .landing-mini[data-shrink] .landing-mini-slot { height: var(--mini-video); aspect-ratio: auto; object-fit: contain; }
 .landing-mini[data-shrink="meta"] .landing-mini-meta { display: none; }
 .landing-mini-meta { margin: 0; color: var(--coastal-slate); font-size: 12.5px; line-height: 1.3; }
 .landing-mini[data-state="empty"] .landing-mini-meta, .landing-mini[data-state="error"] .landing-mini-meta { color: var(--coastal-ink); font-size: 14px; }
@@ -486,8 +509,8 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .landing-mini .landing-mini-close { position: absolute; top: 4px; right: 4px; }
 .landing-mini :focus-visible { outline: 3px solid var(--coastal-focus); outline-offset: 3px; }
 /* A narrow map: the name sits on the video and the status line is left out (it is in the names). */
-.landing-mini[data-compact]:has(video) .landing-mini-meta { display: none; }
-.landing-mini[data-compact]:has(video) .landing-mini-head {
+.landing-mini[data-compact]:has(video, .landing-mini-slot) .landing-mini-meta { display: none; }
+.landing-mini[data-compact]:has(video, .landing-mini-slot) .landing-mini-head {
   position: absolute;
   z-index: 1;
   top: 12px;
@@ -499,11 +522,11 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   background: rgb(31 50 59 / 72%);
   color: var(--map-paper);
 }
-.landing-mini[data-compact]:has(video) .landing-mini-head h3 { font-size: 13px; }
+.landing-mini[data-compact]:has(video, .landing-mini-slot) .landing-mini-head h3 { font-size: 13px; }
 /* One row of controls on a narrow player: play, sound, then the link. */
 .landing-mini[data-compact] .landing-mini-controls { flex-wrap: nowrap; gap: 8px; }
 .landing-mini[data-compact] .landing-mini-open { font-size: 13px; white-space: nowrap; }
-.landing-mini[data-compact]:has(video) .landing-mini-close { top: 12px; right: 12px; border-color: transparent; background: rgb(31 50 59 / 85%); color: var(--map-paper); }
+.landing-mini[data-compact]:has(video, .landing-mini-slot) .landing-mini-close { top: 12px; right: 12px; border-color: transparent; background: rgb(31 50 59 / 85%); color: var(--map-paper); }
 
 @media (max-width: 760px) {
   .landing-map-body { display: block; min-height: 0; }
