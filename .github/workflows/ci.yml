@@ -88,3 +88,7 @@ jobs:
       # The real production build against real policies and real files. A skipped test fails the job.
       - name: Integration suites (synthetic accounts and media, no skips)
         run: node --experimental-strip-types scripts/require-all-tests.mts test:integration
+      - name: Install Chromium for browser tests
+        run: npx playwright install --with-deps --no-shell chromium
+      - name: Browser suites (synthetic accounts and media, no skips)
+        run: node --experimental-strip-types scripts/require-all-tests.mts test:browser
