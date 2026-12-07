@@ -1,47 +1,155 @@
 "use client";
 
 import { useTranslations } from "@/lib/i18n/client";
-import { useActionState, useEffect, useRef } from "react";
-import { emailLinkAction, passwordSignInAction, type AuthState } from "@/app/actions/auth";
+import { useActionState, useEffect, useRef, useState, useSyncExternalStore, useTransition } from "react";
+import {
+  differentEmailAction, emailCodeAction, passwordSignInAction, resendCodeAction, verifyCodeAction, type AuthState,
+} from "@/app/actions/auth";
+import { CodeEntry } from "../code-entry";
 import styles from "../auth-forms.module.css";
 
-export function LoginForms({ next }: { next: string }) {
+const ADDRESS_KEY = "bh-code-address";
+const noSubscription = () => () => {};
+/** This tab's session storage, which a browser may refuse (storage turned off): then nothing is kept. */
+// As long as the code it is for: five minutes (CODE_TTL_SECONDS), counted from the request.
+const KEPT_MS = 5 * 60_000;
+const tab = {
+  /** The kept entry as stored (a stable string while it is valid), or "" when there is none or it has run out. */
+  get: () => {
+    try {
+      const raw = sessionStorage.getItem(ADDRESS_KEY) ?? "";
+      const entry = raw ? JSON.parse(raw) as { email?: unknown; until?: unknown } : null;
+      if (entry && typeof entry.email === "string" && typeof entry.until === "number" && entry.until > Date.now()) return raw;
+      if (raw) sessionStorage.removeItem(ADDRESS_KEY);
+    } catch { /* storage off, or not an entry of ours */ }
+    return "";
+  },
+  set: (value: string) => { try { sessionStorage.setItem(ADDRESS_KEY, value); } catch { /* not kept */ } },
+  remove: () => { try { sessionStorage.removeItem(ADDRESS_KEY); } catch { /* nothing kept */ } },
+};
+const keptEmail = (raw: string) => (raw ? (JSON.parse(raw) as { email: string }).email : "");
+
+/**
+ * Email code first, a password second. `awaitingCode` is true when this browser asked for a code a moment ago:
+ * it comes from the code cookie alone (never from the address or from whether a code exists), so the page looks
+ * the same for every address and a reload brings the person back to typing the code.
+ */
+export function LoginForms({ next, awaitingCode, waitSeconds }: { next: string; awaitingCode: boolean; waitSeconds: number }) {
   const t = useTranslations();
-  const [link, sendLink, sending] = useActionState<AuthState, FormData>(emailLinkAction, {});
+  const [asked, ask, asking] = useActionState<AuthState, FormData>(emailCodeAction, {});
   const [signIn, signInWithPassword, signingIn] = useActionState<AuthState, FormData>(passwordSignInAction, {});
-  // The send button is disabled while the link is on its way, which drops keyboard focus to the page.
+  const [email, setEmail] = useState("");
+  const [, startTransition] = useTransition();
+  const [dismissed, setDismissed] = useState<number | null>(null);
+  // Which form the last answer is about, so an error shows next to the button that caused it, and only one shows.
+  const [last, setLast] = useState<"code" | "password" | "forgot">("code");
+  const inCode = asked.step === "code" ? asked.at !== dismissed : awaitingCode && dismissed === null;
+  // The send button is disabled while the code is on its way, which drops keyboard focus to the page.
   // When the answer arrives, focus goes to it so a keyboard or screen reader user lands on what happened.
   const answer = useRef<HTMLParagraphElement>(null);
-  useEffect(() => { if (link.info || link.error) answer.current?.focus(); }, [link]);
+  const emailField = useRef<HTMLInputElement>(null);
+  const passwordEmail = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!asked.error) return;
+    if (last === "forgot") passwordEmail.current?.focus();
+    else answer.current?.focus();
+  }, [asked, last]);
+  // The sign-in button is disabled while checking, which drops focus to the page: after an error, back to the password.
+  const passwordField = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (signIn.error) passwordField.current?.focus(); }, [signIn]);
+  // Back from the code step: focus goes to the address field, not to the page.
+  useEffect(() => { if (dismissed !== null) emailField.current?.focus(); }, [dismissed]);
+  // Kept in this tab's session storage (sent nowhere until the person presses "Send a new code"), so that after a
+  // reload a resend still has an address when no code row holds one, as when the first email could not be sent.
+  // It runs out with the code (five minutes after the request) and is removed when the tab closes, when the
+  // person goes back to the address form, and when this page is left (signed in).
+  // Read after hydration only: the server has no tab storage, so the first render matches the server's.
+  const keptEntry = useSyncExternalStore(noSubscription, tab.get, () => "");
+  const kept = keptEntry ? keptEmail(keptEntry) : "";
+  useEffect(() => {
+    if (!inCode) {
+      tab.remove();
+      return;
+    }
+    if (asked.step === "code" && email) tab.set(JSON.stringify({ email, until: (asked.at ?? 0) + KEPT_MS }));
+    else if (keptEntry) tab.set(keptEntry);
+    return tab.remove;
+  }, [inCode, asked, email, keptEntry]);
+  // The destination of the code being typed (Settings, for a forgotten password) is put in the address bar, so a
+  // reload keeps it: the code typed after a reload, and a resend's new email, land where the request said.
+  useEffect(() => {
+    if (!inCode) return;
+    const destination = asked.next ?? next;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("next") === destination) return;
+    url.searchParams.set("next", destination);
+    window.history.replaceState(window.history.state, "", url);
+  }, [inCode, asked.next, next]);
+  const codeError = last === "code" ? asked.error : undefined;
+  const forgotError = last === "forgot" ? asked.error : undefined;
+  const passwordError = last === "password" ? signIn.error : undefined;
   return (
     <>
-      <form className={`stack ${styles.form}`} action={sendLink} aria-label={t("emailSignIn")}>
-        <input type="hidden" name="next" value={next} />
-        <label>
-          {t("email")}
-          <input type="email" name="email" autoComplete="email" maxLength={254} required />
-        </label>
-        {link.error ? <p className="error" role="alert" ref={answer} tabIndex={-1}>{t(link.error)}</p> : null}
-        {link.info ? <p className="notice" role="status" ref={answer} tabIndex={-1}>{t(link.info)}</p> : null}
-        <button type="submit" disabled={sending}>{sending ? t("sending") : t("sendLink")}</button>
-      </form>
+      {inCode ? (
+        <CodeEntry verify={verifyCodeAction} resend={resendCodeAction} next={asked.next ?? next} email={email || kept || undefined}
+          initialWait={asked.waitSeconds ?? waitSeconds}
+          different={
+            <form action={async () => {
+              await differentEmailAction();
+              tab.remove();
+              setLast("code");
+              setDismissed(asked.at ?? -1);
+            }}>
+              <button type="submit" className={styles.linkButton}>{t("codeDifferentEmail")}</button>
+            </form>
+          } />
+      ) : (
+        <form className={`stack ${styles.form}`} action={ask} onSubmit={() => setLast("code")} aria-label={t("emailSignIn")}>
+          <input type="hidden" name="next" value={next} />
+          <label>
+            {t("email")}
+            <input ref={emailField} type="email" name="email" autoComplete="email" maxLength={254} required value={email}
+              onChange={(event) => setEmail(event.target.value)} aria-invalid={codeError ? true : undefined} />
+          </label>
+          {codeError ? <p key={asked.at} className="error" role="alert" ref={answer} tabIndex={-1}>{t(codeError)}</p> : null}
+          <button type="submit" disabled={asking}>{asking ? t("sending") : t("continueWithEmail")}</button>
+        </form>
+      )}
 
       <details className={styles.passwordOption}>
         <summary>{t("usePassword")}</summary>
         <p className="muted">{t("passwordHelp")}</p>
-        <form className={`stack ${styles.form}`} action={signInWithPassword} aria-label={t("passwordSignIn")}>
+        <form className={`stack ${styles.form}`} action={signInWithPassword} onSubmit={() => setLast("password")}
+          aria-label={t("passwordSignIn")}>
           <input type="hidden" name="next" value={next} />
           <label>
             {t("email")}
-            <input type="email" name="email" autoComplete="email" maxLength={254} required />
+            <input ref={passwordEmail} type="email" name="email" autoComplete="email" maxLength={254} required value={email}
+              onChange={(event) => setEmail(event.target.value)} aria-invalid={forgotError ? true : undefined}
+              aria-describedby={forgotError ? "forgot-error" : undefined} />
           </label>
           <label>
             {t("password")}
-            <input type="password" name="password" autoComplete="current-password" required />
+            <input ref={passwordField} type="password" name="password" autoComplete="current-password" required
+              aria-invalid={passwordError ? true : undefined} aria-describedby={passwordError ? "password-signin-error" : undefined} />
           </label>
-          {signIn.error ? <p className="error" role="alert">{t(signIn.error)}</p> : null}
+          {passwordError ? <p key={signIn.at} className="error" id="password-signin-error" role="alert">{t(passwordError)}</p> : null}
           <button type="submit" className="secondary" disabled={signingIn}>
             {signingIn ? t("signingIn") : t("signIn")}
+          </button>
+          {forgotError ? <p key={asked.at} className="error" id="forgot-error" role="alert">{t(forgotError)}</p> : null}
+          <button type="button" className={styles.linkButton} disabled={asking} onClick={() => {
+            setLast("forgot");
+            startTransition(() => {
+              // The same code as signing in, asked for the address typed above; it lands on Settings.
+              const data = new FormData();
+              data.set("email", email);
+              data.set("next", next);
+              data.set("forgot", "1");
+              ask(data);
+            });
+          }}>
+            {t("forgotPassword")}
           </button>
         </form>
       </details>
