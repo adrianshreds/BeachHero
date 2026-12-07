@@ -1192,3 +1192,4 @@ rollback;
 \ir media_sweeper.sql
 \ir upload_limits.sql
 \ir media_expiry.sql
+\ir check_in_durations.sql

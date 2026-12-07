@@ -41,10 +41,6 @@ async function totals() {
 }
 const summary = (row: Totals, surfing = 0, filming = 0) =>
   `${row.surfing + surfing} surfing · ${row.filming + filming} behind a camera`;
-function duration(minutes: number) {
-  const hours = minutes / 60;
-  return Number.isInteger(hours) ? `${hours} ${hours === 1 ? "hour" : "hours"}` : `${minutes} minutes`;
-}
 
 // One emailed link for the whole file; later tests reuse the signed-in cookies.
 type Session = { accountId: string; state: Awaited<ReturnType<ReturnType<Page["context"]>["storageState"]>> };
@@ -120,7 +116,10 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   for (const name of BEACHES) {
     assert.equal(await listItem(page, name).textContent(), name + summary(before[IDS[name]]));
   }
-  await page.getByText(`People who checked in during the last ${duration(before.pavones.lifetime_minutes)}`, { exact: true }).waitFor();
+  await page.getByText("Who is checked in right now on Costa Rica’s Pacific coast", { exact: true }).waitFor();
+  await page.getByText("People checked in here right now", { exact: true }).waitFor();
+  await page.getByText("Each person chooses up to 4 hours surfing or 8 hours behind a camera, and can check out sooner.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("combobox").count(), 0, "guests get no duration picker");
   await page.getByRole("link", { name: "Sign in to check in", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: /Check in at|Use my location/ }).count(), 0);
 
@@ -602,6 +601,7 @@ test("HERO-5: keyboard focus survives location, check-in and checkout without du
     const element = document.activeElement as HTMLElement | null;
     if (!element || element === document.body) return "body";
     if (element instanceof HTMLInputElement) return `radio ${element.value}`;
+    if (element instanceof HTMLSelectElement) return `hours ${element.value}`;
     return element.textContent?.trim() ?? element.tagName;
   });
   const tabTo = async (name: string) => {
@@ -649,6 +649,8 @@ test("HERO-5: keyboard focus survives location, check-in and checkout without du
   await tabTo("radio surfing");
   await page.keyboard.press("ArrowRight");
   await expectFocus("radio filming");
+  await page.keyboard.press("Tab");
+  await expectFocus("hours 2");
   await page.keyboard.press("Tab");
   await expectFocus("Check in at Tamarindo");
   hold();
@@ -776,4 +778,137 @@ test("HERO-5: /map opened in a background tab still draws its beaches when the v
   await page.waitForFunction(() => document.querySelectorAll('[aria-label="Map of beaches"] button').length === 5, undefined, { timeout: 8_000 })
     .catch(() => { throw new Error("the five beaches appear once the tab is shown"); });
   assert.equal(await page.getByText(FALLBACK, { exact: true }).count(), 0);
+});
+
+test("HERO-5 timers: pick 1–4 or 1–8 hours by phone and keyboard, count down from the database, end on time, in English and Spanish", { timeout: 120_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const { sql } = fixtures();
+  const browser = await launchTestBrowser(t);
+  const { page, context, accountId } = await signedInPage(browser);
+  const before = await totals();
+  const saved = () => sql(`select coalesce(string_agg(beach_id || ':' || activity || ':' || hours
+    || ':' || round(extract(epoch from expires_at - clock_timestamp()) / 60), ','), '')
+    from beachhero_private.beach_check_ins where account_id = :'id';`, { id: accountId });
+  const region = page.getByRole("region", { name: "Your session" });
+  const status = region.getByRole("status");
+  const hours = region.getByLabel("How long are you staying?");
+  const radio = (name: string) => region.getByRole("radio", { name, exact: true });
+  const choices = () => hours.locator("option").allTextContents();
+  const help = (text: string) => region.getByText(`Only the totals are shown. Your check-in ends after ${text}, or when you check out.`, { exact: true });
+  const timeLeft = (text: string) => region.getByText(`Time left: ${text}`, { exact: true });
+  const tile = (label: string) => page.locator("dl > div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
+  const ready = () => page.waitForFunction(() => !document.querySelector('button[aria-disabled="true"]'));
+
+  await page.goto(`${app}/map?beach=pavones`);
+  await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
+  await page.getByText("People checked in here right now", { exact: true }).waitFor();
+
+  // Phone: two hours to start with, surfing offers 1–4, a camera 1–8.
+  assert.equal(await radio("Surfing").isChecked(), true);
+  assert.equal(await hours.inputValue(), "2");
+  assert.deepEqual(await choices(), ["1 hour", "2 hours", "3 hours", "4 hours"]);
+  await help("2 hours").waitFor();
+  await radio("Behind a camera").tap();
+  assert.equal(await hours.inputValue(), "2", "a valid choice is kept on a role change");
+  assert.deepEqual(await choices(), ["1 hour", "2 hours", "3 hours", "4 hours", "5 hours", "6 hours", "7 hours", "8 hours"]);
+  await hours.selectOption("8");
+  await help("8 hours").waitFor();
+  await radio("Surfing").tap();
+  assert.equal(await hours.inputValue(), "4", "8 hours becomes surfing's maximum");
+  await help("4 hours").waitFor();
+  await radio("Behind a camera").tap();
+  assert.equal(await hours.inputValue(), "4", "and stays 4 when going back");
+  for (const viewport of [{ width: 320, height: 640 }, VIEWPORT]) {
+    await page.setViewportSize(viewport);
+    await assertNoOverflow(page);
+  }
+
+  // Boundaries through the page: camera 8 hours, surfing 4, camera 1. The countdown is the database's expiry.
+  await hours.selectOption("8");
+  await page.getByRole("button", { name: "Check in at Pavones", exact: true }).tap();
+  await status.filter({ hasText: /You are counted at Pavones as behind a camera until \d/ }).waitFor();
+  await timeLeft("8 hours").waitFor();
+  assert.equal(saved(), "pavones:filming:8:480");
+  assert.equal(await tile("Behind a camera").textContent(), String(before.pavones.filming + 1));
+  await radio("Surfing").tap();
+  await page.getByRole("button", { name: "Update or renew at Pavones", exact: true }).tap();
+  await status.filter({ hasText: "as surfing until" }).waitFor();
+  await timeLeft("4 hours").waitFor();
+  assert.equal(saved(), "pavones:surfing:4:240");
+  await radio("Behind a camera").tap();
+  await hours.selectOption("1");
+  await page.getByRole("button", { name: "Update or renew at Pavones", exact: true }).tap();
+  await status.filter({ hasText: "as behind a camera until" }).waitFor();
+  await timeLeft("1 hour").waitFor();
+  assert.equal(saved(), "pavones:filming:1:60");
+  await ready();
+
+  // A tampered choice is refused by the server and nothing changes.
+  await radio("Surfing").tap();
+  await hours.evaluate((select: HTMLSelectElement) => { select.options[select.options.length - 1].value = "5"; select.selectedIndex = select.options.length - 1; });
+  await page.getByRole("button", { name: "Update or renew at Pavones", exact: true }).tap();
+  await region.getByRole("alert").filter({ hasText: "Choose how long: 1 to 4 hours surfing, or 1 to 8 hours behind a camera." }).waitFor();
+  assert.equal(saved(), "pavones:filming:1:60");
+
+  // The countdown follows the database: 90 seconds left reads as 2 minutes, then the check-in ends by itself.
+  sql("update beachhero_private.beach_check_ins set expires_at = clock_timestamp() + interval '90 seconds' where account_id = :'id';", { id: accountId });
+  await page.reload();
+  await timeLeft("2 minutes").waitFor();
+  sql("update beachhero_private.beach_check_ins set expires_at = clock_timestamp() + interval '4 seconds' where account_id = :'id';", { id: accountId });
+  await page.reload();
+  await timeLeft("1 minute").waitFor();
+  // Keyboard: focus waits on "Check out"; when the check-in ends it continues from the status.
+  await region.getByRole("button", { name: "Check out", exact: true }).focus();
+  await status.filter({ hasText: "You are not counted at any beach." }).waitFor({ timeout: 15_000 });
+  assert.equal(await region.getByRole("button", { name: "Check out", exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("role")), "status");
+  assert.equal(await tile("Behind a camera").textContent(), String((await totals()).pavones.filming));
+  assert.equal(await region.getByText(/^Time left/).count(), 0);
+
+  // Keyboard only: arrows choose the role, typing picks the hours, Enter confirms; then Check out.
+  await radio("Surfing").focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await radio("Behind a camera").isChecked(), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await hours.evaluate((select) => select === document.activeElement), true);
+  await page.keyboard.type("6");
+  assert.equal(await hours.inputValue(), "6");
+  await help("6 hours").waitFor();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await radio("Surfing").isChecked(), true);
+  assert.equal(await hours.inputValue(), "4");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("1");
+  assert.equal(await hours.inputValue(), "1");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await timeLeft("1 hour").waitFor();
+  assert.equal(saved(), "pavones:surfing:1:60");
+  await ready();
+  await region.getByRole("button", { name: "Check out", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
+  assert.equal(saved(), "");
+
+  // Spanish: the same choices, help and countdown, localized.
+  await context.addCookies([{ name: "bh-locale", value: "es-CR", url: app }]);
+  await page.reload();
+  const es = page.getByRole("region", { name: "Su sesión" });
+  const horas = es.getByLabel("¿Cuánto tiempo se quedará?");
+  await page.getByText("Personas con presencia registrada aquí en este momento", { exact: true }).waitFor();
+  assert.equal(await horas.inputValue(), "2");
+  assert.deepEqual(await horas.locator("option").allTextContents(), ["1 hora", "2 horas", "3 horas", "4 horas"]);
+  await es.getByText("Solo se muestran los totales. Su registro vence después de 2 horas o cuando retire su presencia.", { exact: true }).waitFor();
+  await es.getByRole("radio", { name: "Con cámara", exact: true }).tap();
+  await horas.selectOption("8");
+  await es.getByRole("button", { name: "Registrar su presencia en Pavones", exact: true }).tap();
+  await es.getByText("Tiempo restante: 8 horas", { exact: true }).waitFor();
+  await es.getByRole("status").filter({ hasText: "está registrada como «con cámara» hasta las" }).waitFor();
+  assert.equal(saved(), "pavones:filming:8:480");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await assertNoOverflow(page);
+  await es.getByRole("button", { name: "Retirar su presencia", exact: true }).tap();
+  await es.getByRole("status").filter({ hasText: "Su presencia no está registrada en ninguna playa." }).waitFor();
+  assert.equal(saved(), "");
 });

@@ -418,7 +418,7 @@ export const messages = {
   // Beach map and check-in
   mapTitle: ["Beach activity · BeachHero", "Actividad en las playas · BeachHero"],
   noBeaches: ["No beaches are listed yet.", "Aún no hay playas en la lista."],
-  mapHelp: ["Recent check-ins on Costa Rica’s Pacific coast", "Registros recientes de presencia en la costa del Pacífico de Costa Rica"],
+  mapHelp: ["Who is checked in right now on Costa Rica’s Pacific coast", "Presencia registrada en este momento en la costa del Pacífico de Costa Rica"],
   countsUnavailable: ["Counts unavailable", "Totales no disponibles"],
   surfingOne: ["{count} surfing", "{count} surfeando"],
   surfingOther: ["{count} surfing", "{count} surfeando"],
@@ -428,11 +428,10 @@ export const messages = {
   hourOther: ["{count} hours", "{count} horas"],
   minuteOne: ["{count} minute", "{count} minuto"],
   minuteOther: ["{count} minutes", "{count} minutos"],
-  limitedTime: ["a limited time", "un tiempo limitado"],
   mapCredit: ["Beach positions are estimates from {source}.", "Las ubicaciones de las playas se estimaron con datos de {source}."],
   mapCreditLink: ["© OpenStreetMap contributors", "© colaboradores de OpenStreetMap"],
-  recentCheckInsSince: ["People who checked in during the last {duration}", "Personas que se registraron en el período más reciente ({duration})"],
-  recentCheckIns: ["Recent check-ins", "Registros recientes"],
+  activeCheckIns: ["People checked in here right now", "Personas con presencia registrada aquí en este momento"],
+  activeCheckInsHelp: ["Each person chooses up to 4 hours surfing or 8 hours behind a camera, and can check out sooner.", "Cada persona elige hasta 4 horas surfeando u 8 horas con cámara, y puede retirar su presencia antes."],
   surfing: ["Surfing", "Surfeando"],
   filming: ["Behind a camera", "Con cámara"],
   recentCheckInsFailed: ["Could not load recent check-ins.", "No se pudieron cargar los registros recientes."],
@@ -466,10 +465,14 @@ export const messages = {
   checkInMove: ["Move to {beach}", "Cambiar a {beach}"],
   checkIn: ["Check in at {beach}", "Registrar su presencia en {beach}"],
   checkInPrivacy: ["Only the totals are shown. Your check-in ends after {duration}, or when you check out.", "Solo se muestran los totales. Su registro vence después de {duration} o cuando retire su presencia."],
+  checkInDuration: ["How long are you staying?", "¿Cuánto tiempo se quedará?"],
+  timeLeft: ["Time left: {time}", "Tiempo restante: {time}"],
+  checkInEnded: ["Your check-in has ended. Updating…", "Su registro terminó. Actualizando…"],
   checkingOut: ["Checking out…", "Retirando su presencia…"],
   checkOut: ["Check out", "Retirar su presencia"],
   checkInFailed: ["That did not save. Your count has not changed. Try again.", "No se guardó el registro. El total sigue igual. Intente de nuevo."],
   chooseActivity: ["Choose surfing or behind a camera.", "Elija si está surfeando o con cámara."],
+  chooseDuration: ["Choose how long: 1 to 4 hours surfing, or 1 to 8 hours behind a camera.", "Elija la duración: de 1 a 4 horas surfeando o de 1 a 8 horas con cámara."],
   checkOutFailed: ["Could not check out. You are still counted. Try again.", "No se pudo retirar su presencia. Todavía se le incluye en el total. Intente de nuevo."],
   mostShakas: ["Most shakas · Last 12 hours", "Más Shakas · Últimas 12 horas"],
   highlightFailed: ["Could not load the shaka highlight.", "No se pudo cargar la captura destacada por Shakas."],
@@ -517,6 +520,16 @@ export function formatDuration(locale: Locale, minutes: number) {
   return minutes !== 0 && Number.isInteger(hours)
     ? plural(locale, hours, "hourOne", "hourOther")
     : plural(locale, minutes, "minuteOne", "minuteOther");
+}
+
+/** "1 hour and 5 minutes": whole hours and the minutes left over, a zero part left out. */
+export function formatHoursMinutes(locale: Locale, totalMinutes: number) {
+  const hours = Math.floor(totalMinutes / 60), minutes = totalMinutes % 60;
+  const parts = [
+    ...(hours ? [plural(locale, hours, "hourOne", "hourOther")] : []),
+    ...(minutes || !hours ? [plural(locale, minutes, "minuteOne", "minuteOther")] : []),
+  ];
+  return formatList(locale, parts);
 }
 
 export function formatList(locale: Locale, values: string[]) {
