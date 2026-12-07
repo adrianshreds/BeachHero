@@ -1,38 +1,23 @@
-// HERO-5 check-ins against a disposable local stack. Synthetic accounts only.
-// Writes are limited to the accounts made here; settings are changed only inside
-// rolled-back transactions; totals are compared with what was there before.
-// Env: NEXT_PUBLIC_SUPABASE_URL, a publishable key, SUPABASE_SERVICE_ROLE_KEY
-// and SUPABASE_DB_URL.
+// HERO-5 check-ins on a disposable plain PostgreSQL. Synthetic accounts only.
+// Settings are changed only inside rolled-back transactions; totals are compared with what was there before.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
-import { signInFixtureByEmail } from "./lib/email-auth.mts";
-import { loopbackOrigin, pinnedFetch } from "./lib/integration-url-policy.mts";
-import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+import { startStack, type Stack } from "./lib/stack.mts";
 
-const url = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
-const publicKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
-const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-assert.ok(publicKey && serviceKey, "Local Supabase keys are required");
-const sql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
-const options = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(url) } };
-const admin = createClient(url, serviceKey, options);
-const guest = createClient(url, publicKey, options);
+let stack: Stack;
+let sql: Stack["sql"];
+type Client = ReturnType<Stack["client"]["anon"]>;
+let guest: Client;
+let admin: Client;
 
-type Actor = { id: string; client: SupabaseClient };
+type Actor = { id: string; client: Client };
 const created: string[] = [];
 
 async function actor(): Promise<Actor> {
-  const email = `hero-5-${randomUUID()}@example.test`;
-  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
-  assert.ifError(error);
-  assert.ok(data.user);
-  created.push(data.user.id);
-  const client = createClient(url, publicKey, options);
-  await signInFixtureByEmail(admin, client, email);
-  return { id: data.user.id, client };
+  const account = await stack.createAccount("hero-5");
+  created.push(account.id);
+  return { id: account.id, client: stack.client.account(account.id) };
 }
 
 type Row = { beach_id: string; surfing: number; filming: number; lifetime_minutes: number };
@@ -49,23 +34,31 @@ async function counts(beach: string) {
 let baseline: Record<string, Row>;
 const total = (all: Record<string, Row>) => Object.values(all).reduce((sum, row) => sum + row.surfing + row.filming, 0);
 const rows = (id: string) => Number(sql("select count(*) from beachhero_private.beach_check_ins where account_id = :'id';", { id }));
-const mine = async (client: SupabaseClient) => {
+const mine = async (client: Client) => {
   const { data, error } = await client.rpc("my_beach_check_in");
   assert.ifError(error);
   return (data as { beach_id: string; activity: string; expires_at: string }[])[0];
 };
-const checkIn = (client: SupabaseClient, beach: string, activity: string) =>
+const checkIn = (client: Client, beach: string, activity: string) =>
   client.rpc("check_in_to_beach", { p_beach_id: beach, p_activity: activity });
 
 let first: Actor;
 let second: Actor;
 before(async () => {
+  stack = await startStack();
+  sql = stack.sql;
+  guest = stack.client.anon();
+  admin = stack.client.admin();
   baseline = await totals();
   first = await actor();
   second = await actor();
 });
 after(async () => {
-  for (const id of created) await deleteAccountAndMedia(admin, id);
+  try {
+    for (const id of created) await deleteAccountAndMedia(stack.operator, stack.store, id);
+  } finally {
+    await stack?.stop();
+  }
 });
 
 test("HERO-5: guests read two totals per beach and nothing else", async () => {
@@ -147,9 +140,9 @@ test("HERO-5: an operator can change the lifetime within bounds; clients cannot"
   // One rolled-back transaction: nothing outside it ever sees the new value.
   const seconds = sql(`begin;
     update beachhero_private.check_in_settings set lifetime = interval '45 minutes';
-    set local request.jwt.claim.sub = :'id';
+    select set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub', :'id'::text)::text, true);
     select round(extract(epoch from public.check_in_to_beach('tamarindo', 'surfing') - pg_catalog.clock_timestamp()));
-    rollback;`, { id: first.id });
+    rollback;`, { id: first.id }).split("\n").at(-1);
   assert.ok(Math.abs(Number(seconds) - 45 * 60) < 5, `45 minute check-in, got ${seconds}`);
   assert.throws(() => sql(`begin; update beachhero_private.check_in_settings set lifetime = interval '2 days'; rollback;`, {}),
     /check constraint/i);

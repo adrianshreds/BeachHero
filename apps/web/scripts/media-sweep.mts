@@ -2,11 +2,11 @@
 // row) and stale temp files. Dry run unless --apply. Run hourly by deploy/media/beachhero-media-sweep.timer.
 //
 //   BEACHHERO_MEDIA_ROOT        media directory (default /var/lib/beachhero/media)
-//   BEACHHERO_SWEEP_DB_URL      a read-only login for the beachhero database (never printed)
+//   BEACHHERO_SWEEP_DB_URL      the bh_sweep login (db/provision-roles.sql; may only call media_object_registered; never printed)
 //   --older-than-minutes N      only files older than N minutes (default 60, at least 10)
 //   --apply                     delete; without it the script only reports what it would delete
 //
-// A file is "known" when storage.objects has its id. Files in quarantine are never touched here:
+// A file is "known" when media_object_registered(id) is true. Files in quarantine are never touched here:
 // they leave only through the delete flow.
 import { Pool } from "pg";
 import { assertPrivateRoot, createObjectStore, type ObjectKind } from "../src/lib/storage/object-store.ts";
@@ -32,7 +32,7 @@ try {
   await pool.query("select 1");
   const known = async (_kind: ObjectKind, id: string) => {
     const { rows } = await pool.query<{ found: boolean }>(
-      "select exists (select 1 from storage.objects where id = $1 and bucket_id = 'media') as found", [id]);
+      "select beachhero_private.media_object_registered($1::uuid) as found", [id]);
     return rows[0]?.found === true;
   };
   const count = await createObjectStore(root).sweep(known, minutes * 60_000, { dryRun: !apply });

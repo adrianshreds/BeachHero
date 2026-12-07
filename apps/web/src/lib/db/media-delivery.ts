@@ -76,6 +76,8 @@ async function lookupDelivery(visitor: Db, id: string, signal: AbortSignal, deps
       store, kind: "original", id: row.id, contentType: target.content_type, length,
       etag: strongEtag(row.etag) ?? undefined,
       validator: renditionValidator(target.delivery_key, target.revision, length),
+      // A moderator's review of a hidden item reads the file where the hide moved it.
+      quarantined: target.audience === "moderator",
     }) };
   }
 

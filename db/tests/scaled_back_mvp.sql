@@ -1230,3 +1230,5 @@ rollback;
 \ir hosted_identity_gateway.sql
 
 \ir object_file_flows.sql
+
+\ir media_sweeper.sql
