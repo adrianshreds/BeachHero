@@ -5,7 +5,7 @@ import type { Inset } from "./surf-style";
 export const PHONE_QUERY = "(max-width: 760px)";
 const CARD_MARGIN = 16;
 const CARD_GAP = 12;
-const PHONE_SHEET = 372;
+const PHONE_SHEET = 416;
 
 export function previewInset(mapWidth: number): Inset {
   if (typeof window !== "undefined" && window.matchMedia(PHONE_QUERY).matches) return { right: 0, bottom: PHONE_SHEET };

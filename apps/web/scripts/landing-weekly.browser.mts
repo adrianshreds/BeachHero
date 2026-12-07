@@ -22,6 +22,25 @@ async function active(element: Locator) {
   return element.evaluate((node) => document.activeElement === node);
 }
 
+// With a clip open the preview is at its tallest: it stays on the map and no beach button is under it.
+async function assertCardClear(page: Page, where: string) {
+  await page.waitForFunction(() => {
+    const map = document.querySelector(".landing-map")!.getBoundingClientRect();
+    const card = document.querySelector("#landing-beach-preview")!.getBoundingClientRect();
+    const pins = [...document.querySelectorAll(".landing-map-pin")].map((button) => button.getBoundingClientRect());
+    return card.top >= map.top - 0.5 && card.bottom <= map.bottom + 0.5 && card.left >= map.left - 0.5 && card.right <= map.right + 0.5
+      && pins.length === 5 && pins.every((box) => box.right <= card.left || box.left >= card.right || box.bottom <= card.top || box.top >= card.bottom);
+  }, undefined, { timeout: 5_000 }).catch(async () => {
+    if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/card-${where.replace(/\W+/g, "-")}.png` });
+    const boxes = await page.evaluate(() => {
+      const round = (box: DOMRect) => [box.left, box.top, box.right, box.bottom].map(Math.round);
+      return { map: round(document.querySelector(".landing-map")!.getBoundingClientRect()), card: round(document.querySelector("#landing-beach-preview")!.getBoundingClientRect()),
+        pins: [...document.querySelectorAll(".landing-map-pin")].map((button) => round(button.getBoundingClientRect())) };
+    });
+    throw new Error(`The preview covers no beach button, ${where}: ${JSON.stringify(boxes)}`);
+  });
+}
+
 async function clipIs(page: Page, beach: string, id: string) {
   await name(page).filter({ hasText: beach }).waitFor();
   assert.equal(await video(page).count(), 1);
@@ -105,6 +124,13 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
   });
   async function tapAdjacentPin(id: string, edge: "top" | "bottom") {
     const button = pin(page, id);
+    // The map refits after a viewport change and the labels move: wait until they stop.
+    await page.waitForFunction(async () => {
+      const read = () => [...document.querySelectorAll(".landing-map-pin")].map((pin) => { const box = pin.getBoundingClientRect(); return `${box.x},${box.y}`; }).join("|");
+      const first = read();
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return document.querySelectorAll(".landing-map-pin").length === 5 && first === read();
+    }, undefined, { timeout: 5_000 });
     await button.scrollIntoViewIfNeeded();
     const box = await button.boundingBox();
     assert.ok(box && box.width >= 44 && box.height >= 44);
@@ -112,6 +138,11 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
   }
   await tapAdjacentPin("dominical", "bottom");
   await clipIs(page, "Playa Dominical", dominical);
+  await assertCardClear(page, "on a phone");
+  await page.setViewportSize({ width: 320, height: 750 });
+  await assertCardClear(page, "on the narrowest phone");
+  await page.setViewportSize(PHONE);
+  await assertCardClear(page, "back on a phone");
   await panel(page).getByText("En reproducción · Playa Dominical", { exact: true }).waitFor();
   const previous = await video(page).elementHandle();
   assert.ok(previous);
@@ -324,7 +355,8 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
     await page.locator(".landing-location [role='status']").filter({ hasText: expected }).waitFor();
     assert.equal(await calls(), index + 2);
     assert.equal(await page.locator(".landing-map button[aria-pressed='true']").count(), 0);
-    assert.equal(await page.locator(".landing-map-pin").count(), 5);
+    // The map refits the whole coast after a failed lookup, and the labels return with it.
+    await page.waitForFunction(() => document.querySelectorAll(".landing-map-pin").length === 5);
     assert.equal(await video(page).count(), 0);
   }
   await page.evaluate(() => { (window as unknown as { locationFixture: { mode: string } }).locationFixture.mode = "pending"; });
@@ -542,7 +574,8 @@ test("HERO-10: after the map zooms, no hidden beach takes focus and the map neve
     await pin(page, "dominical").waitFor();
     assert.ok((await mapsState(page)).zooms.some((zoom) => zoom >= 10), "the map zoomed in on the beach");
     // Zoomed in, the far beaches are out of sight: they have no button, not an invisible one that can take focus.
-    assert.ok(await page.locator(".landing-map-pin").count() < 5, "beaches out of sight have no button");
+    await page.waitForFunction(() => document.querySelectorAll(".landing-map-pin").length < 5, undefined, { timeout: 5_000 })
+      .catch(() => { throw new Error("beaches out of sight have no button"); });
     const checkFrame = async () => {
       const frame = await page.locator(".landing-map").evaluate((element) => ({ left: element.scrollLeft, top: element.scrollTop,
         body: document.querySelector(".landing-map-body")?.scrollTop ?? 0 }));
@@ -591,5 +624,6 @@ test("HERO-10: a map that never loads or never draws shows the list, and focus d
   assert.ok(await active(pin(page, "uvita")));
   await page.evaluate(() => window.gm_authFailure?.());
   await page.getByText(UNAVAILABLE, { exact: true }).waitFor();
-  assert.ok(await active(page.locator("#landing-beaches-heading")), "focus moves to the heading, not the top of the page");
+  await page.waitForFunction(() => document.activeElement?.id === "landing-beaches-heading", undefined, { timeout: 5_000 })
+    .catch(() => { throw new Error("focus moves to the heading, not the top of the page"); });
 });

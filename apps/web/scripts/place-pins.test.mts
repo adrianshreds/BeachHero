@@ -61,7 +61,7 @@ test("a lone beach keeps its label beside its point", () => {
 test("fit padding leaves room for what covers the map, and the zoom buttons move with their side", () => {
   assert.deepEqual(fitPadding(1152), { top: 36, right: 52, bottom: 36, left: 28 });
   assert.deepEqual(fitPadding(1152, { right: 400, bottom: 0 }, "left"), { top: 36, right: 28 + 400, bottom: 36, left: 52 });
-  assert.deepEqual(fitPadding(390, { right: 0, bottom: 372 }, "left"), { top: 36, right: 28, bottom: 36 + 372, left: 52 });
+  assert.deepEqual(fitPadding(390, { right: 0, bottom: 416 }, "left"), { top: 36, right: 28, bottom: 36 + 416, left: 52 });
 });
 
 test("a chosen beach is centred in the part of the map nothing covers", () => {
