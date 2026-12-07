@@ -1,97 +1,97 @@
+import { getLocale } from "@/lib/i18n/server";
+import { translations } from "@/lib/i18n/messages";
 import Link from "next/link";
-import { BeachCard } from "@/components/beach-card";
-import { BrandMark } from "@/components/brand-mark";
-import { getActiveBeaches } from "@/data/beaches";
+import { LandingBeachMap } from "@/components/landing-beach-map";
+import { mapsKey } from "@/lib/maps/key";
+import { LandingPhoto } from "@/components/landing-photo";
+import { formatDate } from "@/lib/beaches";
+import { latestCaptures, weeklyBeachClips } from "@/lib/landing";
+import { createClient } from "@/lib/db/server";
+import "./landing.css";
 
-export default function HomePage() {
-  const featured = getActiveBeaches().slice(0, 3);
+export default async function Home() {
+  const locale = await getLocale();
+  const t = translations(locale);
+  const db = await createClient();
+  const [{ captures, failed }, weekly] = await Promise.all([latestCaptures(db), weeklyBeachClips(db)]);
 
   return (
-    <main>
-      <section className="border-b border-zinc-200 bg-white">
-        <div className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-14 sm:px-6 sm:py-20">
-          <div className="flex items-center gap-3">
-            <BrandMark size={56} priority />
-            <p className="text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl">
-              BeachHero
-            </p>
-          </div>
-          <h1 className="max-w-3xl text-4xl font-semibold tracking-tight text-zinc-900 sm:text-5xl">
-            Find your surf media. Photographers keep the credit.
-          </h1>
-          <p className="max-w-2xl text-base leading-7 text-zinc-600 sm:text-lg">
-            BeachHero connects local surfers and surf photographers. On the web
-            MVP, surfers log sessions manually — self-reported, not
-            GPS-verified. Photographers manage Surf Drops and uploads; private
-            footage stays private until explicitly authorized. Native geofencing
-            is a future option, not available here.
-          </p>
-          <div className="flex flex-col gap-3 sm:flex-row">
-            <Link
-              href="/beaches"
-              className="inline-flex items-center justify-center rounded-md bg-zinc-900 px-5 py-3 text-sm font-medium text-zinc-50 hover:bg-zinc-800"
-            >
-              Browse beaches
-            </Link>
-            <Link
-              href="/sign-in"
-              className="inline-flex items-center justify-center rounded-md border border-zinc-300 bg-white px-5 py-3 text-sm font-medium text-zinc-900 hover:bg-zinc-100"
-            >
-              Sign in
-            </Link>
-          </div>
-        </div>
-      </section>
-
-      <section className="mx-auto grid max-w-5xl gap-10 px-4 py-12 sm:px-6 lg:grid-cols-2">
-        <div className="space-y-3">
-          <h2 className="text-xl font-semibold text-zinc-900">For surfers</h2>
-          <p className="text-sm leading-6 text-zinc-600">
-            Log self-reported surf sessions in the browser, then confirm whether
-            you surfed. SurfHero hours only count after moderator eligibility
-            review — never from a find-footage request alone. Private Your
-            Footage candidates appear only after photographer authorization.
-          </p>
-        </div>
-        <div className="space-y-3">
-          <h2 className="text-xl font-semibold text-zinc-900">
-            For photographers
-          </h2>
-          <p className="text-sm leading-6 text-zinc-600">
-            Sign in to Studio to create Surf Drops, upload media to private
-            storage, and wait for moderation before anything becomes public.
-            Beach/time overlap never auto-publishes private media or verifies
-            identity.
-          </p>
-        </div>
-      </section>
-
-      <section className="border-t border-zinc-200 bg-white">
-        <div className="mx-auto max-w-5xl space-y-6 px-4 py-12 sm:px-6">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-            <div>
-              <h2 className="text-2xl font-semibold tracking-tight text-zinc-900">
-                Supported sample beaches
-              </h2>
-              <p className="mt-1 text-sm text-zinc-500">
-                Development sample catalog for layout and routing. Not a live
-                production directory.
-              </p>
+    <div className="coastal-landing">
+      <div className="landing-width landing-content">
+        <section className="landing-hero" id="landing-hero" aria-labelledby="landing-title" tabIndex={-1}>
+          <div className="landing-hero-copy">
+            <p className="landing-coast">{t("landingCoast")}</p>
+            <h1 id="landing-title"><span>{t("heroFirst")}</span>{" "}<span>{t("heroSecond")}</span></h1>
+            <p className="landing-intro">{t("heroHelp")}</p>
+            <div className="landing-actions">
+              <Link className="landing-open-app" href="/gallery">
+                {t("heroAction")} <span aria-hidden="true">→</span>
+              </Link>
+              <Link className="landing-share" href="/upload" prefetch={false}>{t("landingShare")}</Link>
             </div>
-            <Link
-              href="/beaches"
-              className="text-sm font-medium text-zinc-900 underline-offset-4 hover:underline"
-            >
-              Full directory
-            </Link>
+            <p className="landing-guest-note">{t("guestBrowse")}</p>
           </div>
-          <div className="grid gap-4 md:grid-cols-3">
-            {featured.map((beach) => (
-              <BeachCard key={beach.id} beach={beach} />
-            ))}
+          <figure className="landing-poster">
+            <div className="landing-print">
+              {/* eslint-disable-next-line @next/next/no-img-element -- fixed, pre-optimized and responsive local source */}
+              <img src="/landing/beachhero-poster-640.webp"
+                srcSet="/landing/beachhero-poster-640.webp 640w, /landing/beachhero-poster-1280.webp 1280w"
+                sizes="(max-width: 675px) 77vw, (max-width: 1380px) 38vw, 515px"
+                width={1280} height={1809} alt={t("landingPosterAlt")} fetchPriority="high" />
+            </div>
+          </figure>
+        </section>
+
+        <LandingBeachMap beaches={weekly.beaches} failed={weekly.failed} apiKey={mapsKey()} />
+
+        <section className="landing-latest" aria-labelledby="latest-heading">
+          <h2 id="latest-heading">{t("latestCaptures")}</h2>
+          {failed ? (
+            <div className="landing-message">
+              <p role="alert">{t("latestFailed")}</p>
+              {/* A full document request, so the retry always queries again. */}
+              {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+              <a href="/">{t("tryAgain")}</a>
+            </div>
+          ) : captures.length === 0 ? (
+            <div className="landing-message">
+              <p>{t("latestEmpty")}</p>
+            </div>
+          ) : (
+            <ul className="coastal-captures">
+              {captures.map((capture) => (
+                <li key={capture.id}>
+                  <Link className="coastal-capture" href={`/media/${capture.id}`} prefetch={false}>
+                    {capture.kind === "photo" ? (
+                      <LandingPhoto src={`/api/media/${capture.id}?preview=card`} />
+                    ) : (
+                      // Wait until the visitor opens the clip before requesting any video bytes.
+                      <span className="coastal-capture-media coastal-capture-clip">
+                        <span className="coastal-play" aria-hidden="true" />
+                        <span className="coastal-capture-status">{t("watchClip")}</span>
+                      </span>
+                    )}
+                    <div className="coastal-capture-text">
+                      <span className="coastal-media-kind">{capture.kind === "clip" ? t("clip") : t("photo")}</span>
+                      <h3>{capture.beaches.name}</h3>
+                      <time dateTime={capture.captured_on}>{formatDate(capture.captured_on, locale)}</time>
+                      {capture.caption ? <span className="coastal-capture-caption">{capture.caption}</span> : null}
+                    </div>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="panel landing-publish" aria-labelledby="landing-publish-title">
+          <div className="workspace-heading">
+            <h2 id="landing-publish-title">{t("shotSession")}</h2>
+            <p>{t("shotSessionHelp")}</p>
           </div>
-        </div>
-      </section>
-    </main>
+          <Link className="button secondary" href="/upload" prefetch={false}>{t("publishCapture")}</Link>
+        </section>
+      </div>
+    </div>
   );
 }

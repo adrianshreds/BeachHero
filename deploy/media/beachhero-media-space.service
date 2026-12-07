@@ -1,0 +1,22 @@
+# Fails (and shows in `systemctl --failed` and the journal) when the media filesystem is below its free-space reserve.
+# A failure starts beachhero-alert@.service, which emails the operator (BEACHHERO_ALERT_EMAIL).
+[Unit]
+Description=BeachHero media disk space check
+
+OnFailure=beachhero-alert@%n.service
+
+[Service]
+Type=oneshot
+User=beachhero
+Group=beachhero
+Environment=BEACHHERO_MEDIA_ROOT=/var/lib/beachhero/media
+WorkingDirectory=/opt/beachhero/current/apps/web
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/media-root-check.mts --space-only --min-free-percent 25
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/beachhero/media
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+UMask=0077

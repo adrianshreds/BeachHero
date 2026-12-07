@@ -1,57 +1,46 @@
-import type { Metadata } from "next";
-import Link from "next/link";
-import { PageHeader } from "@/components/page-header";
+import { CONTACT_EMAIL } from "@/lib/contact";
+import { pageTitle } from "@/lib/i18n/page-title";
+import { getTranslations } from "@/lib/i18n/server";
+import { DRAFT_RETENTION_DAYS } from "@/lib/media/rules";
 
-export const metadata: Metadata = {
-  title: "Privacy",
-  description: "Provisional BeachHero privacy summary for the web MVP.",
-};
-
-export default function PrivacyPage() {
+// The one place that says what is kept and for how long. The retention numbers come from the same
+// constants the timers and the upload page use.
+export default async function PrivacyPage() {
+  const t = await getTranslations();
+  const sections = [
+    ["privacyKeepHeading", "privacyKeepBody"],
+    ["privacyDeviceHeading", "privacyDeviceBody"],
+    ["privacyServicesHeading", "privacyServicesBody"],
+    ["privacyDraftsHeading", "privacyDraftsBody"],
+    ["privacyPublishedHeading", "privacyPublishedBody"],
+    ["privacyRemovalHeading", "privacyRemovalBody"],
+    ["privacyBackupsHeading", "privacyBackupsBody"],
+    ["privacyContactHeading", "privacyContactBody"],
+  ] as const;
   return (
-    <main className="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6 sm:py-12 space-y-8">
-      <PageHeader
-        eyebrow="BeachHero"
-        title="Privacy"
-        description="Provisional summary for the web MVP. This is not a final legal policy."
-      />
-      <section aria-labelledby="privacy-principles" className="max-w-2xl space-y-3">
-        <h2 id="privacy-principles" className="text-lg font-semibold text-zinc-900">
-          Principles we build to
-        </h2>
-        <ul className="list-disc space-y-2 pl-5 text-sm leading-6 text-zinc-600">
-          <li>No live attendance, real-time location, or public GPS trails.</li>
-          <li>
-            Web surf sessions are manual and self-reported. The web app does
-            not track you in the background.
-          </li>
-          <li>
-            Private visit evidence and private media match candidates are never
-            published.
-          </li>
-          <li>
-            Public rankings show aggregate fields only, never individual
-            session times.
-          </li>
-          <li>Footage matching is opt-in and claims need independent review.</li>
-        </ul>
-      </section>
-      <section aria-labelledby="privacy-status" className="max-w-2xl space-y-3">
-        <h2 id="privacy-status" className="text-lg font-semibold text-zinc-900">
-          Status
-        </h2>
-        <p className="text-sm leading-6 text-zinc-600">
-          Account, data retention, and deletion details will be finalized
-          before any pilot. The public beach directory still uses development
-          sample spots; rankings and studio beaches come from live Supabase
-          where configured.
-        </p>
-      </section>
-      <p>
-        <Link href="/" className="text-sm font-medium text-zinc-900 underline underline-offset-2">
-          Back to home
-        </Link>
-      </p>
-    </main>
+    <section className="panel account-sheet stack" aria-labelledby="privacy-heading">
+      <div className="workspace-heading">
+        <h1 id="privacy-heading">{t("privacy")}</h1>
+        <p className="muted">{t("privacyHelp")}</p>
+      </div>
+      {sections.map(([heading, body]) => (
+        <div key={heading}>
+          <h2>{t(heading)}</h2>
+          <p>{t(body, { days: DRAFT_RETENTION_DAYS, email: CONTACT_EMAIL })}</p>
+          {heading === "privacyServicesHeading" && (
+            <p>
+              <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">{t("privacyGoogleLink")}</a>
+            </p>
+          )}
+          {heading === "privacyContactHeading" && (
+            <p>
+              <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
+            </p>
+          )}
+        </div>
+      ))}
+    </section>
   );
 }
+
+export const generateMetadata = () => pageTitle("titlePrivacy");

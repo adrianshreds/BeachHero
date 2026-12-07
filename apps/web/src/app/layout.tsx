@@ -1,49 +1,63 @@
-import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
-import { Suspense } from "react";
-import { OfflineNotice } from "@/components/offline-notice";
-import { SiteFooter } from "@/components/site-footer";
-import { SiteHeader } from "@/components/site-header";
+import type { Metadata, Viewport } from "next";
+import Link from "next/link";
+import { LanguageSwitch } from "@/components/language-switch";
+import { LocaleProvider } from "@/lib/i18n/client";
+import { translations } from "@/lib/i18n/messages";
+import { getLocale, getTranslations } from "@/lib/i18n/server";
+import { loginPath } from "@/lib/auth-links";
+import { getViewer } from "@/lib/auth";
 import "./globals.css";
+import "./coastal.css";
 
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: "BeachHero", description: (await getTranslations())("description") };
+}
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
+export const viewport: Viewport = { width: "device-width", initialScale: 1 };
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
-
-export const metadata: Metadata = {
-  title: {
-    default: "BeachHero",
-    template: "%s · BeachHero",
-  },
-  description:
-    "Connect surfers and photographers with manual surf logging, moderated galleries, and privacy-first media discovery.",
-  icons: {
-    icon: [{ url: "/brand/beachhero-b.png", type: "image/png" }],
-    apple: [{ url: "/brand/beachhero-b.png", type: "image/png" }],
-  },
-};
-
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const [{ user, isModerator }, locale] = await Promise.all([getViewer(), getLocale()]);
+  const t = translations(locale);
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="flex min-h-full flex-col bg-zinc-50 text-zinc-900">
-        <Suspense fallback={<header className="border-b border-zinc-200 bg-zinc-50 h-14" />}>
-          <SiteHeader />
-        </Suspense>
-        <OfflineNotice />
-        <div className="flex flex-1 flex-col">{children}</div>
-
-        <SiteFooter />
+    <html lang={locale}>
+      <body>
+        <LocaleProvider locale={locale}>
+          <a className="coastal-skip site-landing-skip" href="#landing-hero">{t("skip")}</a>
+          <a className="coastal-skip site-skip" href="#main-content">{t("skip")}</a>
+          <header className="site">
+            <div className="site-brand-row">
+              <Link href="/" className="brand">
+                {/* eslint-disable-next-line @next/next/no-img-element -- local brand rendition at a fixed size */}
+                <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
+              </Link>
+              <LanguageSwitch />
+            </div>
+            <nav aria-label={t("mainNav")}>
+              <Link href="/gallery" className="site-gallery-link">{t("findFootage")}</Link>
+              <Link href="/map" prefetch={false}>{t("beachActivity")}</Link>
+              {user ? (
+                <>
+                  <Link href="/upload">{t("publishCapture")}</Link>
+                  <Link href="/me">{t("myUploads")}</Link>
+                  <Link href="/settings">{t("settings")}</Link>
+                  {isModerator ? <Link href="/mod">{t("reports")}</Link> : null}
+                  <form action="/auth/signout" method="post">
+                    <button type="submit" className="secondary">
+                      {t("signOut")}
+                    </button>
+                  </form>
+                </>
+              ) : (
+                <>
+                  <Link href="/upload" className="site-landing-publish" prefetch={false}>{t("publishCapture")}</Link>
+                  <Link href={loginPath("/gallery")}>{t("navSignIn")}</Link>
+                </>
+              )}
+            </nav>
+          </header>
+          <main id="main-content" tabIndex={-1}>{children}</main>
+          <footer className="site-footer"><Link href="/privacy">{t("privacy")}</Link></footer>
+        </LocaleProvider>
       </body>
     </html>
   );

@@ -1,0 +1,78 @@
+.layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; align-items: start; }
+.column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; align-content: start; }
+.mapArea { display: grid; gap: 8px; min-width: 0; }
+.map {
+  height: clamp(380px, 56vh, 480px);
+  overflow: hidden;
+  border: 1px solid var(--coastal-line);
+  border-radius: var(--coastal-panel-radius);
+  background: var(--coastal-surface);
+}
+.mapNotice { margin: 0; }
+
+/* Two columns on phones keep the quick view close to the map. */
+.beaches { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.beaches a {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  height: 100%;
+  min-height: 52px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--coastal-line);
+  border-radius: var(--coastal-radius);
+  background: var(--coastal-paper);
+  color: var(--coastal-ink);
+  text-decoration: none;
+}
+.beaches a[aria-current] { border: 2px solid var(--coastal-link); background: #e1f3ef; }
+.beaches span { font-size: 13px; color: var(--coastal-ink); }
+.credit { margin: 0; font-size: 12px; }
+
+.counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.counts > div {
+  display: flex;
+  flex-direction: column-reverse;
+  padding: 14px;
+  border: 1px solid var(--coastal-line);
+  border-radius: var(--coastal-radius);
+  background: var(--coastal-paper);
+}
+.counts > div:first-child { background: var(--coastal-seafoam); }
+.counts dt { font-size: 13px; font-weight: 600; }
+.counts dd { margin: 0; font-size: 32px; font-weight: 700; line-height: 1.1; }
+
+.highlight, .checkIn { display: grid; gap: 10px; min-width: 0; }
+.highlightLink { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; align-items: center; color: var(--coastal-ink); text-decoration: none; }
+.highlightLink > span:last-child { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.thumb { display: block; width: 72px; height: 72px; overflow: hidden; border-radius: 12px; background: var(--coastal-media); }
+.thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.clipTile { display: flex; gap: 4px; align-items: center; justify-content: center; width: 100%; height: 100%; color: #fff; font-size: 13px; font-weight: 600; }
+
+.suggestion { display: grid; gap: 6px; }
+.suggestion p:empty { display: none; }
+.suggestion button[aria-disabled="true"], .checkIn button[aria-disabled="true"] { cursor: progress; opacity: 0.6; }
+.checkInForm { display: grid; gap: 12px; }
+.checkInForm fieldset { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.checkInForm legend { margin-bottom: 8px; padding: 0; font-weight: 600; }
+.checkInForm label {
+  display: flex;
+  flex: 1 1 140px;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--coastal-control);
+  border-radius: var(--coastal-radius);
+}
+.checkInForm label:has(input:checked) { border: 2px solid var(--coastal-link); background: #e1f3ef; }
+.checkInForm input[type="radio"] { width: 20px; height: 20px; min-height: 0; margin: 0; }
+
+@media (min-width: 900px) {
+  .layout { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .map { height: clamp(320px, 52vh, 520px); }
+  .beaches { grid-template-columns: minmax(0, 1fr); }
+  .beaches a { flex-flow: row wrap; align-items: center; justify-content: space-between; gap: 2px 12px; padding-inline: 16px; }
+}

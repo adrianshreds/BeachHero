@@ -1,0 +1,21 @@
+.form {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.hint {
+  margin: 0;
+}
+
+.passwordOption {
+  padding-top: 14px;
+  border-top: 1px solid var(--coastal-line);
+}
+
+.passwordOption summary {
+  min-height: 44px;
+  padding-block: 9px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.passwordOption p { margin-bottom: 12px; }

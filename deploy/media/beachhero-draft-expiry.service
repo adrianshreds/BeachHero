@@ -1,0 +1,25 @@
+# Deletes drafts nobody published for 7 days (file, registry row, draft row). Install with the exact-SHA deploy; see deploy/media/README.md.
+[Unit]
+Description=BeachHero stale draft expiry
+After=postgresql.service
+
+OnFailure=beachhero-alert@%n.service
+
+[Service]
+Type=oneshot
+User=beachhero
+Group=beachhero
+# /etc/beachhero/media-sweep.env (root:beachhero, mode 0640) holds BEACHHERO_SWEEP_DB_URL, the bh_sweep login.
+EnvironmentFile=/etc/beachhero/media-sweep.env
+Environment=BEACHHERO_MEDIA_ROOT=/var/lib/beachhero/media
+WorkingDirectory=/opt/beachhero/current/apps/web
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/draft-expiry.mts --apply --older-than-hours 168 --limit 200
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/beachhero/media
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077

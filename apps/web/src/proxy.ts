@@ -1,96 +1,23 @@
 import { NextResponse, type NextRequest } from "next/server";
-import {
-  isProtectedPath,
-  resolveProtectedAccess,
-  type AppRole,
-  isAppRole,
-} from "@/lib/auth/roles";
-import { updateSession } from "@/lib/supabase/middleware";
-
-function applySearch(
-  url: URL,
-  search?: Record<string, string>,
-): void {
-  if (!search) return;
-  for (const [key, value] of Object.entries(search)) {
-    url.searchParams.set(key, value);
-  }
-}
+import { appOrigin, loginPath } from "@/lib/auth-links";
+import { betterAccount } from "@/lib/better-auth/account";
+import { hostedRuntime, ingressClient } from "@/lib/runtime-policy";
+import { betterAuthRuntime } from "@/lib/better-auth/config";
 
 export async function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl;
-
-  // Public marketing and auth entry stay open (session refresh still runs).
-  if (
-    pathname.startsWith("/sign-in") ||
-    pathname.startsWith("/auth") ||
-    pathname.startsWith("/beaches") ||
-    pathname.startsWith("/photographers") ||
-    pathname.startsWith("/rankings") ||
-    pathname.startsWith("/privacy") ||
-    pathname.startsWith("/invite")
-  ) {
-    try {
-      const { supabaseResponse } = await updateSession(request);
-      return supabaseResponse;
-    } catch {
-      return NextResponse.next();
-    }
-  }
-
-  let user = null;
-  let supabase = null;
-  let supabaseResponse = NextResponse.next({ request });
-
+  if (hostedRuntime() && !ingressClient(request.headers)) return new NextResponse(null, { status: 403 });
+  const { pathname, search } = request.nextUrl;
+  if (!/^\/(?:upload|me|mod|settings)(?:\/|$)/.test(pathname)) return NextResponse.next();
   try {
-    const session = await updateSession(request);
-    user = session.user;
-    supabase = session.supabase;
-    supabaseResponse = session.supabaseResponse;
+    const { auth } = betterAuthRuntime();
+    const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } });
+    if (session?.user.emailVerified && await betterAccount(session.user.id)) return NextResponse.next();
   } catch {
-    if (isProtectedPath(pathname)) {
-      const url = request.nextUrl.clone();
-      url.pathname = "/sign-in";
-      url.searchParams.set("next", pathname);
-      return NextResponse.redirect(url);
-    }
-    return NextResponse.next();
+    // Signed-in pages fail closed if sessions cannot be verified.
   }
-
-  let roles: AppRole[] = [];
-  if (user && supabase) {
-    const { data } = await supabase
-      .from("user_roles")
-      .select("role")
-      .eq("user_id", user.id);
-
-    roles = (data ?? [])
-      .map((row) => row.role)
-      .filter(
-        (role): role is AppRole =>
-          typeof role === "string" && isAppRole(role),
-      );
-  }
-
-  const decision = resolveProtectedAccess({
-    pathname,
-    hasUser: Boolean(user),
-    roles,
-  });
-
-  if (decision.type === "redirect") {
-    const url = request.nextUrl.clone();
-    url.pathname = decision.pathname;
-    url.search = "";
-    applySearch(url, decision.search);
-    return NextResponse.redirect(url);
-  }
-
-  return supabaseResponse;
+  return NextResponse.redirect(new URL(loginPath(pathname + search), appOrigin()));
 }
 
 export const config = {
-  matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
-  ],
+  matcher: ["/((?!_next/static|_next/image|api/upload/).*)"],
 };

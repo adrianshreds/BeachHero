@@ -1,0 +1,59 @@
+/* eslint-disable @next/next/no-img-element -- bytes come from our authorized media route */
+import { plural, translations } from "@/lib/i18n/messages";
+import { getLocale } from "@/lib/i18n/server";
+import type { Db } from "@/lib/db/types";
+import Link from "next/link";
+import styles from "./map.module.css";
+
+type Highlight = { id: string; kind: "photo" | "clip"; caption: string | null; shakas: number };
+
+// The ranking is HERO-6's. The capture is then read under the viewer's normal
+// visibility rules. An error is never presented as "no shakas".
+async function highlight(db: Db, beachId: string): Promise<Highlight | null | "error"> {
+  const ranked = await db.rpc("beach_shaka_highlight", { p_beach_id: beachId });
+  if (ranked.error) return "error";
+  const top = (ranked.data as { media_id: string; shaka_count: number }[] | null)?.[0];
+  if (!top) return null;
+  const media = await db.query<Omit<Highlight, "shakas">>(
+    `select id, kind, caption from public.media
+      where id = $1 and beach_id = $2 and status = 'published' and deleting_at is null`, [top.media_id, beachId]);
+  // The capture was ranked but cannot be shown now, so the truth is unknown.
+  const row = media.data?.[0];
+  if (media.error || !row) return "error";
+  return { ...row, shakas: Number(top.shaka_count) };
+}
+
+// A photo shows its small rendition. Clips have none, so they get a labelled
+// tile: the original is fetched only on the capture's own page.
+export async function ShakaHighlight({ db, beachId }: { db: Db; beachId: string }) {
+  const locale = await getLocale();
+  const t = translations(locale);
+  const item = await highlight(db, beachId);
+  return (
+    <section className={`panel ${styles.highlight}`} aria-labelledby="highlight-heading">
+      <h3 id="highlight-heading">{t("mostShakas")}</h3>
+      {item === "error" ? (
+        <>
+          <p className="error" role="alert">{t("highlightFailed")}</p>
+          <a href={`/map?beach=${beachId}`}>{t("tryAgain")}</a>
+        </>
+      ) : item === null ? (
+        <p>{t("highlightEmpty")}</p>
+      ) : (
+        <Link href={`/media/${item.id}`} className={styles.highlightLink}>
+          <span className={styles.thumb}>
+            {item.kind === "photo"
+              ? <img src={`/api/media/${item.id}?preview=card`} alt="" />
+              : <span className={styles.clipTile}><span aria-hidden="true">▶</span> {t("clip")}</span>}
+          </span>
+          <span>
+            <strong>{item.caption ?? (item.kind === "clip" ? t("surfClip") : t("surfPhoto"))}</strong>
+            <span>{item.kind === "photo"
+              ? plural(locale, item.shakas, "highlightPhotoOne", "highlightPhotoOther")
+              : plural(locale, item.shakas, "highlightClipOne", "highlightClipOther")}</span>
+          </span>
+        </Link>
+      )}
+    </section>
+  );
+}
