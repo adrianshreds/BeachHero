@@ -178,6 +178,13 @@ test("quarantine stops new opens at once; a transfer already open finishes; repe
     assert.equal(await store.quarantine("rendition", id), "moved", "a repeat is still a success");
     assert.equal(await store.quarantine("rendition", randomUUID()), "absent");
     assert.equal((await store.open("rendition", id, { size: big.length }, null, signal)).status, 404);
+    assert.equal((await store.open("rendition", id, { size: big.length }, null, signal, { quarantined: false })).status, 404);
+    // A moderator's review of a hidden item asks for the quarantined file explicitly.
+    const review = await store.open("rendition", id, { size: big.length }, { start: 0, end: 9 }, signal, { quarantined: true });
+    assert.equal(review.status, 206);
+    assert.equal((await text(review)).length, 10);
+    assert.equal((await store.readAll("rendition", id, { size: big.length }, signal, { quarantined: true }))?.length, big.length);
+    assert.equal(await store.readAll("rendition", id, { size: big.length }, signal), null);
     assert.equal(await store.stat("rendition", id), null);
     assert.ok(existsSync(join(root, "quarantine", "rendition", id)));
     let received = first.value!.length;
@@ -203,7 +210,11 @@ test("sweep removes stale temp files and unknown old files, and keeps known, fre
     writeFileSync(join(root, "tmp", "active"), "x");
     writeFileSync(join(root, "originals", known.slice(0, 2), "notes.txt"), "keep");
     utimesSync(join(root, "originals", known.slice(0, 2), "notes.txt"), hourAgo, hourAgo);
-    const removed = await store.sweep(async (kind, id) => kind === "original" && id === known, 3_600_000);
+    const knows = async (kind: string, id: string) => kind === "original" && id === known;
+    assert.equal(await store.sweep(knows, 3_600_000, { dryRun: true }), 2, "a dry run counts what it would remove");
+    assert.deepEqual(await store.stat("original", orphan), { size: 1000 });
+    assert.ok(existsSync(join(root, "tmp", "partial")));
+    const removed = await store.sweep(knows, 3_600_000);
     assert.equal(removed, 2);
     assert.equal(await store.stat("original", orphan), null);
     assert.deepEqual(await store.stat("original", known), { size: 1000 });
