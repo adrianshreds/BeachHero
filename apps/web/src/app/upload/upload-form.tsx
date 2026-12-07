@@ -204,7 +204,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
       </label>
       <p className="muted">{t("publicCopyNotice")}</p>
       <button type="submit" disabled={busy}>
-        {phase.step === "error" ? t("tryAgain") : t("uploadPublish")}
+        {phase.step === "error" && !fieldError ? t("tryAgain") : t("uploadPublish")}
       </button>
       <div id="upload-status" role="status" aria-live="polite">
         {phase.step === "working" ? (
