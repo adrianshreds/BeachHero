@@ -29,7 +29,6 @@ async function choose(page: Page, locale: "es-CR" | "en") {
 test("HERO-8: account settings and capture credits lead to a bilingual public profile", { timeout: 100_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const inbox = fx.inbox;
-  const sql = fx.sql;
   const mailboxes = fixtureMailboxes(accountFor, (id) => fx.cleanup(id));
   t.after(() => mailboxes.cleanUp());
   const email = mailboxes.next("hero8-browser");
@@ -412,7 +411,6 @@ test("HERO-8 follow-up: Instagram handle, naming rules and the redesigned profil
 test("HERO-8 follow-up: two open tabs cannot republish a removed handle or rewrite the other's details", { timeout: 120_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const inbox = fx.inbox;
-  const sql = fx.sql;
   const mailboxes = fixtureMailboxes(accountFor, (id) => fx.cleanup(id));
   t.after(() => mailboxes.cleanUp());
   const email = mailboxes.next("hero8-tabs");

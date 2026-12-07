@@ -4,7 +4,7 @@ import { EventEmitter, once } from "node:events";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Page, Route } from "playwright";
-import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
+import { mailLink, redeem } from "./lib/browser-email-auth.mts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 

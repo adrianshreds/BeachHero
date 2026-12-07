@@ -14,5 +14,13 @@ for Storage reads, `/api/media/:id` or `store.readAll` after a registry lookup.
 | `mvp.integration.mts` | Lifecycle, reports, moderation, hide/delete, account deletion. Largest. Replace `admin.auth.admin.*`/service role with `stack.operator`. |
 | `beach-activity.integration.mts`, `public-profiles.integration.mts`, `read-side-delivery.integration.mts` | Same pattern. read-side-delivery's reader login becomes the `reader` actor (`stack.db.reader()`). |
 | `legacy-backfill.integration.mts`, `backfill-public-media.mts` | Needs the `beachhero_legacy_backfill` role and `prepareStoredMedia(..., legacyOnly=true)`. Only relevant when legacy rows are imported. |
-| `*.browser.mts` (guest-gallery, photographer-signup, beach-map, language-switch, landing-weekly, public-rendition, public-profiles) | Playwright. Replace the launcher env (`APP_URL`, inbox, Supabase keys) with `startStack` + `startApp` + `scripts/lib/synthetic-smtp.mts`; sign in with `stack.signIn(...).cookie` where email delivery is not the subject. Link-existing/native-link steps are gone with the feature. |
-| `lib/published-rendition-fixture.mts`, `verified-clip-fixture.mts`, `weekly-clip-fixture.mts`, `better-auth-session-fixture.mts`, `email-auth.mts`, `browser-email-auth.mts`, `check-media-isolation.mts` | Fixtures for the above; superseded by `stack.mts` and `prepareStoredMedia`. |
+| `lib/published-rendition-fixture.mts`, `verified-clip-fixture.mts`, `better-auth-session-fixture.mts`, `email-auth.mts` | Only `mvp.integration.mts` still uses these; delete them when it is ported (use `stack.signIn` and `prepareStoredMedia`). |
+
+## Browser suites (ported)
+
+All seven Playwright suites (`guest-gallery`, `photographer-signup`, `beach-map`, `language-switch`, `landing-weekly`,
+`public-rendition`, `public-profiles`) run against a disposable plain-PostgreSQL stack, the built app and local files:
+`npm run build && npm run test:browser` (or `node scripts/require-all-tests.mts test:browser`, which also fails on any skip).
+`scripts/lib/browser-stack.mts` starts the stack (`startBrowserStack`), the app with a synthetic Maps key and a fault preload
+(`db-fault.mjs`), and a local SMTP inbox (`plain-inbox.mts`, replacing Mailpit). Google is always the stand-in in
+`fake-google-maps.mts`. The native Supabase link-existing and reader-token tests went with those features.
