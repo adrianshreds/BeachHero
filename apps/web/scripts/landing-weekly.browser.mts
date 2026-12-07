@@ -68,23 +68,7 @@ async function sawStatus(page: Page, text: string) {
     // A rejection nobody has awaited yet is not an error.
     (window as unknown as { __statusSeen: Promise<void> }).__statusSeen.catch(() => undefined);
   }, text);
-  await page.evaluate(() => { void (window as unknown as { __statusSeen: Promise<void> }).__statusSeen.then(() => { (window as unknown as { __statusDone?: boolean }).__statusDone = true; }, () => undefined); });
   return () => page.evaluate(() => (window as unknown as { __statusSeen: Promise<void> }).__statusSeen);
-}
-
-// Space on the focused native player. Chromium sometimes drops a key that arrives before the player's own
-// controls are ready (the failure trail showed keydown and keyup reaching the video, then no "play" at all), so
-// the key is pressed again, up to three times, while the status has not said it. A key that did work only
-// toggles after the status was seen, and the status watcher has already answered by then.
-async function pressUntilStatus(page: Page, key: string, text: string) {
-  const seen = await sawStatus(page, text);
-  for (let attempt = 0; attempt < 3; attempt++) {
-    await page.keyboard.press(key);
-    const done = await page.waitForFunction(() => (window as unknown as { __statusDone?: boolean }).__statusDone === true, undefined, { timeout: 2_400 })
-      .then(() => true, () => false);
-    if (done) break;
-  }
-  await seen();
 }
 
 // With a clip open the preview is at its tallest: it stays on the map and no beach button is under it.
@@ -285,7 +269,9 @@ test("HERO-9: hover, keyboard, reduced motion, and a withdrawn weekly clip", { t
   assert.ok(await active(name(page)));
   await page.keyboard.press("Tab");
   assert.ok(await active(video(page)));
-  await pressUntilStatus(page, "Space", "Playing · Playa Dominical");
+  const playing = await sawStatus(page, "Playing · Playa Dominical");
+  await page.keyboard.press("Space");
+  await playing();
   await page.keyboard.press("Escape");
   await video(page).waitFor({ state: "detached" });
   assert.ok(await active(pin(page, "dominical")));
