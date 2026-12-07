@@ -1,3 +1,4 @@
+import { pageTitle } from "@/lib/i18n/page-title";
 import { getTranslations } from "@/lib/i18n/server";
 import { redirect } from "next/navigation";
 import { getViewer } from "@/lib/auth";
@@ -27,3 +28,5 @@ export default async function LoginPage({ searchParams }: Props) {
     </section>
   );
 }
+
+export const generateMetadata = () => pageTitle("titleSignIn");

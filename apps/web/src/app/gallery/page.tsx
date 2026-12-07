@@ -1,3 +1,4 @@
+import { pageTitle } from "@/lib/i18n/page-title";
 import { getLocale } from "@/lib/i18n/server";
 import { plural, translations } from "@/lib/i18n/messages";
 import Link from "next/link";
@@ -101,3 +102,5 @@ export default async function GalleryPage({ searchParams }: Props) {
     </CoastalShell>
   );
 }
+
+export const generateMetadata = () => pageTitle("titleGallery");

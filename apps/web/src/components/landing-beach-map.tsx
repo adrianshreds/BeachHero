@@ -220,6 +220,11 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     activate(beach.id);
     if (keyboard) {
       previewTitle.current?.focus();
+    } else if (window.matchMedia("(max-width: 760px)").matches) {
+      // On a phone the sheet is at the bottom of a tall map, so a tap near the top would leave it below the
+      // screen. Bring it into view (without moving when it already is), unless the visitor wants less motion.
+      const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      requestAnimationFrame(() => panel.current?.scrollIntoView({ block: "nearest", behavior: calm ? "auto" : "smooth" }));
     }
   };
   const focusPin = (beach: LandingBeach, button: HTMLButtonElement) => {
@@ -284,7 +289,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
           </li>)}</ul> : null}
           <div className="landing-preview" id="landing-beach-preview" ref={panel} role="region"
             data-selected={Boolean(selected)} data-has-player={loadClip} aria-labelledby="landing-preview-title">
-            <h3 id="landing-preview-title" ref={previewTitle} tabIndex={-1}>{selected?.name ?? t("landingChooseBeach")}</h3>
+            <h3 id="landing-preview-title" ref={previewTitle} tabIndex={-1}>{selected?.name ?? t("landingBeachPreview")}</h3>
             {failed && <p role="alert">{t("landingWeeklyFailed")}</p>}
             {clip && !clipFailed && <p>{total(clip.shakas)}</p>}
             <p role="status" aria-atomic="true">{failed ? null : clipFailed

@@ -1,3 +1,4 @@
+import { pageTitle } from "@/lib/i18n/page-title";
 import { getTranslations } from "@/lib/i18n/server";
 import Link from "next/link";
 
@@ -13,3 +14,5 @@ export default async function NotFound() {
     </section>
   );
 }
+
+export const generateMetadata = () => pageTitle("titleNotFound");

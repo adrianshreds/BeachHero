@@ -58,6 +58,18 @@ async function assertFooterReachable(page: Page, label: string) {
     return { covered: top !== anchor && !anchor.contains(top), by: top ? `${top.tagName.toLowerCase()}.${top.className}` : null, bottom: box.bottom, height: innerHeight };
   });
   if (hit.covered) { problems.push(`${label}: the footer link is covered by ${hit.by}`); return; }
+  const size = await link.boundingBox();
+  if (!size || size.height < 44 || size.width < 44) problems.push(`${label}: the footer link is ${size?.width}x${size?.height}, under 44 px`);
+  // Keyboard focus scrolls the link clear of the fixed bar, not just the end of the page.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await link.focus();
+  const clear = await page.evaluate(() => {
+    const anchor = document.querySelector<HTMLElement>("footer.site-footer a");
+    const bar = document.querySelector(".coastal-navigation");
+    if (!anchor || !bar || getComputedStyle(bar).position !== "fixed") return true;
+    return anchor.getBoundingClientRect().bottom <= bar.getBoundingClientRect().top + 0.5;
+  });
+  if (!clear) problems.push(`${label}: focus leaves the footer link under the bottom navigation`);
   await link.click({ trial: true, timeout: 3_000 }).catch((error: Error) => problems.push(`${label}: the footer link cannot be clicked (${error.message.split("\n")[0]})`));
 }
 

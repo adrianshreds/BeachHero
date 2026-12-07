@@ -54,6 +54,10 @@ header.site {
 }
 
 .site-landing-publish, .site-landing-skip { display: none; }
+/* Every page has one way past the header. The landing and the guest pages that carry their own skip link hide this one. */
+body:has(> main > .coastal-landing) > .site-skip,
+body:has(> main > .coastal[data-guest]) > .site-skip { display: none; }
+main:focus { outline: none; }
 header.site nav { display: flex; flex-wrap: wrap; gap: 0 14px; align-items: center; }
 header.site .brand,
 header.site nav :is(a, button) { display: inline-flex; align-items: center; min-height: 44px; }
@@ -387,3 +391,4 @@ footer.site-footer {
   text-align: center;
   font-size: 0.9rem;
 }
+footer.site-footer a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }

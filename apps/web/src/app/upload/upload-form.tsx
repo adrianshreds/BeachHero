@@ -14,6 +14,8 @@ type Phase =
   | { step: "error"; message: MessageKey }
   | { step: "done"; id: string; already: boolean };
 
+const FILE_MESSAGES: ReadonlySet<MessageKey> = new Set<MessageKey>(["choosePhotoClip", "uploadType", "uploadEmpty", "uploadPhotoSize", "uploadClipSize", "clipTooLong", "clipUnreadable"]);
+
 function clipSeconds(file: File): Promise<number> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
@@ -39,6 +41,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
   const [phase, setPhase] = useState<Phase>({ step: "idle" });
   // One id per chosen file, so every retry targets the same record.
   const pendingId = useRef<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [today] = useState(() => todayLocalIso());
 
   async function submit(form: HTMLFormElement) {
@@ -46,11 +49,13 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
     const file = data.get("file");
     if (!(file instanceof File) || file.size === 0) {
       setPhase({ step: "error", message: "choosePhotoClip" });
+      fileInput.current?.focus();
       return;
     }
     const check = checkUpload(file);
     if (!check.ok) {
       setPhase({ step: "error", message: check.message });
+      fileInput.current?.focus();
       return;
     }
     if (check.kind === "clip") {
@@ -144,6 +149,8 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
   }
 
   const busy = phase.step === "working";
+  // These messages are about the chosen file; the others (server busy, sign in again) are not.
+  const fieldError = phase.step === "error" && FILE_MESSAGES.has(phase.message);
 
   return (
     <form
@@ -162,9 +169,15 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
           accept={ACCEPTED_TYPES.join(",")}
           required
           disabled={busy}
-          onChange={() => {
+          ref={fileInput}
+          aria-invalid={fieldError || undefined}
+          aria-describedby={fieldError ? "upload-error" : undefined}
+          onChange={(event) => {
             pendingId.current = null;
-            setPhase({ step: "idle" });
+            // A type or size the server would refuse is said now, next to the field, not after Upload is pressed.
+            const file = event.currentTarget.files?.[0];
+            const check = file ? checkUpload(file) : null;
+            setPhase(check && !check.ok ? { step: "error", message: check.message } : { step: "idle" });
           }}
         />
       </label>
@@ -200,7 +213,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
             <progress aria-label={t(phase.label)} />
           </div>
         ) : null}
-        {phase.step === "error" ? <p className="error">{t(phase.message, { seconds: MAX_CLIP_SECONDS })}</p> : null}
+        {phase.step === "error" ? <p className="error" id="upload-error">{t(phase.message, { seconds: MAX_CLIP_SECONDS })}</p> : null}
         {phase.step === "done" ? (
           <p className="ok">
             {phase.already ? t("alreadyPublished") : t("publishedNotice")} <Link href={`/media/${phase.id}`}>{t("viewPublished")}</Link>

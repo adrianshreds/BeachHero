@@ -29,7 +29,7 @@ export function LandingPhoto({ src }: { src: string }) {
   return (
     <span className="coastal-capture-media" data-state={state} ref={frame}>
       {state !== "ready" ? (
-        <span className="coastal-capture-status">
+        <span className="coastal-capture-status" aria-hidden={state === "loading" || undefined}>
           {state === "failed" ? t("previewUnavailable") : t("previewLoading")}
         </span>
       ) : null}

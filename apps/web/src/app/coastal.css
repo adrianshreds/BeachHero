@@ -109,6 +109,10 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
 body:has(> main > .coastal[data-guest]) > footer.site-footer {
   padding-bottom: calc(112px + env(safe-area-inset-bottom));
 }
+/* Keyboard focus scrolls an item clear of the fixed bar too. */
+@media (max-width: 699.98px) {
+  html:has(.coastal[data-guest]) { scroll-padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+}
 
 .coastal-heading,
 .coastal-detail,

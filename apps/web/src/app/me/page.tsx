@@ -1,3 +1,4 @@
+import { pageTitle } from "@/lib/i18n/page-title";
 import { getLocale } from "@/lib/i18n/server";
 import { mediaStatuses, translations } from "@/lib/i18n/messages";
 import Link from "next/link";
@@ -104,3 +105,5 @@ export default async function MyUploadsPage({ searchParams }: Props) {
     </section>
   );
 }
+
+export const generateMetadata = () => pageTitle("titleMine");

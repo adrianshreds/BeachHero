@@ -1,3 +1,4 @@
+import { pageTitle } from "@/lib/i18n/page-title";
 import { getTranslations } from "@/lib/i18n/server";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -41,3 +42,5 @@ export default async function SettingsPage({ searchParams }: Props) {
     </section>
   );
 }
+
+export const generateMetadata = () => pageTitle("titleSettings");

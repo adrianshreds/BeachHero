@@ -23,6 +23,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <body>
         <LocaleProvider locale={locale}>
           <a className="coastal-skip site-landing-skip" href="#landing-hero">{t("skip")}</a>
+          <a className="coastal-skip site-skip" href="#main-content">{t("skip")}</a>
           <header className="site">
             <div className="site-brand-row">
               <Link href="/" className="brand">
@@ -54,7 +55,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               )}
             </nav>
           </header>
-          <main>{children}</main>
+          <main id="main-content" tabIndex={-1}>{children}</main>
           <footer className="site-footer"><Link href="/privacy">{t("privacy")}</Link></footer>
         </LocaleProvider>
       </body>

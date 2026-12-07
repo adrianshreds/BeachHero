@@ -1,3 +1,4 @@
+import { pageTitle } from "@/lib/i18n/page-title";
 import { getLocale } from "@/lib/i18n/server";
 import { mediaStatuses, messageForCode, reportReasons, translations, type MessageKey } from "@/lib/i18n/messages";
 import Link from "next/link";
@@ -201,3 +202,5 @@ export default async function ModerationPage({ searchParams }: Props) {
     </div>
   );
 }
+
+export const generateMetadata = () => pageTitle("titleReports");

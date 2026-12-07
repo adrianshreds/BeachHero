@@ -1,3 +1,4 @@
+import { pageTitle } from "@/lib/i18n/page-title";
 import { getTranslations } from "@/lib/i18n/server";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -29,3 +30,5 @@ export default async function UploadPage() {
     </section>
   );
 }
+
+export const generateMetadata = () => pageTitle("titleUpload");

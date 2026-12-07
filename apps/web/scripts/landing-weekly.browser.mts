@@ -320,7 +320,7 @@ test("HERO-9: keyboard focus during hover intent keeps the same clip playable", 
   assert.ok(await active(previousPin), "Mouse hover must not move keyboard focus");
   await page.keyboard.press("Escape");
   assert.equal(await video(page).count(), 0);
-  assert.equal(await name(page).textContent(), "Choose your beach");
+  assert.equal(await name(page).textContent(), "Beach preview");
   await page.mouse.move(0, 0);
 
   await hover();
@@ -700,4 +700,41 @@ test("HERO-10: a map opened in a background tab still loads when the visitor swi
     .catch(() => { throw new Error("the five beaches appear once the tab is shown"); });
   assert.equal(await page.getByText(UNAVAILABLE, { exact: true }).count(), 0);
   assert.equal(await page.locator(".landing-map-list").count(), 0);
+});
+
+test("HERO-9: on a phone a tap puts the beach name and its status in view, above the player", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const id = await fixtures.publish("dominical", "Synthetic phone clip", 30);
+  const page = await newMobilePage(browser, PHONE);
+  await fakeGoogle(page);
+  await page.goto(app, { waitUntil: "networkidle" });
+  await pinsStill(page);
+  // The tap starts a smooth scroll: the name and status are on screen once it has run (within a pixel of rounding).
+  const inView = async (locator: Locator, what: string) => {
+    const handle = await locator.elementHandle();
+    assert.ok(handle, `${what} exists`);
+    await page.waitForFunction((element) => {
+      const box = element.getBoundingClientRect();
+      return box.top >= -1 && box.bottom <= innerHeight + 1;
+    }, handle, { timeout: 5_000 }).catch(async () => {
+      throw new Error(`${what} is not on screen after the tap: ${JSON.stringify(await locator.boundingBox())} of ${page.viewportSize()?.height}`);
+    });
+    return (await locator.boundingBox())!;
+  };
+
+  await pin(page, "dominical").tap();
+  await clipIs(page, "Playa Dominical", id);
+  const heading = await inView(name(page), "The beach name");
+  const status = await inView(panel(page).getByRole("status"), "The playback status");
+  const player = await video(page).boundingBox();
+  assert.ok(player && heading.y < player.y && status.y < player.y, "The name and status sit above the player");
+
+  // A beach with no clip: the explanation is what the tap is for.
+  await pin(page, "tamarindo").tap();
+  await panel(page).getByText(/No clips at this beach received Shakas/).waitFor();
+  await inView(name(page), "The empty beach's name");
+  await inView(panel(page).getByRole("status"), "The empty beach's message");
 });

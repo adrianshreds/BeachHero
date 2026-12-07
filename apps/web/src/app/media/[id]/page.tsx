@@ -1,3 +1,4 @@
+import { pageTitle } from "@/lib/i18n/page-title";
 /* eslint-disable @next/next/no-img-element -- bytes come from our authorized media route */
 import { getLocale } from "@/lib/i18n/server";
 import { mediaStatuses, messageForCode, messageParts, reportReasons, translations, type MessageKey } from "@/lib/i18n/messages";
@@ -318,3 +319,5 @@ export default async function MediaPage({ params, searchParams }: Props) {
     </CoastalShell>
   );
 }
+
+export const generateMetadata = () => pageTitle("titleDetail");

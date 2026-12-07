@@ -1,3 +1,4 @@
+import { pageTitle } from "@/lib/i18n/page-title";
 import { getTranslations } from "@/lib/i18n/server";
 import { DRAFT_RETENTION_DAYS } from "@/lib/media/rules";
 
@@ -34,3 +35,5 @@ export default async function PrivacyPage() {
     </section>
   );
 }
+
+export const generateMetadata = () => pageTitle("titlePrivacy");

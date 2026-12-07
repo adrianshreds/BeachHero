@@ -458,6 +458,17 @@ export const messages = {
   highlightPhotoOther: ["{count} shakas · View photo", "{count} Shakas · Ver foto"],
   highlightClipOne: ["{count} shaka · View clip", "{count} Shaka · Ver video"],
   highlightClipOther: ["{count} shakas · View clip", "{count} Shakas · Ver video"],
+  // Page titles and the idle beach preview name (accessibility review of 3feff02)
+  titleGallery: ["Find your footage · BeachHero", "Encuentre sus fotos y videos · BeachHero"],
+  titleDetail: ["Footage detail · BeachHero", "Detalles de la captura · BeachHero"],
+  titlePrivacy: ["Privacy · BeachHero", "Privacidad · BeachHero"],
+  titleSignIn: ["Sign in · BeachHero", "Ingresar · BeachHero"],
+  titleUpload: ["Publish a capture · BeachHero", "Publicar una captura · BeachHero"],
+  titleMine: ["My uploads · BeachHero", "Mis publicaciones · BeachHero"],
+  titleSettings: ["Settings · BeachHero", "Configuración · BeachHero"],
+  titleReports: ["Open reports · BeachHero", "Reportes abiertos · BeachHero"],
+  titleNotFound: ["Page not found · BeachHero", "Página no encontrada · BeachHero"],
+  landingBeachPreview: ["Beach preview", "Vista previa de la playa"],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof messages;

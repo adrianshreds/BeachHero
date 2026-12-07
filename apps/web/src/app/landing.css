@@ -257,6 +257,9 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   .landing-preview { margin-top: 0; }
   .landing-map-frame[data-view="map"] .landing-map-body { min-height: 820px; }
   .landing-map-frame[data-view="map"] .landing-preview { inset: auto 8px 8px 8px; width: auto; max-height: calc(100% - 16px); }
+  /* The name, the status and any message come first and the player after them, so what a tap opened is
+     readable at the top of the sheet without scrolling to the player's end. */
+  .landing-preview video { order: 0; width: 100%; margin: 0; border-radius: 8px; }
 }
 .landing-preview-links { display: flex; flex-wrap: wrap; gap: 0 20px; }
 .landing-preview-links a { display: inline-flex; align-items: center; min-height: 44px; text-underline-offset: 4px; }
