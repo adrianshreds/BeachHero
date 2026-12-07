@@ -148,7 +148,10 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
         padding.right = Math.max(padding.right, ZOOM_SIDE_PADDING);
         return fitCamera(points, boxSize(), padding, { maxZoom: target.maxZoom, fractional });
       };
+      // The zoom the page itself last set: a zoom above it in the world view is the visitor's.
+      let placedZoom = opening?.zoom ?? 0;
       const place = (camera: Camera) => {
+        placedZoom = camera.zoom;
         if (map.moveCamera) map.moveCamera({ center: camera.center, zoom: camera.zoom });
         else { map.setZoom(camera.zoom); map.setCenter(camera.center); }
       };
@@ -251,6 +254,12 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
           const camera = cameraFor(area);
           if (!camera) return;
           if (area.kind === "world") map.setOptions({ minZoom: camera.zoom });
+          // A visitor who zoomed in from the world view keeps their view (the home page widens the map then).
+          const now = current();
+          if (area.kind === "world" && now && now.zoom > placedZoom + 0.01) return;
+          // Already there (the view that resized the frame placed it): no second move.
+          if (now && Math.abs(now.zoom - camera.zoom) < 1e-6 && Math.abs(now.center.lat - camera.center.lat) < 1e-9
+            && Math.abs(now.center.lng - camera.center.lng) < 1e-9) return;
           cancelAnimationFrame(flight);
           setMoving(false);
           place(camera);

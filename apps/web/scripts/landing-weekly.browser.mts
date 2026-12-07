@@ -5,7 +5,7 @@ import { after, before, test } from "node:test";
 import type { Locator, Page } from "playwright";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
-import { toScreen, WORLD_BAND } from "../src/lib/maps/camera.ts";
+import { toScreen, WORLD_LAT } from "../src/lib/maps/camera.ts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { backgroundTab, fakeGoogle, mapsState, showTab } from "./lib/fake-google-maps.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
@@ -62,23 +62,30 @@ test("map-world: the whole world first, one Costa Rica marker, the question card
       assert.equal(scripts.length, 1);
       assert.equal(scripts[0].searchParams.get("language"), locale === "en" ? "en" : "es-419", `Google's own labels in Latin American Spanish (${where})`);
       assert.equal(await mapFrame(page).getAttribute("data-map-view"), "world");
-      // The whole world in both directions (every longitude, Svalbard and Greenland to Cape Horn), as large as
-      // the map allows, fractional, and no zooming out past it. (Fake Google: the real renderer is a separate check.)
+      // The provider's whole world exactly once: the map is staged as a square the size of one world, every
+      // longitude from edge to edge and pole to pole (about 85°, Arctic and Antarctica) inside the room the
+      // cards leave, the desktop's question card beside it, not over it. Fake Google: the projection maths,
+      // not real tiles (the real renderer is a separate check).
+      await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-stage") === "world");
+      await settled(page);
       const frame = (await mapFrame(page).boundingBox())!;
+      const bodyBox = (await page.locator(".landing-map-body").boundingBox())!;
       const options = (await mapsState(page)).options[0] as Record<string, unknown> & { zoom: number; minZoom: number; center: { lat: number; lng: number };
         restriction: { latLngBounds: { north: number; south: number; east: number; west: number } }; zoomControlOptions: { position: number } };
-      // Where the camera is now (after the page measured the question card along a phone map's top).
       const cameras = (await mapsState(page)).cameras;
       const opening = cameras.at(-1) ?? { zoom: options.zoom, center: options.center };
-      const cardEnd = phone ? await page.evaluate(() => document.querySelector(".landing-ask")!.getBoundingClientRect().bottom - document.querySelector(".landing-map")!.getBoundingClientRect().top) : 0;
+      const cardBox = (await question(page, locale === "en" ? "Show clips near you?" : "¿Mostrar videos cerca de usted?").boundingBox())!;
+      const cardEnd = phone ? cardBox.y + cardBox.height - frame.y : 0;
       const size = { w: frame.width, h: frame.height };
       const across = [toScreen({ lat: 0, lng: -179.999 }, opening, size).x, toScreen({ lat: 0, lng: 179.999 }, opening, size).x];
-      const down = [toScreen({ lat: WORLD_BAND.north, lng: 0 }, opening, size).y, toScreen({ lat: WORLD_BAND.south, lng: 0 }, opening, size).y];
-      assert.ok(across[0] >= -1 && across[1] <= size.w + 1, `every longitude at ${where}: ${across}`);
-      assert.ok(down[0] >= cardEnd - 1 && down[1] <= size.h - 40 + 1, `the land band, clear of the question card, at ${where}: ${down} (card to ${cardEnd})`);
-      if (phone) assert.ok(Math.abs(256 * 2 ** opening.zoom - size.w) <= 1, `a phone is one world wide at ${where}`);
-      else assert.ok(down[1] - down[0] >= size.h - 40 - 2, `a desktop's height is the land band at ${where}: ${down}`);
-      t.diagnostic(`world view ${where}: zoom ${opening.zoom.toFixed(3)}, longitudes ${across.map(Math.round)}, band ${down.map(Math.round)} (card to ${Math.round(cardEnd)}) in ${Math.round(size.w)}x${Math.round(size.h)}`);
+      const down = [toScreen({ lat: WORLD_LAT, lng: 0 }, opening, size).y, toScreen({ lat: -WORLD_LAT, lng: 0 }, opening, size).y];
+      assert.ok(Math.abs(256 * 2 ** opening.zoom - size.w) <= 1, `the map is one world wide at ${where}: zoom ${opening.zoom}, ${size.w}px`);
+      assert.ok(Math.abs(across[0]) <= 1 && Math.abs(across[1] - size.w) <= 1, `every longitude once, date line at both edges, at ${where}: ${across}`);
+      // (2 px: at 390 px the room under the card is 253 px, just under Google's smallest world of 256 px.)
+      assert.ok(down[0] >= cardEnd - 2 && down[1] <= size.h - 40 + 2, `pole to pole, clear of the question card and the attribution, at ${where}: ${down} (card to ${cardEnd})`);
+      if (!phone) assert.ok(frame.x + frame.width <= cardBox.x + 0.5, `the question card is beside the world, not over it, at ${where}`);
+      assert.ok(frame.x >= bodyBox.x - 0.5 && frame.x + frame.width <= bodyBox.x + bodyBox.width + 0.5);
+      t.diagnostic(`world view ${where}: map ${Math.round(frame.x - bodyBox.x)}+${Math.round(size.w)} of ${Math.round(bodyBox.width)} x ${Math.round(size.h)}, zoom ${opening.zoom.toFixed(3)}, date line ${across.map(Math.round)}, poles ${down.map(Math.round)} (card to ${Math.round(cardEnd)})`);
       assert.equal(options.minZoom, options.zoom);
       assert.equal(options.isFractionalZoomEnabled, true);
       assert.deepEqual(options.restriction.latLngBounds, { north: 85, south: -85, west: -180, east: 180 });
@@ -98,7 +105,7 @@ test("map-world: the whole world first, one Costa Rica marker, the question card
       assert.equal(await page.getByRole("dialog").count(), 0);
       assert.ok(await page.evaluate(() => document.activeElement === document.body));
       const box = (await card.boundingBox())!;
-      assert.ok(box.x >= frame.x && box.y >= frame.y && box.x + box.width <= frame.x + frame.width && box.y + box.height <= frame.y + frame.height);
+      assert.ok(box.x >= bodyBox.x && box.y >= bodyBox.y && box.x + box.width <= bodyBox.x + bodyBox.width && box.y + box.height <= bodyBox.y + bodyBox.height);
       assert.ok(!(marker.x < box.x + box.width && box.x < marker.x + marker.width && marker.y < box.y + box.height && box.y < marker.y + marker.height),
         "the card does not cover the Costa Rica marker");
       const allow = card.getByRole("button", { name: locale === "en" ? "Allow location check" : "Permitir la verificación de ubicación" });
@@ -113,6 +120,23 @@ test("map-world: the whole world first, one Costa Rica marker, the question card
       assert.deepEqual(clips, []);
       assert.equal(await videos(page).count(), 0);
       if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/first-load-${viewport.width}-${locale}.png` });
+      if (locale === "en") {
+        // Zoomed in by the visitor (Google's + or a pinch), the map fills its frame again and keeps that zoom;
+        // opening the Costa Rica marker does the same.
+        await page.evaluate((zoom) => (window as unknown as { __fakeMap: { setZoom(zoom: number): void } }).__fakeMap.setZoom(zoom), opening.zoom + 1);
+        await page.waitForFunction(() => !document.querySelector(".landing-map")!.hasAttribute("data-stage"));
+        await settled(page);
+        const widened = (await mapFrame(page).boundingBox())!;
+        assert.ok(Math.abs(widened.width - bodyBox.width) <= 1 && Math.abs(widened.x - bodyBox.x) <= 1, `zoomed in, the map fills its frame at ${where}`);
+        assert.ok(Math.abs(Number(await mapFrame(page).getAttribute("data-map-zoom")) - (opening.zoom + 1)) < 0.01, "the visitor's zoom is kept");
+        await page.evaluate((zoom) => (window as unknown as { __fakeMap: { setZoom(zoom: number): void } }).__fakeMap.setZoom(zoom), opening.zoom);
+        await page.waitForFunction(() => document.querySelector(".landing-map")!.getAttribute("data-stage") === "world");
+        await settled(page);
+        assert.ok(Math.abs((await mapFrame(page).boundingBox())!.width - size.w) <= 1, "back at the world zoom, the world is staged again");
+        await expand(page, phone ? "tap" : "click");
+        assert.equal(await mapFrame(page).getAttribute("data-stage"), null);
+        assert.ok(Math.abs((await mapFrame(page).boundingBox())!.width - bodyBox.width) <= 1, "the opened marker's view fills the frame");
+      }
       await context.close();
     }
   }

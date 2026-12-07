@@ -21,22 +21,32 @@ export function unproject({ x, y }: { x: number; y: number }): Position {
   return { lat, lng: ((((lng + 180) % 360) + 360) % 360) - 180 };
 }
 
-// The band of the world with all its land but Antarctica (Svalbard and Greenland to Cape Horn).
-export const WORLD_BAND = { north: 80, south: -58 };
+// The provider's whole world: Web Mercator stops at about 85° north and south (Google's tiles end there).
+export const WORLD_LAT = MAX_LAT;
 
-// The opening world view: every longitude and the whole land band, both at once, as large as the map allows.
-// A wide desktop map is limited by its height (the band fills it, and the Pacific beside the date line shows
-// again at the far edges); a tall phone map by its width (the date line at both edges, sea above and below).
-// A map that cannot show fractional zoom rounds down, so the whole world still fits. `top` and `bottom`
-// are room that cards and Google's attribution cover: the band is centred in the rest.
+// The opening world view: the provider's whole world, every longitude and pole to pole, at once and as
+// large as the room allows (the page sizes the map to it, see `worldStage`). On a map wider than that, the
+// sea colour shows past the poles. A map that cannot show fractional zoom rounds down, so the world still
+// fits. `top` and `bottom` are room that cards and Google's attribution cover: the world is centred in the rest.
 export function worldCamera(size: Size, { top = 0, bottom = 0, fractional = true }: { top?: number; bottom?: number; fractional?: boolean } = {}): Camera {
   const visible = Math.max(1, size.h - bottom - top);
-  const north = project({ lat: WORLD_BAND.north, lng: 0 }).y, south = project({ lat: WORLD_BAND.south, lng: 0 }).y;
-  const exact = Math.max(0, Math.min(Math.log2(Math.max(1, size.w) / TILE), Math.log2(visible / (south - north))));
+  const exact = Math.max(0, Math.log2(Math.max(1, Math.min(size.w, visible)) / TILE));
   const zoom = fractional ? exact : Math.floor(exact + 1e-9);
-  const scale = 2 ** zoom;
-  const centreY = ((north + south) / 2) * scale + (bottom - top) / 2;
-  return { zoom, center: unproject({ x: TILE / 2, y: Math.max(0, Math.min(TILE * scale, centreY)) / scale }) };
+  const world = TILE * 2 ** zoom;
+  const centreY = world / 2 + (bottom - top) / 2;
+  return { zoom, center: unproject({ x: TILE / 2, y: Math.max(0, Math.min(world, centreY)) / 2 ** zoom }) };
+}
+
+// Where the opening map sits in its frame so the world shows exactly once: a square as large as the room
+// the cards leave (`inset`: a desktop's column on the right, a phone's card along the top, the attribution
+// band along the bottom), centred in that room. A wider map would show the world again beside itself.
+// (`TILE` px is the smallest world the provider draws.)
+export function worldStage(frame: Size, inset: { top?: number; right?: number; bottom?: number }) {
+  const room = { w: Math.max(1, frame.w - (inset.right ?? 0)), h: Math.max(1, frame.h - (inset.top ?? 0) - (inset.bottom ?? 0)) };
+  // Google draws the world no smaller than 256 px (zoom 0): a room shorter than that lets the poles run
+  // under the card or the attribution.
+  const side = Math.min(Math.floor(room.w), Math.max(TILE, Math.floor(Math.min(room.w, room.h))));
+  return { left: Math.round((room.w - side) / 2), width: side };
 }
 
 // The camera that shows every point inside the padded part of the map, centred in it, as close as

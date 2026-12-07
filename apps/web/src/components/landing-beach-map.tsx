@@ -11,6 +11,7 @@ import { isUsable, labelWidth, layoutLabels, type PinArea, type PinPlacement } f
 import { placePopover, type Box, type PopoverPlacement } from "@/lib/maps/popover-place";
 import { ATTRIBUTION_BAND, columnWidth, homeInset, zoomBox } from "@/lib/maps/preview-inset";
 import { useSurfMap, type MapArea, type Motion } from "@/lib/maps/use-surf-map";
+import { worldStage } from "@/lib/maps/camera";
 import { PinSlot, SurfMapFrame, pinClass, useRescueFocus } from "./surf-map";
 
 // Hover intent (HERO-9); how long the pointer may be off both pin and player before a hovered player
@@ -105,6 +106,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const scrolledFor = useRef<string | null>(null);
   const [asideFor, setAsideFor] = useState<number | null>(null);
   const [topHeight, setTopHeight] = useState(0);
+  const body = useRef<HTMLDivElement>(null);
+  const [bodyWidth, setBodyWidth] = useState(0);
   const [tick, setTick] = useState(0);
 
   const selectedId = useRef<string | null>(null);
@@ -164,7 +167,12 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
 
   // Google shows only the surf beaches, starting from the whole world. Without a key, or when Google
   // fails or refuses the key, the plain list is the whole picker and says so.
-  const inset = useCallback((width: number) => homeInset(width, reservedTop.current), []);
+  // A staged world (below) has the desktop's cards beside it, not over it.
+  const staged = useRef(false);
+  const inset = useCallback((width: number) => {
+    const covered = homeInset(width, reservedTop.current);
+    return staged.current ? { ...covered, right: 0 } : covered;
+  }, []);
   const map = useSurfMap({ apiKey, pins: beaches, inset, world: true });
   const unavailable = map.status === "off" || map.status === "failed";
   const shownView = unavailable ? "list" : view;
@@ -200,6 +208,15 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const showCard = asked === false && mapStatus === "ready" && onMap && !checking && !located;
   const nearbyCards = matched.flatMap((id) => beaches.find((beach) => beach.id === id) ?? []);
   const framed = target.view === "area" || target.view === "osa";
+  // The opening world view shows the world once: the map is a square as large as the room the cards leave,
+  // centred in it, until the visitor zooms in or opens a view of some beaches; then it fills its frame again.
+  const room = bodyWidth > 0 && map.size.h > 0 ? homeInset(bodyWidth, topHeight) : null;
+  const square = room ? worldStage({ w: bodyWidth, h: map.size.h }, room) : null;
+  // Zoomed in past the world view the map shows in its frame now, the visitor is exploring: no stage.
+  const worldZoom = Math.log2(Math.max(256, Math.min(map.size.w, map.size.h - (map.size.top ?? 0) - (map.size.bottom ?? 0))) / 256);
+  const stage = square && onMap && !unavailable && target.view === "world" && !target.expanded
+    && (map.zoom === null || map.zoom <= worldZoom + 0.01) ? square : null;
+  useLayoutEffect(() => { staged.current = stage !== null; }, [stage]);
   const compact = map.size.w > 0 && map.size.w <= COMPACT_MAP;
   // A narrow map whose opened beaches do not all fit beside the idle question card: the card steps aside
   // (hidden, not answered) until the map is sent somewhere else, as it does for a player (AC-46).
@@ -248,6 +265,16 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       if (video.current === element && element.paused && !element.error) setPlayback("landingClipManual");
     });
   }, [clipId, shouldPlay, miniId]);
+
+  // The map body's width: the frame the opening world view is staged in.
+  useLayoutEffect(() => {
+    const element = body.current;
+    if (!element) return;
+    setBodyWidth(element.clientWidth);
+    const observer = new ResizeObserver(() => setBodyWidth(element.clientWidth));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   // The top card's height: on a phone it is room the map keeps free for it.
   useEffect(() => {
@@ -961,8 +988,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
         </div>
       )}
       <div className="landing-map-frame" data-view={shownView}
-        style={{ "--column": `${columnWidth(map.size.w || 1000)}px`, "--top-height": `${topHeight}px` } as CSSProperties}>
-        <div className="landing-map-body">
+        style={{ "--column": `${columnWidth(bodyWidth || map.size.w || 1000)}px`, "--top-height": `${topHeight}px` } as CSSProperties}>
+        <div className="landing-map-body" ref={body}>
           <div className="landing-top" ref={top} data-filled={showCard || Boolean(resultText) || undefined}>
             {showCard ? (
               <div className="landing-ask" role="group" aria-labelledby="landing-ask-title" aria-describedby="landing-ask-note" hidden={(cardMakesRoom && Boolean(miniId)) || cardAside}
@@ -994,7 +1021,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
             <SurfMapFrame container={map.container} loading={map.status === "loading"} label={t("mapRegion")}
               className="landing-map" hidden={shownView !== "map"} data-centered-beach={centred}
               data-map-view={target.view} data-map-zoom={map.zoom ?? undefined} data-expanded={target.expanded ? "true" : undefined}
-              data-moving={map.moving || undefined}>
+              data-moving={map.moving || undefined} data-stage={stage ? "world" : undefined}
+              style={stage ? { left: stage.left, width: stage.width } : undefined}>
               {map.status === "loading" ? <p className="landing-map-note" role="status">{t("mapLoading")}</p> : null}
               {grouping.groups.map((cluster) => {
                 const { label, name } = clusterNames(cluster.ids, cluster.sub);
