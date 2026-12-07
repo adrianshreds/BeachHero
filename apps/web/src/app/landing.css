@@ -182,6 +182,8 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .landing-bar[data-aside] .landing-show-all { grid-column: 1; grid-row: 1; }
 .landing-bar[data-aside] .landing-bar-dismiss { grid-column: 2; grid-row: 1; background: var(--map-paper); }
 .landing-bar[data-aside] button { pointer-events: auto; }
+/* The question card steps aside for a player hidden, its room kept: the cards beside it do not move when it returns. */
+.landing-ask[data-aside] { visibility: hidden; }
 .landing-map-frame[data-view="map"] .landing-side {
   position: absolute;
   z-index: 3;

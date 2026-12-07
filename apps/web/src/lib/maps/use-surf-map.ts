@@ -81,6 +81,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
     let projector: { setMap(map: GoogleMapInstance | null): void } | null = null;
     let observer: ResizeObserver | null = null;
     let flight = 0;
+    let stopInterrupts = () => {};
     const list = JSON.parse(places) as SurfPin[];
     const zoomLeft = Boolean(coverage.current);
     const covered = () => coverage.current?.(container.current?.clientWidth ?? 1000) ?? NO_INSET;
@@ -164,6 +165,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
         area = target;
         zoomed = false;
         cancelAnimationFrame(flight);
+        flight = 0;
         const camera = cameraFor(target);
         if (!camera) return;
         if (target.kind === "world") map.setOptions({ minZoom: camera.zoom });
@@ -177,9 +179,23 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
           const t = Math.min(1, (now - start) / FLIGHT_MS);
           place(t < 1 ? between(from, camera, t) : camera);
           if (t < 1) flight = requestAnimationFrame(step);
-          else setMoving(false);
+          else { flight = 0; setMoving(false); }
         };
         flight = requestAnimationFrame(step);
+      };
+      // A press or a wheel on the map during a flight stops it where it is: the visitor's own pan or zoom wins,
+      // and no later frame of the flight moves the map from under their finger.
+      const interrupt = () => {
+        if (!flight) return;
+        cancelAnimationFrame(flight);
+        flight = 0;
+        setMoving(false);
+      };
+      element.addEventListener("pointerdown", interrupt, { capture: true, passive: true });
+      element.addEventListener("wheel", interrupt, { capture: true, passive: true });
+      stopInterrupts = () => {
+        element.removeEventListener("pointerdown", interrupt, true);
+        element.removeEventListener("wheel", interrupt, true);
       };
 
       let latest: MapProjection | null | undefined;
@@ -236,6 +252,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
           const scale = 2 ** from.zoom;
           const middle = project(from.center);
           cancelAnimationFrame(flight);
+          flight = 0;
           place({ zoom: from.zoom, center: unproject({ x: middle.x - dx / scale, y: middle.y - dy / scale }) });
         },
       };
@@ -261,6 +278,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
           if (now && Math.abs(now.zoom - camera.zoom) < 1e-6 && Math.abs(now.center.lat - camera.center.lat) < 1e-9
             && Math.abs(now.center.lng - camera.center.lng) < 1e-9) return;
           cancelAnimationFrame(flight);
+          flight = 0;
           setMoving(false);
           place(camera);
         }
@@ -278,6 +296,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
       controls.current = NO_CONTROLS;
       cancelAnimationFrame(frame);
       cancelAnimationFrame(flight);
+      stopInterrupts();
       observer?.disconnect();
       projector?.setMap(null);
     };

@@ -114,13 +114,22 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // A nearby card's Play whose pin is off the map or inside a group: the map goes back to the beaches found
   // and the clip opens on the pin there (or, if the pin never comes clear, in the List view).
   // `key`: the map target it asked for; any other target (Show all beaches, dismiss, a new location answer)
-  // cancels it, as do the List view, another choice, and leaving the page.
+  // cancels it, as do the List view, another choice, a press or a wheel anywhere (a new input, before any clip
+  // is requested), and leaving the page.
   const pendingPlay = useRef<{ id: string; key: number; timer: ReturnType<typeof setTimeout> } | null>(null);
   const stopPendingPlay = useCallback(() => {
     if (pendingPlay.current) clearTimeout(pendingPlay.current.timer);
     pendingPlay.current = null;
   }, []);
   useEffect(() => () => { stopScroll(); stopPendingPlay(); }, [stopScroll, stopPendingPlay]);
+  // The beach the visitor just chose whose player has not been shown yet. Only for it may the page bring the
+  // map into view or the map move to make room; once the player is shown, or the visitor's hand is back on the
+  // page (a press, a touch scroll, a wheel), nothing moves by itself for that choice any more.
+  const fresh = useRef<string | null>(null);
+  // Until its player is first shown (also while it waits out of sight for room), the chosen beach has requested
+  // no clip: its video comes with the shown player. A new input drops that choice, as it drops a Play still
+  // waiting for its pin.
+  const unshown = useRef<string | null>(null);
   const [asideFor, setAsideFor] = useState<number | null>(null);
   const [topHeight, setTopHeight] = useState(0);
   const body = useRef<HTMLDivElement>(null);
@@ -409,7 +418,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     stopPendingPlay();
     cancelLocation();
     setLocated(null);
-    if (current.current?.source === "location") clearSelection();
+    if (current.current?.source === "location" || isMini(current.current)) clearSelection();
     frameTo("world", [], "jump");
     if (focus === "button") {
       locateButton.current?.focus({ preventScroll: true });
@@ -459,28 +468,45 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // Whether a finger or mouse button is down anywhere on the page.
   const pressing = useRef(false);
   useEffect(() => {
-    const down = () => { pressing.current = true; };
+    // A press or a wheel is a new input. A choice that has requested no clip yet is dropped: a Play still waiting
+    // for its pin, or a player not shown yet (waiting for the map to scroll into view). A player already shown
+    // stays (an outside tap closes it below, a drag keeps it). The page no longer scrolls, nor the map moves, by
+    // itself for the last choice. Whatever the press then reaches does its own job.
+    const input = () => {
+      fresh.current = null;
+      stopPendingPlay();
+      const waiting = unshown.current;
+      unshown.current = null;
+      const scrolling = Boolean(pendingScroll.current);
+      stopScroll();
+      if (waiting && current.current?.id === waiting && isMini(current.current)) clearSelection();
+      else if (scrolling) setTick((value) => value + 1);
+    };
+    const down = () => { pressing.current = true; input(); };
     const up = (event: PointerEvent) => { if (event.isPrimary) pressing.current = false; };
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointerup", up, true);
     document.addEventListener("pointercancel", up, true);
+    document.addEventListener("wheel", input, { capture: true, passive: true });
     return () => {
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("pointerup", up, true);
       document.removeEventListener("pointercancel", up, true);
+      document.removeEventListener("wheel", input, true);
     };
-  }, []);
+  }, [stopPendingPlay, stopScroll, clearSelection]);
 
   // A tap or click anywhere but the open player and the beach buttons closes the player. Only a finished
   // tap counts: a drag or pinch that pans or zooms the map keeps the player on its pin while the pin is in
-  // view (it closes with the pin, below).
+  // view (it closes with the pin, below). The result bar's buttons close it themselves, on their click: closing
+  // it as the finger lifts would bring the bar back from aside first and move them from under that click.
   useEffect(() => {
     if (!miniId) return;
     let start: { id: number; x: number; y: number } | null = null;
     const down = (event: PointerEvent) => {
       const target = event.target as Element | null;
       if (start || !event.isPrimary) { start = null; return; } // a second finger: a pinch, not a tap
-      if (!target || mini.current?.contains(target) || target.closest(".landing-map-pin, .landing-cluster")) return;
+      if (!target || mini.current?.contains(target) || target.closest(".landing-map-pin, .landing-cluster, .landing-bar button")) return;
       start = { id: event.pointerId, x: event.clientX, y: event.clientY };
     };
     const move = (event: PointerEvent) => {
@@ -613,7 +639,12 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       }
       return null;
     };
-    const done = (place: NonNullable<ReturnType<typeof fit>>) => { setMiniPlace(place); setMiniDeferred(false); };
+    const done = (place: NonNullable<ReturnType<typeof fit>>) => {
+      setMiniPlace(place);
+      setMiniDeferred(false);
+      if (fresh.current === miniId) fresh.current = null;
+      if (unshown.current === miniId) unshown.current = null;
+    };
     // While the map scrolls into view for this player, nothing is placed: it appears once, where it stays.
     if (pendingScroll.current?.for === miniId) { setMiniPlace(null); setMiniDeferred(true); return; }
     const spared = fit([...hard, ...questionBox], undefined, others);
@@ -624,16 +655,18 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     // (not while either holds focus), before the player would cover another beach.
     if (compact && questionBox.length && !cardMakesRoom && !focused(card)) { setCardMakesRoom(true); return; }
     if (compact && explicit && bar && !barMakesRoom && !focused(bar)) { setBarMakesRoom(true); return; }
-    // A beach chosen on a map partly scrolled away: the map comes into view first (once), and the steps
-    // below (a move, or covering a neighbour) wait for the room it then has.
-    if (cramped && explicit && scrolledFor.current !== miniId) {
+    // A beach just chosen on a map partly scrolled away: the map comes into view first (once), and the steps
+    // below (a move, or covering a neighbour) wait for the room it then has. Never after the player was shown
+    // or the visitor scrolled or pressed since the choice (`fresh`): that scroll is theirs to keep.
+    if (cramped && explicit && fresh.current === miniId && scrolledFor.current !== miniId) {
       setMiniPlace(null);
       setMiniDeferred(true);
       scrolledFor.current = miniId;
       stopScroll();
       // Settled at a "scrollend" after this scroll moved the page (an earlier scroll's late "scrollend" does
       // not count), once no scroll event came for a moment (also when nothing had to move), and at the latest
-      // after 3 s. A smooth scroll the browser dropped is made up at once, so the map is in view after it.
+      // after 3 s. A smooth scroll the browser dropped is made up at once, so the map is in view after it
+      // (not one the visitor stopped with a press or a wheel: that also ends this wait at once).
       let quiet: ReturnType<typeof setTimeout> | undefined;
       let movedOnce = false;
       const owner = {
@@ -648,7 +681,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       function finish() {
         if (pendingScroll.current !== owner) return;
         const rect = frame!.getBoundingClientRect();
-        if (rect.top < 0 || rect.bottom - ATTRIBUTION_BAND > window.innerHeight) frame!.scrollIntoView({ block: "nearest", behavior: "instant" });
+        if (fresh.current === owner.for && (rect.top < 0 || rect.bottom - ATTRIBUTION_BAND > window.innerHeight)) {
+          frame!.scrollIntoView({ block: "nearest", behavior: "instant" });
+        }
         stopScroll();
         setTick((value) => value + 1);
       }
@@ -668,9 +703,10 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       frame.scrollIntoView({ block: "nearest", behavior: calm() ? "instant" : "smooth" });
       return;
     }
-    // Still no room beside it on a phone: after a tap (never under a resting pointer) the map moves once, as
-    // little as it can, so the player fits, clear of the other beaches on the map if possible. No beach
-    // is left under the zoom buttons; one may leave the map (the List view and closing the player bring it back).
+    // Still no room beside it on a phone: right after a tap (never under a resting pointer, never once the
+    // visitor's hand is back on the page) the map moves once, as little as it can, so the player fits, clear
+    // of the other beaches on the map if possible. No beach is left under the zoom buttons; one may leave the
+    // map (the List view and closing the player bring it back).
     const move = (spare: boolean) => {
       const zone = hard[0];
       const clear = (b: Box) => b.left >= usable.left && b.right <= usable.right && b.top >= usable.top && b.bottom <= usable.bottom
@@ -690,7 +726,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     };
     // One move per player: the labels may lie differently afterwards, and the steps below take it from there.
     if (nudged.current.for !== miniId) nudged.current = { ...nudged.current, for: miniId, tries: 0 };
-    const canMove = compact && explicit && nudged.current.tries < 1;
+    const canMove = compact && explicit && fresh.current === miniId && nudged.current.tries < 1;
     if (canMove) {
       nudged.current.tries++;
       const by = move(true);
@@ -718,10 +754,12 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     // the map into view (once); under a resting pointer it just waits for the visitor to scroll.
     setMiniPlace(null);
     setMiniDeferred(true);
-    if (cramped && explicit && scrolledFor.current !== miniId) {
+    if (cramped && explicit && fresh.current === miniId && scrolledFor.current !== miniId) {
       scrolledFor.current = miniId;
       frame.scrollIntoView({ block: "nearest", behavior: calm() ? "instant" : "smooth" });
     }
+    // The choice has had its one chance to move things; from here the player only follows the visitor.
+    if (fresh.current === miniId) fresh.current = null;
   }, [miniId, anchor, miniWidth, miniHeight, estimatedHeight, tick, showCard, located, checking, cardMakesRoom, barMakesRoom, compact, loadClip, clip, chosen, nudge, moving, stopScroll]);
 
   // Enter on a beach moves focus into its player once the player is placed.
@@ -787,6 +825,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     }
     stopVideo();
     selectedId.current = id;
+    fresh.current = unshown.current = source === "hover" || source === "focus" ? null : id;
     setBrokenClip(null);
     setMuted(true);
     focusPlayer.current = explicitPlay && source === "list";
@@ -1146,7 +1185,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
         <div className="landing-map-body" ref={body}>
           <div className="landing-top" ref={top} data-filled={showCard || Boolean(resultText) || undefined}>
             {showCard ? (
-              <div className="landing-ask" role="group" aria-labelledby="landing-ask-title" aria-describedby="landing-ask-note" hidden={(cardMakesRoom && Boolean(miniId)) || cardAside}
+              <div className="landing-ask" role="group" aria-labelledby="landing-ask-title" aria-describedby="landing-ask-note" hidden={cardAside}
+                data-aside={(cardMakesRoom && Boolean(miniId)) || undefined}
                 onKeyDown={(event) => {
                   if (event.key !== "Escape") return;
                   event.preventDefault();
