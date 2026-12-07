@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 
 // Decided from the source tree, never from whether a query happens to work.
 export const HERO_6_INCLUDED = existsSync(
-  new URL("../../../../supabase/migrations/20261204100000_shaka_reactions.sql", import.meta.url));
+  new URL("../../../../db/migrations/20261204100000_shaka_reactions.sql", import.meta.url));
 
 type Result = { data: unknown; error: { code?: string; message: string } | null };
 

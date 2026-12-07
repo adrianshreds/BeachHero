@@ -79,7 +79,7 @@ function sourceFiles(dir: string): string[] {
 }
 
 test("no refused-name term ships in application source, so none can reach a browser", () => {
-  const migration = readFileSync(new URL("../../../supabase/migrations/20261206100000_profile_instagram_and_name_policy.sql", import.meta.url), "utf8");
+  const migration = readFileSync(new URL("../../../db/migrations/20261206100000_profile_instagram_and_name_policy.sql", import.meta.url), "utf8");
   const terms = [...migration.matchAll(/\('([a-z]+)', '(contains|whole)'(?:, true)?\)/g)].map((match) => match[1]);
   assert.ok(terms.length > 60, "The policy terms were not found in the migration");
   const files = sourceFiles(new URL("../src", import.meta.url).pathname);
