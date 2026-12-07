@@ -176,7 +176,12 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .landing-top > * { pointer-events: auto; }
 .landing-top[data-filled] { padding-bottom: 12px; }
 /* On a phone the result bar steps aside while an open player needs its room; it is back when the player closes. */
-.landing-bar[data-aside] { visibility: hidden; }
+/* A result bar stepping aside for a player hides its message only; its buttons stay on the map, in one row. */
+.landing-bar[data-empty][data-aside] { padding: 0; background: transparent; border-color: transparent; box-shadow: none; pointer-events: none; }
+.landing-bar[data-aside] p { position: absolute; visibility: hidden; }
+.landing-bar[data-aside] .landing-show-all { grid-column: 1; grid-row: 1; }
+.landing-bar[data-aside] .landing-bar-dismiss { grid-column: 2; grid-row: 1; background: var(--map-paper); }
+.landing-bar[data-aside] button { pointer-events: auto; }
 .landing-map-frame[data-view="map"] .landing-side {
   position: absolute;
   z-index: 3;

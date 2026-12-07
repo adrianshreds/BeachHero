@@ -135,7 +135,10 @@ export async function mapBoxes(page: Page) {
     const rect = (element: Element) => { const box = element.getBoundingClientRect(); return { left: box.left, top: box.top, right: box.right, bottom: box.bottom }; };
     const frame = rect(document.querySelector(".landing-map")!);
     const shown = (element: Element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility === "visible"; };
-    const cards = [...document.querySelectorAll(".landing-top > *, .landing-side > *")].filter(shown).map(rect)
+    // A result bar that stepped aside for a player shows only its buttons: those are what must stay clear.
+    const parts = [...document.querySelectorAll(".landing-top > *, .landing-side > *")]
+      .flatMap((element) => element.matches(".landing-bar[data-aside]") ? [...element.querySelectorAll("button")] : [element]);
+    const cards = parts.filter(shown).map(rect)
       .filter((box) => box.left < frame.right && box.right > frame.left && box.top < frame.bottom && box.bottom > frame.top);
     const player = document.querySelector("[data-mini-player]");
     const buttons = Object.fromEntries([...document.querySelectorAll<HTMLElement>("button.landing-map-pin")].map((button) => {
@@ -188,7 +191,9 @@ export async function assertReachable(page: Page, ids: readonly string[], where:
 // The open player stays inside the map's visible room and off Google's zoom buttons, the attribution
 // band, the cards and its own beach button; its pointer reaches the dot.
 export async function assertPlayerClear(page: Page, id: string, where: string) {
-  // Placed, measured and placed again: the box stays put for two frames.
+  // A player on screen first (it may wait for the map to scroll into view), then placed, measured and placed
+  // again: the box stays put for two frames.
+  await page.locator("[data-mini-player]").waitFor({ state: "visible" });
   await page.waitForFunction(async () => {
     const element = document.querySelector<HTMLElement>("[data-mini-player]");
     if (!element || getComputedStyle(element).visibility !== "visible") return false;
@@ -199,7 +204,7 @@ export async function assertPlayerClear(page: Page, id: string, where: string) {
   });
   const boxes = await mapBoxes(page);
   const player = boxes.player;
-  assert.ok(player, `a visible player ${where}`);
+  assert.ok(player, `a visible player ${where}: ${await page.evaluate(() => [...document.querySelectorAll("[data-mini-player]")].map((element) => `${getComputedStyle(element).visibility} ${element.getAttribute("style")} ${element.className}`).join(" | ") || "none")}`);
   const viewport = page.viewportSize()!;
   const problems: string[] = [];
   const room = { left: Math.max(boxes.frame.left, 0), top: Math.max(boxes.frame.top, 0), right: Math.min(boxes.frame.right, viewport.width), bottom: Math.min(boxes.frame.bottom - 40, viewport.height) };

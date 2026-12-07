@@ -9,6 +9,8 @@ export type PopoverPlacement = { left: number; top: number; placement: "above" |
 
 const DOT = 7;
 const GAP = 10;
+// Placed past something in the way, the popover keeps this much air: a rounded height never touches it.
+const CLEAR = 2;
 // The pointer stays this far from the popover's corners (its rounded border).
 export const POINTER_INSET = 12;
 
@@ -57,7 +59,7 @@ export function placePopover({ anchor, size, box, own, avoid = [] }: {
     const base = tops[placement];
     // Beside its own label rather than past it: right at the dot, slid clear of the label.
     const tight = placement === "above" ? anchor.y - DOT - GAP - size.h : anchor.y + DOT + GAP;
-    const further = avoid.map((area) => placement === "above" ? Math.min(base, area.top - size.h) : Math.max(base, area.bottom));
+    const further = avoid.map((area) => placement === "above" ? Math.min(base, area.top - CLEAR - size.h) : Math.max(base, area.bottom + CLEAR));
     for (const top of [base, tight, ...further.sort((a, b) => Math.abs(a - base) - Math.abs(b - base))]) {
       const left = lefts(top).find((option) => fits(top, option));
       if (left !== undefined) return result(placement, top, left);

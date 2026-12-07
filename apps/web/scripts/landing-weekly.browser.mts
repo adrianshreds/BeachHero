@@ -625,6 +625,31 @@ test("map-world: Allow near the Osa coast frames the beaches found, with cards a
   }
 });
 
+// With a player open on a narrow map, the result bar may hide its message, never "Show all beaches" or its
+// dismiss button: both visible, on top at their middle, and clear of the player (AC-04c, AC-46).
+async function assertBarButtons(page: Page, locale: "en" | "es-CR", id: string, where: string) {
+  const showAll = page.locator(".landing-bar .landing-show-all");
+  const dismiss = page.locator(".landing-bar .landing-bar-dismiss");
+  // (A page scrolled past the top of the map hides them the ordinary way: scrolled back, they are there.)
+  await page.locator(".landing-bar").scrollIntoViewIfNeeded();
+  await assertPlayerClear(page, id, `${where}, bar in view`);
+  assert.equal(await showAll.textContent(), locale === "en" ? "Show all beaches" : "Ver todas las playas");
+  const player = (await mini(page).boundingBox())!;
+  for (const [label, button] of [["Show all beaches", showAll], ["dismiss", dismiss]] as const) {
+    const box = (await button.boundingBox())!;
+    const state = await button.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return { visible: getComputedStyle(element).visibility === "visible", top: element.contains(hit),
+        detail: `y ${Math.round(rect.y)} of ${innerHeight}, hit ${hit?.className ?? "none"}` };
+    });
+    assert.ok(state.visible && state.top, `${label} visible and on top with the player open, ${where}: ${state.detail}`);
+    assert.ok(box.width >= 44 && box.height >= 44, `${label} keeps a 44 px target, ${where}`);
+    assert.ok(!(box.x < player.x + player.width && player.x < box.x + box.width && box.y < player.y + player.height && player.y < box.y + box.height),
+      `the player does not cover ${label}, ${where}`);
+  }
+}
+
 test("map-world: near Dominical on a narrow phone, in either language, each beach found keeps its own button and its player", { timeout: 150_000 }, async (t) => {
   // Real Google at 390 px (a 339 px map beside a classic scrollbar) showed Dominical and Uvita as one marker
   // and the card's Play opened nothing: Spanish "Cerca de usted" tags left Uvita's label no room. The near
@@ -648,7 +673,9 @@ test("map-world: near Dominical on a narrow phone, in either language, each beac
       await page.goto(app, { waitUntil: "networkidle" });
       await settled(page);
       await page.locator(".landing-ask").getByRole("button", { name: locale === "en" ? "Allow location check" : "Permitir la verificación de ubicación" }).click();
-      await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "area");
+      // At the near view's zoom, not still on the world view the flight starts from.
+      await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "area"
+        && Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
       await settled(page);
       const where = `${locale} ${width}px${phone ? "" : " with a scrollbar"} (map ${Math.round((await mapFrame(page).boundingBox())!.width)} px)`;
       assert.equal(await page.locator(".landing-map .landing-cluster").count(), 0, `no marker groups the beaches found, ${where}`);
@@ -660,17 +687,145 @@ test("map-world: near Dominical on a narrow phone, in either language, each beac
       await miniIs(page, "Playa Dominical", dominical);
       await assertPlayerClear(page, "dominical", where);
       await assertReachable(page, ["uvita"], `with Dominical open, ${where}`);
+      await assertBarButtons(page, locale, "dominical", where);
       await press("uvita");
       await miniIs(page, "Playa Uvita", uvita);
       await assertPlayerClear(page, "uvita", where);
-      await assertReachable(page, ["dominical"], `with Uvita open, ${where}`);
-      await press("dominical");
-      await miniIs(page, "Playa Dominical", dominical);
-      await assertReachable(page, ["uvita"], `with Dominical open again, ${where}`);
-      t.diagnostic(`near ${where}: two buttons, card Play, Uvita and back`);
+      await assertBarButtons(page, locale, "uvita", where);
+      if (width >= 339) {
+        // AC-46 (set at 390 px): each neighbour stays reachable while the other's player is open.
+        await assertReachable(page, ["dominical"], `with Uvita open, ${where}`);
+        await press("dominical");
+        await miniIs(page, "Playa Dominical", dominical);
+        await assertReachable(page, ["uvita"], `with Dominical open again, ${where}`);
+        await assertBarButtons(page, locale, "dominical", where);
+      } else {
+        // 320 px: the map may move Dominical out for Uvita's player (AC-04b exempts it); closing brings both back.
+        await page.keyboard.press("Escape");
+        await mini(page).waitFor({ state: "detached" });
+        await settled(page);
+        await assertReachable(page, ["dominical", "uvita"], `after closing, ${where}`);
+        await press("dominical");
+        await miniIs(page, "Playa Dominical", dominical);
+      }
+      // Both keyboard reachable with the player open: focus goes to each, and it stays visible.
+      for (const button of await page.locator(".landing-bar button").all()) {
+        await button.focus();
+        assert.ok(await button.evaluate((element) => document.activeElement === element && getComputedStyle(element).visibility === "visible"), `bar button focusable, ${where}`);
+      }
+      t.diagnostic(`near ${where}: two buttons, card Play, Uvita and back${width >= 339 ? "" : " (after closing)"}, bar buttons kept`);
       if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/near-${locale}-${width}${phone ? "" : "-scrollbar"}.png` });
       await context.close();
     }
+  }
+});
+
+test("map-world: a card's Play after a pan or a zoom-out reframes the beaches found; a pending scroll belongs to one player", { timeout: 120_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic reframe clip", 30);
+  const uvita = await fixtures.publish("uvita", "Synthetic reframe Uvita clip", 1);
+  const browser = await launchTestBrowser(t);
+  const open = async (viewport: { width: number; height: number }, phone: boolean) => {
+    const context = await browser.newContext({ viewport, locale: "en-US", isMobile: phone, hasTouch: phone });
+    // Every "scrollend" listener the page adds and removes, so none is left behind.
+    await context.addInitScript(() => {
+      const live = new Set<unknown>();
+      const record = window as unknown as { __scrollend: Set<unknown>; __scrollendPeak: number };
+      record.__scrollend = live;
+      record.__scrollendPeak = 0;
+      const add = window.addEventListener.bind(window), remove = window.removeEventListener.bind(window);
+      window.addEventListener = ((type: string, listener: unknown, options?: unknown) => { if (type === "scrollend") { live.add(listener); record.__scrollendPeak = Math.max(record.__scrollendPeak, live.size); } return add(type, listener as EventListener, options as AddEventListenerOptions); }) as typeof window.addEventListener;
+      window.removeEventListener = ((type: string, listener: unknown, options?: unknown) => { if (type === "scrollend") live.delete(listener); return remove(type, listener as EventListener, options as EventListenerOptions); }) as typeof window.removeEventListener;
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    await fakeGoogle(page);
+    await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+    const clips = clipRequests(page);
+    await page.goto(app, { waitUntil: "networkidle" });
+    await settled(page);
+    await question(page).getByRole("button", { name: "Allow location check" }).click();
+    await nearView(page);
+    return { context, page, clips };
+  };
+  // At the near view's zoom, not still on the world view the flight starts from.
+  async function nearView(page: Page) {
+    await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "area"
+      && Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+    await settled(page);
+  }
+  const scrollend = (page: Page) => page.evaluate(() => (window as unknown as { __scrollend: Set<unknown> }).__scrollend.size);
+  const play = (page: Page, id: string) => page.locator(`[data-nearby='${id}']`).getByRole("button", { name: "Play clip", exact: true }).click();
+
+  for (const [viewport, phone] of [[DESKTOP, false], [PHONE, true]] as const) {
+    const { context, page, clips } = await open(viewport, phone);
+    const where = `${viewport.width}px`;
+    const pan = async () => {
+      await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+      await settled(page);
+    };
+    // A Play waiting for its pin is cancelled by "Show all beaches" before the map gets there: nothing plays
+    // later, in the map or in the List view.
+    await pan();
+    await play(page, "dominical");
+    await page.getByRole("button", { name: "Show all beaches", exact: true }).click();
+    await delay(3_000);
+    assert.equal(await mapFrame(page).getAttribute("data-map-view"), "world", `Show all wins over a pending Play, ${where}`);
+    assert.equal(await page.locator(".landing-map-frame").getAttribute("data-view"), "map", "no switch to the List view");
+    assert.equal(await mini(page).count(), 0);
+    assert.equal(await videos(page).count(), 0);
+    assert.deepEqual(clips, [], "a cancelled Play loads no clip");
+    await page.getByRole("button", { name: "Use my location", exact: true }).click();
+    await nearView(page);
+    // Panned until Dominical's pin leaves the map: its card's Play brings the beaches found back and opens it there.
+    await pan();
+    assert.equal(await pin(page, "dominical").count(), 0, `Dominical panned off the map, ${where}`);
+    assert.deepEqual(clips, [], "panning loads no clip");
+    await play(page, "dominical");
+    await miniIs(page, "Playa Dominical", dominical);
+    await assertPlayerClear(page, "dominical", `after a pan, ${where}`);
+    assert.equal(await mapFrame(page).getAttribute("data-map-view"), "area");
+    assert.equal(await page.locator(".landing-map-frame").getAttribute("data-view"), "map", "still the Map view");
+    await page.keyboard.press("Escape");
+    await mini(page).waitFor({ state: "detached" });
+    await settled(page);
+    // Zoomed far out until both beaches share one marker: the same.
+    const zoom = Number(await mapFrame(page).getAttribute("data-map-zoom"));
+    await page.evaluate(() => (window as unknown as { __fakeMap: { setZoom(zoom: number): void } }).__fakeMap.setZoom(4));
+    await settled(page);
+    assert.equal(await pin(page, "dominical").count(), 0, `Dominical inside a marker after zooming out, ${where}`);
+    await play(page, "uvita");
+    await miniIs(page, "Playa Uvita", uvita);
+    await assertPlayerClear(page, "uvita", `after a zoom-out, ${where}`);
+    assert.ok(Number(await mapFrame(page).getAttribute("data-map-zoom")) >= zoom - 0.01, "back at the near view's zoom");
+    await assertReachable(page, ["dominical"], `with Uvita open after a zoom-out, ${where}`);
+    t.diagnostic(`reframe ${where}: Play after pan and after zoom-out opened the pin's player`);
+    await context.close();
+  }
+
+  // 320 px: Play from a card below the map scrolls the map into view first. Switching beaches or closing while
+  // that scroll is pending leaves no listener behind, and only the current player is placed once it settles.
+  {
+    const { context, page } = await open({ width: 320, height: 640 }, true);
+    await play(page, "dominical");
+    await play(page, "uvita");
+    await miniIs(page, "Playa Uvita", uvita);
+    await assertPlayerClear(page, "uvita", "320px after a switch during the scroll");
+    await delay(3_300);
+    assert.ok(await page.evaluate(() => (window as unknown as { __scrollendPeak: number }).__scrollendPeak) >= 1, "the map was scrolled into view for the player");
+    assert.equal(await scrollend(page), 0, "no scroll listener left after switching");
+    assert.equal(await miniTitle(page).textContent(), "Playa Uvita");
+    await page.keyboard.press("Escape");
+    await mini(page).waitFor({ state: "detached" });
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await play(page, "dominical");
+    await page.keyboard.press("Escape");
+    await delay(3_300);
+    assert.equal(await scrollend(page), 0, "no scroll listener left after closing during the scroll");
+    assert.equal(await mini(page).count(), 0, "a closed player stays closed");
+    await context.close();
   }
 });
 

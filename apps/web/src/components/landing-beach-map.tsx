@@ -104,8 +104,23 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // The beach the map last moved for to make room for its player, and by how much in all (undone on close).
   const nudged = useRef<{ for: string | null; tries: number; by: Offset }>({ for: null, tries: 0, by: { x: 0, y: 0 } });
   const scrolledFor = useRef<string | null>(null);
-  // The map is on its way into view for a player: the steps after it wait for the final room.
-  const scrolling = useRef(false);
+  // The map on its way into view for one player: the steps after it wait for the final room. One owner at a
+  // time; switching beaches, closing the player or leaving the page stops it (`stopScroll`).
+  const pendingScroll = useRef<{ for: string; stop: () => void } | null>(null);
+  const stopScroll = useCallback(() => {
+    pendingScroll.current?.stop();
+    pendingScroll.current = null;
+  }, []);
+  // A nearby card's Play whose pin is off the map or inside a group: the map goes back to the beaches found
+  // and the clip opens on the pin there (or, if the pin never comes clear, in the List view).
+  // `key`: the map target it asked for; any other target (Show all beaches, dismiss, a new location answer)
+  // cancels it, as do the List view, another choice, and leaving the page.
+  const pendingPlay = useRef<{ id: string; key: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const stopPendingPlay = useCallback(() => {
+    if (pendingPlay.current) clearTimeout(pendingPlay.current.timer);
+    pendingPlay.current = null;
+  }, []);
+  useEffect(() => () => { stopScroll(); stopPendingPlay(); }, [stopScroll, stopPendingPlay]);
   const [asideFor, setAsideFor] = useState<number | null>(null);
   const [topHeight, setTopHeight] = useState(0);
   const body = useRef<HTMLDivElement>(null);
@@ -385,13 +400,14 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // A location result is closed: the message goes and the map returns to the whole world. ×, Escape
   // and "Show all beaches" do this; only the focus target differs.
   const dismissLocation = useCallback((focus: "button" | "cluster" | null) => {
+    stopPendingPlay();
     cancelLocation();
     setLocated(null);
     if (current.current?.source === "location") clearSelection();
     frameTo("world", [], "jump");
     if (focus === "button") locateButton.current?.focus({ preventScroll: true });
     if (focus === "cluster") focusAfterMove.current = "cluster";
-  }, [cancelLocation, clearSelection, frameTo]);
+  }, [cancelLocation, clearSelection, frameTo, stopPendingPlay]);
 
   useEffect(() => {
     function escape(event: KeyboardEvent) {
@@ -499,10 +515,10 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   useEffect(() => {
     const element = mini.current;
     if (!miniId || !element) return;
-    // The full height is learnt only from an unshrunk player; a shrunk one is measured for drawing.
     const observer = new ResizeObserver(() => {
-      // A shrunk player adds back what it gave up.
-      fullHeight.current = element.offsetHeight + Number(element.dataset.cut ?? 0);
+      // A shrunk player adds back what it gave up. The largest seen for this player counts: a narrower
+      // player wraps its text differently, and a smaller estimate from it would flip the sizes back and forth.
+      fullHeight.current = Math.max(fullHeight.current, element.offsetHeight + Number(element.dataset.cut ?? 0));
       setMiniHeight(element.offsetHeight);
     });
     observer.observe(element);
@@ -519,6 +535,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const moving = map.moving;
   useLayoutEffect(() => {
     const frame = section.current?.querySelector<HTMLElement>(".landing-map");
+    if (pendingScroll.current && pendingScroll.current.for !== miniId) stopScroll();
     if (!miniId || !anchor || !frame) {
       setMiniPlace(null); setCardMakesRoom(false); setBarMakesRoom(false); setMiniDeferred(false);
       fullHeight.current = 0; sizedFor.current = null; scrolledFor.current = null;
@@ -553,7 +570,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     // stepped aside. The question card is spared too, and never steps aside while it holds focus.
     const bar = top.current?.querySelector<HTMLElement>(".landing-bar[data-empty='false']");
     const card = top.current?.querySelector<HTMLElement>(".landing-ask");
-    const hard: Box[] = [zoomBox({ w: box.width, h: box.height }), ...shown(side.current), ...(barMakesRoom && !focused(bar) ? [] : shown(bar))];
+    // A bar that stepped aside keeps its buttons ("Show all beaches", dismiss) on the map: they stay clear.
+    const barButtons = [...(bar?.querySelectorAll("button") ?? [])].flatMap((button) => shown(button));
+    const hard: Box[] = [zoomBox({ w: box.width, h: box.height }), ...shown(side.current), ...(barMakesRoom && !focused(bar) ? barButtons : shown(bar))];
     const questionBox = cardMakesRoom && !focused(card) ? [] : shown(card);
     // Other beach buttons are spared whenever some position allows it.
     const others = [...frame.querySelectorAll<HTMLElement>(".landing-map-pin")].filter((element) => element !== pin).map((element) => local(element.getBoundingClientRect()));
@@ -582,6 +601,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       return null;
     };
     const done = (place: NonNullable<ReturnType<typeof fit>>) => { setMiniPlace(place); setMiniDeferred(false); };
+    // While the map scrolls into view for this player, nothing is placed: it appears once, where it stays.
+    if (pendingScroll.current?.for === miniId) { setMiniPlace(null); setMiniDeferred(true); return; }
     const spared = fit([...hard, ...questionBox], undefined, others);
     if (spared) return done(spared);
     const explicit = chosen !== "hover" && chosen !== "focus";
@@ -596,19 +617,44 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       setMiniPlace(null);
       setMiniDeferred(true);
       scrolledFor.current = miniId;
-      scrolling.current = true;
-      const finish = () => {
-        if (!scrolling.current) return;
-        scrolling.current = false;
-        window.removeEventListener("scrollend", finish);
-        setTick((value) => value + 1);
+      stopScroll();
+      // Settled at a "scrollend" after this scroll moved the page (an earlier scroll's late "scrollend" does
+      // not count), once no scroll event came for a moment (also when nothing had to move), and at the latest
+      // after 3 s. A smooth scroll the browser dropped is made up at once, so the map is in view after it.
+      let quiet: ReturnType<typeof setTimeout> | undefined;
+      let movedOnce = false;
+      const owner = {
+        for: miniId,
+        stop: () => {
+          window.removeEventListener("scrollend", ended);
+          window.removeEventListener("scroll", moved, true);
+          clearTimeout(quiet);
+          clearTimeout(latest);
+        },
       };
-      window.addEventListener("scrollend", finish);
-      setTimeout(finish, 900);
+      function finish() {
+        if (pendingScroll.current !== owner) return;
+        const rect = frame!.getBoundingClientRect();
+        if (rect.top < 0 || rect.bottom - ATTRIBUTION_BAND > window.innerHeight) frame!.scrollIntoView({ block: "nearest", behavior: "instant" });
+        stopScroll();
+        setTick((value) => value + 1);
+      }
+      function moved() {
+        movedOnce = true;
+        clearTimeout(quiet);
+        quiet = setTimeout(finish, 200);
+      }
+      function ended() {
+        if (movedOnce) finish();
+      }
+      pendingScroll.current = owner;
+      window.addEventListener("scrollend", ended);
+      window.addEventListener("scroll", moved, { passive: true, capture: true });
+      quiet = setTimeout(finish, 300);
+      const latest = setTimeout(finish, 3000);
       frame.scrollIntoView({ block: "nearest", behavior: calm() ? "instant" : "smooth" });
       return;
     }
-    if (scrolling.current) { setMiniPlace(null); setMiniDeferred(true); return; }
     // Still no room beside it on a phone: after a tap (never under a resting pointer) the map moves once, as
     // little as it can, so the player fits, clear of the other beaches on the map if possible. No beach
     // is left under the zoom buttons; one may leave the map (the List view and closing the player bring it back).
@@ -663,7 +709,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       scrolledFor.current = miniId;
       frame.scrollIntoView({ block: "nearest", behavior: calm() ? "instant" : "smooth" });
     }
-  }, [miniId, anchor, miniWidth, miniHeight, estimatedHeight, tick, showCard, located, checking, cardMakesRoom, barMakesRoom, compact, loadClip, clip, chosen, nudge, moving]);
+  }, [miniId, anchor, miniWidth, miniHeight, estimatedHeight, tick, showCard, located, checking, cardMakesRoom, barMakesRoom, compact, loadClip, clip, chosen, nudge, moving, stopScroll]);
 
   // Enter on a beach moves focus into its player once the player is placed.
   useEffect(() => {
@@ -689,6 +735,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   });
 
   function activate(id: string, source: Source, explicitPlay = false) {
+    if (pendingPlay.current?.id !== id) stopPendingPlay();
     stopHover();
     stopLeave();
     stopFocusTimer();
@@ -712,6 +759,37 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       setAnnouncement(failed ? `${label}. ${t("landingWeeklyFailed")}` : beach.clip ? label : `${label}. ${t("landingWeeklyEmpty")}`);
     }
   }
+
+  // A nearby card's Play: on the map the player opens on the beach's own pin. A pin panned off the map or
+  // inside a group first comes back: the map returns to the beaches found, then the clip opens there.
+  function playNearby(id: string) {
+    const button = section.current?.querySelector<HTMLButtonElement>(`button.landing-map-pin[data-beach="${id}"]`);
+    if (!onMap) { activate(id, "list", true); return; }
+    if (button) { originPin.current = button; focusMini.current = true; activate(id, "pinned", true); return; }
+    stopPendingPlay();
+    clearSelection();
+    const timer = setTimeout(() => {
+      // Never clear on the map (under the zoom buttons, say): the List view plays it, with focus in its player.
+      if (pendingPlay.current?.id !== id) return;
+      pendingPlay.current = null;
+      setView("list");
+      activate(id, "list", true);
+    }, 2500);
+    pendingPlay.current = { id, key: target.key + 1, timer };
+    frameTo("area", matched.includes(id) ? matched : [id], "fly");
+  }
+  // ... and plays once its pin is on the map again (checked after every render while one waits).
+  useEffect(() => {
+    const waiting = pendingPlay.current;
+    if (!waiting) return;
+    if (!onMap || target.key !== waiting.key) { stopPendingPlay(); return; }
+    const button = section.current?.querySelector<HTMLButtonElement>(`button.landing-map-pin[data-beach="${waiting.id}"]`);
+    if (!button || map.moving || applied.current !== target.key) return;
+    stopPendingPlay();
+    originPin.current = button;
+    focusMini.current = true;
+    activate(waiting.id, "pinned", true);
+  });
 
   // Any use of the player keeps it open after the pointer leaves.
   const pinPlayer = () => {
@@ -1107,12 +1185,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                   <h3>{beach.id === centred && <span aria-hidden="true">✓ </span>}{beach.name}<span className="landing-near-tag">{t("landingNearYou")}</span></h3>
                   <p>{failed ? t("landingWeeklyFailed") : beach.clip ? total(beach.clip.shakas) : t("landingWeeklyEmpty")}</p>
                   <div className="landing-nearby-actions">
-                    {!failed && beach.clip ? <button type="button" className="secondary" onClick={() => {
-                      // On the map, the player opens on the beach's own pin (a beach in a group comes out of it).
-                      const button = section.current?.querySelector<HTMLButtonElement>(`button.landing-map-pin[data-beach="${beach.id}"]`);
-                      if (onMap && (button || points[beach.id])) { originPin.current = button ?? null; focusMini.current = true; activate(beach.id, "pinned", true); }
-                      else activate(beach.id, "list", true);
-                    }}>{t("landingPlayNearbyClip")}</button> : null}
+                    {!failed && beach.clip ? <button type="button" className="secondary" onClick={() => playNearby(beach.id)}>{t("landingPlayNearbyClip")}</button> : null}
                     {failed ? <button type="button" className="secondary" onClick={() => window.location.reload()}>{t("tryAgain")}</button> : null}
                     <Link prefetch={false} href={`/gallery?edit=1&beach=${beach.id}`}>{t("landingFindBeachFootage")}</Link>
                   </div>
