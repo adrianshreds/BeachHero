@@ -1,0 +1,77 @@
+/* The surf map: the Google canvas, with the beach buttons drawn above it in Coastal colors. */
+.frame {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  /* Never scrolls, even when focus lands on something outside it. */
+  overflow: clip;
+  background: color-mix(in srgb, var(--coastal-teal) 37%, var(--coastal-paper));
+}
+.canvas { position: absolute; inset: 0; }
+.pins { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.slot { position: absolute; width: 0; height: 0; }
+.slot > button { position: absolute; top: var(--shift, 0px); transform: translateY(-50%); pointer-events: auto; }
+.slot[data-side="right"] > button { left: 11px; }
+.slot[data-side="left"] > button { right: 11px; }
+
+/* The dot is the beach's exact point. */
+.dot {
+  position: absolute;
+  left: -7px;
+  top: -7px;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--coastal-ink);
+  border-radius: 50%;
+  background: var(--coastal-teal);
+  pointer-events: none;
+}
+.slot[data-active="true"] .dot { background: var(--coastal-coral); border-color: #fff; box-shadow: 0 0 0 2px var(--coastal-ink); }
+/* A label moved away from a crowded neighbour stays joined to its dot by a stem. */
+.slot[data-shift]::before { content: ""; position: absolute; left: -1px; width: 2px; height: var(--length); background: var(--coastal-ink); pointer-events: none; }
+.slot[data-shift="up"]::before { bottom: 0; }
+.slot[data-shift="down"]::before { top: 0; }
+.slot[data-shift] > button::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 1px);
+  width: 11px;
+  height: 2px;
+  background: var(--coastal-ink);
+}
+.slot[data-shift][data-side="right"] > button::after { right: 100%; }
+.slot[data-shift][data-side="left"] > button::after { left: 100%; }
+
+/* A beach label. */
+.pin {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 190px;
+  padding: 0 14px;
+  border: 1px solid var(--coastal-control);
+  border-radius: 999px;
+  background: var(--coastal-paper);
+  color: var(--coastal-ink);
+  box-shadow: var(--coastal-shadow);
+  font: 600 13px/1.2 Geist, system-ui, sans-serif;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pin:hover:not(:disabled) { background: color-mix(in srgb, var(--coastal-seafoam) 54%, var(--coastal-paper)); border-color: var(--coastal-ink); }
+.pin:focus-visible { z-index: 2; outline: 3px solid var(--coastal-focus); outline-offset: 2px; }
+.pin[aria-pressed="true"], .pin[data-selected="true"],
+.pin[aria-pressed="true"]:hover:not(:disabled), .pin[data-selected="true"]:hover:not(:disabled) {
+  z-index: 1;
+  border: 3px solid var(--coastal-coral);
+  background: var(--coastal-ink);
+  color: #fff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pin { transition: none; }
+}

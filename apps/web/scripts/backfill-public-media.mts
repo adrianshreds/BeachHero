@@ -1,10 +1,19 @@
 import { parseArgs } from "node:util";
 import { Pool } from "pg";
-import { betterAuthRuntime } from "../src/lib/better-auth/config.ts";
-import { betterAuthDatabaseUrl, fixtureDatabaseUrl } from "../src/lib/loopback-policy.ts";
-import { getPublicSupabaseUrl } from "../src/lib/supabase/env.ts";
+import { closeAppPool } from "../src/lib/db/pool.ts";
 import { prepareStoredMedia } from "../src/lib/media/publication-worker.ts";
 import { isUuid } from "../src/lib/media/rules.ts";
+import { databaseOptions } from "../src/lib/runtime-policy.ts";
+
+// One-off operator tool for rows imported from the old hosted database: builds the sanitized public
+// copy of each published photo and clip that has none, from the stored original.
+//
+//   BEACHHERO_BACKFILL_DB_URL  the bh_legacy_backfill login (a login in role beachhero_legacy_backfill,
+//                              created by the operator, with connect on the beachhero database; db/provision-roles.sql
+//                              does not create it). Never printed.
+//   --apply also needs          BEACHHERO_DB_URL (the application's data login, which writes the public
+//                              copy's registry row) and BEACHHERO_MEDIA_ROOT (the media directory).
+//   Without --apply the tool only reads: it lists what would be built.
 
 type Candidate = { media_id: string; owner_id: string; state: string };
 type CoverageRow = { media_id: string; kind: "photo" | "clip"; state: string };
@@ -59,8 +68,8 @@ async function run() {
     help: { type: "boolean" },
   } });
   if (values.help) {
-    console.log("Usage: npm run backfill-public-media -- [--apply] [--after MEDIA_UUID] [--limit 1-1000]");
-    console.log("       npm run backfill-public-media -- --check-coverage");
+    console.log("Usage: node --experimental-strip-types scripts/backfill-public-media.mts [--apply] [--after MEDIA_UUID] [--limit 1-1000]");
+    console.log("       node --experimental-strip-types scripts/backfill-public-media.mts --check-coverage");
     return 0;
   }
   const coverage = values["check-coverage"];
@@ -75,20 +84,13 @@ async function run() {
     return 2;
   }
 
-  const database = fixtureDatabaseUrl(process.env.BEACHHERO_BACKFILL_DB_URL ?? "");
-  if (database.username !== "bh_legacy_backfill" || database.hostname !== "127.0.0.1" || database.port === "54322") {
-    throw new Error("Use the separate backfill login on a disposable preview database.");
-  }
-  if (values.apply) {
-    const authDb = betterAuthDatabaseUrl(process.env.BEACHHERO_AUTH_DB_URL ?? "");
-    const storage = new URL(getPublicSupabaseUrl());
-    if (database.port !== authDb.port || Number(storage.port) + 1 !== Number(database.port)) {
-      throw new Error("Use the backfill database and app credentials for the same disposable preview.");
-    }
+  const database = databaseOptions(process.env.BEACHHERO_BACKFILL_DB_URL ?? "", "bh_legacy_backfill");
+  if (values.apply && (!process.env.BEACHHERO_DB_URL || !process.env.BEACHHERO_MEDIA_ROOT?.startsWith("/"))) {
+    throw new Error("--apply needs BEACHHERO_DB_URL and an absolute BEACHHERO_MEDIA_ROOT.");
   }
   // A runtime worker leases one connection for its admission lock and uses the
   // other to read and finalize. The operator still processes items serially.
-  const pool = new Pool({ connectionString: database.href, max: 2, connectionTimeoutMillis: 5_000 });
+  const pool = new Pool({ ...database, max: 2, connectionTimeoutMillis: 5_000 });
   try {
     if (coverage) return await checkCoverage(pool);
     const { rows } = await pool.query<Candidate>(
@@ -123,13 +125,15 @@ async function run() {
     return counts.failed ? 1 : 0;
   } finally {
     await pool.end();
-    if (values.apply) await betterAuthRuntime().pool.end();
+    if (values.apply) await closeAppPool();
   }
 }
 
 try {
   process.exitCode = await run();
-} catch {
-  console.error("Could not run the legacy media backfill. Check the disposable connection, role, migration and arguments.");
+} catch (error) {
+  // Only the kind of failure is shown, never its text (it can carry a connection string).
+  const kind = error instanceof Error ? `${error.constructor.name}${(error as { code?: string }).code ? ` ${(error as { code?: string }).code}` : ""}` : "unknown";
+  console.error(`Could not run the legacy media backfill (${kind}). Check the connection settings, the login role, the migration and the arguments.`);
   process.exitCode = 2;
 }

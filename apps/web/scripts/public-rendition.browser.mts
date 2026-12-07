@@ -3,30 +3,21 @@ import { randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
-import { createClient } from "@supabase/supabase-js";
+import { after, before, test } from "node:test";
 import { launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { clipFixture, padMp4Fixture } from "./lib/clip-duration-media.mts";
-import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
-import { fixtureUpload } from "./lib/published-rendition-fixture.mts";
-import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
-import { fixtureDatabaseUrl, pinnedFetch } from "./lib/integration-url-policy.mts";
+import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
+import { putAndRegister } from "../src/lib/db/objects.ts";
 import { MAX_CLIP_BYTES, MAX_PHOTO_BYTES } from "../src/lib/media/rules.ts";
+
+let fx: BrowserStack;
+before(async () => { fx = await startBrowserStack(); });
+after(async () => { await fx?.stop(); });
 
 test("real browser and Storage enforce the decimal clip limit and prepare a private-original publication",
   { timeout: 150_000 }, async (t) => {
     const app = localUrl("APP_URL");
-    const inbox = localUrl("MAILPIT_URL");
-    const storage = localUrl("NEXT_PUBLIC_SUPABASE_URL");
-    const database = fixtureDatabaseUrl(process.env.SUPABASE_DB_URL ?? "");
-    assert.notEqual(database.port, "54322");
-    const sql = createFixtureSql(database.href);
-    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    assert.ok(serviceKey);
-    const admin = createClient(storage, serviceKey, {
-      auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(storage) },
-    });
+    const sql = fx.sql;
     const directory = await mkdtemp(join(tmpdir(), "beachhero-real-upload-boundary-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const exact = clipFixture(directory, { name: "exact-150mb", ext: "mp4", seconds: 20, audioSeconds: 20,
@@ -41,7 +32,7 @@ test("real browser and Storage enforce the decimal clip limit and prepare a priv
       join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
     t.after(async () => {
       const id = accountId();
-      if (id) await deleteAccountAndMedia(admin, id);
+      if (id) await fx.cleanup(id);
     });
     const browser = await launchTestBrowser(t);
     const page = await newMobilePage(browser, { width: 390, height: 844 });
@@ -50,19 +41,9 @@ test("real browser and Storage enforce the decimal clip limit and prepare a priv
     await signIn.getByLabel("Email", { exact: true }).fill(email);
     await signIn.getByRole("button", { name: "Send sign-in link" }).tap();
     await signIn.getByRole("status").filter({ hasText: "Check your email" }).waitFor();
-    let callback: URL | undefined;
-    const inboxFetch = pinnedFetch(inbox);
-    for (let attempt = 0; !callback && attempt < 40; attempt++) {
-      const search = new URL("/api/v1/search", inbox);
-      search.searchParams.set("query", `to:${email}`);
-      const list = await (await inboxFetch(search)).json();
-      if (list.messages[0]) {
-        const detail = await (await inboxFetch(`${inbox}/api/v1/message/${list.messages[0].ID}`)).json();
-        const link = detail.Text.match(/https?:\/\/\S+\/auth\/callback\?\S+/)?.[0];
-        if (link) callback = new URL(link);
-      }
-      if (!callback) await delay(250);
-    }
+    const message = await fx.inbox.waitFor(email);
+    const link = message.text.match(/https?:\/\/\S+\/auth\/callback\?\S+/)?.[0];
+    const callback = link ? new URL(link) : undefined;
     assert.ok(callback && callback.origin === app, "Expected local synthetic sign-in link");
     await page.goto(callback.href);
     await page.waitForURL(`${app}/upload`);
@@ -97,32 +78,36 @@ test("real browser and Storage enforce the decimal clip limit and prepare a priv
     assert.ok(info.revision);
     assert.equal(sql("select file_size_limit from storage.buckets where id='media';", {}), String(MAX_CLIP_BYTES));
     assert.equal(sql("select storage_path from public.published_media_rendition(:'id');", { id: info.id }), info.publicPath);
-    const other = await admin.auth.admin.createUser({ email: `hero1-limit-${randomUUID()}@example.test`, email_confirm: true });
-    assert.ifError(other.error);
-    assert.ok(other.data.user);
-    const owner = other.data.user;
-    t.after(() => deleteAccountAndMedia(admin, owner.id));
-    const publicKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-    assert.ok(publicKey);
-    const client = createClient(storage, publicKey, { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(storage) } });
-    const generated = await admin.auth.admin.generateLink({ type: "magiclink", email: owner.email! });
-    assert.ifError(generated.error);
-    assert.ifError((await client.auth.verifyOtp({ type: "magiclink", token_hash: generated.data.properties!.hashed_token })).error);
+    // The cap is enforced where a file is registered: a photo over its limit is refused and leaves no bytes.
+    const owner = await fx.account("limit");
     const id = randomUUID(), photo = `${owner.id}/${id}.jpg`;
-    assert.ifError((await client.from("media").insert({
-      id, beach_id: "pavones", captured_on: "2025-12-04", kind: "photo", content_type: "image/jpeg", storage_path: photo,
-    })).error);
-    const tooBig = await fixtureUpload(owner.id, photo, Buffer.alloc(MAX_PHOTO_BYTES + 1), "image/jpeg");
-    assert.ok(tooBig.error, "Direct Storage upload accepted a photo over its current cap");
+    const made = await fx.as(owner).query(
+      `insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path)
+       values ($1, 'pavones', '2025-12-04', 'photo', 'image/jpeg', $2)`, [id, photo]);
+    assert.equal(made.error, null, made.error?.message);
+    const tooBig = await putAndRegister({
+      store: fx.store, db: fx.stack.db.account(owner.id, { upload_path: photo }), kind: "original", path: photo, owner: owner.id,
+      contentType: "image/jpeg", body: new Blob([new Uint8Array(MAX_PHOTO_BYTES + 1)]).stream(), maxBytes: MAX_CLIP_BYTES,
+    });
+    assert.ok(!tooBig.ok && tooBig.reason === "refused", "Registering a photo over its current cap was accepted");
     assert.equal(sql("select count(*) from storage.objects where bucket_id = 'media' and name = :'photo';", { photo }), "0");
-    // A trusted import can put an oversized original into the raised bucket.
+    assert.deepEqual(await fx.stack.store.stat("original", id), null);
+    // A trusted import can put an oversized original into the registry.
     // Publication must still use its actual stored size and refuse that draft.
-    assert.ifError((await admin.storage.from("media").upload(photo, Buffer.alloc(MAX_PHOTO_BYTES + 1),
-      { contentType: "image/jpeg" })).error);
-    assert.equal((await client.rpc("publish_media", { p_media_id: id })).error?.code, "BH002");
+    const oversize = randomUUID();
+    const oversizeFile = await fx.store.put("original", oversize, new Blob([new Uint8Array(MAX_PHOTO_BYTES + 1)]).stream(), { maxBytes: MAX_CLIP_BYTES });
+    await fx.operator.query(
+      `insert into storage.objects (id, bucket_id, name, owner, owner_id, metadata)
+       values ($1::uuid, 'media', $2, $3::uuid, $3::text, $4::jsonb)`,
+      [oversize, photo, owner.id, JSON.stringify({ size: MAX_PHOTO_BYTES + 1, mimetype: "image/jpeg", eTag: oversizeFile.etag })]);
+    assert.equal((await fx.as(owner).rpc("publish_media", { p_media_id: id })).error?.code, "BH002");
     assert.equal(sql("select status from public.media where id = :'id';", { id }), "draft");
-    assert.notEqual((await client.storage.from("media").download(info.original)).error, null);
-    assert.notEqual((await client.storage.from("media").download(info.publicPath)).error, null);
+    // Neither original nor public copy is reachable by anyone but the owner or the published view.
+    const asGuest = (path: string) => fetch(`${app}${path}`);
+    assert.equal((await asGuest(`/api/media/${id}`)).status, 404);
+    assert.equal((await asGuest(`/api/media/${info.id}`)).status, 200);
+    assert.notDeepEqual(Buffer.from(await (await asGuest(`/api/media/${info.id}`)).arrayBuffer()).length, info.originalSize,
+      "a guest receives the public copy, never the original");
 
     const legacy = randomUUID();
     const ownerId = accountId();
@@ -131,7 +116,12 @@ test("real browser and Storage enforce the decimal clip limit and prepare a priv
     sql(`insert into public.media (id, owner_id, beach_id, captured_on, kind, content_type, storage_path, caption)
        values (:'legacy', :'owner', 'pavones', '2025-12-04', 'photo', 'image/jpeg', :'original', 'Legacy test photo');`,
       { legacy, owner: ownerId, original });
-    assert.ifError((await fixtureUpload(ownerId, original, originalBytes, "image/jpeg")).error);
+    const legacyId = randomUUID();
+    const legacyFile = await fx.store.put("original", legacyId, new Blob([originalBytes]).stream(), { maxBytes: MAX_PHOTO_BYTES });
+    await fx.operator.query(
+      `insert into storage.objects (id, bucket_id, name, owner, owner_id, metadata)
+       values ($1::uuid, 'media', $2, $3::uuid, $3::text, $4::jsonb)`,
+      [legacyId, original, ownerId, JSON.stringify({ size: originalBytes.length, mimetype: "image/jpeg", eTag: legacyFile.etag })]);
     const publishedAt = "2025-12-04 12:00:00+00";
     sql("update public.media set status='published', published_at = :'publishedAt' where id = :'legacy';", { legacy, publishedAt });
     assert.equal(sql("select count(*) from public.published_media_rendition(:'legacy');", { legacy }), "0");

@@ -4,90 +4,41 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
-import { setTimeout } from "node:timers/promises";
+import { after, before, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createClient } from "@supabase/supabase-js";
-import { createLocalJWKSet, jwtVerify } from "jose";
-import { Pool } from "pg";
 import sharp from "sharp";
 import type { Page, Route } from "playwright";
 import {
   assertDecodedFixturePhoto, assertGuest, assertNoOverflow, launchTestBrowser, localUrl, newMobilePage, searchForm,
 } from "./lib/browser-harness.mts";
-import { clipFixture, fixtureMediaTools } from "./lib/clip-duration-media.mts";
-import { fixtureUpload, publishRenditionFixture } from "./lib/published-rendition-fixture.mts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
-import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
-import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
-import { betterAuthDatabaseUrl, fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
-import { storagePathFor } from "../src/lib/media/rules.ts";
-import { signInFixtureByEmail } from "./lib/email-auth.mts";
+import { clipFixture, fixtureMediaTools } from "./lib/clip-duration-media.mts";
+import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
+import { startBrowserStack, type Account, type BrowserStack } from "./lib/browser-stack.mts";
+
+// One disposable stack (plain Postgres, local files, the built app, a local inbox) for the whole file.
+let fx: BrowserStack;
+before(async () => { fx = await startBrowserStack(); });
+after(async () => { await fx?.stop(); });
+
+const accountFor = (email: string) => fx.sql(`select i.account_id from beachhero_private.better_auth_identities i
+  join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
+// Accounts that sign up through the page are removed, with their files, when the test ends.
+function forget(t: TestContext, ...emails: string[]) {
+  t.after(async () => {
+    for (const email of emails) {
+      const id = accountFor(email);
+      if (id) await fx.cleanup(id);
+    }
+  });
+}
 
 const VIEWPORT = { width: 375, height: 844 };
 const PHOTO = fileURLToPath(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
 const CLIP = fileURLToPath(new URL("./fixtures/synthetic-clip.mp4", import.meta.url));
 const PASSWORD_ERROR = "Could not sign in with that password. Use an email link to sign in.";
 const NOTICE = /^Check your email for a sign-in link\./;
-const REALM = "urn:beachhero:identity:better-auth:primary";
 const PROXY_HEADERS = { "x-forwarded-host": "0.0.0.0:3000", "x-forwarded-proto": "http" };
-
-async function mailLink(mailUrl: string, appUrl: string, email: string, previous?: string, native = false) {
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const search = new URL("/api/v1/search", mailUrl);
-    search.searchParams.set("query", `to:${email}`);
-    const results = await pinnedFetch(mailUrl)(search);
-    assert.equal(results.status, 200, "Mailpit search failed");
-    const { messages } = await results.json() as { messages: { ID: string }[] };
-    const message = messages[0];
-    if (message && message.ID !== previous) {
-      const detail = await pinnedFetch(mailUrl)(new URL(`/api/v1/message/${message.ID}`, mailUrl));
-      assert.equal(detail.status, 200, "Mailpit lookup failed");
-      const { Text, HTML } = await detail.json() as { Text: string; HTML: string };
-      const href = (native
-        ? Text.match(/https?:\/\/\S+\/auth\/v1\/verify\?\S+/)
-        : Text.match(/https?:\/\/\S+\/auth\/callback\?\S+/))?.[0];
-      if (!href) throw new Error("No clickable authentication link");
-      const anchor = HTML.match(/href="([^"]+)"/)?.[1];
-      if (!anchor || anchor.replaceAll("&amp;", "&") !== href) throw new Error("Missing clickable email button");
-      const link = new URL(href);
-      if (link.origin !== appUrl) throw new Error("Email link has an unexpected origin");
-      if (native) {
-        const redirect = new URL(link.searchParams.get("redirect_to") ?? "");
-        assert.equal(redirect.origin, localUrl("APP_URL"));
-        assert.equal(redirect.pathname, "/auth/link-existing/callback");
-      }
-      return { id: message.ID, link };
-    }
-    await setTimeout(250);
-  }
-  throw new Error("The local inbox did not receive the expected message");
-}
-
-async function requestLink(page: Page, email: string) {
-  const form = page.getByRole("form", { name: "Sign in with an email link" });
-  await form.getByLabel("Email", { exact: true }).fill(email);
-  await form.getByRole("button", { name: "Send sign-in link" }).tap();
-  const notice = form.getByRole("status").filter({ hasText: NOTICE });
-  await notice.waitFor();
-  return notice.textContent();
-}
-
-async function redeem(page: Page, link: URL, destination: string) {
-  const callback = "**/auth/callback?token=*";
-  await page.route(callback, (route) => route.continue({ headers: { ...route.request().headers(), ...PROXY_HEADERS } }));
-  const response = page.waitForResponse((res) => new URL(res.url()).pathname === "/auth/callback");
-  try {
-    await page.goto(link.href);
-    assert.equal((await response).headers().location, destination);
-  } catch {
-    const actual = await response.then((res) => res.headers().location, () => undefined);
-    const path = actual ? new URL(actual, "http://127.0.0.1").pathname : "no redirect";
-    throw new Error(`Email callback did not reach the expected route (got ${path})`);
-  } finally {
-    await page.unroute(callback);
-  }
-}
 
 async function signOut(page: Page) {
   await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Sign out" }).tap();
@@ -117,30 +68,6 @@ async function fillPassword(page: Page, value: string, button: string) {
   await form.getByLabel("New password", { exact: true }).fill(value);
   await form.getByLabel("Confirm password", { exact: true }).fill(value);
   await form.getByRole("button", { name: button }).tap();
-}
-
-function fixtureClients(api: string) {
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const publicKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-  assert.ok(serviceKey && publicKey);
-  const options = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(api) } };
-  return { admin: createClient(api, serviceKey, options), native: createClient(api, publicKey, options) };
-}
-
-async function requestNativeLink(page: Page, mail: string, api: string, email: string, previous: string) {
-  const form = page.getByRole("form", { name: "Confirm your existing account" });
-  await form.getByRole("button").tap();
-  await form.getByRole("status").waitFor();
-  return (await mailLink(mail, api, email, previous, true)).link;
-}
-
-function fixtureDb() {
-  const value = process.env.SUPABASE_DB_URL;
-  assert.ok(value, "SUPABASE_DB_URL is required for the synthetic ownership fixture");
-  const url = fixtureDatabaseUrl(value);
-  assert.equal(url.hostname, "127.0.0.1");
-  assert.notEqual(url.port, "54322", "Run this test against the disposable preview, not the default stack");
-  return new Pool({ connectionString: url.href, max: 1 });
 }
 
 async function followContextSignIn(page: Page, app: string, destination: string, entry: "account" | "profile") {
@@ -219,9 +146,7 @@ async function verifyShaka(page: Page, guest: Page, capture: string) {
   }
 }
 
-async function verifyShakaRefresh(
-  page: Page, guest: Page, capture: string, control: Awaited<ReturnType<typeof publishedDownloadFixture>>["native"],
-) {
+async function verifyShakaRefresh(page: Page, guest: Page, capture: string, control: Account) {
   const button = page.getByRole("button", { name: "Shaka", pressed: false });
   const count = (viewer: Page, text: string) => viewer.getByRole("status").filter({ hasText: new RegExp(`^${text}$`) });
   // Change the same account's reaction in another tab, then exercise a
@@ -255,7 +180,7 @@ async function verifyShakaRefresh(
   }
 
   assert.equal(await readFile(fixture, "utf8"), "null");
-  const db = fixtureDb();
+  const db = fx.operator;
   const mediaId = new URL(capture).pathname.split("/").at(-1);
   const retry = page.getByRole("button", { name: "Retry Shaka count", exact: true });
   const trace = async () => (await readFile(`${fixture}.log`, "utf8")).trim().split("\n");
@@ -294,9 +219,9 @@ async function verifyShakaRefresh(
 
     // The real signed-in control account and the guest on the same app can
     // still read this capture while the fixture owner's read is failing.
-    const controlRead = await control.rpc("capture_shakas", { p_media_id: mediaId }).single();
-    assert.ifError(controlRead.error);
-    assert.deepEqual(controlRead.data, { shaka_count: 1, viewer_has_shaka: false });
+    const controlRead = await fx.as(control).rpc("capture_shakas", { p_media_id: mediaId });
+    assert.equal(controlRead.error, null);
+    assert.deepEqual([controlRead.data].flat(), [{ shaka_count: 1, viewer_has_shaka: false }]);
     const grant = await db.query("select has_function_privilege('authenticated', 'public.capture_shakas(uuid)', 'execute') as allowed");
     assert.equal(grant.rows[0].allowed, true);
     await guest.reload();
@@ -318,17 +243,13 @@ async function verifyShakaRefresh(
     assert.equal(removal.filter((operation) => operation === "write").length, 1,
       "The observer records the intentional removal");
   } finally {
-    try {
-      await setFault(null);
-    } finally {
-      await db.end();
-    }
+    await setFault(null);
   }
 }
 
 test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Settings-only passwords", { timeout: 100_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const mail = localUrl("MAILPIT_URL");
+  const mail = fx.inbox;
   const id = randomUUID();
   const email = `photographer-${id}@example.test`;
   const password = `Synthetic1-${randomUUID()}`;
@@ -343,7 +264,8 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   assert.equal(bad.status, 303);
   assert.equal(bad.headers.get("location"), "/login?next=%2Fupload&error=link");
 
-  const { mediaId, native } = await publishedDownloadFixture(t);
+  forget(t, email);
+  const { mediaId, owner } = await publishedDownloadFixture(t);
   const publicCapture = `/media/${mediaId}`;
   await page.setViewportSize({ width: 1440, height: 900 });
   await followContextSignIn(page, app, publicCapture, "account");
@@ -394,7 +316,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(app + clipDetail);
   await verifyShaka(page, guest, app + clipDetail);
-  await verifyShakaRefresh(page, guest, app + clipDetail, native);
+  await verifyShakaRefresh(page, guest, app + clipDetail, owner);
   await page.setViewportSize(VIEWPORT);
 
   await signOut(page);
@@ -457,30 +379,19 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
 });
 
 async function publishedDownloadFixture(t: TestContext) {
-  const { admin, native } = fixtureClients(localUrl("NEXT_PUBLIC_SUPABASE_URL"));
-  const ownerEmail = `download-owner-${randomUUID()}@example.test`;
-  const created = await admin.auth.admin.createUser({ email: ownerEmail, email_confirm: true });
-  assert.ifError(created.error);
-  assert.ok(created.data.user);
-  const owner = created.data.user.id;
-  t.after(() => deleteAccountAndMedia(admin, owner));
-  await signInFixtureByEmail(admin, native, ownerEmail);
-
-  const mediaId = randomUUID();
-  const storagePath = storagePathFor(owner, mediaId, "jpg");
+  const owner = await fx.account("download-owner");
+  t.after(() => fx.cleanup(owner));
   const marker = "synthetic-private-location-marker";
-  const bytes = await sharp(readFileSync(PHOTO)).withExif({
+  const original = await sharp(readFileSync(PHOTO)).withExif({
     IFD0: { Artist: marker }, IFD3: { GPSLatitudeRef: "N", GPSLatitude: "9/1 30/1 0/1" },
   }).jpeg().toBuffer();
-  assert.equal(bytes.includes(marker), true);
-  assert.ifError((await native.from("media").insert({
-    id: mediaId, beach_id: "pavones", captured_on: "2000-03-02",
-    kind: "photo", content_type: "image/jpeg", storage_path: storagePath,
-  })).error);
-  assert.ifError((await fixtureUpload(owner, storagePath, bytes, "image/jpeg")).error);
-  const published = await publishRenditionFixture(native, owner, mediaId);
-  assert.ok(published);
-  return { mediaId, bytes: published.bytes, native, marker };
+  assert.equal(original.includes(marker), true);
+  const published = await fx.published(owner, { beach: "pavones", capturedOn: "2000-03-02", kind: "photo", bytes: original, contentType: "image/jpeg" });
+  // The public copy the server made, straight from the file store.
+  const object = fx.sql("select object_id from beachhero_private.media_renditions where media_id = :'id';", { id: published.id });
+  assert.match(object, /^[0-9a-f-]{36}$/);
+  const bytes = readFileSync(join(fx.stack.mediaRoot, "renditions", object.slice(0, 2), object));
+  return { mediaId: published.id, bytes, owner, marker };
 }
 
 async function assertLandingAccountLinks(page: Page, moderator: boolean) {
@@ -506,7 +417,7 @@ async function assertLandingAccountLinks(page: Page, moderator: boolean) {
 
 test("HERO-2: one BeachHero account can download, publish, and sign out", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const mail = localUrl("MAILPIT_URL");
+  const mail = fx.inbox;
   const { mediaId, bytes, marker } = await publishedDownloadFixture(t);
   const detail = `/media/${mediaId}`;
   const downloadPath = `/api/media/${mediaId}?download=1`;
@@ -522,6 +433,7 @@ test("HERO-2: one BeachHero account can download, publish, and sign out", { time
   await page.getByRole("link", { name: "Sign in to download" }).tap();
   await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === detail);
   const email = `shared-account-${randomUUID()}@example.test`;
+  forget(t, email);
   await requestLink(page, email);
   const link = await mailLink(mail, app, email);
   await redeem(page, link.link, detail);
@@ -561,11 +473,10 @@ test("HERO-2: one BeachHero account can download, publish, and sign out", { time
 
 test("HERO-1: an expired email link leaves the visitor signed out", async (t) => {
   const app = localUrl("APP_URL");
-  const mail = localUrl("MAILPIT_URL");
+  const mail = fx.inbox;
   const email = `expired-${randomUUID()}@example.test`;
-  const database = betterAuthDatabaseUrl(process.env.BEACHHERO_AUTH_DB_URL ?? "");
-  const authDb = new Pool({ connectionString: database.href, max: 1 });
-  t.after(() => authDb.end());
+  const authDb = fx.operator;
+  forget(t, email);
   const browser = await launchTestBrowser(t);
   const page = await newMobilePage(browser, VIEWPORT);
 
@@ -580,61 +491,40 @@ test("HERO-1: an expired email link leaves the visitor signed out", async (t) =>
   await assertGuest(page);
 });
 
-test("HERO-1: default sign-in requires both proofs and preserves existing ownership", { timeout: 60_000 }, async (t) => {
+test("HERO-1: an email link signs the existing account back in, with its private draft and moderator rights", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const mail = localUrl("MAILPIT_URL");
-  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
-  const db = fixtureDb();
-  t.after(() => db.end());
-  const { admin, native: nativeUser } = fixtureClients(api);
+  const mail = fx.inbox;
+  const db = fx.operator;
   const subject = randomUUID();
-  const email = `legacy-${subject}@example.test`;
-  const old = await admin.auth.admin.createUser({ email, email_confirm: true, password: `Old1-${randomUUID()}` });
-  assert.ifError(old.error);
-  assert.ok(old.data.user);
-  const owner = old.data.user.id;
-  await signInFixtureByEmail(admin, nativeUser, email);
-  // The earlier test-only native sign-in shares this fixture's resend cooldown.
-  await setTimeout(1_100);
-  const draft = randomUUID();
-  const path = `${owner}/${draft}.jpg`;
-  const caption = `Synthetic prior owner draft ${draft}`;
-  assert.ifError((await nativeUser.from("media").insert({ id: draft, beach_id: "pavones", captured_on: "2000-03-02",
-    kind: "photo", content_type: "image/jpeg", storage_path: path, caption })).error);
-  assert.ifError((await fixtureUpload(owner, path, readFileSync(PHOTO), "image/jpeg")).error);
-
-  await db.query("update public.profiles set is_moderator = true where id = $1", [owner]);
+  // The account exists first, with a private draft and moderator rights.
+  const owner = await fx.account("legacy", { moderator: true });
+  const caption = `Synthetic prior owner draft ${subject}`;
+  const draft = await fx.draft(owner, { beach: "pavones", capturedOn: "2000-03-02", kind: "photo", caption });
+  const email = owner.email;
+  const otherEmail = `other-${subject}@example.test`;
+  forget(t, otherEmail);
+  t.after(() => fx.cleanup(owner));
 
   const browser = await launchTestBrowser(t);
   const page = await newMobilePage(browser, VIEWPORT);
   const other = await newMobilePage(browser, VIEWPORT);
   await other.goto(`${app}/login`);
-  const otherEmail = `other-${subject}@example.test`;
   await requestLink(other, otherEmail);
   await redeem(other, (await mailLink(mail, app, otherEmail)).link, "/upload");
-  assert.equal((await other.request.get(`${app}/api/media/${draft}`, { maxRedirects: 0 })).status(), 404);
+  assert.equal((await other.request.get(`${app}/api/media/${draft.id}`, { maxRedirects: 0 })).status(), 404);
 
+  // The emailed link goes straight to the owner's own pages: the same account, not a new one.
   await page.goto(`${app}/login?next=%2Fme`);
   await requestLink(page, email);
-  const better = await mailLink(mail, app, email);
-  await redeem(page, better.link, "/auth/link-existing");
-  await page.getByRole("heading", { name: "Link your existing BeachHero account" }).waitFor();
-  assert.deepEqual((await db.query(`select i.account_id from beachhero_private.better_auth_identities i
-    join better_auth."user" u on u.id = i.subject where u.email = $1`, [email])).rows, []);
-  const nativeSessions = async () => (await db.query<{ count: number }>(
-    "select count(*)::int from auth.sessions where user_id = $1", [owner],
-  )).rows[0].count;
-  assert.equal(await nativeSessions(), 1);
-  const native = await requestNativeLink(page, mail, api, email, better.id);
-  await page.goto(native.href);
-  await page.waitForURL((url) => url.pathname === "/me");
+  const first = await mailLink(mail, app, email);
+  await redeem(page, first.link, "/me");
   await page.getByText(caption, { exact: true }).waitFor();
-  assert.equal(await nativeSessions(), 1, "The temporary native session was closed, preserving the prior session");
-  const file = await page.request.get(`${app}/api/media/${draft}`, { maxRedirects: 0 });
+  const file = await page.request.get(`${app}/api/media/${draft.id}`, { maxRedirects: 0 });
   assert.equal(file.status(), 200);
   assert.deepEqual(await file.body(), readFileSync(PHOTO));
-  const persisted = await db.query("select owner_id, storage_path from public.media where id = $1", [draft]);
-  assert.deepEqual(persisted.rows, [{ owner_id: owner, storage_path: path }]);
+  const persisted = await db.query("select owner_id, storage_path from public.media where id = $1", [draft.id]);
+  assert.deepEqual(persisted.rows, [{ owner_id: owner.id, storage_path: draft.path }]);
+  assert.equal(accountFor(email), owner.id, "The link signed in the existing account");
   await page.goto(`${app}/mod`);
   await page.getByRole("heading", { name: "Open reports", exact: true }).waitFor();
   assert.equal(await page.getByText("Only moderators can review reports.").count(), 0);
@@ -646,130 +536,34 @@ test("HERO-1: default sign-in requires both proofs and preserves existing owners
   await signOut(page);
   await page.goto(`${app}/login?next=%2Fme`);
   await requestLink(page, email);
-  await redeem(page, (await mailLink(mail, app, email, better.id)).link, "/me");
+  await redeem(page, (await mailLink(mail, app, email, first.id)).link, "/me");
   await page.getByText(caption, { exact: true }).waitFor();
 
-  const { data: { session } } = await nativeUser.auth.getSession();
-  assert.ok(session);
-  const { rows: [{ subject: linkedSubject }] } = await db.query(
-    "select subject from beachhero_private.better_auth_identities where issuer = $1 and account_id = $2", [REALM, owner],
-  );
-  const transaction = await db.connect();
-  try {
-    await transaction.query("begin");
-    // Model a second confirmed provider identity without changing the browser fixture.
-    await transaction.query(`insert into auth.users (id, aud, role, email, email_confirmed_at, is_sso_user)
-      values ($1, 'authenticated', 'authenticated', $2, now(), true)`, [randomUUID(), email]);
-    const ambiguous = await transaction.query(`select
-      beachhero_private.prepare_better_auth_sign_in($1, $2) state,
-      beachhero_private.active_better_auth_account($1, $2) account,
-      beachhero_private.complete_better_auth_link($1, $2, $3) linked`, [REALM, linkedSubject, owner]);
-    assert.deepEqual(ambiguous.rows, [{ state: "prove", account: null, linked: false }]);
-  } finally {
-    await transaction.query("rollback");
-    transaction.release();
-  }
-
-  // Stop deliberately between beginning and finishing to exercise a retry with
-  // both original sessions present and files still stored.
-  const started = await admin.rpc("begin_account_deletion", { p_user_id: owner });
-  assert.ifError(started.error);
-  assert.equal(started.data, 1);
+  // Stop deliberately between beginning and finishing to exercise a retry with the session and file still present.
+  const started = await db.query<{ begin_account_deletion: number }>("select public.begin_account_deletion($1)", [owner.id]);
+  assert.equal(started.rows[0].begin_account_deletion, 1);
   await page.goto(`${app}/me`);
   await assertGuest(page);
-  assert.equal((await page.request.get(`${app}/api/media/${draft}`, { maxRedirects: 0 })).status(), 404);
-  assert.deepEqual((await nativeUser.from("media").select("id").eq("id", draft)).data, []);
-  assert.ok((await nativeUser.auth.refreshSession({ refresh_token: session.refresh_token })).error);
-  assert.equal((await admin.rpc("finish_canonical_account_deletion", { p_user_id: owner })).error?.code, "55000");
+  assert.equal((await page.request.get(`${app}/api/media/${draft.id}`, { maxRedirects: 0 })).status(), 404);
+  await assert.rejects(db.query("select public.finish_canonical_account_deletion($1) as done", [owner.id]),
+    { code: "55000" }, "Finishing early is refused while the account still has identities or media");
 
-  const finished = await deleteAccountAndMedia(admin, owner);
-  assert.deepEqual(finished, { mediaRows: 1, filesRemoved: 1, userDeleted: true });
-  assert.deepEqual(await deleteAccountAndMedia(admin, owner), { mediaRows: 0, filesRemoved: 0, userDeleted: false });
+  const finished = await deleteAccountAndMedia(fx.operator, fx.store, owner.id);
+  assert.deepEqual(finished, { mediaRows: 1, filesRemoved: 1, accountDeleted: true });
+  assert.deepEqual(await deleteAccountAndMedia(fx.operator, fx.store, owner.id), { mediaRows: 0, filesRemoved: 0, accountDeleted: false });
   const identities = await db.query(`select
-    exists (select 1 from auth.users where id = $1) native,
     exists (select 1 from better_auth."user" where id = $2) better,
     exists (select 1 from beachhero_private.better_auth_identities where account_id = $1) mapping,
-    exists (select 1 from beachhero_private.deleted_accounts where id = $1) tombstone`, [owner, linkedSubject]);
-  assert.deepEqual(identities.rows, [{ native: false, better: false, mapping: false, tombstone: true }]);
-});
-
-test("HERO-1: pre-existing conflicting accounts retain their mappings and close the native proof session", { timeout: 45_000 }, async (t) => {
-  const app = localUrl("APP_URL");
-  const mail = localUrl("MAILPIT_URL");
-  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
-  const db = fixtureDb();
-  t.after(() => db.end());
-  const { admin } = fixtureClients(api);
-  const email = `conflicting-${randomUUID()}@example.test`;
-  const browser = await launchTestBrowser(t);
-  const page = await newMobilePage(browser, VIEWPORT);
-  await page.goto(`${app}/login`);
-  const notice = await requestLink(page, email);
-  const initial = await mailLink(mail, app, email);
-  await redeem(page, initial.link, "/upload");
-  const mapping = async () => (await db.query<{ account_id: string }>(
-    `select i.account_id from beachhero_private.better_auth_identities i
-    join better_auth."user" u on u.id = i.subject where u.email = $1`, [email],
-  )).rows;
-  const original = await mapping();
-  assert.equal(original.length, 1);
-  await signOut(page);
-
-  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
-  assert.ifError(error);
-  assert.ok(data.user);
-  assert.notEqual(data.user.id, original[0].account_id);
-
-  await page.goto(`${app}/login?next=%2Fme`);
-  assert.equal(await requestLink(page, email), notice);
-  const proof = await mailLink(mail, app, email, initial.id);
-  await redeem(page, proof.link, "/auth/link-existing");
-  await assertGuest(page);
-  const native = await requestNativeLink(page, mail, api, email, proof.id);
-  await page.goto(native.href);
-  await page.getByRole("alert").filter({ hasText: "We couldn’t link those accounts." }).waitFor();
-  assert.deepEqual(await mapping(), original);
-  assert.deepEqual((await db.query("select id from auth.sessions where user_id = $1", [data.user.id])).rows, []);
-  await page.goto(`${app}/upload`);
-  await assertGuest(page);
-});
-
-test("HERO-1: discovery validates the dedicated reader's real signed access token", async () => {
-  const app = localUrl("APP_URL");
-  const response = await pinnedFetch(app)(`${app}/.well-known/openid-configuration`);
-  assert.equal(response.status, 200);
-  const metadata = await response.json();
-  assert.equal(metadata.issuer, app);
-  assert.equal(metadata.jwks_uri, `${app}/api/auth/jwks`);
-  assert.equal(metadata.token_endpoint, `${app}/api/auth/oauth2/token`);
-  const clientId = process.env.BEACHHERO_READER_CLIENT_ID;
-  const clientSecret = process.env.BEACHHERO_READER_CLIENT_SECRET;
-  assert.ok(clientId && clientSecret, "Run with the private preview environment");
-  const audience = "https://beachhero-preview.invalid/supabase";
-  const reader = await pinnedFetch(app)(metadata.token_endpoint, {
-    method: "POST", body: new URLSearchParams({ grant_type: "client_credentials", client_id: clientId,
-      client_secret: clientSecret, scope: "beachhero:published", resource: audience }),
-  });
-  assert.equal(reader.status, 200);
-  const { access_token } = await reader.json();
-  const keys = await pinnedFetch(app)(metadata.jwks_uri);
-  assert.equal(keys.status, 200);
-  const { payload } = await jwtVerify(access_token, createLocalJWKSet(await keys.json()), {
-    issuer: app, audience, algorithms: ["RS256"],
-  });
-  assert.equal(payload.client_id, clientId);
-  assert.equal(payload.scope, "beachhero:published");
-  assert.equal(payload.role, "beachhero_media_reader");
+    exists (select 1 from beachhero_private.deleted_accounts where id = $1) tombstone`, [owner.id, owner.subject]);
+  assert.deepEqual(identities.rows, [{ better: false, mapping: false, tombstone: true }]);
 });
 
 test("HERO-1: a Better Auth-only account is revoked at deletion start and cleans up on retry", { timeout: 45_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const mail = localUrl("MAILPIT_URL");
-  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
-  const db = fixtureDb();
-  t.after(() => db.end());
-  const { admin } = fixtureClients(api);
+  const mail = fx.inbox;
+  const db = fx.operator;
   const email = `deletion-${randomUUID()}@example.test`;
+  forget(t, email);
   const browser = await launchTestBrowser(t);
   const page = await newMobilePage(browser, VIEWPORT);
   const returning = await newMobilePage(browser, VIEWPORT);
@@ -780,7 +574,7 @@ test("HERO-1: a Better Auth-only account is revoked at deletion start and cleans
 
   const { rows: [{ subject, account_id: owner }] } = await db.query(
     `select i.subject, i.account_id from beachhero_private.better_auth_identities i
-       join better_auth."user" u on u.id = i.subject where i.issuer = $1 and u.email = $2`, [REALM, email],
+       join better_auth."user" u on u.id = i.subject where u.email = $1`, [email],
   );
   const id = randomUUID();
   await page.getByLabel("Photo or short clip", { exact: true }).setInputFiles(PHOTO);
@@ -797,9 +591,8 @@ test("HERO-1: a Better Auth-only account is revoked at deletion start and cleans
   await returning.goto(`${app}/login`);
   await requestLink(returning, email);
   const pending = await mailLink(mail, app, email, signup.id);
-  const marked = await admin.rpc("begin_account_deletion", { p_user_id: owner });
-  assert.ifError(marked.error);
-  assert.equal(marked.data, 1);
+  const marked = await db.query<{ begin_account_deletion: number }>("select public.begin_account_deletion($1)", [owner]);
+  assert.equal(marked.rows[0].begin_account_deletion, 1);
   const { rows: [revoked] } = await db.query(`select
     (select count(*)::int from better_auth.session where "userId" = $1) sessions,
     (select count(*)::int from better_auth.verification
@@ -815,8 +608,8 @@ test("HERO-1: a Better Auth-only account is revoked at deletion start and cleans
   assert.equal(bytes.status(), 401);
   assert.equal((await page.request.get(`${app}/api/media/${mediaId}`, { maxRedirects: 0 })).status(), 404);
 
-  assert.deepEqual(await deleteAccountAndMedia(admin, owner), { mediaRows: 1, filesRemoved: 2, userDeleted: true });
-  assert.deepEqual(await deleteAccountAndMedia(admin, owner), { mediaRows: 0, filesRemoved: 0, userDeleted: false });
+  assert.deepEqual(await deleteAccountAndMedia(fx.operator, fx.store, owner), { mediaRows: 1, filesRemoved: 2, accountDeleted: true });
+  assert.deepEqual(await deleteAccountAndMedia(fx.operator, fx.store, owner), { mediaRows: 0, filesRemoved: 0, accountDeleted: false });
   const { rows: [removed] } = await db.query(`select
     exists (select 1 from better_auth."user" where id = $1) better,
     exists (select 1 from beachhero_private.accounts where id = $2) canonical,
@@ -826,8 +619,9 @@ test("HERO-1: a Better Auth-only account is revoked at deletion start and cleans
 
 test("HERO-1: SDK password attempts and email/Settings delivery obey durable account-neutral limits", { timeout: 70_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const mail = localUrl("MAILPIT_URL");
+  const mail = fx.inbox;
   const email = `limited-${randomUUID()}@example.test`;
+  forget(t, email);
   const password = `Fixture1-${randomUUID()}`;
   const wrong = `Incorrect9-${randomUUID()}`;
   const browser = await launchTestBrowser(t);
@@ -852,11 +646,9 @@ test("HERO-1: SDK password attempts and email/Settings delivery obey durable acc
   assert.equal(await requestLink(visitor, email), notice);
   await owner.reload();
   await requestSettingsProof(owner);
-  const search = new URL("/api/v1/search", mail);
-  search.searchParams.set("query", `to:${email}`);
-  const messages = await (await pinnedFetch(mail)(search)).json() as { messages: { ID: string }[] };
-  assert.equal(messages.messages.length, 6);
-  assert.equal(messages.messages[0]?.ID, latest.id);
+  const received = mail.to(email);
+  assert.equal(received.length, 6);
+  assert.equal(String(received.length - 1), latest.id, "The newest message is the one the last link request produced");
 
   for (let index = 0; index < 6; index++) {
     await visitor.goto(`${app}/login`);
@@ -868,9 +660,7 @@ test("HERO-1: SDK password attempts and email/Settings delivery obey durable acc
   await owner.reload();
   await owner.getByRole("heading", { name: "Settings" }).waitFor();
 
-  const db = fixtureDb();
-  t.after(() => db.end());
-  const { rows } = await db.query(`select split_part(bucket, ':', 1) kind,
+  const { rows } = await fx.operator.query(`select split_part(bucket, ':', 1) kind,
     count(distinct split_part(bucket, ':', 3))::int clients
     from better_auth.auth_budget
     where split_part(bucket, ':', 2) = 'client' group by 1 order by 1`);
@@ -879,9 +669,7 @@ test("HERO-1: SDK password attempts and email/Settings delivery obey durable acc
 
 test("HERO-1: 20-second uploads and saved drafts use the stored clip limit", { timeout: 90_000, skip: !fixtureMediaTools }, async (t) => {
   const app = localUrl("APP_URL");
-  const { admin } = fixtureClients(localUrl("NEXT_PUBLIC_SUPABASE_URL"));
-  const db = fixtureDb();
-  t.after(() => db.end());
+  const db = fx.operator;
   const directory = await mkdtemp(join(tmpdir(), "beachhero-clip-browser-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const exact = clipFixture(directory, { name: "exact", ext: "mp4", seconds: 20, audioSeconds: 20 });
@@ -889,16 +677,10 @@ test("HERO-1: 20-second uploads and saved drafts use the stored clip limit", { t
   const webm = clipFixture(directory, { name: "exact", ext: "webm", seconds: 20, recorder: true });
   const browser = await launchTestBrowser(t);
   const page = await newMobilePage(browser, VIEWPORT);
-  const sessions = await createBetterAuthSessionFixture(app, createFixtureSql(process.env.SUPABASE_DB_URL ?? ""));
-  t.after(() => sessions.close());
-  const email = `clip-limit-${randomUUID()}@example.test`;
-  const account = await admin.auth.admin.createUser({ email, email_confirm: true });
-  assert.ifError(account.error);
-  assert.ok(account.data.user);
-  const owner = account.data.user.id;
-  t.after(() => deleteAccountAndMedia(admin, owner));
-  const cookies = await sessions.browserCookies(owner, email);
-  await page.context().addCookies(cookies).catch(() => {
+  const account = await fx.account("clip-limit");
+  const owner = account.id;
+  t.after(() => fx.cleanup(account));
+  await page.context().addCookies(fx.cookies(account)).catch(() => {
     throw new Error("Could not install the synthetic photographer session.");
   });
   await page.goto(`${app}/upload`);

@@ -10,17 +10,9 @@ export function localUrl(envName: string) {
 }
 
 export async function launchTestBrowser(t: TestContext) {
-  const browserEnv = { ...process.env };
-  delete browserEnv.SUPABASE_SERVICE_ROLE_KEY;
-  delete browserEnv.SUPABASE_MEDIA_READER_EMAIL;
-  delete browserEnv.SUPABASE_MEDIA_READER_PASSWORD;
-  delete browserEnv.SUPABASE_DB_URL;
-  delete browserEnv.BEACHHERO_AUTH_DB_URL;
-  delete browserEnv.BEACHHERO_LOCAL_JWT_SECRET;
-  delete browserEnv.BEACHHERO_FIXTURE_JWT_SECRET;
-  delete browserEnv.BEACHHERO_TOKEN_BRIDGE_KEY;
-  delete browserEnv.BEACHHERO_READER_CLIENT_SECRET;
-  delete browserEnv.BETTER_AUTH_SECRET;
+  // The browser gets the test process's environment without anything secret-looking in it.
+  const browserEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    !/(SECRET|PASSWORD|TOKEN|_KEY|DB_URL|DATABASE_URL)/i.test(name)));
   const browser = await chromium.launch({ channel: "chromium", args: ["--lang=en-US"], env: browserEnv });
   t.after(() => browser.close());
   return browser;

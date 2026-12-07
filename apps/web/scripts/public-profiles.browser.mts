@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createClient } from "@supabase/supabase-js";
 import type { Page } from "playwright";
 import sharp from "sharp";
-import { pinnedFetch } from "../src/lib/loopback-policy.ts";
-import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
-import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
 import { ownerReadFault } from "./lib/owner-read-fault.mts";
+import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
+
+// One disposable stack (plain Postgres, local files, the built app, a local inbox) for the whole file.
+let fx: BrowserStack;
+before(async () => { fx = await startBrowserStack(); });
+after(async () => { await fx?.stop(); });
+const accountFor = (email: string) => fx.sql(`select i.account_id from beachhero_private.better_auth_identities i
+  join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
 
 const PHOTO = fileURLToPath(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
 
@@ -24,18 +28,8 @@ async function choose(page: Page, locale: "es-CR" | "en") {
 
 test("HERO-8: account settings and capture credits lead to a bilingual public profile", { timeout: 100_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const inbox = localUrl("MAILPIT_URL");
-  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  assert.ok(key);
-  const admin = createClient(api, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: { fetch: pinnedFetch(api) },
-  });
-  const sql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
-  const accountFor = (email: string) => sql(`select i.account_id from beachhero_private.better_auth_identities i
-    join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
-  const mailboxes = fixtureMailboxes(accountFor, (id) => deleteAccountAndMedia(admin, id));
+  const inbox = fx.inbox;
+  const mailboxes = fixtureMailboxes(accountFor, (id) => fx.cleanup(id));
   t.after(() => mailboxes.cleanUp());
   const email = mailboxes.next("hero8-browser");
   const browser = await launchTestBrowser(t);
@@ -259,18 +253,9 @@ test("HERO-8: account settings and capture credits lead to a bilingual public pr
 
 test("HERO-8 follow-up: Instagram handle, naming rules and the redesigned profile in both languages", { timeout: 120_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const inbox = localUrl("MAILPIT_URL");
-  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  assert.ok(key);
-  const admin = createClient(api, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: { fetch: pinnedFetch(api) },
-  });
-  const sql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
-  const accountFor = (email: string) => sql(`select i.account_id from beachhero_private.better_auth_identities i
-    join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
-  const mailboxes = fixtureMailboxes(accountFor, (id) => deleteAccountAndMedia(admin, id));
+  const inbox = fx.inbox;
+  const sql = fx.sql;
+  const mailboxes = fixtureMailboxes(accountFor, (id) => fx.cleanup(id));
   t.after(() => mailboxes.cleanUp());
   const email = mailboxes.next("hero8-instagram");
   const browser = await launchTestBrowser(t);
@@ -425,18 +410,8 @@ test("HERO-8 follow-up: Instagram handle, naming rules and the redesigned profil
 
 test("HERO-8 follow-up: two open tabs cannot republish a removed handle or rewrite the other's details", { timeout: 120_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const inbox = localUrl("MAILPIT_URL");
-  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  assert.ok(key);
-  const admin = createClient(api, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: { fetch: pinnedFetch(api) },
-  });
-  const sql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
-  const accountFor = (email: string) => sql(`select i.account_id from beachhero_private.better_auth_identities i
-    join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
-  const mailboxes = fixtureMailboxes(accountFor, (id) => deleteAccountAndMedia(admin, id));
+  const inbox = fx.inbox;
+  const mailboxes = fixtureMailboxes(accountFor, (id) => fx.cleanup(id));
   t.after(() => mailboxes.cleanUp());
   const email = mailboxes.next("hero8-tabs");
   const browser = await launchTestBrowser(t);
@@ -539,18 +514,9 @@ test("HERO-8 follow-up: two open tabs cannot republish a removed handle or rewri
 
 test("HERO-8 follow-up: a save with nothing to save and a save that cannot be read back are reported honestly", { timeout: 90_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const inbox = localUrl("MAILPIT_URL");
-  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  assert.ok(key);
-  const admin = createClient(api, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: { fetch: pinnedFetch(api) },
-  });
-  const sql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
-  const accountFor = (email: string) => sql(`select i.account_id from beachhero_private.better_auth_identities i
-    join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
-  const mailboxes = fixtureMailboxes(accountFor, (id) => deleteAccountAndMedia(admin, id));
+  const inbox = fx.inbox;
+  const sql = fx.sql;
+  const mailboxes = fixtureMailboxes(accountFor, (id) => fx.cleanup(id));
   t.after(() => mailboxes.cleanUp());
   const email = mailboxes.next("hero8-honest");
   const browser = await launchTestBrowser(t);

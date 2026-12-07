@@ -7,6 +7,7 @@ import { getViewer } from "@/lib/auth";
 import { loginPath } from "@/lib/auth-links";
 import { BEACH_PLACES } from "@/lib/beach-geography";
 import { listBeaches } from "@/lib/beaches";
+import { mapsKey } from "@/lib/maps/key";
 import { isBeachId } from "@/lib/media/rules";
 import { BeachMap, type MapPin } from "./beach-map";
 import { BeachSuggestion } from "./beach-suggestion";
@@ -21,13 +22,6 @@ export async function generateMetadata(): Promise<Metadata> {
 
 type Props = { searchParams: Promise<{ beach?: string | string[] }> };
 type Totals = { beach_id: string; surfing: number; filming: number; lifetime_minutes: number };
-
-// Read at request time, so a launcher can inject the browser key without a
-// rebuild. A dynamic name keeps Next from inlining it at build time.
-function mapsKey() {
-  const name = "NEXT_PUBLIC_GOOGLE_MAPS_API_KEY";
-  return process.env[name] || null;
-}
 
 export default async function MapPage({ searchParams }: Props) {
   const locale = await getLocale();

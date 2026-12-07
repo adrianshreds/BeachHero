@@ -1,22 +1,59 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import type { Locator, Page } from "playwright";
+import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
+import { fakeGoogle, mapsState } from "./lib/fake-google-maps.mts";
+import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { weeklyClipFixtures } from "./lib/weekly-clip-fixture.mts";
+
+let fx: BrowserStack;
+before(async () => { fx = await startBrowserStack(); });
+after(async () => { await fx?.stop(); });
 
 const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1280, height: 800 };
 const panel = (page: Page) => page.locator("#landing-beach-preview");
-const pin = (page: Page, id: string) => page.locator(`button[data-beach="${id}"]`);
+const listBeach = (page: Page, id: string) => page.locator(`.landing-map-list button[data-beach="${id}"]`);
+const pin = (page: Page, id: string) => page.locator(`button.landing-map-pin[data-beach="${id}"]`);
 const video = (page: Page) => panel(page).locator("video");
 const source = (id: string) => `/api/landing-clip/${id}`;
 const name = (page: Page) => panel(page).getByRole("heading", { level: 3 });
 
 async function active(element: Locator) {
   return element.evaluate((node) => document.activeElement === node);
+}
+
+// The map refits after a viewport change and the labels move: wait until all five stop moving.
+async function pinsStill(page: Page) {
+  await page.waitForFunction(async () => {
+    const read = () => [...document.querySelectorAll(".landing-map-pin")].map((pin) => { const box = pin.getBoundingClientRect(); return `${box.x},${box.y}`; }).join("|");
+    const first = read();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return document.querySelectorAll(".landing-map-pin").length === 5 && first === read();
+  }, undefined, { timeout: 5_000 });
+}
+
+// With a clip open the preview is at its tallest: it stays on the map and no beach button is under it.
+async function assertCardClear(page: Page, where: string) {
+  await page.waitForFunction(() => {
+    const map = document.querySelector(".landing-map")!.getBoundingClientRect();
+    const card = document.querySelector("#landing-beach-preview")!.getBoundingClientRect();
+    const pins = [...document.querySelectorAll(".landing-map-pin")].map((button) => button.getBoundingClientRect());
+    return card.top >= map.top - 0.5 && card.bottom <= map.bottom + 0.5 && card.left >= map.left - 0.5 && card.right <= map.right + 0.5
+      && pins.length === 5 && pins.every((box) => box.right <= card.left || box.left >= card.right || box.bottom <= card.top || box.top >= card.bottom);
+  }, undefined, { timeout: 5_000 }).catch(async () => {
+    if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/card-${where.replace(/\W+/g, "-")}.png` });
+    const boxes = await page.evaluate(() => {
+      const round = (box: DOMRect) => [box.left, box.top, box.right, box.bottom].map(Math.round);
+      return { map: round(document.querySelector(".landing-map")!.getBoundingClientRect()), card: round(document.querySelector("#landing-beach-preview")!.getBoundingClientRect()),
+        pins: [...document.querySelectorAll(".landing-map-pin")].map((button) => round(button.getBoundingClientRect())) };
+    });
+    throw new Error(`The preview covers no beach button, ${where}: ${JSON.stringify(boxes)}`);
+  });
 }
 
 async function clipIs(page: Page, beach: string, id: string) {
@@ -28,11 +65,12 @@ async function clipIs(page: Page, beach: string, id: string) {
 test("HERO-9: framed poster, bilingual touch targets, and stable list and player", { timeout: 95_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
-  const fixtures = await weeklyClipFixtures();
+  const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const dominical = await fixtures.publish("dominical", "Synthetic Dominical weekly clip", 30);
   const uvita = await fixtures.publish("uvita", "Synthetic Uvita weekly clip", 1);
   const page = await newMobilePage(browser, PHONE);
+  await fakeGoogle(page);
   const requested: string[] = [];
   page.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/api/landing-clip/")) requested.push(request.url()); });
   await page.goto(app, { waitUntil: "networkidle" });
@@ -49,6 +87,13 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
     for (const viewport of [{ width: 320, height: 750 }, { width: 375, height: 812 }, PHONE, DESKTOP]) {
       await page.setViewportSize(viewport);
       await assertNoOverflow(page);
+      // The map refits and the labels move after a resize, so wait for them to settle on the map.
+      await pinsStill(page);
+      await page.waitForFunction(() => {
+        const map = document.querySelector(".landing-map")?.getBoundingClientRect();
+        const pins = [...document.querySelectorAll(".landing-map-pin")].map((pin) => pin.getBoundingClientRect());
+        return Boolean(map) && pins.length === 5 && pins.every((box) => map && box.left >= map.left - 0.5 && box.right <= map.right + 0.5 && box.top >= map.top - 0.5 && box.bottom <= map.bottom + 0.5);
+      }, undefined, { timeout: 5_000 }).catch(() => { throw new Error(`Every beach label is fully on the map at ${viewport.width}px`); });
       const languagePicker = page.locator("header .language-options");
       assert.equal(await languagePicker.getByRole("button", { name: locale === "en" ? "English" : "Español", exact: true }).getAttribute("aria-pressed"), "true");
       assert.deepEqual(await languagePicker.locator("img").evaluateAll((images) => images.map((image) => image.getAttribute("src"))),
@@ -57,15 +102,18 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
         const target = await button.boundingBox();
         assert.ok(target && target.width >= 44 && target.height >= 44);
       }
-      const art = await page.locator(".landing-map-art").boundingBox();
+      const art = await page.locator(".landing-map").boundingBox();
       const dock = await panel(page).boundingBox();
-      const plane = await page.locator(".landing-map").boundingBox();
-      assert.ok(art && dock && plane);
+      assert.ok(art && dock);
       assert.ok(dock.x >= art.x && dock.y >= art.y && dock.x + dock.width <= art.x + art.width &&
-        dock.y + dock.height <= art.y + art.height, "The preview floats over the same full map artwork");
-      if (viewport.width === DESKTOP.width) {
-        assert.ok(art.height >= 520 && plane.x + plane.width <= dock.x);
-      } else assert.ok(plane.y + plane.height <= dock.y);
+        dock.y + dock.height <= art.y + art.height, "The preview floats over the same full Google map");
+      if (viewport.width === DESKTOP.width) assert.ok(art.height >= 520);
+      // ...and the beaches are never hidden under it.
+      for (const id of LANDING_BEACH_IDS) {
+        const box = await pin(page, id).boundingBox();
+        assert.ok(box && (box.x + box.width <= dock.x || box.x >= dock.x + dock.width || box.y + box.height <= dock.y || box.y >= dock.y + dock.height),
+          `${id} is clear of the preview at ${viewport.width}px`);
+      }
       const poster = page.locator(".landing-poster img");
       assert.ok(await poster.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.currentSrc.endsWith(".webp"); }));
       if (viewport.width === PHONE.width) {
@@ -74,7 +122,9 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
       }
       const [a, b] = await Promise.all([pin(page, "dominical").boundingBox(), pin(page, "uvita").boundingBox()]);
       assert.ok(a && b && a.width >= 44 && a.height >= 44 && b.width >= 44 && b.height >= 44);
-      assert.ok(a.y + a.height + 8 <= b.y, "The neighboring beach buttons must have distinct touch areas");
+      // Neighbouring labels sit side by side or one above the other, never overlapping.
+      assert.ok(a.y + a.height + 8 <= b.y || b.y + b.height + 8 <= a.y || a.x + a.width + 8 <= b.x || b.x + b.width + 8 <= a.x,
+        "The neighboring beach buttons must have distinct touch areas");
     }
   }
   await page.setViewportSize(PHONE);
@@ -90,6 +140,7 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
   });
   async function tapAdjacentPin(id: string, edge: "top" | "bottom") {
     const button = pin(page, id);
+    await pinsStill(page);
     await button.scrollIntoViewIfNeeded();
     const box = await button.boundingBox();
     assert.ok(box && box.width >= 44 && box.height >= 44);
@@ -97,6 +148,17 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
   }
   await tapAdjacentPin("dominical", "bottom");
   await clipIs(page, "Playa Dominical", dominical);
+  await assertCardClear(page, "on a phone");
+  await page.setViewportSize({ width: 320, height: 750 });
+  await assertCardClear(page, "on the narrowest phone");
+  await page.setViewportSize(PHONE);
+  await assertCardClear(page, "back on a phone");
+  if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/phone-clip-over-map.png` });
+  await page.setViewportSize(DESKTOP);
+  await assertCardClear(page, "on a desktop");
+  if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/desktop-clip-over-map.png` });
+  await page.setViewportSize(PHONE);
+  await assertCardClear(page, "on a phone again");
   await panel(page).getByText("En reproducción · Playa Dominical", { exact: true }).waitFor();
   const previous = await video(page).elementHandle();
   assert.ok(previous);
@@ -129,21 +191,20 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
   await panel(page).getByText(/No clips at this beach received Shakas/).waitFor();
   assert.equal(await video(page).count(), 0);
   assert.equal(await panel(page).getByRole("link", { name: "Find footage here" }).getAttribute("href"), "/gallery?edit=1&beach=tamarindo");
-  await page.locator(".landing-map-dock-line").waitFor();
   await panel(page).getByRole("button", { name: "Close beach preview" }).tap();
   assert.equal(await pin(page, "tamarindo").getAttribute("aria-pressed"), "false");
   assert.ok(await active(pin(page, "tamarindo")));
-  assert.equal(await page.locator(".landing-map-dock-line").count(), 0);
 });
 
 test("HERO-9: hover, keyboard, reduced motion, and a withdrawn weekly clip", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
-  const fixtures = await weeklyClipFixtures();
+  const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const dominical = await fixtures.publish("dominical", "Synthetic keyboard clip", 30);
   const uvita = await fixtures.publish("uvita", "Synthetic withdrawn clip", 1);
   let page = await browser.newPage({ viewport: DESKTOP, reducedMotion: "reduce" });
+  await fakeGoogle(page);
   page.setDefaultTimeout(8_000);
   await page.goto(app);
   await pin(page, "dominical").hover();
@@ -162,6 +223,7 @@ test("HERO-9: hover, keyboard, reduced motion, and a withdrawn weekly clip", { t
   // controls can retain pointer focus after a hover interaction.
   await page.close();
   page = await browser.newPage({ viewport: DESKTOP, reducedMotion: "reduce" });
+  await fakeGoogle(page);
   page.setDefaultTimeout(8_000);
   await page.goto(app);
   for (let presses = 0; presses < 20 && !await active(pin(page, "dominical")); presses++) await page.keyboard.press("Tab");
@@ -193,10 +255,11 @@ test("HERO-9: hover, keyboard, reduced motion, and a withdrawn weekly clip", { t
 test("HERO-9: keyboard focus during hover intent keeps the same clip playable", { timeout: 35_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
-  const fixtures = await weeklyClipFixtures();
+  const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const id = await fixtures.publish("dominical", "Synthetic mixed-input clip", 30);
   const page = await browser.newPage({ viewport: DESKTOP });
+  await fakeGoogle(page);
   page.setDefaultTimeout(8_000);
   await page.clock.install();
   await page.goto(app);
@@ -244,10 +307,11 @@ test("HERO-9: keyboard focus during hover intent keeps the same clip playable", 
 test("HERO-9: location runs once per press and the weekly read can fail safely", { timeout: 65_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
-  const fixtures = await weeklyClipFixtures();
+  const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const id = await fixtures.publish("dominical", "Synthetic location match clip", 30);
   const page = await browser.newPage({ viewport: DESKTOP, permissions: ["geolocation"] });
+  await fakeGoogle(page);
   page.setDefaultTimeout(8_000);
   const near = { latitude: 9.251234567, longitude: -83.864321987, accuracy: 25 };
   const far = { latitude: 48.862345671, longitude: 2.352345679, accuracy: 25 };
@@ -307,7 +371,8 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
     await page.locator(".landing-location [role='status']").filter({ hasText: expected }).waitFor();
     assert.equal(await calls(), index + 2);
     assert.equal(await page.locator(".landing-map button[aria-pressed='true']").count(), 0);
-    assert.equal(await page.locator(".landing-map-pin").count(), 5);
+    // The map refits the whole coast after a failed lookup, and the labels return with it.
+    await page.waitForFunction(() => document.querySelectorAll(".landing-map-pin").length === 5);
     assert.equal(await video(page).count(), 0);
   }
   await page.evaluate(() => { (window as unknown as { locationFixture: { mode: string } }).locationFixture.mode = "pending"; });
@@ -347,7 +412,8 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
   // Playback can reuse bytes from the earlier explicit Play in this document.
   assert.equal(new URL(page.url()).search, "");
   assert.ok(beforeMatch > 0, "The clip is requested after explicit Play");
-  assert.ok(requests.every(({ url, method }) => new URL(url).origin === app && method === "GET"));
+  // Everything stays on the app except the one Maps script request, which carries no coordinates.
+  assert.ok(requests.every(({ url, method }) => (new URL(url).origin === app || new URL(url).origin === "https://maps.googleapis.com") && method === "GET"));
   assert.equal(await page.evaluate(async () => (await indexedDB.databases()).length), 0);
   const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.cookie]));
   for (const reading of readings) assert.ok(!storage.includes(reading) &&
@@ -371,6 +437,7 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
   try {
     await page.reload();
     await panel(page).getByRole("alert").waitFor();
+    await pin(page, "dominical").waitFor();
     assert.equal(await page.locator(".landing-map-pin").count(), 5);
     await pin(page, "dominical").click();
     assert.equal(await video(page).count(), 0);
@@ -387,13 +454,14 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
 test("HERO-9: switching beaches aborts a pending lookup or Storage read", { timeout: 40_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
-  const fixtures = await weeklyClipFixtures();
+  const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const clip = await fixtures.publish("dominical", "Synthetic preview cancellation", 30);
   const renditionPath = fixtures.renditionPath(clip);
   const fault = process.env.BEACHHERO_TEST_SHAKA_FAULT;
   assert.ok(fault, "Use the disposable launcher fault fixture");
   const page = await browser.newPage({ viewport: DESKTOP });
+  await fakeGoogle(page);
   page.setDefaultTimeout(5_000);
   await page.goto(app);
 
@@ -421,4 +489,157 @@ test("HERO-9: switching beaches aborts a pending lookup or Storage read", { time
   } finally {
     await writeFile(fault, "null");
   }
+});
+
+const UNAVAILABLE = "The map is not available right now. Choose a beach from the list; everything else still works.";
+
+test("HERO-10: the homepage map is a styled Google map of the surf beaches only", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, PHONE);
+  const requests: URL[] = [];
+  await fakeGoogle(page, requests);
+  const artwork: string[] = [];
+  page.on("request", (request) => { if (request.url().includes("costa-rica-coast")) artwork.push(request.url()); });
+  await page.goto(app, { waitUntil: "networkidle" });
+
+  // One real Maps script, loaded once, with the page's language and the browser key.
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].searchParams.get("key"), "synthetic-maps-test-key");
+  assert.equal(requests[0].searchParams.get("language"), "en");
+  assert.equal(requests[0].searchParams.get("loading"), "async");
+  assert.deepEqual(artwork, [], "the drawn coastline is gone");
+  assert.equal(await page.locator(".landing-map-art, .landing-map-dock-line").count(), 0);
+
+  // Only the five surf beaches are marked; the base map hides everything else and cannot leave the coast.
+  const region = page.getByRole("region", { name: "Map of beaches" });
+  await region.waitFor();
+  assert.deepEqual(await page.locator(".landing-map-pin").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach"))),
+    [...LANDING_BEACH_IDS]);
+  const state = await mapsState(page);
+  assert.equal(state.options.length, 1);
+  const options = state.options[0] as { mapId?: string; gestureHandling: string; disableDefaultUI: boolean; minZoom: number; maxZoom: number;
+    restriction: { latLngBounds: { north: number; south: number } }; styles: { featureType?: string; stylers: { visibility?: string }[] }[] };
+  assert.equal(options.mapId, undefined, "cloud styling is not required");
+  assert.equal(options.gestureHandling, "cooperative", "a phone can still scroll past the map");
+  assert.ok(options.restriction.latLngBounds.north < 12 && options.restriction.latLngBounds.south > 7);
+  for (const feature of ["poi", "transit", "road", "administrative.locality", "administrative.neighborhood"]) {
+    assert.ok(options.styles.some((rule) => rule.featureType === feature && rule.stylers.some((style) => style.visibility === "off")), `${feature} is hidden`);
+  }
+  assert.equal(state.overlays, 1);
+
+  // Keyboard: a beach button has a visible focus ring and opens its preview.
+  await page.locator("#landing-beaches-heading").focus();
+  for (let tabs = 0; tabs < 12 && !(await active(pin(page, "tamarindo"))); tabs++) await page.keyboard.press("Tab");
+  assert.ok(await active(pin(page, "tamarindo")));
+  assert.notEqual(await pin(page, "tamarindo").evaluate((button) => getComputedStyle(button).outlineStyle), "none");
+  await page.keyboard.press("Enter");
+  await name(page).filter({ hasText: "Tamarindo" }).waitFor();
+  assert.equal(await pin(page, "tamarindo").getAttribute("aria-pressed"), "true");
+  await assertNoOverflow(page);
+
+  // Spanish keeps the same map and renames it.
+  await page.getByRole("button", { name: "Español", exact: true }).click();
+  await page.getByRole("region", { name: "Mapa de playas" }).waitFor();
+  assert.equal((await mapsState(page)).options.length, 1);
+  assert.equal(requests.length, 1);
+});
+
+test("HERO-10: the beach list replaces the map, with a message, if Google is blocked or refuses the key", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic fallback clip", 3);
+
+  const blocked = await newMobilePage(browser, { width: 320, height: 640 });
+  await blocked.route("https://maps.googleapis.com/**", (route) => route.abort());
+  await blocked.goto(app, { waitUntil: "networkidle" });
+  await blocked.getByText(UNAVAILABLE, { exact: true }).waitFor();
+  assert.equal(await blocked.locator(".landing-map-list button").count(), 5);
+  assert.equal(await blocked.locator(".landing-map, .gm-style").count(), 0);
+  assert.equal(await blocked.getByRole("group", { name: "Beach selector view" }).count(), 0, "no map toggle without a map");
+  await assertNoOverflow(blocked);
+  await listBeach(blocked, "dominical").tap();
+  await clipIs(blocked, "Playa Dominical", dominical);
+
+  const refused = await newMobilePage(browser, PHONE);
+  await fakeGoogle(refused);
+  await refused.goto(app, { waitUntil: "networkidle" });
+  await pin(refused, "uvita").waitFor();
+  await refused.evaluate(() => window.gm_authFailure?.());
+  await refused.getByText(UNAVAILABLE, { exact: true }).waitFor();
+  assert.equal(await refused.locator(".landing-map-list button").count(), 5);
+  assert.equal(await refused.locator(".landing-map").count(), 0);
+  await listBeach(refused, "dominical").tap();
+  await clipIs(refused, "Playa Dominical", dominical);
+  await assertNoOverflow(refused);
+});
+
+test("HERO-10: after the map zooms, no hidden beach takes focus and the map never scrolls", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const dominical = BEACH_PLACES.dominical.position;
+  for (const viewport of [DESKTOP, PHONE]) {
+    const page = await browser.newPage({ viewport, permissions: ["geolocation"], geolocation: { latitude: dominical.lat, longitude: dominical.lng, accuracy: 20 } });
+    await fakeGoogle(page);
+    await page.goto(app, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Use my location", exact: true }).click();
+    await page.getByText("Nearest listed beach: Playa Dominical.", { exact: true }).waitFor();
+    assert.equal(await page.locator(".landing-map").getAttribute("data-centered-beach"), "dominical");
+    await pin(page, "dominical").waitFor();
+    assert.ok((await mapsState(page)).zooms.some((zoom) => zoom >= 10), "the map zoomed in on the beach");
+    // Zoomed in, the far beaches are out of sight: they have no button, not an invisible one that can take focus.
+    await page.waitForFunction(() => document.querySelectorAll(".landing-map-pin").length < 5, undefined, { timeout: 5_000 })
+      .catch(() => { throw new Error("beaches out of sight have no button"); });
+    const checkFrame = async () => {
+      const frame = await page.locator(".landing-map").evaluate((element) => ({ left: element.scrollLeft, top: element.scrollTop,
+        body: document.querySelector(".landing-map-body")?.scrollTop ?? 0 }));
+      assert.deepEqual(frame, { left: 0, top: 0, body: 0 }, `the map does not scroll at ${viewport.width}px`);
+    };
+    const checkFocus = async () => {
+      const where = await page.evaluate(() => {
+        const focused = document.activeElement;
+        if (!focused?.matches(".landing-map-pin")) return null;
+        const map = document.querySelector(".landing-map")!.getBoundingClientRect();
+        const card = document.querySelector("#landing-beach-preview")!.getBoundingClientRect();
+        const box = focused.getBoundingClientRect();
+        return { inside: box.left >= map.left - 1 && box.top >= map.top - 1 && box.right <= map.right + 1 && box.bottom <= map.bottom + 1,
+          underCard: box.left < card.right && box.right > card.left && box.top < card.bottom && box.bottom > card.top };
+      });
+      if (where) assert.deepEqual(where, { inside: true, underCard: false }, "a focused beach is fully visible and not covered");
+    };
+    await page.locator("#landing-beaches-heading").focus();
+    for (let tabs = 0; tabs < 14; tabs++) { await page.keyboard.press("Tab"); await checkFocus(); await checkFrame(); }
+    await page.locator("#landing-location-note").scrollIntoViewIfNeeded();
+    for (let tabs = 0; tabs < 14; tabs++) { await page.keyboard.press("Shift+Tab"); await checkFocus(); await checkFrame(); }
+    await page.close();
+  }
+});
+
+test("HERO-10: a map that never loads or never draws shows the list, and focus does not get lost", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  for (const stall of ["script", "draw"] as const) {
+    const page = await newMobilePage(browser, PHONE);
+    await fakeGoogle(page, [], { stall });
+    await page.goto(app, { waitUntil: "domcontentloaded" });
+    await page.getByText("Loading the map", { exact: false }).first().waitFor();
+    // One deadline for the script, the library and the first draw: never "Loading map" for good.
+    await page.getByText(UNAVAILABLE, { exact: true }).waitFor({ timeout: 15_000 });
+    assert.equal(await page.locator(".landing-map-list button").count(), 5, `${stall}: the list takes over`);
+    assert.equal(await page.getByText("Loading the map", { exact: false }).count(), 0);
+    await page.close();
+  }
+
+  // Google refuses the key while a beach button has focus: focus moves to the heading above the list.
+  const page = await newMobilePage(browser, PHONE);
+  await fakeGoogle(page);
+  await page.goto(app, { waitUntil: "networkidle" });
+  await pin(page, "uvita").focus();
+  assert.ok(await active(pin(page, "uvita")));
+  await page.evaluate(() => window.gm_authFailure?.());
+  await page.getByText(UNAVAILABLE, { exact: true }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.id === "landing-beaches-heading", undefined, { timeout: 5_000 })
+    .catch(() => { throw new Error("focus moves to the heading, not the top of the page"); });
 });

@@ -2,6 +2,7 @@ import { getLocale } from "@/lib/i18n/server";
 import { translations } from "@/lib/i18n/messages";
 import Link from "next/link";
 import { LandingBeachMap } from "@/components/landing-beach-map";
+import { mapsKey } from "@/lib/maps/key";
 import { LandingPhoto } from "@/components/landing-photo";
 import { formatDate } from "@/lib/beaches";
 import { latestCaptures, weeklyBeachClips } from "@/lib/landing";
@@ -41,7 +42,7 @@ export default async function Home() {
           </figure>
         </section>
 
-        <LandingBeachMap beaches={weekly.beaches} failed={weekly.failed} />
+        <LandingBeachMap beaches={weekly.beaches} failed={weekly.failed} apiKey={mapsKey()} />
 
         <section className="landing-latest" aria-labelledby="latest-heading">
           <h2 id="latest-heading">{t("latestCaptures")}</h2>

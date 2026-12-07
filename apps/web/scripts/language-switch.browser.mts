@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createClient } from "@supabase/supabase-js";
 import type { Page, Route } from "playwright";
-import { fixtureDatabaseUrl, pinnedFetch } from "../src/lib/loopback-policy.ts";
-import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
-import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
+import { mailLink, redeem } from "./lib/browser-email-auth.mts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
-import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
+
+// One disposable stack (plain Postgres, local files, the built app, a local inbox) for the whole file.
+let fx: BrowserStack;
+before(async () => { fx = await startBrowserStack(); });
+after(async () => { await fx?.stop(); });
 
 const VIEWPORT = { width: 375, height: 844 };
 const PHOTO = fileURLToPath(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
@@ -161,23 +163,8 @@ test("HERO-7: first paint, keyboard, mobile routes, history and connection failu
   assert.deepEqual(errors, []);
 });
 
-function fixtureAccounts() {
-  const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const database = process.env.SUPABASE_DB_URL ?? "";
-  assert.ok(serviceKey);
-  assert.notEqual(fixtureDatabaseUrl(database).port, "54322", "Use the disposable preview stack");
-  const admin = createClient(api, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(api) },
-  });
-  const sql = createFixtureSql(database);
-  return {
-    admin,
-    sql,
-    accountFor: (email: string) => sql(`select i.account_id from beachhero_private.better_auth_identities i
-      join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email }),
-  };
-}
+const accountFor = (email: string) => fx.sql(`select i.account_id from beachhero_private.better_auth_identities i
+  join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
 
 function assertSpanishMail(message: Awaited<ReturnType<typeof mailLink>>) {
   assert.equal(message.subject, "Su enlace para ingresar a BeachHero");
@@ -189,16 +176,15 @@ function assertSpanishMail(message: Awaited<ReturnType<typeof mailLink>>) {
 
 test("HERO-7: one account, bilingual emails, retained forms and a single mid-switch upload", { timeout: 150_000 }, async (t) => {
   const app = localUrl("APP_URL");
-  const inbox = localUrl("MAILPIT_URL");
-  const { admin, sql, accountFor } = fixtureAccounts();
+  const inbox = fx.inbox;
+  const sql = fx.sql;
   const email = `hero-7-${randomUUID()}@example.test`;
-  const nativeEmail = `hero-7-existing-${randomUUID()}@example.test`;
-  const { data: native, error: nativeError } = await admin.auth.admin.createUser({ email: nativeEmail, email_confirm: true });
-  assert.ifError(nativeError);
-  assert.ok(native.user);
-  const nativeId = native.user.id;
+  // A moderator who already has an account signs in with a session, not an emailed link.
+  const moderator = await fx.account("hero-7-moderator", { moderator: true });
   t.after(async () => {
-    for (const id of [accountFor(email), nativeId].filter(Boolean)) await deleteAccountAndMedia(admin, id);
+    const id = accountFor(email);
+    if (id) await fx.cleanup(id);
+    await fx.cleanup(moderator);
   });
 
   const browser = await launchTestBrowser(t);
@@ -206,7 +192,6 @@ test("HERO-7: one account, bilingual emails, retained forms and a single mid-swi
   await owner.goto(app + "/login?next=%2Fupload&error=link");
   const signIn = owner.getByRole("form", { name: "Sign in with an email link" });
   await signIn.locator("input[type=email]").fill(email);
-  await signIn.getByRole("checkbox").check();
   await owner.getByText("Use a password", { exact: true }).click();
   await owner.locator("details input[name=email]").fill(email);
   await owner.locator("details input[name=password]").fill("SyntheticPassword19");
@@ -217,8 +202,6 @@ test("HERO-7: one account, bilingual emails, retained forms and a single mid-swi
   assert.equal(await owner.locator("details input[name=password]").inputValue(), "SyntheticPassword19");
   const emailForm = owner.getByRole("form", { name: "Iniciar sesión con un enlace por correo" });
   assert.equal(await emailForm.locator("input[type=email]").inputValue(), email);
-  assert.equal(await emailForm.getByRole("checkbox").isChecked(), true);
-  await emailForm.getByRole("checkbox").uncheck();
   await emailForm.getByRole("button", { name: "Enviar enlace para ingresar" }).click();
   await emailForm.getByRole("status").filter({ hasText: "Revise su correo" }).waitFor();
   const message = await mailLink(inbox, app, email);
@@ -327,28 +310,13 @@ test("HERO-7: one account, bilingual emails, retained forms and a single mid-swi
   await owner.waitForURL(app + "/");
   await languageIs(owner, "es-CR");
 
-  // A separate existing account redeems an English BeachHero link, then uses
-  // the provider-owned confirmation link and keeps its moderator permissions.
-  sql("update public.profiles set is_moderator = true where id = :'id';", { id: nativeId });
+  // A moderator opens the capture and keeps unsaved report and hide-reason text across a switch.
   const viewer = await newMobilePage(browser, { width: 390, height: 844 });
-  await viewer.goto(app + "/login?next=" + encodeURIComponent(detail));
-  await requestLink(viewer, nativeEmail);
-  const english = await mailLink(inbox, app, nativeEmail);
-  assert.equal(english.subject, "Your BeachHero sign-in link");
-  assert.ok(english.html.includes(">Continue to BeachHero</a>"),
-    "English sign-in email is missing its button label.");
-  await redeem(viewer, english.link, "/auth/link-existing");
-  await viewer.getByRole("heading", { name: "Link your existing BeachHero account" }).waitFor();
+  await viewer.context().addCookies(fx.cookies(moderator));
+  await viewer.goto(app + detail);
+  await languageIs(viewer, "en");
   await choose(viewer, "es-CR");
-  await viewer.getByRole("heading", { name: "Vincule su cuenta de BeachHero" }).waitFor();
   await assertNoOverflow(viewer);
-  await viewer.getByRole("button", { name: "Enviar enlace para confirmar mi cuenta" }).click();
-  await viewer.getByRole("status").filter({ hasText: "Revise su correo" }).waitFor();
-  const nativeMail = await mailLink(inbox, localUrl("NEXT_PUBLIC_SUPABASE_URL"), nativeEmail, english.id, true);
-  await viewer.goto(nativeMail.link.href);
-  await viewer.waitForURL(app + detail);
-  assert.equal(accountFor(nativeEmail), nativeId);
-  await languageIs(viewer, "es-CR");
 
   await viewer.locator("select[name=reason]").selectOption("privacy");
   await viewer.locator("textarea[name=details]").fill("Unsaved report details");
