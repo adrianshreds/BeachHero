@@ -1,7 +1,7 @@
 import { CONTACT_EMAIL } from "@/lib/contact";
 import { pageTitle } from "@/lib/i18n/page-title";
 import { getTranslations } from "@/lib/i18n/server";
-import { DRAFT_RETENTION_DAYS } from "@/lib/media/rules";
+import { DRAFT_RETENTION_DAYS, PUBLISHED_RETENTION_DAYS } from "@/lib/media/rules";
 
 // The one place that says what is kept and for how long. The retention numbers come from the same
 // constants the timers and the upload page use.
@@ -26,7 +26,7 @@ export default async function PrivacyPage() {
       {sections.map(([heading, body]) => (
         <div key={heading}>
           <h2>{t(heading)}</h2>
-          <p>{t(body, { days: DRAFT_RETENTION_DAYS, email: CONTACT_EMAIL })}</p>
+          <p>{t(body, { days: DRAFT_RETENTION_DAYS, publishedDays: PUBLISHED_RETENTION_DAYS, email: CONTACT_EMAIL })}</p>
           {heading === "privacyServicesHeading" && (
             <p>
               <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">{t("privacyGoogleLink")}</a>

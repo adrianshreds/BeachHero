@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily BeachHero published media expiry
+
+[Timer]
+OnCalendar=*-*-* 04:50:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target

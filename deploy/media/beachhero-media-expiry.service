@@ -1,0 +1,28 @@
+# Deletes published photos and clips past their expiry date (30 days after publication): files, registry rows, then
+# the item. Install with the exact-SHA deploy; see deploy/media/README.md. It deletes only when
+# /etc/beachhero/media-sweep.env says BEACHHERO_MEDIA_EXPIRY=apply; unset is a dry run, "off" does nothing.
+[Unit]
+Description=BeachHero published media expiry
+After=postgresql.service
+
+OnFailure=beachhero-alert@%n.service
+
+[Service]
+Type=oneshot
+User=beachhero
+Group=beachhero
+# /etc/beachhero/media-sweep.env (root:beachhero, mode 0640) holds BEACHHERO_SWEEP_DB_URL, the bh_sweep login, and
+# BEACHHERO_MEDIA_EXPIRY (apply | dry-run | off; unset means dry-run).
+EnvironmentFile=/etc/beachhero/media-sweep.env
+Environment=BEACHHERO_MEDIA_ROOT=/var/lib/beachhero/media
+WorkingDirectory=/opt/beachhero/current/apps/web
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/media-expiry.mts --apply --limit 50 --max-due 100
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/beachhero/media
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
