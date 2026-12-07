@@ -14,7 +14,8 @@
 
 -- ---------------------------------------------------------------------------
 -- Roles. None can log in; the application login becomes one of them for the
--- length of one transaction (SET LOCAL ROLE). service_role has no BYPASSRLS.
+-- length of one transaction (SET LOCAL ROLE). service_role bypasses RLS for
+-- operator tooling and is never granted to the application login.
 -- ---------------------------------------------------------------------------
 do $$
 declare
@@ -22,7 +23,8 @@ declare
 begin
   foreach v_role in array array['anon', 'authenticated', 'service_role', 'authenticator', 'supabase_auth_admin'] loop
     if not exists (select 1 from pg_catalog.pg_roles where rolname = v_role) then
-      execute format('create role %I nologin nobypassrls', v_role);
+      execute format('create role %I nologin %s', v_role,
+        case when v_role = 'service_role' then 'bypassrls' else 'nobypassrls' end);
     end if;
   end loop;
 end;
@@ -51,8 +53,11 @@ $$;
 
 create table auth.users (
   id uuid primary key default gen_random_uuid(),
+  aud text,
+  role text,
   email text,
   encrypted_password text,
+  raw_user_meta_data jsonb,
   email_confirmed_at timestamptz,
   created_at timestamptz not null default now()
 );
