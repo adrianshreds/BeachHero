@@ -13,6 +13,8 @@ for media and the real application. Synthetic data only. Nothing here touches a 
 | Upload timeout preload | `scripts/http-timeouts.test.mts` (unit) and the last test of `abuse-limits.integration.mts` | The app process is started with `scripts/http-timeouts.cjs`, as the unit does with `NODE_OPTIONS`. |
 | Legacy media backfill | `node --experimental-strip-types scripts/legacy-backfill.integration.mts` | Covers `scripts/backfill-public-media.mts`. |
 
+The app refuses uploads when less than a reserve of the media filesystem is free (production default 20%, `BEACHHERO_MEDIA_RESERVE_PERCENT`). `startApp` gives the app the smallest reserve (5%) so the result never depends on how full the machine is; `BEACHHERO_TEST_RESERVE_PERCENT=90` with `TMPDIR` on a fuller disk reproduces the 507 a nearly full runner caused.
+
 `node scripts/require-all-tests.mts <script>` runs one npm script and fails if any test was skipped. Use it for every
 script above except `test:db`.
 

@@ -146,6 +146,10 @@ export async function startApp(stack: Stack, { extraEnv = {} as Record<string, s
     BEACHHERO_DEPLOYMENT: "local", APP_ORIGIN: origin,
     BEACHHERO_DB_URL: stack.dataUrl, BEACHHERO_AUTH_DB_URL: stack.authUrl, BEACHHERO_MEDIA_ROOT: stack.mediaRoot,
     BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET, BEACHHERO_TEST_SMTP_PORT: process.env.BEACHHERO_TEST_SMTP_PORT,
+    // The server refuses uploads when less than this share of the media filesystem is free. The suites must not
+    // depend on how full the machine running them is, so they ask for the smallest allowed reserve (5%); a test
+    // of the guard itself passes its own value. The production default (20%) is untouched.
+    BEACHHERO_MEDIA_RESERVE_PERCENT: process.env.BEACHHERO_TEST_RESERVE_PERCENT ?? "5",
     ...extraEnv,
   };
   // The production launch loads the HTTP timeout preload (the unit sets NODE_OPTIONS); so do the tests.

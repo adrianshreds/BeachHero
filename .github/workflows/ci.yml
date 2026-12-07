@@ -85,6 +85,10 @@ jobs:
       - name: SQL policy suites (db/tests)
         run: npm run test:db
       - run: npm run build
+      # The app refuses uploads when less than a reserve of the media filesystem is free; the suites ask for the smallest
+      # reserve (apps/web/scripts/lib/stack.mts) so a full runner cannot fail them. This shows what the runner has.
+      - name: Free disk space on the runner
+        run: df -h / /tmp
       # The real production build against real policies and real files. A skipped test fails the job.
       - name: Integration suites (synthetic accounts and media, no skips)
         run: node --experimental-strip-types scripts/require-all-tests.mts test:integration
