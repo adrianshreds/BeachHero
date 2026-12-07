@@ -19,9 +19,9 @@ export default async function LoginPage({ searchParams }: Props) {
         <h1 id="login-heading">{t("continueHeading")}</h1>
         <p className="muted">{t("loginHelp")}</p>
       </div>
-      {params.error === "link" ? (
+      {params.error === "link" || params.error === "browser" ? (
         <p className="error" role="alert">
-          {t("expiredLink")}
+          {t(params.error === "browser" ? "linkOtherBrowser" : "expiredLink")}
         </p>
       ) : null}
       <LoginForms next={next} />

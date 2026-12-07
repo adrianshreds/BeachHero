@@ -22,6 +22,10 @@ const message = (to: string, locale = 0) => signInMessage({
   subject: ["Your BeachHero sign-in link", "Su enlace para ingresar a BeachHero"][locale],
   intro: ["Open this link to continue to BeachHero:", "Abra este enlace para continuar a BeachHero:"][locale],
   button: ["Continue to BeachHero", "Continuar a BeachHero"][locale],
+  hint: [
+    "Open this link in the same browser where you asked for it. On a phone, if it opens in a different app, copy the link and paste it into that browser.",
+    "Abra este enlace en el mismo navegador donde lo solicitó. En un teléfono, si se abre en otra aplicación, copie el enlace y péguelo en ese navegador.",
+  ][locale],
 });
 const refuses = (env: Record<string, string | undefined>, pattern: RegExp) => {
   assert.throws(() => parseMailConfig(env), (error: unknown) => {
@@ -108,6 +112,18 @@ test("the email carries the working link in both versions, in either language, w
   assert.match(message(OWNER, 1).subject, /^Su enlace para ingresar a BeachHero$/);
   assert.match(message(OWNER, 1).text, /^Abra este enlace/);
   assert.match(message(OWNER, 1).html, />Continuar a BeachHero</);
+});
+
+test("the email tells people to open the link in the browser that asked for it, in plain text and HTML", () => {
+  const en = message(OWNER, 0), es = message(OWNER, 1);
+  const sentence = "Open this link in the same browser where you asked for it. On a phone, if it opens in a different app, copy the link and paste it into that browser.";
+  assert.ok(en.text.includes(sentence));
+  assert.ok(en.html.includes(`<p>${sentence}</p>`));
+  assert.ok(es.text.includes("Abra este enlace en el mismo navegador donde lo solicitó."));
+  assert.ok(es.html.includes("<p>Abra este enlace en el mismo navegador donde lo solicitó."));
+  // The link stays where it was: first, in both versions, and still the only link.
+  assert.ok(en.text.indexOf(LINK) < en.text.indexOf(sentence));
+  assert.equal(en.html.match(/href=/g)?.length, 1);
 });
 
 test("failures are sorted into categories without keeping the error text", () => {

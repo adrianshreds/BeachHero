@@ -263,6 +263,14 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   const bad = await fetch(`${app}/auth/callback?error=access_denied`, { redirect: "manual", headers: PROXY_HEADERS });
   assert.equal(bad.status, 303);
   assert.equal(bad.headers.get("location"), "/login?next=%2Fupload&error=link");
+  // A link opened outside the browser that asked for it (no intent cookie) is told so, whatever its token is: the
+  // answer needs no database lookup, so it reveals nothing about the token. A malformed link is just invalid.
+  for (const token of ["not-a-real-token", "x".repeat(40)]) {
+    const stray = await fetch(`${app}/auth/callback?token=${token}&browser=forged`, { redirect: "manual", headers: PROXY_HEADERS });
+    assert.equal(stray.headers.get("location"), "/login?next=%2Fupload&error=browser");
+  }
+  const tooLong = await fetch(`${app}/auth/callback?token=${"x".repeat(129)}&browser=forged`, { redirect: "manual", headers: PROXY_HEADERS });
+  assert.equal(tooLong.headers.get("location"), "/login?next=%2Fupload&error=link");
 
   forget(t, email);
   const { mediaId, owner } = await publishedDownloadFixture(t);
@@ -279,9 +287,22 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   await assertNoOverflow(page);
   const notice = await requestLink(page, email);
   const first = await mailLink(mail, app, email);
-  await redeem(guest, first.link, "/login?next=%2Fupload&error=link");
+  // The link opened elsewhere (a mail app, another device): no intent cookie, so the person is told where to open it.
+  await redeem(guest, first.link, "/login?next=%2Fupload&error=browser");
+  await guest.getByRole("alert").filter({ hasText: "This link has to be opened in the same browser where you asked for it, not in your mail app or on another device." }).waitFor();
+  const logged = fx.app.logTail();
+  assert.match(logged, /\[auth\] sign-in link refused: no-cookie ua=\S+/, "the refusal is logged with a reason and a browser family");
+  assert.equal(logged.includes(first.link.searchParams.get("token")!), false, "the log never holds the token");
+  assert.equal(logged.includes(email), false, "or the email address");
   const originalIntent = (await page.context().cookies()).find((cookie) => cookie.name === "bh-link-intent");
   assert.ok(originalIntent, "The initiating browser has a link intent");
+  // A cookie from another request with this link's token: not this browser's link either, and the token is not used up.
+  const forged = new URL(first.link);
+  forged.searchParams.set("browser", "forged-proof");
+  const mismatch = await fetch(`${app}${forged.pathname}${forged.search}`, {
+    redirect: "manual", headers: { ...PROXY_HEADERS, cookie: `bh-link-intent=${originalIntent.value}` },
+  });
+  assert.equal(mismatch.headers.get("location"), "/login?next=%2Fupload&error=browser");
   await redeem(page, first.link, publicCapture);
   await page.getByRole("link", { name: "Download photo", exact: true }).waitFor();
   await verifyShaka(page, guest, app + publicCapture);
@@ -321,7 +342,9 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
 
   await signOut(page);
   await page.context().addCookies([originalIntent]);
+  // The right browser, but the link was already used: that is "expired or invalid".
   await redeem(page, first.link, "/login?next=%2Fupload&error=link");
+  await page.getByRole("alert").filter({ hasText: "This sign-in link is expired or invalid." }).waitFor();
   await assertGuest(page);
   await page.goto(`${app}/login`);
   await passwordSignIn(page, email, password, true);
@@ -488,6 +511,7 @@ test("HERO-1: an expired email link leaves the visitor signed out", async (t) =>
     where identifier like 'magic-link:%' and value::jsonb->>'email' = $1`, [email]);
   assert.equal(expired.rowCount, 1);
   await redeem(page, link, "/login?next=%2Fupload&error=link");
+  await page.getByRole("alert").filter({ hasText: "This sign-in link is expired or invalid." }).waitFor();
   await assertGuest(page);
 });
 

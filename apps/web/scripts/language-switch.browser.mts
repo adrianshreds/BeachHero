@@ -73,7 +73,7 @@ test("HERO-7: first paint, keyboard, mobile routes, history and connection failu
   await languageIs(page, "es-CR");
   assert.equal(await languageButton(page, "es-CR").evaluate((button) => button.matches(":focus")), true);
 
-  for (const path of ["/", "/gallery", "/map", "/login?error=link", "/media/not-found"]) {
+  for (const path of ["/", "/gallery", "/map", "/login?error=link", "/login?error=browser", "/media/not-found"]) {
     for (const width of [320, 375, 390, 1440]) {
       await page.setViewportSize({ width, height: VIEWPORT.height });
       await page.goto(app + path);
@@ -197,6 +197,12 @@ test("HERO-7: one account, bilingual emails, retained forms and a single mid-swi
   await owner.locator("details input[name=password]").fill("SyntheticPassword19");
   await choose(owner, "es-CR");
   await owner.getByRole("alert").filter({ hasText: "Este enlace no es válido o ya venció." }).waitFor();
+  // The "opened in another browser" message, on its own page so the typed values above stay untouched.
+  const elsewhere = await newMobilePage(browser, VIEWPORT);
+  await elsewhere.goto(app + "/login?next=%2Fupload&error=browser");
+  await elsewhere.getByRole("alert").filter({ hasText: "This link has to be opened in the same browser where you asked for it, not in your mail app or on another device." }).waitFor();
+  await choose(elsewhere, "es-CR");
+  await elsewhere.getByRole("alert").filter({ hasText: "Este enlace debe abrirse en el mismo navegador donde lo solicitó, no en su aplicación de correo ni en otro dispositivo." }).waitFor();
   assert.equal(await owner.locator("details").getAttribute("open"), "");
   assert.equal(await owner.locator("details input[name=email]").inputValue(), email);
   assert.equal(await owner.locator("details input[name=password]").inputValue(), "SyntheticPassword19");

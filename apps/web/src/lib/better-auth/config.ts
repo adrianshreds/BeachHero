@@ -103,7 +103,7 @@ export function buildConfig({ schemaOnly = false }: { schemaOnly?: boolean } = {
           try {
             await mail.sendMail(signInMessage({
               from: senderFor(mailConfig), to: email, link: link.href,
-              subject: t("emailSubject"), intro: t("emailIntro"), button: t("emailButton"),
+              subject: t("emailSubject"), intro: t("emailIntro"), button: t("emailButton"), hint: t("emailBrowserHint"),
             }));
           } catch (error) {
             // The visitor sees the same notice either way. The operator sees a category.

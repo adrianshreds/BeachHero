@@ -124,6 +124,7 @@ export const messages = {
   continueHeading: ["Continue with BeachHero", "Continúe con BeachHero"],
   loginHelp: ["Use an email link to sign in or create an account. One account lets you download and publish captures.", "Use un enlace por correo para iniciar sesión o crear una cuenta. Con una sola cuenta puede descargar y publicar capturas."],
   expiredLink: ["This sign-in link is expired or invalid. Request a new link and open it in this browser.", "Este enlace no es válido o ya venció. Solicite uno nuevo y ábralo en este navegador."],
+  linkOtherBrowser: ["This link has to be opened in the same browser where you asked for it, not in your mail app or on another device. Go back to that browser, or request a new link here and open it on this device.", "Este enlace debe abrirse en el mismo navegador donde lo solicitó, no en su aplicación de correo ni en otro dispositivo. Vuelva a ese navegador, o solicite un enlace nuevo aquí y ábralo en este dispositivo."],
   emailSignIn: ["Sign in with an email link", "Iniciar sesión con un enlace por correo"],
   email: ["Email", "Correo electrónico"],
   linkMyAccount: ["Link my existing BeachHero account", "Vincular mi cuenta de BeachHero"],
@@ -165,6 +166,7 @@ export const messages = {
   emailSubject: ["Your BeachHero sign-in link", "Su enlace para ingresar a BeachHero"],
   emailIntro: ["Open this link to continue to BeachHero:", "Abra este enlace para continuar a BeachHero:"],
   emailButton: ["Continue to BeachHero", "Continuar a BeachHero"],
+  emailBrowserHint: ["Open this link in the same browser where you asked for it. On a phone, if it opens in a different app, copy the link and paste it into that browser.", "Abra este enlace en el mismo navegador donde lo solicitó. En un teléfono, si se abre en otra aplicación, copie el enlace y péguelo en ese navegador."],
 
   // Uploads and deletion
   publishingHelp: ["Add the beach and capture date so surfers can find your photo or clip.", "Agregue la playa y la fecha para que quienes surfearon puedan encontrar su foto o video."],

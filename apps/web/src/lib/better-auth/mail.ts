@@ -116,12 +116,12 @@ export function senderFor(config: MailConfig) {
 
 // The same words go in both versions, with the link in plain text and as the
 // button. There are no images and no tracking.
-export function signInMessage(parts: { from: string; to: string; link: string; subject: string; intro: string; button: string }) {
+export function signInMessage(parts: { from: string; to: string; link: string; subject: string; intro: string; button: string; hint: string }) {
   const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
   return {
     from: parts.from, to: parts.to, subject: parts.subject,
-    text: `${parts.intro}\n\n${parts.link}\n`,
-    html: `<p>${escape(parts.intro)}</p><p><a href="${escape(parts.link)}">${escape(parts.button)}</a></p>`,
+    text: `${parts.intro}\n\n${parts.link}\n\n${parts.hint}\n`,
+    html: `<p>${escape(parts.intro)}</p><p><a href="${escape(parts.link)}">${escape(parts.button)}</a></p><p>${escape(parts.hint)}</p>`,
   };
 }
 
