@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import { loginPath } from "@/lib/auth-links";
 import { isUuid } from "@/lib/media/rules";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/db/server";
 
 export type ShakaSummary = {
   shaka_count: number;

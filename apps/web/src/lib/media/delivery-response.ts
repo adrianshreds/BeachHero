@@ -1,4 +1,4 @@
-import type { Delivery } from "../supabase/media-delivery";
+import type { Delivery } from "../db/media-delivery.ts";
 
 const NO_STORE = { "Cache-Control": "private, no-store, max-age=0", "X-Content-Type-Options": "nosniff" };
 

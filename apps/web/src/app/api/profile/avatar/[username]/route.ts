@@ -1,6 +1,6 @@
 import { isUuid } from "@/lib/media/rules";
 import { parseUsername } from "@/lib/profile/rules";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/db/server";
 
 const headers = {
   "Cache-Control": "private, no-store",

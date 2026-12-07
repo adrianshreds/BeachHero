@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Db } from "@/lib/db/types";
 import { BEACH_PLACES } from "./beach-geography";
 import { LANDING_BEACH_IDS, type LandingBeachId } from "./landing-beach";
 
@@ -19,7 +19,7 @@ type LatestRow = { id: string; kind: "photo" | "clip"; caption: string | null; c
  * published captures with a validated public rendition before it orders and
  * limits, the same for guests, owners and moderators.
  */
-export async function latestCaptures(supabase: SupabaseClient) {
+export async function latestCaptures(supabase: Db) {
   // Keep the gallery entry usable even when the discovery upstream hangs.
   const deadline = AbortSignal.timeout(4_000);
   const { data, error } = await supabase.rpc("latest_public_captures", { p_limit: LANDING_LIMIT }).abortSignal(deadline);
@@ -39,10 +39,10 @@ export type LandingBeach = {
 
 type WeeklyClip = { beach_id: string; media_id: string; shaka_count: number };
 
-export async function weeklyBeachClips(supabase: SupabaseClient) {
+export async function weeklyBeachClips(supabase: Db) {
   const deadline = AbortSignal.timeout(4_000);
   const [beaches, ranked] = await Promise.all([
-    supabase.from("beaches").select("id, name").abortSignal(deadline),
+    supabase.query<{ id: string; name: string }>("select id, name from public.beaches", [], { signal: deadline }),
     supabase.rpc("landing_weekly_clips").abortSignal(deadline),
   ]);
   const names = new Map(beaches.data?.map(({ id, name }) => [id, name]));

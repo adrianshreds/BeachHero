@@ -1,12 +1,10 @@
-import { createClient as createStorageClient } from "@supabase/supabase-js";
 import { ingressClient } from "@/lib/runtime-policy";
 import { identityOrigin } from "@/lib/better-auth/config";
-import { photographerGatewayToken } from "@/lib/better-auth/tokens";
-import { supabaseFetch } from "@/lib/supabase/fetch";
-import { getPublicSupabaseKey, getPublicSupabaseUrl } from "@/lib/supabase/env";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import { checkUpload, isUuid, uploadByteLimit } from "@/lib/media/rules";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, scopedAccountDb } from "@/lib/db/server";
+import { putAndRegister } from "@/lib/db/objects";
+import { mediaStore } from "@/lib/storage";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -43,16 +41,11 @@ export async function PUT(request: Request, context: Context) {
       if (received !== size) throw new Error("Incomplete upload");
     },
   }));
-  const token = await photographerGatewayToken(account.id, { upload_path: draft.storage_path });
-  const origin = getPublicSupabaseUrl();
-  const fetcher = supabaseFetch(origin);
-  const storage = createStorageClient(origin, getPublicSupabaseKey(), {
-    accessToken: async () => token,
-    global: { fetch: (input, init) => fetcher(input, { ...init, signal: request.signal }) },
-  }).storage;
-  const { error } = await storage.from("media").upload(draft.storage_path, stream, {
-    contentType: type, upsert: false, cacheControl: "0", duplex: "half", headers: { "Content-Length": String(size) },
+  const stored = await putAndRegister({
+    store: mediaStore(), db: scopedAccountDb(account.id, { upload_path: draft.storage_path }), kind: "original",
+    path: draft.storage_path, owner: account.id, contentType: type, body: stream,
+    maxBytes: uploadByteLimit(check.kind), expectedSize: size, signal: request.signal,
   });
-  if (error) return new Response(null, { status: /exist|duplicate/i.test(error.message) ? 409 : 502 });
+  if (!stored.ok) return new Response(null, { status: stored.reason === "exists" ? 409 : stored.reason === "refused" ? 403 : 502 });
   return new Response(null, { status: 204 });
 }

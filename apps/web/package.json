@@ -21,9 +21,6 @@
     "test:browser:profiles": "node --experimental-strip-types --test --test-concurrency=1 scripts/public-profiles.browser.mts"
   },
   "dependencies": {
-    "@better-auth/oauth-provider": "1.7.29",
-    "@supabase/ssr": "^0.12.7",
-    "@supabase/supabase-js": "^2.118.0",
     "better-auth": "1.7.29",
     "jose": "6.2.19",
     "next": "16.4.6",

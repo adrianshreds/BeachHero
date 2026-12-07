@@ -3,7 +3,6 @@ import { NextResponse } from "next/server";
 import { appOrigin, AUTH_RETURN_COOKIE, authReturnPath, loginPath } from "@/lib/auth-links";
 import { betterAccount, prepareEmailSignIn, withActiveMailbox } from "@/lib/better-auth/account";
 import { betterAuthRuntime, proofSignature, settingsGrantSeconds, validSignature } from "@/lib/better-auth/config";
-import { LEGACY_INTENT_COOKIE, LEGACY_PATH, LEGACY_RETURN_COOKIE } from "@/lib/better-auth/legacy-link";
 import { issueSettingsProof, SETTINGS_PROOF_COOKIE } from "@/lib/better-auth/settings-proof";
 
 function finish(location: string) {
@@ -22,8 +21,7 @@ export async function GET(request: Request) {
   const browserProof = params.get("browser");
   const subject = params.get("settings");
   const settingsProof = params.get("proof");
-  const linkExisting = params.get("intent") === "link-existing";
-  const purpose = linkExisting ? "link-existing" : subject ?? "sign-in";
+  const purpose = subject ?? "sign-in";
   const failure = loginPath(next, "link");
 
   if (!token || token.length > 128 || !browser || !browserProof ||
@@ -49,23 +47,18 @@ export async function GET(request: Request) {
       if (!result.user?.emailVerified || result.user.email !== email || typeof result.token !== "string" ||
           (subject && result.user.id !== subject)) return null;
       if (subject && !await betterAccount(subject)) return null;
-      const state = subject ? "ready" : linkExisting ? "prove" : await prepareEmailSignIn(result.user.id);
-      if (state === "blocked") return null;
-      const needsNativeProof = state === "prove";
+      // There are no native accounts to link: anything but a ready account is refused.
+      const state = subject ? "ready" : await prepareEmailSignIn(result.user.id);
+      if (state === "blocked" || state === "prove") return null;
 
       const grant = subject ? await issueSettingsProof(subject, result.token) : null;
-      const response = finish(grant ? "/settings" : needsNativeProof ? LEGACY_PATH : next);
+      const response = finish(grant ? "/settings" : next);
       const options = { httpOnly: true, secure: appOrigin().startsWith("https:"), sameSite: "lax" as const };
       response.cookies.set("bh-link-intent", "", { path: "/auth/callback", maxAge: 0 });
       response.cookies.set(AUTH_RETURN_COOKIE, "", { path: "/auth/callback", maxAge: 0 });
       response.cookies.set(SETTINGS_PROOF_COOKIE, grant ?? "", {
         ...options, path: "/", maxAge: grant ? settingsGrantSeconds : 0,
       });
-      response.cookies.set(LEGACY_INTENT_COOKIE,
-        needsNativeProof ? proofSignature("legacy-intent", result.user.id, result.token) : "",
-        { ...options, path: LEGACY_PATH, maxAge: needsNativeProof ? 600 : 0 });
-      response.cookies.set(LEGACY_RETURN_COOKIE, needsNativeProof ? next : "",
-        { ...options, path: LEGACY_PATH, maxAge: needsNativeProof ? 600 : 0 });
       for (const cookie of verified.headers.getSetCookie()) response.headers.append("Set-Cookie", cookie);
       return response;
     });

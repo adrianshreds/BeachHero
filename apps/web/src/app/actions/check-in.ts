@@ -6,7 +6,7 @@ import { loginPath } from "@/lib/auth-links";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import { isBeachId } from "@/lib/media/rules";
 import type { MessageKey } from "@/lib/i18n/messages";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/db/server";
 
 export type CheckInState = { error?: MessageKey };
 

@@ -5,7 +5,7 @@ import { LandingBeachMap } from "@/components/landing-beach-map";
 import { LandingPhoto } from "@/components/landing-photo";
 import { formatDate } from "@/lib/beaches";
 import { latestCaptures, weeklyBeachClips } from "@/lib/landing";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/db/server";
 import "./landing.css";
 
 export default async function Home() {

@@ -63,17 +63,15 @@ export default async function ModerationPage({ searchParams }: Props) {
   const cursor = before.match(HIDE_CURSOR);
   const validCursor = cursor && Number.isFinite(Date.parse(cursor[1])) ? cursor : null;
   const [{ data: reports, error: reportsError }, { data: actions, error: actionsError }, { data: pendingHides, error: pendingError }] = await Promise.all([
-    supabase
-      .from("reports")
-      .select("id, media_id, reason, details, created_at, media(status, kind, caption)")
-      .eq("status", "open")
-      .order("created_at", { ascending: true })
-      .limit(100),
-    supabase
-      .from("moderation_actions")
-      .select("id, media_id, action, reason, created_at")
-      .order("created_at", { ascending: false })
-      .limit(20),
+    supabase.query(
+      `select r.id, r.media_id, r.reason, r.details, r.created_at,
+              case when m.id is null then null
+                   else jsonb_build_object('status', m.status, 'kind', m.kind, 'caption', m.caption) end as media
+         from public.reports r left join public.media m on m.id = r.media_id
+        where r.status = 'open' order by r.created_at asc limit 100`),
+    supabase.query(
+      `select id, media_id, action, reason, created_at from public.moderation_actions
+        order by created_at desc limit 20`),
     supabase
       .rpc("pending_hidden_media", {
         p_before_hidden_at: validCursor?.[1] ?? null,

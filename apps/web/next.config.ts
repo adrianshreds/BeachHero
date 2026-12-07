@@ -15,7 +15,7 @@ const nextConfig: NextConfig = {
     "./src/lib/media/clip-container.ts", "./src/lib/media/rules.ts",
   ] },
   outputFileTracingExcludes: { "/*": ["./scripts/local-token-bridge.mts"] },
-  logging: { incomingRequests: { ignore: [/^\/auth\/(?:callback|link-existing\/callback)(?:\?|$)/] } },
+  logging: { incomingRequests: { ignore: [/^\/auth\/callback(?:\?|$)/] } },
 };
 
 export default nextConfig;

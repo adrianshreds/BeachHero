@@ -1,14 +1,20 @@
-import { createClient } from "@supabase/supabase-js";
 import type { Pool } from "pg";
-import { photographerGatewayToken } from "../better-auth/gateway-credentials.ts";
-import { supabaseFetch } from "../supabase/fetch.ts";
-import { getPublicSupabaseKey, getPublicSupabaseUrl } from "../supabase/env.ts";
-import { readClipRevision, type StoredClip } from "./clip-storage-revision.ts";
+import { createDb } from "../db/client.ts";
+import { appPool } from "../db/pool.ts";
+import type { Db, ObjectScope } from "../db/types.ts";
+import { putAndRegister } from "../db/objects.ts";
+import { mediaStore } from "../storage/index.ts";
+import type { ObjectStore } from "../storage/object-store.ts";
 import { createClipVerificationGate } from "./clip-verification-gate.ts";
 import { makePublicRendition, type RenditionResult } from "./public-rendition.ts";
-import { isUuid, MAX_CLIP_BYTES } from "./rules.ts";
+import { MAX_CLIP_BYTES } from "./rules.ts";
+import { strongEtag } from "./storage-object.ts";
 
 type Preparation = "published" | "already_published" | Extract<RenditionResult, { ok: false }>["reason"];
+type StoredClip = {
+  object_id: string; object_version: string; object_size: number; storage_path: string;
+  content_type: string; object_etag: string; kind: string;
+};
 type Reservation = { storage_path: string; content_type: string; ready: boolean; has_object: boolean };
 
 // One decode/transcode at a time project-wide. A full-size clip takes one
@@ -39,9 +45,13 @@ async function underDatabaseAdmission(pool: Pool, work: (signal: AbortSignal) =>
   }
 }
 
+type Deps = { store?: ObjectStore; scoped?: (owner: string, scope: ObjectScope) => Db };
+
 export async function prepareStoredMedia(
-  pool: Pool, owner: string, media: string, legacyOnly = false,
+  pool: Pool, owner: string, media: string, legacyOnly = false, deps: Deps = {},
 ): Promise<Preparation> {
+  const store = deps.store ?? mediaStore();
+  const scoped = deps.scoped ?? ((account, scope) => createDb(appPool(), { role: "authenticated", account, scope }));
   try {
     const { rows: [source] } = await pool.query<StoredClip>(
       "select * from beachhero_private.publication_source($1, $2)", [owner, media],
@@ -55,41 +65,44 @@ export async function prepareStoredMedia(
       if (!destination) return "temporary";
       if (destination.ready) return "already_published";
 
-      const origin = getPublicSupabaseUrl();
-      const key = getPublicSupabaseKey();
-      const sourceToken = await photographerGatewayToken(owner, { publication_source: source.storage_path });
-      const bytes = await readClipRevision(origin, key, sourceToken, source,
+      const sourceEtag = strongEtag(source.object_etag);
+      if (!sourceEtag) return "temporary";
+      const bytes = await store.readAll("original", source.object_id,
+        { size: source.object_size, etag: sourceEtag, contentType: source.content_type },
         AbortSignal.any([signal, AbortSignal.timeout(35_000)]));
       if (!bytes || signal.aborted) return "temporary";
       const rendition = await makePublicRendition(bytes, source.content_type, signal, legacyOnly);
       if (!rendition.ok) return rendition.reason;
       if (signal.aborted) return "temporary";
 
-      const writer = await photographerGatewayToken(owner, { rendition_path: destination.storage_path });
-      const fetcher = supabaseFetch(origin);
-      const client = createClient(origin, key, {
-        accessToken: async () => writer,
-        global: { fetch: (input, init) => fetcher(input, { ...init, signal }) },
-      }).storage.from("media");
+      const writer = scoped(owner, { rendition_path: destination.storage_path });
       if (destination.has_object) {
         // An interrupted or ambiguous write never becomes a public copy on
-        // trust. Remove the uncommitted object and store verified bytes again.
-        const { error } = await client.remove([destination.storage_path]);
-        if (error) return "temporary";
+        // trust. Remove the uncommitted file and store verified bytes again.
+        const stale = await writer.query<{ id: string }>(
+          "select id::text as id from storage.objects where bucket_id = 'media' and name = $1",
+          [destination.storage_path], { signal, operation: "object.delete" });
+        if (stale.error) return "temporary";
+        for (const { id } of stale.data ?? []) {
+          const gone = await writer.query("delete from storage.objects where id = $1", [id], { signal, operation: "object.delete" });
+          if (gone.error) return "temporary";
+          try { await store.remove("rendition", id); } catch { return "temporary"; }
+        }
       }
-      const { buffer, byteOffset, length } = rendition.bytes;
-      const upload = new Uint8Array(buffer as ArrayBuffer, byteOffset, length);
-      const { data, error } = await client.upload(destination.storage_path, upload, {
-        contentType: destination.content_type, upsert: false, cacheControl: "0",
+      const output = rendition.bytes;
+      const stored = await putAndRegister({
+        store, db: writer, kind: "rendition", path: destination.storage_path, owner,
+        contentType: destination.content_type, maxBytes: output.length, expectedSize: output.length, signal,
+        body: new Blob([new Uint8Array(output.buffer as ArrayBuffer, output.byteOffset, output.length)]).stream(),
       });
-      if (error || !isUuid(data?.id) || signal.aborted) return "temporary";
+      if (!stored.ok || signal.aborted) return "temporary";
 
       const { rows: [{ result }] } = await pool.query<{ result: Preparation | null }>(
         legacyOnly
           ? "select beachhero_private.finish_legacy_publication($1,$2,$3,$4,$5,$6,$7,$8,$9) as result"
           : "select beachhero_private.finish_media_publication($1,$2,$3,$4,$5,$6,$7,$8,$9) as result",
         [owner, media, source.object_id, source.object_version, source.object_etag, source.object_size,
-          data.id, rendition.bytes.length, rendition.durationNs],
+          stored.id, rendition.bytes.length, rendition.durationNs],
       );
       return result ?? "temporary";
     }));

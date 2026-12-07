@@ -7,17 +7,15 @@ import { appOrigin, AUTH_RETURN_COOKIE, authReturnPath } from "@/lib/auth-links"
 import { signUpPasswordError } from "@/lib/auth-password";
 import type { MessageKey } from "@/lib/i18n/messages";
 import { getLocale } from "@/lib/i18n/server";
-import { betterAuthRuntime, proofSignature, replacePassword } from "@/lib/better-auth/config";
+import { betterAuthRuntime, replacePassword } from "@/lib/better-auth/config";
 import { logMailFailure, mayReceive } from "@/lib/better-auth/mail";
 import { authSession, currentAccount } from "@/lib/better-auth/viewer";
 import { betterAccount, withActiveMailbox } from "@/lib/better-auth/account";
 import { takeAuthBudget } from "@/lib/better-auth/throttle";
-import { LEGACY_CALLBACK, LEGACY_INTENT_COOKIE, nativeLinkClient, saveNativeChallenge } from "@/lib/better-auth/legacy-link";
 import { SETTINGS_PROOF_COOKIE, checkSettingsProof } from "@/lib/better-auth/settings-proof";
 
 export type AuthState = { error?: MessageKey; info?: MessageKey };
 const LINK_NOTICE = "linkNotice" as const;
-const NATIVE_LINK_NOTICE = "nativeLinkNotice" as const;
 const PASSWORD_ERROR = "passwordError" as const;
 
 function emailAddress(formData: FormData) {
@@ -25,7 +23,7 @@ function emailAddress(formData: FormData) {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
 }
 
-async function sendLink(email: string, next: string, settingsSubject?: string, linkExisting = false) {
+async function sendLink(email: string, next: string, settingsSubject?: string) {
   const { auth, mailConfig } = betterAuthRuntime();
   const browser = Buffer.from(JSON.stringify([randomBytes(32).toString("base64url"), email])).toString("base64url");
   const store = await cookies();
@@ -45,7 +43,7 @@ async function sendLink(email: string, next: string, settingsSubject?: string, l
       await withActiveMailbox(email, async () => {
         await auth.api.signInMagicLink({
           headers: await headers(),
-          body: { email, metadata: { browser, settingsSubject, linkExisting, locale } },
+          body: { email, metadata: { browser, settingsSubject, locale } },
         });
       });
     }
@@ -58,7 +56,7 @@ async function sendLink(email: string, next: string, settingsSubject?: string, l
 export async function emailLinkAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
   const email = emailAddress(formData);
   if (!email) return { error: "emailInvalid" };
-  return sendLink(email, authReturnPath(formData.get("next")), undefined, formData.get("linkExisting") === "yes");
+  return sendLink(email, authReturnPath(formData.get("next")));
 }
 
 export async function passwordSignInAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
@@ -116,30 +114,4 @@ export async function setPasswordAction(_prev: AuthState, formData: FormData): P
 
   if (replaced) redirect("/login?next=%2Fsettings");
   redirect("/settings?password=enabled");
-}
-
-export async function sendLegacyLinkAction(): Promise<AuthState> {
-  const session = await authSession();
-  const store = await cookies();
-  if (!session?.user.emailVerified || store.get(LEGACY_INTENT_COOKIE)?.value !==
-      proofSignature("legacy-intent", session.user.id, session.session.token)) {
-    redirect("/login");
-  }
-  const email = session.user.email.toLowerCase();
-  try {
-    const { mailConfig } = betterAuthRuntime();
-    if (await takeAuthBudget("mail", email) && mayReceive(mailConfig, email)) {
-      await withActiveMailbox(email, async () => {
-        const native = nativeLinkClient();
-        const { error } = await native.client.auth.signInWithOtp({
-          email, options: { shouldCreateUser: false, emailRedirectTo: appOrigin() + LEGACY_CALLBACK },
-        });
-        const verifier = native.verifier();
-        if (!error && verifier) await saveNativeChallenge(session.user.id, session.session.token, verifier);
-      });
-    }
-  } catch {
-    // Report the same result for unknown addresses, throttling and failed delivery.
-  }
-  return { info: NATIVE_LINK_NOTICE };
 }

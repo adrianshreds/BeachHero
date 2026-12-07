@@ -17,9 +17,6 @@ export function LoginForms({ next }: { next: string }) {
           {t("email")}
           <input type="email" name="email" autoComplete="email" maxLength={254} required />
         </label>
-        <label>
-          <input type="checkbox" name="linkExisting" value="yes" /> {t("linkMyAccount")}
-        </label>
         {link.error ? <p className="error" role="alert">{t(link.error)}</p> : null}
         {link.info ? <p className="notice" role="status">{t(link.info)}</p> : null}
         <button type="submit" disabled={sending}>{sending ? t("sending") : t("sendLink")}</button>

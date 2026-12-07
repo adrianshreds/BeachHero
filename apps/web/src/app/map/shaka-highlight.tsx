@@ -1,7 +1,7 @@
 /* eslint-disable @next/next/no-img-element -- bytes come from our authorized media route */
 import { plural, translations } from "@/lib/i18n/messages";
 import { getLocale } from "@/lib/i18n/server";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Db } from "@/lib/db/types";
 import Link from "next/link";
 import styles from "./map.module.css";
 
@@ -9,21 +9,23 @@ type Highlight = { id: string; kind: "photo" | "clip"; caption: string | null; s
 
 // The ranking is HERO-6's. The capture is then read under the viewer's normal
 // visibility rules. An error is never presented as "no shakas".
-async function highlight(supabase: SupabaseClient, beachId: string): Promise<Highlight | null | "error"> {
+async function highlight(supabase: Db, beachId: string): Promise<Highlight | null | "error"> {
   const ranked = await supabase.rpc("beach_shaka_highlight", { p_beach_id: beachId });
   if (ranked.error) return "error";
   const top = (ranked.data as { media_id: string; shaka_count: number }[] | null)?.[0];
   if (!top) return null;
-  const media = await supabase.from("media").select("id, kind, caption")
-    .eq("id", top.media_id).eq("beach_id", beachId).eq("status", "published").is("deleting_at", null).maybeSingle();
+  const media = await supabase.query<Omit<Highlight, "shakas">>(
+    `select id, kind, caption from public.media
+      where id = $1 and beach_id = $2 and status = 'published' and deleting_at is null`, [top.media_id, beachId]);
   // The capture was ranked but cannot be shown now, so the truth is unknown.
-  if (media.error || !media.data) return "error";
-  return { ...(media.data as Omit<Highlight, "shakas">), shakas: Number(top.shaka_count) };
+  const row = media.data?.[0];
+  if (media.error || !row) return "error";
+  return { ...row, shakas: Number(top.shaka_count) };
 }
 
 // A photo shows its small rendition. Clips have none, so they get a labelled
 // tile: the original is fetched only on the capture's own page.
-export async function ShakaHighlight({ supabase, beachId }: { supabase: SupabaseClient; beachId: string }) {
+export async function ShakaHighlight({ supabase, beachId }: { supabase: Db; beachId: string }) {
   const locale = await getLocale();
   const t = translations(locale);
   const item = await highlight(supabase, beachId);

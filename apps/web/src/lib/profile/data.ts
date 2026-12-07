@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Db } from "@/lib/db/types";
 import { isUuid } from "@/lib/media/rules";
 import { parseUsername } from "./rules";
 
@@ -40,17 +40,17 @@ export function avatarPath(username: string, version: string) {
   return `/api/profile/avatar/${username}?v=${version}`;
 }
 
-export async function ownProfile(client: SupabaseClient) {
+export async function ownProfile(client: Db) {
   return client.rpc("own_public_profile").maybeSingle<OwnProfile>();
 }
 
 export async function publicProfile(
-  client: SupabaseClient, username: string, cursor: ReturnType<typeof parseCaptureCursor>, capture?: string,
+  client: Db, username: string, cursor: ReturnType<typeof parseCaptureCursor>, capture?: string,
 ) {
   return client.rpc("public_profile", { p_username: username, ...cursor, p_credit_capture: capture }).maybeSingle<PublicProfile>();
 }
 
-export async function captureProfileCredit(client: SupabaseClient, id: string) {
+export async function captureProfileCredit(client: Db, id: string) {
   try {
     const { data, error } = await client.rpc("capture_profile_credit", { p_media_id: id }).maybeSingle<ProfileCredit>();
     return error || !data || parseUsername(data.username).username !== data.username ? null : data;

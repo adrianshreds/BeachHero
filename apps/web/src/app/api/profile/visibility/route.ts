@@ -1,5 +1,5 @@
 import { authorizedProfileSubject, profileResponseHeaders as headers } from "@/lib/profile/request";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/db/server";
 
 async function updateVisibility(request: Request, hidden: boolean) {
   const subject = await authorizedProfileSubject(request);

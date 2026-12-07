@@ -11,7 +11,8 @@ import {
   storagePathFor,
 } from "@/lib/media/rules";
 import { deleteMediaFlow, DELETE_RETRY } from "@/lib/media/delete";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/db/server";
+import { mediaStore } from "@/lib/storage";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import type { MessageKey } from "@/lib/i18n/messages";
 import type { PublishError } from "@/lib/media/errors";
@@ -43,15 +44,10 @@ export async function createDraftAction(input: DraftInput): Promise<DraftResult>
   if (!check.ok) return { ok: false, error: check.message };
 
   const path = storagePathFor(user.id, input.id, check.ext);
-  const { error } = await supabase.from("media").insert({
-    id: input.id,
-    beach_id: input.beachId,
-    captured_on: capturedOn,
-    kind: check.kind,
-    content_type: input.contentType,
-    storage_path: path,
-    caption: normalizeCaption(input.caption),
-  });
+  const { error } = await supabase.query(
+    `insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path, caption)
+     values ($1, $2, $3, $4, $5, $6, $7)`,
+    [input.id, input.beachId, capturedOn, check.kind, input.contentType, path, normalizeCaption(input.caption)]);
 
   if (error) {
     // Retry of the same upload: the draft already exists and is ours.
@@ -117,7 +113,7 @@ export async function updateCaptionAction(formData: FormData): Promise<void> {
   const id = String(formData.get("id") ?? "");
   if (!isUuid(id)) redirect("/me");
   const supabase = await createClient();
-  await supabase.from("media").update({ caption: normalizeCaption(formData.get("caption")) }).eq("id", id);
+  await supabase.query("update public.media set caption = $1 where id = $2", [normalizeCaption(formData.get("caption")), id]);
   revalidatePath(`/media/${id}`);
   redirect(`/media/${id}`);
 }
@@ -131,7 +127,7 @@ export async function deleteMediaAction(formData: FormData): Promise<void> {
 
   // Works for drafts, published and moderator-hidden items alike. The
   // moderation audit keeps its own copy of the media and owner ids.
-  const outcome = await deleteMediaFlow(supabase, id);
+  const outcome = await deleteMediaFlow({ rpc: (fn, args) => supabase.rpc(fn, args), store: mediaStore() }, id);
   revalidatePath("/me");
   revalidatePath(`/media/${id}`);
   if (!outcome.ok) {

@@ -59,8 +59,9 @@ export default async function MediaPage({ params, searchParams }: Props) {
   if (!isUuid(id)) notFound();
 
   const { supabase, user, isModerator } = await getViewer();
-  const { data } = await supabase.from("media")
-    .select("id, beach_id, captured_on, kind, caption, status, deleting_at").eq("id", id).maybeSingle();
+  const { data } = await supabase.query<Record<string, unknown> & { id: string; beach_id: string; captured_on: string; kind: string; caption: string | null; status: string; deleting_at: string | null }>(
+    "select id, beach_id, captured_on, kind, caption, status, deleting_at from public.media where id = $1", [id],
+  ).then((r) => ({ data: r.data?.[0] ?? null }));
   // A published capture without a validated public rendition is not readable as a
   // row by visitors. Its id still answers with the same "being prepared" notice
   // for everyone, while hidden, deleted and unknown ids stay a plain 404.
@@ -101,18 +102,14 @@ export default async function MediaPage({ params, searchParams }: Props) {
   // keep their own controls, but no player, image, download, credit or reactions.
   const preparing = Boolean(user && item.status === "published" && !deleting && await awaitingCopy());
   const [{ data: beach }, credit] = await Promise.all([
-    supabase.from("beaches").select("name").eq("id", item.beach_id).maybeSingle(),
+    supabase.query<{ name: string }>("select name from public.beaches where id = $1", [item.beach_id])
+      .then((r) => ({ data: r.data?.[0] ?? null })),
     item.status === "published" && !deleting && !preparing ? captureProfileCredit(supabase, id) : null,
   ]);
   let alreadyReported = false;
   if (user && !isOwner && item.status === "published") {
-    const { data: mine } = await supabase
-      .from("reports")
-      .select("id")
-      .eq("media_id", id)
-      .eq("reporter_id", user.id)
-      .maybeSingle();
-    alreadyReported = Boolean(mine);
+    const mine = await supabase.query("select id from public.reports where media_id = $1 and reporter_id = $2 limit 1", [id, user.id]);
+    alreadyReported = Boolean(mine.data?.length);
   }
 
   let shaka = null;

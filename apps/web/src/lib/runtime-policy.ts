@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
-import { betterAuthDatabaseUrl, loopbackOrigin } from "./loopback-policy.ts";
+import { loopbackOrigin } from "./loopback-policy.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -27,31 +27,42 @@ export function environmentOrigin(value: string, setting: string, env: Env = pro
   return origin;
 }
 
-export function identityDatabaseOptions(value: string, env: Env = process.env) {
-  if (!hostedRuntime(env)) return { connectionString: betterAuthDatabaseUrl(value).href };
+const LOGINS = ["bh_better_auth_app", "bh_app"] as const;
+export type DatabaseLogin = (typeof LOGINS)[number];
+
+function loopbackHost(host: string) {
+  return host === "localhost" || host === "[::1]" || (host.startsWith("127.") && isIP(host) === 4);
+}
+
+/**
+ * Connection options for one of the two application logins. The URL must name
+ * that login and the beachhero database, and nothing else: no host or role
+ * overrides in a query string. A PostgreSQL on this machine is reached over
+ * loopback; any other host must present a verifiable certificate.
+ */
+export function databaseOptions(value: string, login: DatabaseLogin) {
   const url = URL.parse(value);
   if (!url || !["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname || !url.password ||
-      !/^bh_better_auth_app(?:\.[a-z0-9]+)?$/.test(url.username) ||
-      url.pathname !== "/postgres" || url.search || url.hash || url.port === "0") {
-    throw new Error("BEACHHERO_AUTH_DB_URL must use the restricted app role on a TLS session connection");
+      decodeURIComponent(url.username) !== login || url.pathname !== "/beachhero" ||
+      url.search || url.hash || url.port === "0") {
+    throw new Error(`The database URL must use the ${login} login and the beachhero database`);
   }
-  // A constrained session connection keeps transaction locks on the correct backend.
-  // The URL may not override certificate verification or pick another host or role.
+  if (loopbackHost(url.hostname)) return { connectionString: url.href };
   return { connectionString: url.href, ssl: { rejectUnauthorized: true } };
+}
+
+export function identityDatabaseOptions(value: string) {
+  return databaseOptions(value, "bh_better_auth_app");
 }
 
 export function validateHostedConfig(env: Env = process.env) {
   if (!hostedRuntime(env)) return;
-  const origin = httpsOrigin(env.APP_ORIGIN ?? "", "APP_ORIGIN");
-  if (httpsOrigin(env.BEACHHERO_OIDC_ISSUER ?? "", "BEACHHERO_OIDC_ISSUER") !== origin) {
-    throw new Error("The hosted issuer must be the HTTPS application origin");
-  }
-  httpsOrigin(env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
-  identityDatabaseOptions(env.BEACHHERO_AUTH_DB_URL ?? "", env);
+  httpsOrigin(env.APP_ORIGIN ?? "", "APP_ORIGIN");
+  identityDatabaseOptions(env.BEACHHERO_AUTH_DB_URL ?? "");
+  databaseOptions(env.BEACHHERO_DB_URL ?? "", "bh_app");
+  if (!(env.BEACHHERO_MEDIA_ROOT ?? "").startsWith("/")) throw new Error("BEACHHERO_MEDIA_ROOT must be an absolute path");
   if (env.BEACHHERO_MAIL_MODE !== "smtp") throw new Error("Hosted BeachHero requires SMTP mail mode");
-  if (["BEACHHERO_LOCAL_JWT_SECRET", "BEACHHERO_TOKEN_BRIDGE_ORIGIN", "BEACHHERO_TOKEN_BRIDGE_KEY",
-    "BEACHHERO_READER_CLIENT_ID", "BEACHHERO_READER_CLIENT_SECRET", "BEACHHERO_TEST_SMTP_PORT"]
-    .some((name) => env[name])) throw new Error("Local preview credentials cannot be configured on hosted BeachHero");
+  if (["BEACHHERO_TEST_SMTP_PORT"].some((name) => env[name])) throw new Error("Test credentials cannot be configured on hosted BeachHero");
   if (!/^[a-f0-9]{64}$/i.test(env.BEACHHERO_INGRESS_KEY ?? "")) {
     throw new Error("BEACHHERO_INGRESS_KEY must contain 32 random bytes encoded as hex");
   }
@@ -73,16 +84,4 @@ export function ingressClient(headers: Pick<Headers, "get">, env: Env = process.
   if (!mapped) return canonical;
   const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
   return [high >>> 8, high & 255, low >>> 8, low & 255].join(".");
-}
-
-export function gatewayFetch(origin: string, transport: typeof fetch = fetch): typeof fetch {
-  const pinned = httpsOrigin(origin, "Hosted Supabase gateway");
-  return (input, init) => {
-    const request = input instanceof Request ? input : null;
-    const url = URL.parse(request?.url ?? String(input), pinned);
-    if (!url || url.origin !== pinned || url.protocol !== "https:" || url.username || url.password) {
-      throw new Error("Hosted Supabase request must stay on its configured HTTPS origin");
-    }
-    return transport(request ?? url, { ...init, cache: "no-store", redirect: "error" });
-  };
 }

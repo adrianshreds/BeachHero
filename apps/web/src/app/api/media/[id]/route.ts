@@ -5,8 +5,8 @@ import { isPreviewSize, photoPreviews, renderPreview } from "@/lib/media/photo-p
 import { isUuid, mediaTypeInfo } from "@/lib/media/rules";
 import { deliverObject, readObjectBytes } from "@/lib/media/stream-delivery";
 import { mediaTransferLimiter } from "@/lib/media/transfer-limiter";
-import { resolveDelivery } from "@/lib/supabase/media-delivery";
-import { createClient } from "@/lib/supabase/server";
+import { resolveDelivery } from "@/lib/db/media-delivery";
+import { createClient } from "@/lib/db/server";
 
 type RouteContext = { params: Promise<{ id: string }> };
 

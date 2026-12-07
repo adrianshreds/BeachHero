@@ -5,7 +5,7 @@ import { betterAuthRuntime } from "@/lib/better-auth/config";
 import { checkSettingsProof } from "@/lib/better-auth/settings-proof";
 import { authSession, currentAccount } from "@/lib/better-auth/viewer";
 import { ownProfile } from "@/lib/profile/data";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/db/server";
 import { ProfileEditor } from "./profile-editor";
 import { PasswordForm } from "./password-form";
 

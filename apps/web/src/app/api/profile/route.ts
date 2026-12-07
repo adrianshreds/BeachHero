@@ -2,7 +2,7 @@ import { parseInstagramHandle } from "@/lib/profile/instagram";
 import { parseUsername, validateBio } from "@/lib/profile/rules";
 import { readProfileBody } from "@/lib/profile/body";
 import { authorizedProfileSubject, profileResponseHeaders as headers } from "@/lib/profile/request";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/db/server";
 
 const MAX_PROFILE_BYTES = 8_192;
 

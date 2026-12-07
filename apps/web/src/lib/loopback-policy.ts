@@ -16,8 +16,8 @@ export function fixtureDatabaseUrl(value: string): URL {
   const url = URL.parse(value);
   if (!url || !["postgres:", "postgresql:"].includes(url.protocol) ||
       !isLoopbackHost(url.hostname) || !url.port || !url.username || !url.password ||
-      url.pathname !== "/postgres" || url.search || url.hash) {
-    throw new Error("SUPABASE_DB_URL must point to the loopback PostgreSQL database of a disposable Supabase stack");
+      url.pathname !== "/beachhero" || url.search || url.hash) {
+    throw new Error("The fixture database URL must point to the loopback beachhero database of a disposable PostgreSQL");
   }
   return url;
 }
@@ -40,7 +40,7 @@ export function createOriginFetch(origin: string, transport: typeof fetch = fetc
 
 export function betterAuthDatabaseUrl(value: string): URL {
   const url = fixtureDatabaseUrl(value);
-  if (url.hostname !== "127.0.0.1" || url.username !== "bh_better_auth_app" || url.port === "54322") {
+  if (url.hostname !== "127.0.0.1" || url.username !== "bh_better_auth_app") {
     throw new Error("Use the isolated Better Auth database role on the loopback preview");
   }
   return url;
