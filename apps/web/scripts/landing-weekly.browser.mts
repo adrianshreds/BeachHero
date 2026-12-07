@@ -662,8 +662,10 @@ test("HERO-10: zoomed in on the beaches found, no hidden beach takes focus and t
     await page.goto(app, { waitUntil: "networkidle" });
     await page.getByRole("button", { name: "Use my location", exact: true }).click();
     await bar(page).filter({ hasText: "Showing Playa Dominical and Playa Uvita, near you." }).waitFor();
+    // The bar can show a frame before the camera starts its flight, so wait for where the flight ends.
+    await page.waitForFunction(() => Number(document.querySelector<HTMLElement>(".landing-map")?.dataset.mapZoom) >= 10, undefined, { timeout: 8_000 })
+      .catch(() => assert.fail("the map zoomed in on the beaches"));
     await settled(page);
-    assert.ok(Number(await mapFrame(page).getAttribute("data-map-zoom")) >= 10, "the map zoomed in on the beaches");
     // Zoomed in, the far beaches are out of sight: they have no button, not an invisible one that can take focus.
     assert.deepEqual(await pins(page).evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach")).sort()), ["dominical", "uvita"]);
     const checkFrame = async () => {
