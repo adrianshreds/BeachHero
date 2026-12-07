@@ -25,10 +25,10 @@ export async function alternativeLibraryArgs(directory: string, alternatives = "
   const args: string[] = [];
   for (const name of ["libblas.so.3", "liblapack.so.3"]) {
     try {
-      const library = join(directory, name);
+      const library = join(/*turbopackIgnore: true*/ directory, name);
       const link = await readlink(library);
       if (dirname(link) !== alternatives) continue;
-      const target = await realpath(library);
+      const target = await realpath(/*turbopackIgnore: true*/ library);
       if (target.startsWith(mounted)) args.push("--symlink", target, link);
     } catch {
       // Not present or not a link. If ffprobe needs it, verification still fails.
@@ -58,7 +58,7 @@ const sandboxRoot = ["--proc", "/proc", "--dev", "/dev", "--remount-ro", "/proc"
 export async function clipSandboxArgs(input: string) {
   return [
     ...await sandboxFiles(input),
-    ...workerFiles.flatMap((file) => ["--ro-bind", join(process.cwd(), file), `/worker/${file}`]),
+    ...workerFiles.flatMap((file) => ["--ro-bind", join(/*turbopackIgnore: true*/ process.cwd(), file), `/worker/${file}`]),
     "--ro-bind", await realpath(process.execPath), "/tools/node",
     "--ro-bind", "/usr/bin/ffprobe", "/tools/ffprobe",
     ...sandboxRoot,

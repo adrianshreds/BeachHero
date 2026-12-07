@@ -42,7 +42,7 @@ export interface ObjectStore {
   put(kind: ObjectKind, id: string, body: ReadableStream<Uint8Array>,
     options: { maxBytes: number; expectedSize?: number; signal?: AbortSignal }): Promise<StoredFile>;
   /** The size on disk, or null when absent (or not a regular file). */
-  stat(kind: ObjectKind, id: string): Promise<{ size: number } | null>;
+  stat(kind: ObjectKind, id: string, options?: ReadOptions): Promise<{ size: number } | null>;
   /** A 200 or 206 Response with content-length, content-range, etag and content-type, or 404 when the
    *  file is absent, replaced or a different size from `expect.size`. Aborting `signal` closes the file. */
   open(kind: ObjectKind, id: string, expect: Expected, range: ByteRange | null, signal: AbortSignal,
@@ -72,9 +72,9 @@ const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "
 
 export function createObjectStore(root: string): ObjectStore {
   if (!root.startsWith("/") || root.includes("\0")) throw new TypeError("The media root must be an absolute path");
-  const live = (kind: ObjectKind, id: string) => join(root, DIRECTORY[kind], id.slice(0, 2).toLowerCase(), id.toLowerCase());
-  const quarantined = (kind: ObjectKind, id: string) => join(root, "quarantine", kind, id.toLowerCase());
-  const temp = () => join(root, "tmp", randomUUID());
+  const live = (kind: ObjectKind, id: string) => join(/*turbopackIgnore: true*/ root, DIRECTORY[kind], id.slice(0, 2).toLowerCase(), id.toLowerCase());
+  const quarantined = (kind: ObjectKind, id: string) => join(/*turbopackIgnore: true*/ root, "quarantine", kind, id.toLowerCase());
+  const temp = () => join(/*turbopackIgnore: true*/ root, "tmp", randomUUID());
   const dir = (path: string) => mkdir(path, { recursive: true, mode: PRIVATE_DIR });
 
   async function openFile(path: string): Promise<FileHandle | null> {
@@ -108,7 +108,7 @@ export function createObjectStore(root: string): ObjectStore {
       check(kind, id);
       const target = live(kind, id);
       await dir(join(root, "tmp"));
-      await dir(join(target, ".."));
+      await dir(join(/*turbopackIgnore: true*/ target, ".."));
       const path = temp();
       const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, PRIVATE_FILE);
       const reader = body.getReader();
@@ -143,7 +143,7 @@ export function createObjectStore(root: string): ObjectStore {
           throw error;
         }
         await unlink(path);
-        const folder = await open(join(target, ".."), constants.O_RDONLY | constants.O_DIRECTORY);
+        const folder = await open(join(/*turbopackIgnore: true*/ target, ".."), constants.O_RDONLY | constants.O_DIRECTORY);
         try { await folder.sync(); } finally { await folder.close(); }
         return { id: id.toLowerCase(), size: received, etag: `"${hash.digest("hex")}"` };
       } catch (error) {
@@ -157,9 +157,9 @@ export function createObjectStore(root: string): ObjectStore {
       }
     },
 
-    async stat(kind, id) {
+    async stat(kind, id, options) {
       check(kind, id);
-      const size = await fileSize(live(kind, id));
+      const size = await fileSize(live(kind, id)) ?? (options?.quarantined === true ? await fileSize(quarantined(kind, id)) : null);
       return size === null ? null : { size };
     },
 
@@ -272,9 +272,9 @@ export function createObjectStore(root: string): ObjectStore {
         if (await stale(path)) { if (!dryRun) await unlink(path).catch(() => undefined); removed += 1; }
       }
       for (const kind of KINDS) {
-        for (const prefix of await list(join(root, DIRECTORY[kind]))) {
-          for (const name of await list(join(root, DIRECTORY[kind], prefix))) {
-            const path = join(root, DIRECTORY[kind], prefix, name);
+        for (const prefix of await list(join(/*turbopackIgnore: true*/ root, DIRECTORY[kind]))) {
+          for (const name of await list(join(/*turbopackIgnore: true*/ root, DIRECTORY[kind], prefix))) {
+            const path = join(/*turbopackIgnore: true*/ root, DIRECTORY[kind], prefix, name);
             // Only a well-formed name in its own folder can be an object; anything else is left for a person to look at.
             if (!isUuid(name) || name.slice(0, 2).toLowerCase() !== prefix || !await stale(path)) continue;
             if (await isKnown(kind, name)) continue;

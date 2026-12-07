@@ -185,6 +185,8 @@ test("quarantine stops new opens at once; a transfer already open finishes; repe
     assert.equal((await text(review)).length, 10);
     assert.equal((await store.readAll("rendition", id, { size: big.length }, signal, { quarantined: true }))?.length, big.length);
     assert.equal(await store.readAll("rendition", id, { size: big.length }, signal), null);
+    assert.deepEqual(await store.stat("rendition", id, { quarantined: true }), { size: big.length });
+    assert.equal(await store.stat("rendition", id), null);
     assert.equal(await store.stat("rendition", id), null);
     assert.ok(existsSync(join(root, "quarantine", "rendition", id)));
     let received = first.value!.length;
