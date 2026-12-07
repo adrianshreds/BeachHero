@@ -1,55 +1,27 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { createClient } from "@supabase/supabase-js";
 import { Client } from "pg";
 import sharp from "sharp";
 import { instagramProfileUrl, parseInstagramHandle } from "../src/lib/profile/instagram.ts";
 import { MAX_AVATAR_INPUT_BYTES } from "../src/lib/profile/rules.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
-import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
-import { signInFixtureByEmail } from "./lib/email-auth.mts";
-import { fixtureDatabaseUrl, loopbackOrigin, pinnedFetch } from "./lib/integration-url-policy.mts";
-import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+import { fixtureDatabaseUrl, pinnedFetch } from "./lib/integration-url-policy.mts";
 import { ownerReadFault } from "./lib/owner-read-fault.mts";
+import { openSuite } from "./lib/suite.mts";
 
-test("HERO-8: competing claims and private, replaceable avatar bytes follow canonical deletion", {
-  skip: !process.env.APP_URL && "Requires the disposable app preview", timeout: 90_000,
-}, async (t) => {
-  const app = loopbackOrigin(process.env.APP_URL ?? "", "APP_URL");
-  const api = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
-  const database = process.env.SUPABASE_DB_URL ?? "";
-  assert.notEqual(fixtureDatabaseUrl(database).port, "54322", "Use a disposable preview stack");
-  const fixtureSql = createFixtureSql(database);
-  const publishable = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  const service = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  assert.ok(publishable && service);
-  const opts = {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: { fetch: pinnedFetch(api) },
-  };
-  const admin = createClient(api, service, opts);
-  const guest = createClient(api, publishable, opts);
-  const sessions = await createBetterAuthSessionFixture(app, fixtureSql);
+test("HERO-8: competing claims and private, replaceable avatar bytes follow canonical deletion", { timeout: 120_000 }, async (t) => {
+  const { stack, app, fixtureSql, guest, admin, sessions, account, beforeStop } = await openSuite(t);
+  const database = stack.postgres.adminUrl;
   const ids = new Set<string>();
-  t.after(async () => {
-    try {
-      await sessions.close();
-    } finally {
-      for (const id of ids) await deleteAccountAndMedia(admin, id);
-    }
+  beforeStop(async () => {
+    for (const id of ids) await deleteAccountAndMedia(stack.operator, stack.store, id);
   });
 
   async function actor() {
-    const email = `hero8-lifecycle-${randomUUID()}@example.test`;
-    const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
-    assert.ifError(error);
-    assert.ok(data.user);
-    const id = data.user.id;
-    ids.add(id);
-    const client = createClient(api, publishable!, opts);
-    await signInFixtureByEmail(admin, client, email);
-    return { id, email, client };
+    const made = await account("hero8-lifecycle");
+    ids.add(made.id);
+    return made;
   }
 
   const first = await actor();
@@ -190,49 +162,27 @@ test("HERO-8: competing claims and private, replaceable avatar bytes follow cano
   assert.equal((await put(photo, "image/jpeg", app, cookie)).status, 401);
   assert.equal((await save(winner.client, "late_change")).data, "inactive");
   assert.equal((await visibility("PUT", app, cookie)).status, 401);
-  const deleted = await deleteAccountAndMedia(admin, winner.id);
-  assert.equal(deleted.userDeleted, true);
-  assert.equal((await deleteAccountAndMedia(admin, winner.id)).userDeleted, false);
+  const deleted = await deleteAccountAndMedia(stack.operator, stack.store, winner.id);
+  assert.equal(deleted.accountDeleted, true);
+  assert.equal((await deleteAccountAndMedia(stack.operator, stack.store, winner.id)).accountDeleted, false);
   assert.equal(fixtureSql("select count(*) from beachhero_private.profile_avatars where account_id = :'id';", { id: winner.id }), "0");
   assert.equal(fixtureSql("select count(*) from public.profiles where id = :'id';", { id: winner.id }), "0");
   assert.equal((await save(other.client, handle)).data, "saved", "Canonical deletion releases the username");
   ids.delete(winner.id);
 });
 
-test("HERO-8 follow-up: Instagram handle and username policy hold through the route, the RPC and the public page", {
-  skip: !process.env.APP_URL && "Requires the disposable app preview", timeout: 90_000,
-}, async (t) => {
-  const app = loopbackOrigin(process.env.APP_URL ?? "", "APP_URL");
-  const api = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
-  const database = process.env.SUPABASE_DB_URL ?? "";
-  assert.notEqual(fixtureDatabaseUrl(database).port, "54322", "Use a disposable preview stack");
-  const fixtureSql = createFixtureSql(database);
-  const publishable = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  const service = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  assert.ok(publishable && service);
-  const opts = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(api) } };
-  const admin = createClient(api, service, opts);
-  const guest = createClient(api, publishable, opts);
-  const sessions = await createBetterAuthSessionFixture(app, fixtureSql);
+test("HERO-8 follow-up: Instagram handle and username policy hold through the route, the RPC and the public page", { timeout: 120_000 }, async (t) => {
+  const { stack, app, fixtureSql, guest, sessions, account, beforeStop } = await openSuite(t);
+  const database = stack.postgres.adminUrl;
   const ids = new Set<string>();
-  t.after(async () => {
-    try {
-      await sessions.close();
-    } finally {
-      for (const id of ids) await deleteAccountAndMedia(admin, id);
-    }
+  beforeStop(async () => {
+    for (const id of ids) await deleteAccountAndMedia(stack.operator, stack.store, id);
   });
   const http = pinnedFetch(app);
 
-  const email = `hero8-policy-${randomUUID()}@example.test`;
-  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
-  assert.ifError(error);
-  assert.ok(data.user);
-  const id = data.user.id;
+  const made = await account("hero8-policy");
+  const { id, email, client, cookie } = made;
   ids.add(id);
-  const client = createClient(api, publishable!, opts);
-  await signInFixtureByEmail(admin, client, email);
-  const cookie = await sessions.cookie(id, email);
 
   // A username from before the policy, written straight into the table.
   const legacy = `fuck_${randomUUID().slice(0, 8).replaceAll("-", "")}`;
@@ -345,42 +295,20 @@ test("HERO-8 follow-up: Instagram handle and username policy hold through the ro
   assert.equal((await patch({ username: legacy, bio: "Back" })).status, 422);
 });
 
-test("HERO-8 follow-up: out-of-date forms, overlapping saves, the five innocent names and profile photos", {
-  skip: !process.env.APP_URL && "Requires the disposable app preview", timeout: 90_000,
-}, async (t) => {
-  const app = loopbackOrigin(process.env.APP_URL ?? "", "APP_URL");
-  const api = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
-  const database = process.env.SUPABASE_DB_URL ?? "";
-  assert.notEqual(fixtureDatabaseUrl(database).port, "54322", "Use a disposable preview stack");
-  const fixtureSql = createFixtureSql(database);
-  const publishable = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  const service = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  assert.ok(publishable && service);
-  const opts = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(api) } };
-  const admin = createClient(api, service, opts);
-  const guest = createClient(api, publishable, opts);
-  const sessions = await createBetterAuthSessionFixture(app, fixtureSql);
+test("HERO-8 follow-up: out-of-date forms, overlapping saves, the five innocent names and profile photos", { timeout: 120_000 }, async (t) => {
+  const { stack, app, fixtureSql, guest, sessions, account, beforeStop } = await openSuite(t);
+  const database = stack.postgres.adminUrl;
   const ids = new Set<string>();
   const connections: Client[] = [];
-  t.after(async () => {
-    try {
-      await Promise.allSettled(connections.map((connection) => connection.end()));
-      await sessions.close();
-    } finally {
-      for (const id of ids) await deleteAccountAndMedia(admin, id);
-    }
+  beforeStop(async () => {
+    await Promise.allSettled(connections.map((connection) => connection.end()));
+    for (const id of ids) await deleteAccountAndMedia(stack.operator, stack.store, id);
   });
   const http = pinnedFetch(app);
 
-  const email = `hero8-stale-${randomUUID()}@example.test`;
-  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
-  assert.ifError(error);
-  assert.ok(data.user);
-  const id = data.user.id;
+  const made = await account("hero8-stale");
+  const { id, email, client, cookie } = made;
   ids.add(id);
-  const client = createClient(api, publishable!, opts);
-  await signInFixtureByEmail(admin, client, email);
-  const cookie = await sessions.cookie(id, email);
   const patch = (body: unknown) => http(app + "/api/profile", { method: "PATCH", headers: {
     Origin: app, "Content-Type": "application/json", Cookie: cookie }, body: JSON.stringify(body) });
   const own = async () => (await client.rpc("own_public_profile").single()).data as
@@ -458,18 +386,15 @@ test("HERO-8 follow-up: out-of-date forms, overlapping saves, the five innocent 
   // what this request wrote, so a missing detail is never mistaken for a removed one. The fault is
   // scoped to this one account by test infrastructure (no grant is changed); a second, unrelated
   // account is saved normally while it is armed.
-  const bystanderEmail = `hero8-bystander-${randomUUID()}@example.test`;
-  const bystanderUser = await admin.auth.admin.createUser({ email: bystanderEmail, email_confirm: true });
-  assert.ifError(bystanderUser.error);
-  assert.ok(bystanderUser.data.user);
-  const bystander = bystanderUser.data.user.id;
+  const bystanderAccount = await account("hero8-bystander");
+  const bystander = bystanderAccount.id;
   ids.add(bystander);
-  const bystanderCookie = await sessions.cookie(bystander, bystanderEmail);
+  const bystanderCookie = bystanderAccount.cookie;
   const bystanderPatch = (body: unknown) => http(app + "/api/profile", { method: "PATCH", headers: {
     Origin: app, "Content-Type": "application/json", Cookie: bystanderCookie }, body: JSON.stringify(body) });
   assert.equal((await bystanderPatch({ username: `bystander_${unique}`, bio: "Not part of the fault" })).status, 200);
   const fault = ownerReadFault(fixtureSql, id);
-  t.after(() => fault.clear());
+  beforeStop(() => fault.clear());
   const baseline = fault.snapshot();
   for (const [change, answer] of [
     [{ bio: "Saved without a readback" }, { verified: false, bio: "Saved without a readback" }],

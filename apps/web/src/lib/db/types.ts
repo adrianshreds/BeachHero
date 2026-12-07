@@ -16,7 +16,9 @@ export type Actor =
   | { role: "anon" }
   | { role: "authenticated"; account: string; scope?: ObjectScope }
   /** Server-only reader of published renditions; sees no owner and no original. */
-  | { role: "reader" };
+  | { role: "reader" }
+  /** Tests only: runs as the database owner, which the application login can never become. */
+  | { role: "operator" };
 
 export type QueryOptions = {
   signal?: AbortSignal;

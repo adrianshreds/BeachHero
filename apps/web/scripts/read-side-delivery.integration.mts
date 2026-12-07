@@ -5,65 +5,49 @@
 // here is removed through the same account cleanup operators use.
 // Kept apart from mvp.integration.mts so shared fixture changes do not touch it.
 //
-// Env: APP_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
-//      SUPABASE_SERVICE_ROLE_KEY, SUPABASE_DB_URL, BEACHHERO_AUTH_DB_URL,
-//      SUPABASE_MEDIA_READER_EMAIL, SUPABASE_MEDIA_READER_PASSWORD.
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import sharp from "sharp";
 import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
-import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
-import { signInFixtureByEmail } from "./lib/email-auth.mts";
-import { fixtureDatabaseUrl, loopbackOrigin, pinnedFetch } from "./lib/integration-url-policy.mts";
-import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+import { pinnedFetch } from "./lib/integration-url-policy.mts";
+import { openSuite } from "./lib/suite.mts";
 
 const MB = 1_000_000;
 const BIG = 150 * MB;
 // Next.js route handlers always send streamed bodies chunked and drop Content-Length, so sizes are
 // checked through Content-Range and the bytes themselves.
-const skip = !process.env.APP_URL && "Requires the disposable app preview";
-const app = skip ? "" : loopbackOrigin(process.env.APP_URL ?? "", "APP_URL");
-const api = skip ? "" : loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
-const database = process.env.SUPABASE_DB_URL ?? "";
-const publishable = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "";
-const service = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-if (!skip) {
-  assert.notEqual(fixtureDatabaseUrl(database).port, "54322", "Use a disposable preview stack");
-  assert.ok(publishable && service, "Supabase keys are required");
-}
-const opts = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(api || "http://127.0.0.1:1") } };
-const http = pinnedFetch(app || "http://127.0.0.1:1");
+let app = "";
+const http: typeof fetch = (input, init) => pinnedFetch(app)(input, init);
 const run = randomUUID().slice(0, 8);
 const BEACH = "pavones";
 const DATE = "2026-11-21";
 
-type Actor = { id: string; email: string; client: SupabaseClient; cookie: string };
+type Suite = Awaited<ReturnType<typeof openSuite>>;
+type Actor = Awaited<ReturnType<Suite["account"]>>;
+type Client = Actor["client"];
 type Media = { id: string; owner: string; kind: "photo" | "clip"; path: string; original: Buffer; rendition?: { path: string; bytes: Buffer; type: string } };
 
-let fixtureSql: ReturnType<typeof createFixtureSql>;
-let admin: SupabaseClient;
-let guest: SupabaseClient;
-let reader: SupabaseClient;
-let sessions: Awaited<ReturnType<typeof createBetterAuthSessionFixture>>;
+let suite: Suite;
+let fixtureSql: Suite["fixtureSql"];
+let admin: Client;
+let guest: Client;
+let reader: Client;
 const actors: Record<string, Actor> = {};
 const created: Media[] = [];
 const handle = `delivery_${run}`;
 
-async function makeActor(name: string): Promise<Actor> {
-  const email = `delivery-${name}-${run}@example.test`;
-  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
-  assert.ifError(error);
-  assert.ok(data.user);
-  const client = createClient(api, publishable, opts);
-  await signInFixtureByEmail(admin, client, email);
-  const actor = { id: data.user.id, email, client, cookie: await sessions.cookie(data.user.id, email) };
+async function makeActor(name: string, options?: { moderator?: boolean }): Promise<Actor> {
+  const actor = await suite.account(`delivery-${name}`, options);
   actors[name] = actor;
   return actor;
 }
+
+/** The delete and hide flows for one actor: its role for the database calls, the shared file store. */
+const flows = (actor: Actor) => ({ rpc: (fn: string, args: Record<string, unknown>) => actor.client.rpc(fn, args), store: suite.stack.store });
 
 async function addMedia(owner: Actor, kind: "photo" | "clip", state: "published" | "draft", original: Buffer, caption: string): Promise<Media> {
   const id = randomUUID();
@@ -119,20 +103,16 @@ let ready: { photo: Media; clip: Media; visiblePhoto: Media; legacy: Media; lega
 let renditionPhoto: Buffer;
 
 before(async () => {
-  if (skip) return;
-  fixtureSql = createFixtureSql(database);
-  admin = createClient(api, service, opts);
-  guest = createClient(api, publishable, opts);
-  sessions = await createBetterAuthSessionFixture(app, fixtureSql);
-  reader = createClient(api, publishable, opts);
-  assert.ifError((await reader.auth.signInWithPassword({
-    email: process.env.SUPABASE_MEDIA_READER_EMAIL ?? "", password: process.env.SUPABASE_MEDIA_READER_PASSWORD ?? "",
-  })).error);
+  suite = await openSuite();
+  app = suite.app;
+  fixtureSql = suite.fixtureSql;
+  admin = suite.admin;
+  guest = suite.guest;
+  reader = suite.stack.client.reader();
   const owner = await makeActor("owner");
   const visible = await makeActor("visible");
-  const moderator = await makeActor("moderator");
+  await makeActor("moderator", { moderator: true });
   await makeActor("other");
-  assert.equal(fixtureSql("update public.profiles set is_moderator = true where id = :'id' returning id;", { id: moderator.id }), moderator.id);
   assert.equal((await visible.client.rpc("save_public_profile", { p_username: handle, p_bio: null })).data, "saved");
 
   renditionPhoto = await sharp({ create: { width: 96, height: 64, channels: 3, background: "teal" } }).webp().toBuffer();
@@ -148,16 +128,10 @@ before(async () => {
 });
 
 after(async () => {
-  if (skip) return;
-  const failures: string[] = [];
-  try { await sessions?.close(); } catch { failures.push("session fixture cleanup failed"); }
-  for (const [name, actor] of Object.entries(actors)) {
-    try { await deleteAccountAndMedia(admin, actor.id); } catch (error) { failures.push(`${name}: ${(error as Error).message}`); }
-  }
-  if (failures.length) throw new Error(`cleanup failed: ${failures.join("; ")}`);
+  await suite?.close();
 });
 
-test("hidden attribution: no guest or non-owner read exposes the owner id or an object path", { skip, timeout: 120_000 }, async () => {
+test("hidden attribution: no guest or non-owner read exposes the owner id or an object path", { timeout: 120_000 }, async () => {
   const { photo, clip, legacy } = ready;
   const owner = actors.owner.id;
   for (const [who, client] of [["guest", guest], ["signed-in non-owner", actors.other.client]] as const) {
@@ -165,7 +139,7 @@ test("hidden attribution: no guest or non-owner read exposes the owner id or an 
       assert.notEqual((await client.from("media").select(column).eq("id", photo.id)).error, null, `${who} can select ${column}`);
     }
     assert.notEqual((await client.from("media").select("id").eq("owner_id", owner)).error, null, `${who} can filter by owner`);
-    assert.equal((await client.rpc("media_content_path", { p_media_id: photo.id })).error?.code, "PGRST202");
+    assert.equal((await client.rpc("media_content_path", { p_media_id: photo.id })).error?.code, "42883", "no function hands out a path");
     const target = await client.rpc("media_delivery_target", { p_media_id: photo.id }).single();
     assert.ifError(target.error);
     const targetText = JSON.stringify(target.data);
@@ -217,7 +191,7 @@ test("hidden attribution: no guest or non-owner read exposes the owner id or an 
   assert.notEqual((await reader.storage.from("media").download(ready.draft.path)).error, null, "the reader reads a draft");
 });
 
-test("public delivery serves the rendition, never the original, even to owners and moderators", { skip, timeout: 60_000 }, async () => {
+test("public delivery serves the rendition, never the original, even to owners and moderators", { timeout: 60_000 }, async () => {
   const { photo, clip, visiblePhoto } = ready;
   for (const as of [undefined, actors.other, actors.owner, actors.moderator]) {
     const p = await getApp(media(photo), { as });
@@ -256,7 +230,7 @@ test("public delivery serves the rendition, never the original, even to owners a
   assert.equal((await getApp(media(clip, "?preview=card"))).status, 404);
 });
 
-test("a published capture awaiting its rendition is 503 preparing and the original is never a fallback", { skip }, async () => {
+test("a published capture awaiting its rendition is 503 preparing and the original is never a fallback", {}, async () => {
   const { legacy, photo } = ready;
   for (const as of [undefined, actors.other, actors.owner, actors.moderator]) {
     for (const request of [media(legacy), media(legacy, "?preview=card"), media(legacy, "?download=1")]) {
@@ -308,12 +282,12 @@ test("a published capture awaiting its rendition is 503 preparing and the origin
   assert.equal((await getApp(media(ready.draft))).status, 404);
 });
 
-test("hidden, deleting, unknown and private captures are indistinguishable to guests and non-owners", { skip, timeout: 120_000 }, async () => {
+test("hidden, deleting, unknown and private captures are indistinguishable to guests and non-owners", { timeout: 120_000 }, async () => {
   const owner = actors.owner;
   const hidden = await addRendition(await addMedia(owner, "photo", "published", photoOriginal, `Synthetic hidden ${run}`), renditionPhoto);
   const deleting = await addRendition(await addMedia(owner, "photo", "published", photoOriginal, `Synthetic deleting ${run}`), renditionPhoto);
   assert.equal((await getApp(media(hidden))).status, 200);
-  assert.deepEqual(await hideMediaFlow(actors.moderator.client, hidden.id, "Synthetic hide"), { ok: true, result: "hidden" });
+  assert.deepEqual(await hideMediaFlow(flows(actors.moderator), hidden.id, "Synthetic hide"), { ok: true, result: "hidden" });
   assert.ifError((await owner.client.rpc("begin_media_deletion", { p_media_id: deleting.id })).error);
   const unknown = randomUUID();
   for (const as of [undefined, actors.other]) {
@@ -348,7 +322,7 @@ test("hidden, deleting, unknown and private captures are indistinguishable to gu
   // Clips: a hidden published clip and a draft clip, with distinct synthetic originals.
   const hiddenClip = await addRendition(await addMedia(owner, "clip", "published", randomBytes(4_000), `Synthetic hidden clip ${run}`), clipRendition);
   const draftClip = await addMedia(owner, "clip", "draft", randomBytes(4_000), `Synthetic draft clip ${run}`);
-  assert.deepEqual(await hideMediaFlow(actors.moderator.client, hiddenClip.id, "Synthetic hide"), { ok: true, result: "hidden" });
+  assert.deepEqual(await hideMediaFlow(flows(actors.moderator), hiddenClip.id, "Synthetic hide"), { ok: true, result: "hidden" });
   const clipTargets = [hiddenClip, draftClip];
 
   // The saved page: after a hide (or for a draft) it is the same 404 as an unknown id, with no player,
@@ -433,7 +407,7 @@ test("hidden, deleting, unknown and private captures are indistinguishable to gu
   }
 });
 
-test("authorization follows a hide or deletion on every full, range, download, preview and landing request", { skip, timeout: 120_000 }, async () => {
+test("authorization follows a hide or deletion on every full, range, download, preview and landing request", { timeout: 120_000 }, async () => {
   const owner = actors.owner;
   const clipFor = async () => addRendition(await addMedia(owner, "clip", "published", randomBytes(4_000), `Synthetic follow ${run}`), clipRendition);
   const photoFor = async () => addRendition(await addMedia(owner, "photo", "published", photoOriginal, `Synthetic follow ${run}`), renditionPhoto);
@@ -464,15 +438,18 @@ test("authorization follows a hide or deletion on every full, range, download, p
     }
   };
   await live(hideClip, false); await live(hidePhoto, true); await live(deleteClip, false);
-  assert.equal((await hideMediaFlow(actors.moderator.client, hideClip.id, "Synthetic hide")).ok, true);
-  assert.equal((await hideMediaFlow(actors.moderator.client, hidePhoto.id, "Synthetic hide")).ok, true);
+  assert.equal((await hideMediaFlow(flows(actors.moderator), hideClip.id, "Synthetic hide")).ok, true);
+  assert.equal((await hideMediaFlow(flows(actors.moderator), hidePhoto.id, "Synthetic hide")).ok, true);
   assert.ifError((await owner.client.rpc("begin_media_deletion", { p_media_id: deleteClip.id })).error);
   await dead(hideClip, false); await dead(hidePhoto, true); await dead(deleteClip, false);
   // The stored rendition still exists: nothing was purged, only authorization changed.
-  assert.ok((await admin.storage.from("media").download(hidePhoto.rendition!.path)).data);
+  const kept = await suite.stack.operator.query<{ id: string }>(
+    "select id::text as id from storage.objects where bucket_id = 'media' and name = $1", [hidePhoto.rendition!.path]);
+  assert.equal(kept.rowCount, 1, "the registry row stays");
+  assert.ok(existsSync(join(suite.stack.mediaRoot, "quarantine", "rendition", kept.rows[0].id)), "the file moved to quarantine, not away");
 });
 
-test("ranges answer 200, 206 and 416 correctly from real Storage", { skip, timeout: 60_000 }, async () => {
+test("ranges answer 200, 206 and 416 correctly from real Storage", { timeout: 60_000 }, async () => {
   const { clip } = ready;
   const size = clipRendition.length;
   const get = (range?: string, path = media(clip)) => getApp(path, { headers: range ? { Range: range } : {} });
@@ -510,7 +487,7 @@ test("ranges answer 200, 206 and 416 correctly from real Storage", { skip, timeo
   }
 });
 
-test("published downloads resume with a stable opaque validator and If-Range", { skip, timeout: 60_000 }, async () => {
+test("published downloads resume with a stable opaque validator and If-Range", { timeout: 60_000 }, async () => {
   const { clip, photo } = ready;
   const size = clipRendition.length;
   const tag = async (path: string, as?: Actor) => {
@@ -544,7 +521,7 @@ test("published downloads resume with a stable opaque validator and If-Range", {
   }
 });
 
-test("a tiny range of a 150 MB object stays bounded and exact", { skip, timeout: 120_000 }, async () => {
+test("a tiny range of a 150 MB object stays bounded and exact", { timeout: 120_000 }, async () => {
   const { big } = ready;
   assert.equal(big.rendition!.bytes.length, BIG);
   const started = performance.now();
@@ -579,7 +556,7 @@ async function hold(path: string) {
   return { abort: () => { controller.abort(); reader.cancel().catch(() => undefined); } };
 }
 
-test("lists, rankings and links fall back for a capture without a validated public copy", { skip, timeout: 180_000 }, async () => {
+test("lists, rankings and links fall back for a capture without a validated public copy", { timeout: 180_000 }, async () => {
   const { photo, clip, legacy, legacyClip, visiblePhoto } = ready;
   const owner = actors.owner;
   const waiting = [legacy.id, legacyClip.id];
@@ -660,7 +637,7 @@ test("lists, rankings and links fall back for a capture without a validated publ
   }
   // Hidden, deleting and unknown ids remain plain 404s for guests and non-owners.
   const hidden = await addRendition(await addMedia(owner, "photo", "published", photoOriginal, `Synthetic hidden link ${run}`), renditionPhoto);
-  assert.deepEqual(await hideMediaFlow(actors.moderator.client, hidden.id, "Synthetic hide"), { ok: true, result: "hidden" });
+  assert.deepEqual(await hideMediaFlow(flows(actors.moderator), hidden.id, "Synthetic hide"), { ok: true, result: "hidden" });
   for (const as of [undefined, actors.other]) {
     const unknown = (await getApp(`/media/${randomUUID()}`, { as })).status;
     assert.equal(unknown, 404);
@@ -687,7 +664,7 @@ test("lists, rankings and links fall back for a capture without a validated publ
     [{ shaka_count: 3, viewer_has_shaka: false }]);
 });
 
-test("concurrent transfers are bounded across both routes and released on cancel", { skip, timeout: 180_000 }, async () => {
+test("concurrent transfers are bounded across both routes and released on cancel", { timeout: 180_000 }, async () => {
   const { big, clip } = ready;
   const held: { abort(): void }[] = [];
   try {

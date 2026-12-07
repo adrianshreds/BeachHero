@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import type { Actor, Db, DbError, DbResult, QueryOptions, RpcCall } from "./types.ts";
 
-const ROLE: Record<Actor["role"], string> = { anon: "anon", authenticated: "authenticated", reader: "beachhero_media_reader" };
+const ROLE: Record<Actor["role"], string> = { anon: "anon", authenticated: "authenticated", reader: "beachhero_media_reader", operator: "postgres" };
 const READER_SUBJECT = "00000000-0000-4000-8000-000000000000";
 const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/;
 
@@ -12,6 +12,8 @@ export function claimsFor(actor: Actor): Record<string, unknown> {
       return { role: "anon" };
     case "reader":
       return { role: ROLE.reader, scope: "beachhero:published", sub: READER_SUBJECT };
+    case "operator":
+      return { role: "service_role" };
     case "authenticated":
       return { role: "authenticated", sub: actor.account, scope: "beachhero:data", ...actor.scope };
   }

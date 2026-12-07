@@ -14,6 +14,7 @@ import { createServer } from "node:net";
 import pg from "pg";
 import { betterAuth } from "better-auth";
 import { testUtils } from "better-auth/plugins";
+import { compat } from "./compat.mts";
 import { createFixtureSql } from "./lifecycle-fixture-sql.mts";
 import { startPostgres } from "./pg-fixture.mts";
 import { installAuthSchema } from "./install-auth-schema.mts";
@@ -71,6 +72,8 @@ export async function startStack({ authSchema = true }: { authSchema?: boolean }
     db: {
       anon: () => createDb(appPool(), { role: "anon" }),
       reader: () => createDb(appPool(), { role: "reader" }),
+      /** the database owner, as operator tooling would run. */
+      admin: () => createDb(operator, { role: "operator" }),
       account: (id: string, scope?: Parameters<typeof createDb>[1] extends infer A ? A extends { scope?: infer S } ? S : never : never) =>
         createDb(appPool(), { role: "authenticated", account: id, scope }),
     },
@@ -89,6 +92,13 @@ export async function startStack({ authSchema = true }: { authSchema?: boolean }
       const cookie = headers.get("cookie");
       assert.ok(cookie, "Better Auth did not generate the fixture session cookie");
       return { id, email, subject: user.id, cookie };
+    },
+    /** supabase-js-shaped facades (see compat.mts) for porting older suites. */
+    client: {
+      anon: () => compat(stack.db.anon(), store),
+      reader: () => compat(stack.db.reader(), store),
+      admin: () => compat(stack.db.admin(), store),
+      account: (id: string) => compat(stack.db.account(id), store),
     },
     /** A synthetic account, created the way a first sign-in creates one. */
     async createAccount(label: string, { moderator = false, subject = randomUUID() } = {}) {
