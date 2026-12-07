@@ -695,6 +695,8 @@ test("map-world: near Dominical on a narrow phone, in either language, each beac
       if (width >= 339) {
         // AC-46 (set at 390 px): each neighbour stays reachable while the other's player is open.
         await assertReachable(page, ["dominical"], `with Uvita open, ${where}`);
+        // Back to Dominical with the top of the map scrolled away: the map comes into view again for it.
+        await mapFrame(page).evaluate((frame) => window.scrollBy({ top: frame.getBoundingClientRect().top + 150, behavior: "instant" }));
         await press("dominical");
         await miniIs(page, "Playa Dominical", dominical);
         await assertReachable(page, ["uvita"], `with Dominical open again, ${where}`);
