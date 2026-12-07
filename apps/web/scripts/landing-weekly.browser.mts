@@ -716,6 +716,23 @@ test("HERO-10: a map opened in a background tab still loads when the visitor swi
   assert.equal(await page.locator(".landing-map-list").count(), 0);
 });
 
+// Waits until the page has not scrolled for 6 frames in a row, then reads the tops of the preview's name, status
+// and player in that same frame.
+function settledBoxes(page: Page) {
+  return page.evaluate(() => new Promise<{ heading: number; status: number; player: number; scrollY: number }>((resolve) => {
+    let last = scrollY, still = 0;
+    const tick = () => {
+      still = scrollY === last ? still + 1 : 0;
+      last = scrollY;
+      if (still < 6) return requestAnimationFrame(tick);
+      const root = document.querySelector("#landing-beach-preview")!;
+      const top = (selector: string) => root.querySelector(selector)!.getBoundingClientRect().top;
+      resolve({ heading: top("h3"), status: top("[role=status]"), player: top("video"), scrollY });
+    };
+    requestAnimationFrame(tick);
+  }));
+}
+
 test("HERO-9: on a phone a tap puts the beach name and its status in view, above the player", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
@@ -741,10 +758,13 @@ test("HERO-9: on a phone a tap puts the beach name and its status in view, above
 
   await pin(page, "dominical").tap();
   await clipIs(page, "Playa Dominical", id);
-  const heading = await inView(name(page), "The beach name");
-  const status = await inView(panel(page).getByRole("status"), "The playback status");
-  const player = await video(page).boundingBox();
-  assert.ok(player && heading.y < player.y && status.y < player.y, "The name and status sit above the player");
+  await inView(name(page), "The beach name");
+  await inView(panel(page).getByRole("status"), "The playback status");
+  // The order is read in one frame once the smooth scroll has stopped. Read one box at a time while the page
+  // still scrolled, a later box (the player) moved up by the scroll since the earlier ones were taken, and
+  // could come out above them (main's CI run 47777045850).
+  const boxes = await settledBoxes(page);
+  assert.ok(boxes.heading < boxes.player && boxes.status < boxes.player, `The name and status sit above the player: ${JSON.stringify(boxes)}`);
 
   // A beach with no clip: the explanation is what the tap is for.
   await pin(page, "tamarindo").tap();
