@@ -352,3 +352,15 @@ test("the app server runs with a request timeout that is not Node's 300 s defaul
     await short.stop();
   }
 });
+
+test("/privacy tells visitors what is kept, who else sees it, and where to write", async () => {
+  const response = await fetch(`${app.origin}/privacy`, { redirect: "manual" });
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /href="mailto:hello@beachhero\.app"/);
+  assert.match(html, /write to hello@beachhero\.app from the email address you sign in with/);
+  assert.match(html, /href="https:\/\/policies\.google\.com\/privacy"/);
+  assert.match(html, /user-agent/);
+  assert.match(html, /days after you start them/);
+  assert.equal(/\b\d+\s*(days|weeks|months)\b[^<]{0,40}backups?/i.test(html), false, "no backup retention number is promised");
+});

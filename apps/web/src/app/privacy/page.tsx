@@ -1,3 +1,4 @@
+import { CONTACT_EMAIL } from "@/lib/contact";
 import { pageTitle } from "@/lib/i18n/page-title";
 import { getTranslations } from "@/lib/i18n/server";
 import { DRAFT_RETENTION_DAYS } from "@/lib/media/rules";
@@ -14,6 +15,7 @@ export default async function PrivacyPage() {
     ["privacyPublishedHeading", "privacyPublishedBody"],
     ["privacyRemovalHeading", "privacyRemovalBody"],
     ["privacyBackupsHeading", "privacyBackupsBody"],
+    ["privacyContactHeading", "privacyContactBody"],
   ] as const;
   return (
     <section className="panel account-sheet stack" aria-labelledby="privacy-heading">
@@ -24,10 +26,15 @@ export default async function PrivacyPage() {
       {sections.map(([heading, body]) => (
         <div key={heading}>
           <h2>{t(heading)}</h2>
-          <p>{t(body, { days: DRAFT_RETENTION_DAYS })}</p>
+          <p>{t(body, { days: DRAFT_RETENTION_DAYS, email: CONTACT_EMAIL })}</p>
           {heading === "privacyServicesHeading" && (
             <p>
               <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">{t("privacyGoogleLink")}</a>
+            </p>
+          )}
+          {heading === "privacyContactHeading" && (
+            <p>
+              <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
             </p>
           )}
         </div>
