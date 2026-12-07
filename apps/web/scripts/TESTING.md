@@ -1,0 +1,29 @@
+# How the suites run
+
+Every suite runs on a disposable plain-PostgreSQL stack (Docker, one container per run, removed at the end), local files
+for media and the real application. Synthetic data only. Nothing here touches a real database or sends real email.
+
+| What | Command | Notes |
+| --- | --- | --- |
+| Unit tests | `npm test` | No stack. |
+| SQL policies | `npm run test:db` | |
+| End-to-end (database, files, app routes) | `npm run test:integration` | `scripts/hostinger.integration.mts` is the model for a new suite: `startStack`, `startApp`, `stack.signIn`, `stack.db.*`, `stack.store`, `stack.operator` from `scripts/lib/stack.mts`. |
+| Browser (Playwright, 7 suites) | `npm run build && npm run test:browser` | `scripts/lib/browser-stack.mts` starts the stack, the app with a synthetic Maps key and a test-only fault preload (`db-fault.mjs`), and a local SMTP inbox (`plain-inbox.mts`). Google is always the stand-in in `fake-google-maps.mts`. |
+| Legacy media backfill | `node --experimental-strip-types scripts/legacy-backfill.integration.mts` | Covers `scripts/backfill-public-media.mts`. |
+
+`node scripts/require-all-tests.mts <script>` runs one npm script and fails if any test was skipped. Use it for every
+script above except `test:db`.
+
+## Legacy media backfill (`scripts/backfill-public-media.mts`)
+
+Only needed if rows are imported from the old hosted database. It builds the sanitized public copy of each published
+photo and clip that has none (dry run unless `--apply`; `--check-coverage` audits the whole catalog and exits 1 while
+anything is outstanding). It needs a login `bh_legacy_backfill` in the role `beachhero_legacy_backfill` with connect on
+the `beachhero` database; `db/provision-roles.sql` does not create it, so an operator creates it for the run and drops
+it afterwards. Settings are listed at the top of the script.
+
+## What is not ported
+
+The Supabase-only tests went with the features they covered: the link-existing / native-Supabase sign-in flow, the
+conflicting-native-account case and the reader OIDC token discovery (the media reader is now a database role,
+`stack.db.reader()`, covered by `read-side-delivery.integration.mts`).

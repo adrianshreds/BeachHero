@@ -27,7 +27,8 @@ if (!url) throw new Error("BEACHHERO_SWEEP_DB_URL is not set");
 await assertPrivateRoot(root);
 const pool = new Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 10_000 });
 try {
-  const report = await expireStaleDrafts(pool, createObjectStore(root), { olderThanHours: hours, limit, apply: process.argv.includes("--apply") });
+  const report = await expireStaleDrafts(pool, createObjectStore(root), { olderThanHours: hours, limit, apply: process.argv.includes("--apply"),
+    onFailure: (mediaId, kind) => console.error(`Draft ${mediaId} not finished: ${kind}`) });
   console.log(`${process.argv.includes("--apply") ? "Expired" : "Would expire"} ${report.drafts} draft(s) older than ${hours} hours` +
     (process.argv.includes("--apply") ? `, removed ${report.files} file(s)${report.failed ? `, ${report.failed} not finished (a later run retries)` : ""}` : ""));
   if (report.failed) process.exitCode = 1;

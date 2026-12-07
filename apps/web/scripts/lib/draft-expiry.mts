@@ -5,9 +5,20 @@ import type { ObjectKind, ObjectStore } from "../../src/lib/storage/object-store
 
 type Sql = { query<T = Record<string, unknown>>(text: string, values?: unknown[]): Promise<{ rows: T[] }> };
 
+/** The error's class and, for a database or file error, its code: enough to act on, nothing that can hold a path or a URL. */
+export function errorKind(error: unknown) {
+  if (!(error instanceof Error)) return "unknown";
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && /^[A-Za-z0-9_]{1,32}$/.test(code) ? `${error.constructor.name} ${code}` : error.constructor.name;
+}
+
 export async function expireStaleDrafts(
   db: Sql, store: Pick<ObjectStore, "remove">,
-  { olderThanHours, limit, apply }: { olderThanHours: number; limit: number; apply: boolean },
+  { olderThanHours, limit, apply, onFailure }: {
+    olderThanHours: number; limit: number; apply: boolean;
+    /** Called for each draft that could not be finished, with its id and the kind of error (never its text). */
+    onFailure?: (mediaId: string, kind: string) => void;
+  },
 ) {
   const window = `${Math.max(1, olderThanHours)} hours`;
   const { rows: stale } = await db.query<{ media_id: string }>(
@@ -26,8 +37,9 @@ export async function expireStaleDrafts(
       }
       const finished = await db.query<{ state: string }>("select beachhero_private.expire_draft_finish($1::uuid) as state", [media_id]);
       if (finished.rows[0]?.state === "expired") drafts++;
-    } catch {
+    } catch (error) {
       failed++;
+      onFailure?.(media_id, errorKind(error));
     }
   }
   return { drafts, files, failed };

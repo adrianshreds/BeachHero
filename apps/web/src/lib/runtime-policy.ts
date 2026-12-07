@@ -27,7 +27,7 @@ export function environmentOrigin(value: string, setting: string, env: Env = pro
   return origin;
 }
 
-export type DatabaseLogin = "bh_better_auth_app" | "bh_app";
+export type DatabaseLogin = "bh_better_auth_app" | "bh_app" | "bh_legacy_backfill";
 
 function loopbackHost(host: string) {
   return host === "localhost" || host === "[::1]" || (host.startsWith("127.") && isIP(host) === 4);
