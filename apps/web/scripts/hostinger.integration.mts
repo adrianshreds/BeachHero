@@ -10,6 +10,7 @@ import { after, before, test } from "node:test";
 import { deleteMediaFlow } from "../src/lib/media/delete.ts";
 import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
+import pg from "pg";
 import { prepareStoredMedia } from "../src/lib/media/publication-worker.ts";
 import { startApp, startStack, type Stack } from "./lib/stack.mts";
 
@@ -174,19 +175,43 @@ test("operator account deletion removes the account's files, rows and sign-in, a
   assert.deepEqual(await deleteAccountAndMedia(stack.operator, stack.store, leaver.id), { mediaRows: 0, filesRemoved: 0, accountDeleted: false });
 });
 
-test("the sweep removes only files that no registry row names", async () => {
-  const { sweepUnregistered } = await import("./lib/sweep-media.mts");
+test("the sweep script, as its own limited login, removes only old files that no registry row names", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { utimesSync } = await import("node:fs");
   const known = await stack.signIn("sweep");
   const id = randomUUID();
-  const draftPath = `${known.id}/${id}.jpg`;
   await stack.db.account(known.id).query(
     `insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path)
-     values ($1, 'pavones', '2026-11-21', 'photo', 'image/jpeg', $2)`, [id, draftPath]);
+     values ($1, 'pavones', '2026-11-21', 'photo', 'image/jpeg', $2)`, [id, `${known.id}/${id}.jpg`]);
   assert.equal((await upload(known.cookie, id, photo)).status, 204);
   // A crash between writing the bytes and registering them leaves exactly this.
-  await stack.store.put("original", randomUUID(), new Blob([photo]).stream(), { maxBytes: photo.length });
+  const orphan = randomUUID();
+  await stack.store.put("original", orphan, new Blob([photo]).stream(), { maxBytes: photo.length });
+  const old = new Date(Date.now() - 3 * 3_600_000);
+  for (const name of readdirSync(join(stack.mediaRoot, "originals"))) {
+    for (const file of readdirSync(join(stack.mediaRoot, "originals", name))) utimesSync(join(stack.mediaRoot, "originals", name, file), old, old);
+  }
   assert.equal(files("originals").length, 2);
-  assert.equal(await sweepUnregistered(stack.store, stack.operator, 0), 1);
-  assert.equal(files("originals").length, 1, "the registered file stays");
+  const sweep = (...extra: string[]) => spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/media-sweep.mts", ...extra], {
+    cwd: new URL("..", import.meta.url).pathname, encoding: "utf8",
+    env: { PATH: process.env.PATH, BEACHHERO_MEDIA_ROOT: stack.mediaRoot, BEACHHERO_SWEEP_DB_URL: stack.sweepUrl },
+  });
+  const dry = sweep("--older-than-minutes", "60");
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(files("originals").length, 2, "a dry run removes nothing");
+  const applied = sweep("--older-than-minutes", "60", "--apply");
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.equal(files("originals").length, 1, "only the registered file stays");
+  assert.ok(!files("originals").includes(orphan));
   assert.equal((await request(`/api/media/${id}`, { cookie: known.cookie })).status, 200);
+  // The sweeper login cannot read the registry itself, only ask about one id.
+  const registered = await stack.operator.query<{ id: string }>("select id::text as id from storage.objects where name = $1", [`${known.id}/${id}.jpg`]);
+  const probe = new pg.Client({ connectionString: stack.sweepUrl });
+  await probe.connect();
+  try {
+    assert.equal((await probe.query("select beachhero_private.media_object_registered($1::uuid) as r", [registered.rows[0].id])).rows[0].r, true);
+    await assert.rejects(probe.query("select * from storage.objects"), /permission denied/);
+  } finally {
+    await probe.end();
+  }
 });

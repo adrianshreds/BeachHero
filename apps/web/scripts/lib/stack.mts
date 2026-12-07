@@ -27,9 +27,10 @@ export async function startStack({ authSchema = true }: { authSchema?: boolean }
   const postgres = await startPostgres();
   const appPassword = randomBytes(18).toString("base64url");
   const authPassword = randomBytes(18).toString("base64url");
+  const sweepPassword = randomBytes(18).toString("base64url");
   const admin = new URL(postgres.adminUrl);
   const run = spawnSync("psql", ["--no-psqlrc", "--no-password", "--quiet", "--set=ON_ERROR_STOP=1",
-    "-v", `app_password=${appPassword}`, "-v", `auth_password=${authPassword}`, "--file", provisioning], {
+    "-v", `app_password=${appPassword}`, "-v", `auth_password=${authPassword}`, "-v", `sweep_password=${sweepPassword}`, "--file", provisioning], {
     encoding: "utf8",
     env: { PATH: process.env.PATH, PGHOST: admin.hostname, PGPORT: admin.port, PGDATABASE: admin.pathname.slice(1),
       PGUSER: "postgres", PGPASSWORD: decodeURIComponent(admin.password) },
@@ -41,6 +42,7 @@ export async function startStack({ authSchema = true }: { authSchema?: boolean }
   const mediaRoot = mkdtempSync(join(tmpdir(), "bh-media-"));
   const dataUrl = postgres.urlFor("bh_app", appPassword);
   const authUrl = postgres.urlFor("bh_better_auth_app", authPassword);
+  const sweepUrl = postgres.urlFor("bh_sweep", sweepPassword);
   Object.assign(process.env, {
     BEACHHERO_DEPLOYMENT: "local",
     BEACHHERO_DB_URL: dataUrl,
@@ -65,7 +67,7 @@ export async function startStack({ authSchema = true }: { authSchema?: boolean }
   }
 
   const stack = {
-    postgres, mediaRoot, store, sql, operator, dataUrl, authUrl,
+    postgres, mediaRoot, store, sql, operator, dataUrl, authUrl, sweepUrl,
     /** Better Auth's pool: the login that also runs the publication worker. */
     operatorAuthPool: authRuntime?.pool as pg.Pool,
     /** The data login acting as one role for one transaction at a time, exactly as the server does. */
