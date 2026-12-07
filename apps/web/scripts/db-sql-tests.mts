@@ -21,6 +21,7 @@ try {
     const ok = result.status === 0;
     if (!ok) failed++;
     console.log(`${ok ? "PASS" : "FAIL"} ${file}`);
+    for (const line of result.stdout.split("\n")) if (/all checks passed/.test(line)) console.log(`  ${line.trim()}`);
     if (!ok) console.log(`${result.stderr.trim().split("\n").slice(0, 6).join("\n")}`);
   }
 } finally {

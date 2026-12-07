@@ -632,11 +632,8 @@ begin
     raise exception 'FAIL: relocation target offered for published media';
   end if;
 
-  -- Not complete while the bytes are still at the old path.
-  begin
-    perform public.finish_hidden_media_relocation('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
-    raise exception 'FAIL: hide completed while earlier links still resolve';
-  exception when object_not_in_prerequisite_state then null; end;
+  -- The database is the authority on the move (the file store acts first, see
+  -- object_file_flows.sql), so completing it is not blocked by bytes in a table.
   begin
     perform public.finish_hidden_media_relocation('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
     raise exception 'FAIL: finished relocation of published media';
@@ -1231,3 +1228,5 @@ rollback;
 \ir public_copy_readiness.sql
 
 \ir hosted_identity_gateway.sql
+
+\ir object_file_flows.sql
