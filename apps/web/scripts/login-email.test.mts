@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { renderLoginEmail, escapeHtml, type LoginEmailLocale } from "../src/lib/email/login-email.ts";
+import { createTransport } from "nodemailer";
+import {
+  renderLoginEmail, escapeHtml, decodeLoginEmailLogo, LOGIN_EMAIL_LOGO_CID, type LoginEmailLocale,
+} from "../src/lib/email/login-email.ts";
+import { LOGIN_EMAIL_LOGO_PNG_BASE64 } from "../src/lib/email/login-email-logo.ts";
 import { CONTACT_EMAIL } from "../src/lib/contact.ts";
+import { createMailer, senderFor } from "../src/lib/better-auth/mail.ts";
+import { startPlainInbox } from "./lib/plain-inbox.mts";
 
 // Synthetic values only.
 const LINK = "https://beachhero.test/auth/callback?token=synthetic-token&browser=synthetic-proof";
@@ -114,13 +120,14 @@ test("the security line sits below the code, and the code and link never reach t
   }
 });
 
-test("safe for email clients: tables, inline css, no script, no trackers, one logo image", () => {
+test("safe for email clients: tables, inline css, no script, no trackers, one inline logo and no remote file", () => {
   for (const locale of ["en", "es-CR"] as const) {
     const { html } = render(locale);
     assert.ok(!/<script|javascript:|\son[a-z]+\s*=|<iframe|<form|<link|@import|url\(|<video|<object|<embed/i.test(html));
     assert.deepEqual([...html.matchAll(/<img\b[^>]*>/g)].map((match) => /src="([^"]*)"/.exec(match[0])?.[1]),
-      ["https://beachhero.app/coastal/beachhero-logo.png"]);
-    assert.ok(!/\?/.test(/<img\b[^>]*src="([^"]*)"/.exec(html)![1]), "logo URL has no query or identifier");
+      [`cid:${LOGIN_EMAIL_LOGO_CID}`]);
+    assert.ok(!/\b(?:src|background|srcset)\s*=\s*"(?!cid:)/i.test(html), "no file is loaded from anywhere but the message");
+    assert.ok(!html.includes("/coastal/"), "the hosted logo URL is gone");
     assert.ok(!/<(div|p|h[2-6]|section|ul)\b/.test(html.replace(/<div style="display:none[^>]*>[^<]*<\/div>/, "")), "layout is tables");
     // One real heading for screen readers, the email's title; margins reset so it looks like the old cell text.
     const headings = [...html.matchAll(/<h1\b([^>]*)>([^<]*)<\/h1>/g)];
@@ -134,18 +141,136 @@ test("safe for email clients: tables, inline css, no script, no trackers, one lo
   }
 });
 
-test("logo: Coastal file at its original proportions, alt text and an alt that still reads as the wordmark", () => {
-  const { html } = render("en");
-  const img = /<img\b[^>]*>/.exec(html)![0];
-  assert.match(img, /alt="BeachHero"/);
-  const png = readFileSync(new URL("../public/coastal/beachhero-logo.png", import.meta.url));
+const approvedLogo = () => readFileSync(new URL("../public/coastal/beachhero-logo.png", import.meta.url));
+
+test("logo: the approved Coastal PNG, attached inline under one fixed Content-ID, at its original proportions", () => {
+  const png = approvedLogo();
   assert.equal(png.subarray(1, 4).toString(), "PNG");
-  const [width, height] = [png.readUInt32BE(16), png.readUInt32BE(20)];
-  const shown = { w: Number(/width="(\d+)"/.exec(img)![1]), h: Number(/height="(\d+)"/.exec(img)![1]) };
-  assert.ok(Math.abs(shown.w / shown.h - width / height) < 0.03, `logo ratio ${shown.w}x${shown.h} vs ${width}x${height}`);
-  assert.match(img, /color:#556270/, "alt text falls back to a slate wordmark");
-  assert.equal(renderLoginEmail({ link: LINK, code: CODE, locale: "en", ttlMinutes: 5, assetOrigin: "http://127.0.0.1:4000/x/y?z" })
-    .html.includes('src="http://127.0.0.1:4000/coastal/beachhero-logo.png"'), true);
+  assert.ok(Buffer.from(LOGIN_EMAIL_LOGO_PNG_BASE64, "base64").equals(png),
+    "the bundled logo matches public/coastal/beachhero-logo.png; run scripts/generate-login-email-logo.mts");
+  for (const locale of ["en", "es-CR"] as const) {
+    const { html, attachments } = render(locale);
+    const img = /<img\b[^>]*>/.exec(html)![0];
+    assert.match(img, /alt="BeachHero"/);
+    assert.match(img, new RegExp(`src="cid:${LOGIN_EMAIL_LOGO_CID}"`));
+    const [width, height] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+    const shown = { w: Number(/width="(\d+)"/.exec(img)![1]), h: Number(/height="(\d+)"/.exec(img)![1]) };
+    assert.ok(Math.abs(shown.w / shown.h - width / height) < 0.03, `logo ratio ${shown.w}x${shown.h} vs ${width}x${height}`);
+    assert.match(img, /color:#556270/, "alt text falls back to a slate wordmark");
+    assert.equal(attachments.length, 1);
+    const [logo] = attachments;
+    assert.deepEqual({ ...logo, content: undefined }, {
+      filename: "beachhero-logo.png", content: undefined, contentType: "image/png", cid: LOGIN_EMAIL_LOGO_CID, contentDisposition: "inline",
+    });
+    assert.ok(logo.content.equals(png), "the attached bytes are the approved file");
+    assert.ok(!/[A-Z0-9]{8}|token|beachhero\.test/.test(LOGIN_EMAIL_LOGO_CID + logo.filename), "the Content-ID and file name carry nothing personal");
+  }
+  // Each email gets its own copy, so a caller cannot change the next email's logo.
+  render("en").attachments[0].content.fill(0);
+  assert.ok(render("en").attachments[0].content.equals(png));
+});
+
+test("logo fallback: an unusable logo gives a clean text wordmark header and the email still carries everything", () => {
+  assert.equal(decodeLoginEmailLogo("not base64!"), null);
+  assert.equal(decodeLoginEmailLogo(""), null);
+  assert.equal(decodeLoginEmailLogo(Buffer.from("GIF89a-not-a-png-but-long-enough-xx").toString("base64")), null);
+  const wrongSize = Buffer.from(approvedLogo()); wrongSize.writeUInt32BE(100, 16);
+  assert.equal(decodeLoginEmailLogo(wrongSize.toString("base64")), null);
+  assert.ok(decodeLoginEmailLogo()?.equals(approvedLogo()));
+  for (const locale of ["en", "es-CR"] as const) {
+    const plain = render(locale, { logo: "text" });
+    const inline = render(locale);
+    assert.deepEqual(plain.attachments, []);
+    assert.ok(!/<img\b/.test(plain.html) && !plain.html.includes("cid:"), "no image and no dangling reference");
+    assert.match(plain.html, /<span class="bh-wordmark" style="display:block;font-family:[^"]*font-size:26px;[^"]*font-weight:700;color:#556270;">BeachHero<\/span>/);
+    assert.equal(plain.text, inline.text);
+    assert.equal(plain.subject, inline.subject);
+    assert.equal(plain.html.replace(/<span class="bh-wordmark"[^>]*>BeachHero<\/span>/, "X"), inline.html.replace(/<img\b[^>]*>/, "X"),
+      "only the header differs");
+  }
+});
+
+// The parts of a raw MIME message, nested multiparts flattened, in order.
+type Part = { type: string; headers: string; body: string; parents: string[] };
+function mimeParts(raw: string, parents: string[] = []): Part[] {
+  const split = raw.indexOf("\r\n\r\n");
+  const headers = raw.slice(0, split).replace(/\r\n[ \t]+/g, " "), body = raw.slice(split + 4);
+  const type = /^content-type:\s*([^;\r\n]+)/im.exec(headers)?.[1]?.trim().toLowerCase() ?? "text/plain";
+  const boundary = /boundary="?([^";\r\n]+)"?/i.exec(headers)?.[1];
+  if (!type.startsWith("multipart/") || !boundary) return [{ type, headers, body, parents }];
+  const out: Part[] = [{ type, headers, body: "", parents }];
+  for (const piece of body.split(`--${boundary}`).slice(1)) {
+    if (piece.startsWith("--")) break;
+    out.push(...mimeParts(piece.replace(/^\r\n/, "").replace(/\r\n$/, ""), [...parents, type]));
+  }
+  return out;
+}
+const decode = (part: Part) => /content-transfer-encoding:\s*base64/i.test(part.headers)
+  ? Buffer.from(part.body.replace(/\s+/g, ""), "base64")
+  : /content-transfer-encoding:\s*quoted-printable/i.test(part.headers)
+    ? Buffer.from(part.body.replace(/=\r\n/g, "").replace(/=([0-9A-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))), "latin1")
+    : Buffer.from(part.body, "latin1");
+
+// What the app hands Nodemailer (src/lib/better-auth/config.ts), built the same way.
+const outgoing = (locale: LoginEmailLocale, to: string, from: string) => {
+  const message = render(locale);
+  return { from, to, subject: message.subject, text: message.text, html: message.html, attachments: message.attachments };
+};
+
+function checkMime(raw: string, locale: LoginEmailLocale) {
+  const parts = mimeParts(raw);
+  const [root] = parts;
+  assert.equal(root.type, "multipart/alternative", "text and html are alternatives");
+  const text = parts.filter((part) => part.type === "text/plain");
+  const html = parts.filter((part) => part.type === "text/html");
+  const images = parts.filter((part) => part.type.startsWith("image/"));
+  assert.equal(text.length, 1, "one plain text part");
+  assert.deepEqual(text[0].parents, ["multipart/alternative"], "plain text is a direct alternative, without the image");
+  assert.equal(html.length, 1, "one html part");
+  assert.deepEqual(html[0].parents, ["multipart/alternative", "multipart/related"], "html and logo travel together");
+  assert.equal(images.length, 1, "one image");
+  const [image] = images;
+  assert.equal(image.type, "image/png");
+  assert.deepEqual(image.parents, ["multipart/alternative", "multipart/related"]);
+  assert.match(image.headers, new RegExp(`^content-id:\\s*<${LOGIN_EMAIL_LOGO_CID.replace(".", "\\.")}>\\s*$`, "im"));
+  assert.match(image.headers, /^content-disposition:\s*inline(?:;|\s*$)/im);
+  assert.ok(decode(image).equals(approvedLogo()), "the image part is the approved logo, byte for byte");
+  const htmlBody = decode(html[0]).toString("utf8");
+  const textBody = decode(text[0]).toString("utf8").replace(/\r\n/g, "\n");
+  const rendered = render(locale);
+  assert.equal(htmlBody.replace(/\r\n/g, "\n"), rendered.html, "html arrives as rendered");
+  assert.equal(textBody, rendered.text, "text arrives as rendered");
+  assert.ok(htmlBody.includes(`src="cid:${LOGIN_EMAIL_LOGO_CID}"`));
+  assert.ok(!/\b(?:src|background|srcset)\s*=\s*"(?!cid:)/i.test(htmlBody) && !htmlBody.includes("/coastal/"), "no remote image");
+  assert.ok(textBody.split("\n").includes(LINK) && textBody.split("\n").includes(CODE), "link and code each on their own line");
+  assert.ok(!/cid:|\.png|https?:\/\/(?!beachhero\.test\/auth)/.test(textBody), "text names no image and no other URL");
+  assert.ok(!/^subject:.*K7M2QXH9/im.test(raw), "the code is not in the subject");
+}
+
+test("MIME: the actual Nodemailer message has the logo inline, the text clean, EN and es-CR", async () => {
+  const transport = createTransport({ streamTransport: true, buffer: true, newline: "windows" });
+  for (const locale of ["en", "es-CR"] as const) {
+    const info = await transport.sendMail(outgoing(locale, "reader@example.test", "BeachHero preview <signin@example.test>"));
+    checkMime((info.message as Buffer).toString("latin1"), locale);
+  }
+});
+
+test("MIME through the fixture mail mode: the loopback inbox receives the inline logo, EN and es-CR", async () => {
+  const inbox = await startPlainInbox();
+  const config = { mode: "fixture" as const, port: inbox.port };
+  const mailer = createMailer(config);
+  try {
+    for (const [index, locale] of (["en", "es-CR"] as const).entries()) {
+      await mailer.sendMail(outgoing(locale, "reader@example.test", senderFor(config)));
+      const received = await inbox.waitFor("reader@example.test", index);
+      assert.equal(received.subject, render(locale).subject);
+      assert.equal(received.text.replace(/\r\n/g, "\n"), render(locale).text);
+      checkMime(received.raw, locale);
+    }
+  } finally {
+    mailer.close();
+    await inbox.close();
+  }
 });
 
 const luminance = (hex: string) => {
@@ -190,8 +315,8 @@ test("narrow phones get smaller padding and heading", () => {
 test("every input is escaped; hostile values cannot add markup", () => {
   const hostileLink = "https://beachhero.test/a?x=1&y=\"><script>alert(1)</script>&z='1'";
   const hostileCode = "<b>&\"'";
-  const { html, text } = renderLoginEmail({ link: hostileLink, code: hostileCode, locale: "en", ttlMinutes: 5, assetOrigin: "https://beachhero.test\"onerror=\"x" });
-  for (const raw of ["<script", "<b>", "\"><script", "onerror=\"x"]) assert.ok(!html.includes(raw), `no raw ${raw}`);
+  const { html, text } = renderLoginEmail({ link: hostileLink, code: hostileCode, locale: "en", ttlMinutes: 5 });
+  for (const raw of ["<script", "<b>", "\"><script"]) assert.ok(!html.includes(raw), `no raw ${raw}`);
   assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;") && html.includes("&lt;b&gt;&amp;&quot;&#39;"));
   assert.deepEqual([...html.matchAll(/href="([^"]*)"/g)].length, 1);
   // The text version is not HTML: the values stay as given.
@@ -205,7 +330,7 @@ test("refuses values that could not be sent safely instead of guessing", () => {
   }
   for (const code of ["", "AB CD", "ABCD\nEFGH", "A".repeat(65)]) assert.throws(() => render("en", { code }), TypeError);
   for (const ttlMinutes of [0, -1, 1.5, NaN, 1441, "5"]) assert.throws(() => render("en", { ttlMinutes }), RangeError);
-  assert.throws(() => render("en", { assetOrigin: "javascript:x" }), TypeError);
+  for (const logo of ["remote", "https://beachhero.app/coastal/beachhero-logo.png", null]) assert.throws(() => render("en", { logo }), TypeError);
   // An unknown locale at runtime falls back to English rather than printing blanks.
   assert.equal(render("fr" as LoginEmailLocale).subject, "Your BeachHero login code");
 });

@@ -111,7 +111,11 @@ export function buildConfig({ schemaOnly = false }: { schemaOnly?: boolean } = {
             link: link.href, code, locale: parseLocale(metadata.locale), ttlMinutes: CODE_TTL_SECONDS / 60,
           });
           try {
-            await mail.sendMail({ from: senderFor(mailConfig), to: email, subject: message.subject, text: message.text, html: message.html });
+            // The logo goes inside the message as an inline image (cid:), so no mail app has to fetch it.
+            await mail.sendMail({
+              from: senderFor(mailConfig), to: email, subject: message.subject, text: message.text, html: message.html,
+              attachments: message.attachments,
+            });
           } catch (error) {
             // The visitor sees the same notice either way. The operator sees a category.
             await takeBack().catch(() => undefined);
