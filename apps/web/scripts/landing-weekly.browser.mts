@@ -6,7 +6,7 @@ import type { Locator, Page } from "playwright";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
-import { fakeGoogle, mapsState } from "./lib/fake-google-maps.mts";
+import { backgroundTab, fakeGoogle, mapsState, showTab } from "./lib/fake-google-maps.mts";
 import { weeklyClipFixtures } from "./lib/weekly-clip-fixture.mts";
 
 const PHONE = { width: 390, height: 844 };
@@ -637,4 +637,23 @@ test("HERO-10: a map that never loads or never draws shows the list, and focus d
   await page.getByText(UNAVAILABLE, { exact: true }).waitFor();
   await page.waitForFunction(() => document.activeElement?.id === "landing-beaches-heading", undefined, { timeout: 5_000 })
     .catch(() => { throw new Error("focus moves to the heading, not the top of the page"); });
+});
+
+test("HERO-10: a map opened in a background tab still loads when the visitor switches to it after the deadline", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, PHONE);
+  await backgroundTab(page);
+  await fakeGoogle(page);
+  await page.goto(app, { waitUntil: "domcontentloaded" });
+  await page.getByText("Loading the map", { exact: false }).first().waitFor();
+  // No animation frame runs while hidden, so the first draw cannot happen: 12 s hidden must not count against it.
+  await page.waitForTimeout(12_000);
+  assert.equal(await page.getByText(UNAVAILABLE, { exact: true }).count(), 0, "a hidden tab is not a failed map");
+  assert.equal(await page.locator(".landing-map-pin").count(), 0);
+  await showTab(page);
+  await page.waitForFunction(() => document.querySelectorAll(".landing-map-pin").length === 5, undefined, { timeout: 8_000 })
+    .catch(() => { throw new Error("the five beaches appear once the tab is shown"); });
+  assert.equal(await page.getByText(UNAVAILABLE, { exact: true }).count(), 0);
+  assert.equal(await page.locator(".landing-map-list").count(), 0);
 });
