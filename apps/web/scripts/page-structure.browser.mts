@@ -10,6 +10,7 @@ import { mailLink, requestLink } from "./lib/browser-email-auth.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
 import { launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
+import { fakeGoogle } from "./lib/fake-google-maps.mts";
 
 let fx: BrowserStack;
 before(async () => { fx = await startBrowserStack(); });
@@ -61,6 +62,8 @@ test("HERO-2: every page has its own title and a skip link, in English and Spani
 
   for (const [locale, titles] of [["en", TITLES.en], ["es-CR", TITLES.es]] as const) {
     const guest = await newMobilePage(browser, { width: 390, height: 844 });
+    // The maps on / and /map come from the suites' fake Google script, so networkidle never waits on Google.
+    await fakeGoogle(guest);
     await inLocale(guest, app, locale);
     const guestPages = [
       ["/", null], ["/gallery", titles.gallery], ["/map", null], ["/privacy", titles.privacy], ["/login", titles.login],
@@ -96,6 +99,7 @@ test("HERO-2: the idle beach preview is not named like its section", { timeout: 
   const browser = await launchTestBrowser(t);
   for (const [locale, preview, section] of [["en", "Beach preview", "Choose your beach"], ["es-CR", "Vista previa de la playa", "Elija su playa"]] as const) {
     const page = await newMobilePage(browser, { width: 390, height: 844 });
+    await fakeGoogle(page);
     await inLocale(page, app, locale);
     await page.goto(app, { waitUntil: "networkidle" });
     const names = await page.evaluate(() => [...document.querySelectorAll("section[aria-labelledby], [role=region][aria-labelledby], [role=region][aria-label]")].map((element) => {
