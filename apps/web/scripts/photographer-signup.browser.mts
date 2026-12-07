@@ -13,7 +13,7 @@ import {
 } from "./lib/browser-harness.mts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { clipFixture, fixtureMediaTools } from "./lib/clip-duration-media.mts";
-import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
+import { mailLink, redeem, requestLink, typeCode } from "./lib/browser-email-auth.mts";
 import { startBrowserStack, type Account, type BrowserStack } from "./lib/browser-stack.mts";
 
 // One disposable stack (plain Postgres, local files, the built app, a local inbox) for the whole file.
@@ -36,8 +36,8 @@ function forget(t: TestContext, ...emails: string[]) {
 const VIEWPORT = { width: 375, height: 844 };
 const PHOTO = fileURLToPath(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
 const CLIP = fileURLToPath(new URL("./fixtures/synthetic-clip.mp4", import.meta.url));
-const PASSWORD_ERROR = "Could not sign in with that password. Use an email link to sign in.";
-const NOTICE = /^Check your email for a sign-in link\./;
+const PASSWORD_ERROR = "Could not sign in with that email and password. Use an email code to sign in.";
+const NOTICE = /^We sent a code to your email\./;
 const PROXY_HEADERS = { "x-forwarded-host": "0.0.0.0:3000", "x-forwarded-proto": "http" };
 
 async function signOut(page: Page) {
@@ -58,9 +58,9 @@ async function passwordSignIn(page: Page, email: string, password: string, expec
 }
 
 async function requestSettingsProof(page: Page) {
-  const form = page.getByRole("form", { name: "Verify email for password setup" });
-  await form.getByRole("button", { name: "Send verification link" }).tap();
-  await form.getByRole("status").filter({ hasText: NOTICE }).waitFor();
+  const form = page.getByRole("form", { name: "Confirm your email" });
+  await form.getByRole("button", { name: "Email me a code" }).tap();
+  await page.locator("#code-notice").filter({ hasText: NOTICE }).waitFor();
 }
 
 async function fillPassword(page: Page, value: string, button: string) {
@@ -289,7 +289,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   const first = await mailLink(mail, app, email);
   // The link opened elsewhere (a mail app, another device): no intent cookie, so the person is told where to open it.
   await redeem(guest, first.link, "/login?next=%2Fupload&error=browser");
-  await guest.getByRole("alert").filter({ hasText: "This link has to be opened in the same browser where you asked for it, not in your mail app or on another device." }).waitFor();
+  await guest.getByRole("alert").filter({ hasText: "Open the page where you asked for the code and type the code there, or request a new one." }).waitFor();
   const logged = fx.app.logTail();
   assert.match(logged, /\[auth\] sign-in link refused: no-cookie ua=\S+/, "the refusal is logged with a reason and a browser family");
   assert.equal(logged.includes(first.link.searchParams.get("token")!), false, "the log never holds the token");
@@ -344,7 +344,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   await page.context().addCookies([originalIntent]);
   // The right browser, but the link was already used: that is "expired or invalid".
   await redeem(page, first.link, "/login?next=%2Fupload&error=link");
-  await page.getByRole("alert").filter({ hasText: "This sign-in link is expired or invalid." }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "This link has expired or was already used." }).waitFor();
   await assertGuest(page);
   await page.goto(`${app}/login`);
   await passwordSignIn(page, email, password, true);
@@ -361,12 +361,12 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   await page.setViewportSize(VIEWPORT);
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Settings", exact: true }).tap();
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-  assert.equal(await page.getByRole("form", { name: "Set a password" }).count(), 0);
-  await requestSettingsProof(page);
-  const settings = await mailLink(mail, app, email, returning.id);
-  await redeem(page, settings.link, "/settings");
-  await fillPassword(page, "onlyletters", "Enable password sign-in");
-  await page.getByRole("alert").filter({ hasText: /Add a number/ }).waitFor();
+  // Signing in by email already confirmed the mailbox: one code, not two. The password form is open right away.
+  await page.getByRole("form", { name: "Set a password" }).waitFor();
+  await fillPassword(page, "passwordpassword", "Enable password sign-in");
+  await page.getByRole("alert").filter({ hasText: /too easy to guess/ }).waitFor();
+  await fillPassword(page, `${email.split("@")[0]}-9x`, "Enable password sign-in");
+  await page.getByRole("alert").filter({ hasText: /first part of your email/ }).waitFor();
   await assertNoOverflow(page);
   await fillPassword(page, password, "Enable password sign-in");
   await page.getByRole("status").filter({ hasText: "Password sign-in is enabled." }).waitFor();
@@ -376,8 +376,9 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   await passwordSignIn(page, email, password);
   await page.waitForURL((url) => url.pathname === "/settings");
   await requestSettingsProof(page);
-  const change = await mailLink(mail, app, email, settings.id);
-  await redeem(page, change.link, "/settings");
+  // A session made with a password has not confirmed the mailbox: the code from the email is typed here.
+  const change = await mailLink(mail, app, email, returning.id);
+  await typeCode(page, change.code, "/settings");
   await fillPassword(page, replacement, "Change password");
   await page.waitForURL((url) => url.pathname === "/login");
   await assertGuest(page);
@@ -510,8 +511,11 @@ test("HERO-1: an expired email link leaves the visitor signed out", async (t) =>
     set "expiresAt" = now() - interval '1 minute'
     where identifier like 'magic-link:%' and value::jsonb->>'email' = $1`, [email]);
   assert.equal(expired.rowCount, 1);
+  // The code is stored beside the link and ends with it: an expired row is refused too, so it is not the
+  // verification row alone that keeps the link from working.
+  assert.equal((await authDb.query(`update better_auth.sign_in_code set expires_at = now() - interval '1 minute'`)).rowCount! >= 1, true);
   await redeem(page, link, "/login?next=%2Fupload&error=link");
-  await page.getByRole("alert").filter({ hasText: "This sign-in link is expired or invalid." }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "This link has expired or was already used." }).waitFor();
   await assertGuest(page);
 });
 
@@ -655,13 +659,11 @@ test("HERO-1: SDK password attempts and email/Settings delivery obey durable acc
   const notice = await requestLink(owner, email);
   const initial = await mailLink(mail, app, email);
   await redeem(owner, initial.link, "/settings");
-  await requestSettingsProof(owner);
-  let latest = await mailLink(mail, app, email, initial.id);
-  await redeem(owner, latest.link, "/settings");
+  let latest = initial;
   await fillPassword(owner, password, "Enable password sign-in");
   await owner.getByRole("status").filter({ hasText: "Password sign-in is enabled." }).waitFor();
 
-  for (let index = 0; index < 4; index++) {
+  for (let index = 0; index < 5; index++) {
     await visitor.goto(`${app}/login`);
     assert.equal(await requestLink(visitor, email), notice);
     latest = await mailLink(mail, app, email, latest.id);

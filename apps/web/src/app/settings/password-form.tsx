@@ -2,20 +2,25 @@
 
 import { useTranslations } from "@/lib/i18n/client";
 import { useActionState } from "react";
-import { sendSettingsLinkAction, setPasswordAction, type AuthState } from "@/app/actions/auth";
+import { sendSettingsCodeAction, setPasswordAction, verifySettingsCodeAction, type AuthState } from "@/app/actions/auth";
+import { CodeEntry } from "../code-entry";
 import { SIGN_UP_PASSWORD_MIN_LENGTH } from "@/lib/auth-password";
 import styles from "../auth-forms.module.css";
 
-export function PasswordForm({ enabled, verified }: { enabled: boolean; verified: boolean }) {
+export function PasswordForm({ enabled, verified, awaitingCode, waitSeconds }: {
+  enabled: boolean; verified: boolean; awaitingCode: boolean; waitSeconds: number;
+}) {
   const t = useTranslations();
-  const [link, sendLink, sending] = useActionState<AuthState, FormData>(sendSettingsLinkAction, {});
+  const [asked, sendCode, sending] = useActionState<AuthState, FormData>(sendSettingsCodeAction, {});
   const [state, setPassword, pending] = useActionState<AuthState, FormData>(setPasswordAction, {});
   const describedBy = state.error ? "password-hint password-error" : "password-hint";
   if (!verified) {
+    if (asked.step === "code" || awaitingCode) {
+      return <CodeEntry verify={verifySettingsCodeAction} resend={sendSettingsCodeAction} initialWait={asked.waitSeconds ?? waitSeconds} level={3} />;
+    }
     return (
-      <form className={`stack ${styles.form}`} action={sendLink} aria-label={t("verifyForPassword")}>
+      <form className={`stack ${styles.form}`} action={sendCode} aria-label={t("verifyForPassword")}>
         <p className="muted">{t("verifyHelp")}</p>
-        {link.info ? <p className="notice" role="status">{t(link.info)}</p> : null}
         <button type="submit" disabled={sending}>{sending ? t("sending") : t("sendVerification")}</button>
       </form>
     );

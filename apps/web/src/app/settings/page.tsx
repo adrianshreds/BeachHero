@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { betterAuthRuntime } from "@/lib/better-auth/config";
 import { checkSettingsProof } from "@/lib/better-auth/settings-proof";
+import { codeProgress } from "@/lib/better-auth/sign-in-code";
 import { authSession, currentAccount } from "@/lib/better-auth/viewer";
 import { ownProfile } from "@/lib/profile/data";
 import { createClient } from "@/lib/db/server";
@@ -23,6 +24,7 @@ export default async function SettingsPage({ searchParams }: Props) {
     searchParams,
     createClient().then(ownProfile),
   ]);
+  const { awaiting, waitSeconds } = verified ? { awaiting: false, waitSeconds: 0 } : await codeProgress("settings");
   const enabled = accounts.some((account) => account.providerId === "credential");
 
   return (
@@ -37,7 +39,7 @@ export default async function SettingsPage({ searchParams }: Props) {
         <h2 id="password-heading">{t("settingsPassword")}</h2>
         <p className="muted">{t("settingsHelp")}</p>
         {enabled ? <p className="ok" role="status">{password === "enabled" ? t("passwordEnabled") : t("passwordEnabledAccount")}</p> : null}
-        <PasswordForm enabled={enabled} verified={verified} />
+        <PasswordForm enabled={enabled} verified={verified} awaitingCode={awaiting} waitSeconds={waitSeconds} />
       </section>
     </section>
   );

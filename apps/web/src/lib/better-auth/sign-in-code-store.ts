@@ -1,80 +1,101 @@
 // The sign-in code table (better_auth.sign_in_code, created by `npm run auth-schema`). One row per requesting
 // browser: asking again from the same browser replaces the code. Nothing here stores an email address, an IP
-// address or a usable token: the browser is a keyed hash of its cookie, the code a keyed hash, the token sealed.
+// address or a usable token in the clear: the two browser keys and the code are keyed hashes, and the
+// magic-link token and its address are sealed (see sign-in-code-core.ts).
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { codeHash, intentHash, MAX_CODE_ATTEMPTS, openToken, sameHash, sealToken } from "./sign-in-code-core.ts";
+import {
+  codeHash, intentHash, linkHash, magicLinkIdentifier, MAX_CODE_ATTEMPTS, open, sameHash, seal, type Sealed,
+} from "./sign-in-code-core.ts";
 
 export type CodeStore = { pool: Pick<Pool, "query">; secret: string };
+export type CodeTry = ({ status: "ok" } & Sealed) | { status: "failed" };
 
-export type StoredCode = { token: string; purpose: string };
-export type CodeTry = ({ status: "ok" } & StoredCode) | { status: "wrong"; left: number } | { status: "dead" };
+type Row = { id: string; code_hash: string; sealed: string; purpose: string; attempts: number; expires_ms: string };
+const bind = (row: Row) => ({ id: row.id, purpose: row.purpose, expiresMs: Number(row.expires_ms) });
 
-/** Remembers a freshly issued code. `purpose` is "sign-in" or the settings subject the link was made for. */
-export async function storeCode(store: CodeStore, parts: { intent: string; token: string; purpose: string; code: string; ttlSeconds: number }) {
+/**
+ * Remembers a freshly issued code, BEFORE the email is sent. `cookieKey` is the random value of the code
+ * cookie, `linkIntent` the value of the cookie the emailed button is bound to. Expired rows are purged here.
+ */
+export async function storeCode(store: CodeStore, parts: {
+  cookieKey: string; linkIntent: string; purpose: string; code: string; token: string; email: string; ttlSeconds: number;
+}) {
   const id = randomUUID();
+  const expiresMs = Math.floor(Date.now() + parts.ttlSeconds * 1000);
   await store.pool.query(
     `with expired as (delete from sign_in_code where expires_at <= now())
-     insert into sign_in_code (id, intent_hash, code_hash, token_enc, purpose, attempts, expires_at, created_at)
-     values ($1, $2, $3, $4, $5, 0, now() + $6 * interval '1 second', now())
-     on conflict (intent_hash) do update set id = excluded.id, code_hash = excluded.code_hash,
-       token_enc = excluded.token_enc, purpose = excluded.purpose, attempts = 0,
-       expires_at = excluded.expires_at, created_at = excluded.created_at`,
-    [id, intentHash(store.secret, parts.intent), codeHash(store.secret, id, parts.code),
-      sealToken(store.secret, id, parts.token), parts.purpose, parts.ttlSeconds],
+     insert into sign_in_code (id, intent_hash, link_hash, code_hash, sealed, purpose, attempts, expires_at, created_at)
+     values ($1, $2, $3, $4, $5, $6, 0, to_timestamp($7::bigint / 1000.0), now())
+     on conflict (intent_hash) do update set id = excluded.id, link_hash = excluded.link_hash, code_hash = excluded.code_hash,
+       sealed = excluded.sealed, purpose = excluded.purpose, attempts = 0, expires_at = excluded.expires_at,
+       created_at = excluded.created_at`,
+    [id, intentHash(store.secret, parts.cookieKey), linkHash(store.secret, parts.linkIntent),
+      codeHash(store.secret, id, parts.purpose, parts.code),
+      seal(store.secret, { id, purpose: parts.purpose, expiresMs }, { token: parts.token, email: parts.email }),
+      parts.purpose, expiresMs],
   );
 }
 
-export async function forgetCode(store: CodeStore, intent: string) {
-  await store.pool.query("delete from sign_in_code where intent_hash = $1", [intentHash(store.secret, intent)]);
+export async function forgetCode(store: CodeStore, cookieKey: string) {
+  await store.pool.query("delete from sign_in_code where intent_hash = $1", [intentHash(store.secret, cookieKey)]);
 }
 
-/** Whether this browser asked for a code in the last `seconds` seconds. */
-export async function askedRecently(store: CodeStore, intent: string, seconds: number) {
-  const { rowCount } = await store.pool.query(
-    "select 1 from sign_in_code where intent_hash = $1 and created_at > now() - $2 * interval '1 second' and expires_at > now()",
-    [intentHash(store.secret, intent), seconds]);
-  return rowCount === 1;
+/** Ends a code and the magic link behind it: the row, and Better Auth's own pending verification. */
+async function kill(store: CodeStore, row: Row) {
+  await store.pool.query("delete from sign_in_code where id = $1", [row.id]);
+  const sealed = open(store.secret, bind(row), row.sealed);
+  if (sealed) await store.pool.query("delete from verification where identifier = $1", [magicLinkIdentifier(sealed.token)]);
+}
+
+// (Every statement below is constant text: the column list is spelled out each time, never spliced in.)
+const DUMMY = codeHash("dummy", "00000000-0000-0000-0000-000000000000", "sign-in", "AAAAAAAA");
+
+/** Whether this browser holds a live code that was sent to this address (for the resend allowance). */
+export async function liveFor(store: CodeStore, cookieKey: string, email: string, purpose: string): Promise<boolean> {
+  const { rows } = await store.pool.query<Row>(
+    `select id, code_hash, sealed, purpose, attempts, floor(extract(epoch from expires_at) * 1000)::bigint::text as expires_ms from sign_in_code where intent_hash = $1 and expires_at > now() and attempts < $2 and purpose = $3`,
+    [intentHash(store.secret, cookieKey), MAX_CODE_ATTEMPTS, purpose]);
+  const sealed = rows[0] ? open(store.secret, bind(rows[0]), rows[0].sealed) : null;
+  return sealed?.email === email;
 }
 
 /**
- * One typed code against this browser's row. Every try on a live code is counted first (in one statement, so
- * parallel tries cannot share an attempt); the fifth wrong one deletes the row, which kills the link with it.
- * A right code is used once: the row is deleted and only the request that deleted it gets the token.
+ * One typed code against this browser's row, for one purpose. The try is counted FIRST, in the one statement
+ * that finds the row, so parallel tries cannot share an attempt; the fifth miss ends the code and its link. A
+ * right code is used once: the row is deleted and only the request that deleted it receives the token. Every way
+ * to fail looks the same ("failed"), including having no row, which still does one comparison's work.
  */
-export async function tryCode(store: CodeStore, intent: string, code: string): Promise<CodeTry> {
-  const hash = intentHash(store.secret, intent);
-  const { rows } = await store.pool.query<{ id: string; code_hash: string; token_enc: string; purpose: string; attempts: number }>(
+export async function tryCode(store: CodeStore, cookieKey: string, code: string, purpose: string): Promise<CodeTry> {
+  const { rows } = await store.pool.query<Row>(
     `update sign_in_code set attempts = attempts + 1
       where intent_hash = $1 and expires_at > now() and attempts < $2
-      returning id, code_hash, token_enc, purpose, attempts`, [hash, MAX_CODE_ATTEMPTS]);
+      returning id, code_hash, sealed, purpose, attempts, floor(extract(epoch from expires_at) * 1000)::bigint::text as expires_ms`, [intentHash(store.secret, cookieKey), MAX_CODE_ATTEMPTS]);
   const row = rows[0];
-  if (!row) return { status: "dead" };
-  if (!sameHash(codeHash(store.secret, row.id, code), row.code_hash)) {
-    if (row.attempts >= MAX_CODE_ATTEMPTS) {
-      await store.pool.query("delete from sign_in_code where id = $1", [row.id]);
-      return { status: "dead" };
-    }
-    return { status: "wrong", left: MAX_CODE_ATTEMPTS - row.attempts };
+  if (!row) {
+    sameHash(codeHash(store.secret, "00000000-0000-0000-0000-000000000000", purpose, code), DUMMY);
+    return { status: "failed" };
+  }
+  if (!sameHash(codeHash(store.secret, row.id, purpose, code), row.code_hash)) {
+    if (row.attempts >= MAX_CODE_ATTEMPTS) await kill(store, row);
+    return { status: "failed" };
   }
   const used = await store.pool.query("delete from sign_in_code where id = $1 returning id", [row.id]);
-  const token = used.rowCount === 1 ? openToken(store.secret, row.id, row.token_enc) : null;
-  return token ? { status: "ok", token, purpose: row.purpose } : { status: "dead" };
+  const sealed = used.rowCount === 1 ? open(store.secret, bind(row), row.sealed) : null;
+  return sealed ? { status: "ok", ...sealed } : { status: "failed" };
 }
 
 /**
- * The button link: it works only for the token this browser's live row holds, and only once. A link whose
- * code was replaced, used up or killed by wrong tries finds nothing.
+ * The emailed button. It works only for the token this browser's live row holds, for the purpose it was made
+ * for, and once. A link whose code was replaced, used up or killed by wrong tries finds nothing.
  */
-export async function takeLink(store: CodeStore, intent: string, token: string, purpose: string): Promise<boolean> {
-  const hash = intentHash(store.secret, intent);
-  const { rows } = await store.pool.query<{ id: string; token_enc: string; purpose: string }>(
-    "select id, token_enc, purpose from sign_in_code where intent_hash = $1 and expires_at > now() and attempts < $2",
-    [hash, MAX_CODE_ATTEMPTS]);
+export async function takeLink(store: CodeStore, linkIntent: string, token: string, purpose: string): Promise<Sealed | null> {
+  const { rows } = await store.pool.query<Row>(
+    `select id, code_hash, sealed, purpose, attempts, floor(extract(epoch from expires_at) * 1000)::bigint::text as expires_ms from sign_in_code where link_hash = $1 and expires_at > now() and attempts < $2 and purpose = $3`,
+    [linkHash(store.secret, linkIntent), MAX_CODE_ATTEMPTS, purpose]);
   const row = rows[0];
-  if (!row || row.purpose !== purpose) return false;
-  const stored = openToken(store.secret, row.id, row.token_enc);
-  if (!stored || !sameHash(stored, token)) return false;
+  const sealed = row ? open(store.secret, bind(row), row.sealed) : null;
+  if (!row || !sealed || !sameHash(sealed.token, token)) return null;
   const used = await store.pool.query("delete from sign_in_code where id = $1 returning id", [row.id]);
-  return used.rowCount === 1;
+  return used.rowCount === 1 ? sealed : null;
 }

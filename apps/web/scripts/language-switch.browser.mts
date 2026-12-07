@@ -167,10 +167,10 @@ const accountFor = (email: string) => fx.sql(`select i.account_id from beachhero
   join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
 
 function assertSpanishMail(message: Awaited<ReturnType<typeof mailLink>>) {
-  assert.equal(message.subject, "Su enlace para ingresar a BeachHero");
-  assert.ok(message.text.includes("Abra este enlace para continuar a BeachHero"),
+  assert.equal(message.subject, "Su código para ingresar a BeachHero");
+  assert.ok(message.text.includes("Este enlace y este código solo son válidos durante los próximos 5 minutos."),
     "Spanish sign-in email is missing its text introduction.");
-  assert.ok(message.html.includes(">Continuar a BeachHero</a>"),
+  assert.ok(message.html.includes("Ingresar a BeachHero"),
     "Spanish sign-in email is missing its button label.");
 }
 
@@ -190,30 +190,30 @@ test("HERO-7: one account, bilingual emails, retained forms and a single mid-swi
   const browser = await launchTestBrowser(t);
   const owner = await newMobilePage(browser, VIEWPORT);
   await owner.goto(app + "/login?next=%2Fupload&error=link");
-  const signIn = owner.getByRole("form", { name: "Sign in with an email link" });
+  const signIn = owner.getByRole("form", { name: "Sign in with an email code" });
   await signIn.locator("input[type=email]").fill(email);
   await owner.getByText("Use a password", { exact: true }).click();
   await owner.locator("details input[name=email]").fill(email);
   await owner.locator("details input[name=password]").fill("SyntheticPassword19");
   await choose(owner, "es-CR");
-  await owner.getByRole("alert").filter({ hasText: "Este enlace no es válido o ya venció." }).waitFor();
+  await owner.getByRole("alert").filter({ hasText: "Este enlace venció o ya se usó." }).waitFor();
   // The "opened in another browser" message, on its own page so the typed values above stay untouched.
   const elsewhere = await newMobilePage(browser, VIEWPORT);
   await elsewhere.goto(app + "/login?next=%2Fupload&error=browser");
-  await elsewhere.getByRole("alert").filter({ hasText: "This link has to be opened in the same browser where you asked for it, not in your mail app or on another device." }).waitFor();
+  await elsewhere.getByRole("alert").filter({ hasText: "Open the page where you asked for the code and type the code there, or request a new one." }).waitFor();
   await choose(elsewhere, "es-CR");
-  await elsewhere.getByRole("alert").filter({ hasText: "Este enlace debe abrirse en el mismo navegador donde lo solicitó, no en su aplicación de correo ni en otro dispositivo." }).waitFor();
+  await elsewhere.getByRole("alert").filter({ hasText: "Abra la página donde solicitó el código y escríbalo ahí, o solicite uno nuevo." }).waitFor();
   assert.equal(await owner.locator("details").getAttribute("open"), "");
   assert.equal(await owner.locator("details input[name=email]").inputValue(), email);
   assert.equal(await owner.locator("details input[name=password]").inputValue(), "SyntheticPassword19");
-  const emailForm = owner.getByRole("form", { name: "Iniciar sesión con un enlace por correo" });
+  const emailForm = owner.getByRole("form", { name: "Iniciar sesión con un código por correo" });
   assert.equal(await emailForm.locator("input[type=email]").inputValue(), email);
-  await emailForm.getByRole("button", { name: "Enviar enlace para ingresar" }).click();
-  await emailForm.getByRole("status").filter({ hasText: "Revise su correo" }).waitFor();
+  await emailForm.getByRole("button", { name: "Continuar con el correo" }).click();
+  await owner.getByRole("heading", { name: "Revise su correo" }).waitFor();
   const message = await mailLink(inbox, app, email);
   assertSpanishMail(message);
   await choose(owner, "en");
-  await owner.getByRole("status").filter({ hasText: "Check your email for a sign-in link." }).waitFor();
+  await owner.locator("#code-notice").filter({ hasText: "We sent a code to your email." }).waitFor();
   await choose(owner, "es-CR");
   await redeem(owner, message.link, "/upload");
   await languageIs(owner, "es-CR");
@@ -298,11 +298,7 @@ test("HERO-7: one account, bilingual emails, retained forms and a single mid-swi
   await owner.getByRole("alert").filter({ hasText: "Solo el equipo de moderación puede revisar reportes." }).waitFor();
 
   await owner.goto(app + "/settings");
-  await owner.getByRole("button", { name: "Enviar enlace de verificación" }).click();
-  await owner.getByRole("status").filter({ hasText: "Revise su correo" }).waitFor();
-  const settingsMail = await mailLink(inbox, app, email, message.id);
-  assertSpanishMail(settingsMail);
-  await redeem(owner, settingsMail.link, "/settings");
+  // Signing in by email already confirmed the mailbox, so the password form is open without a second email.
   await owner.locator("input[name=password]").fill("SyntheticPassword22");
   await owner.locator("input[name=confirm]").fill("SyntheticPassword23");
   await choose(owner, "en");

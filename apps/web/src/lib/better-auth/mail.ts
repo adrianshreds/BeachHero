@@ -114,17 +114,6 @@ export function senderFor(config: MailConfig) {
   return config.mode === "fixture" ? "BeachHero preview <signin@example.test>" : `BeachHero <${config.from}>`;
 }
 
-// The same words go in both versions, with the link in plain text and as the
-// button. There are no images and no tracking.
-export function signInMessage(parts: { from: string; to: string; link: string; subject: string; intro: string; button: string; hint: string }) {
-  const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-  return {
-    from: parts.from, to: parts.to, subject: parts.subject,
-    text: `${parts.intro}\n\n${parts.link}\n\n${parts.hint}\n`,
-    html: `<p>${escape(parts.intro)}</p><p><a href="${escape(parts.link)}">${escape(parts.button)}</a></p><p>${escape(parts.hint)}</p>`,
-  };
-}
-
 export type MailFailure = "connect" | "auth" | "rejected" | "timeout" | "tls" | "other";
 
 const TLS_CODES = /^(?:ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO_|SELF_SIGNED_|UNABLE_TO_|HOSTNAME_MISMATCH|EPROTOCOL|ETLS)/;

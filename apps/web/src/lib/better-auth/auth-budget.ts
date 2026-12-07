@@ -10,12 +10,18 @@ const minute = 60_000;
 //    daily send allowance (BEACHHERO_AUTH_GLOBAL_DAY_LIMIT; the hourly limit follows as a fifth of it).
 // clientDay is per client address and covers shared mobile-carrier addresses (many real people behind
 // one address) while still bounding how many new accounts one address can make: 30 a day.
+// Passwords: one account is tried at most 6 times in 15 minutes (that is also the lock after repeated
+// failures) and 25 times a day, whoever the client is.
+// A resend from a browser that already holds a live code for the same address spends its own small
+// allowance (`resend`, per 15 minutes) instead of the recipient's, so someone who asks for codes for
+// another person's address cannot use up that person's allowance and lock them out of signing in; the
+// client and site limits still apply to every resend.
 // Exhausting the site-wide ceiling takes about 34 addresses at the default, not the 8 that 12 a day
 // against a 90 ceiling needed. A site-wide ceiling can always be used up by enough addresses; the
 // operator alert and these env knobs are the response (see deploy/README.md).
 const limits = {
-  mail: { client: 24, clientDay: 30, recipient: 6, recipientDay: 12, global: 200, day: 1_000 },
-  password: { client: 30, clientDay: 500, recipient: 6, recipientDay: 100, global: 150, day: 500 },
+  mail: { client: 24, clientDay: 30, recipient: 6, recipientDay: 12, resend: 10, global: 200, day: 1_000 },
+  password: { client: 30, clientDay: 500, recipient: 6, recipientDay: 25, resend: 0, global: 150, day: 500 },
 };
 
 /** An operator knob read at call time (a dynamic name keeps Next from inlining it at build time). */
@@ -37,7 +43,7 @@ async function takeBucket(db: PoolClient, now: Date, kind: AuthAttempt, key: str
 
 export async function takeDatabaseAuthBudget(
   pool: Pool, kind: AuthAttempt, recipientKey: string, clientKey: string, fixtureTime?: Date,
-  override: { clientDay?: number; day?: number } = {},
+  override: { clientDay?: number; day?: number; resend?: boolean } = {},
 ): Promise<boolean> {
   // The operator may tune the daily cap per client address and the site-wide daily ceiling for mail;
   // the browser suites send far more mail than that from one loopback address and raise them for their
@@ -46,6 +52,7 @@ export async function takeDatabaseAuthBudget(
     override = {
       clientDay: override.clientDay ?? configured("BEACHHERO_AUTH_CLIENT_DAY_LIMIT", 1, 100_000),
       day: override.day ?? configured("BEACHHERO_AUTH_GLOBAL_DAY_LIMIT", 10, 100_000),
+      resend: override.resend,
     };
   }
   const limit = limits[kind];
@@ -64,8 +71,10 @@ export async function takeDatabaseAuthBudget(
     await db.query("begin");
     const allowed = await takeBucket(db, now, kind, "global-day", 1_440, day) &&
       await takeBucket(db, now, kind, "global-hour", 60, hour) &&
-      await takeBucket(db, now, kind, recipientKey, 15, limit.recipient) &&
-      await takeBucket(db, now, kind, `recipient-day:${recipientKey}`, 1_440, limit.recipientDay);
+      (override.resend
+        ? await takeBucket(db, now, kind, `resend:${recipientKey}`, 15, limit.resend)
+        : await takeBucket(db, now, kind, recipientKey, 15, limit.recipient) &&
+          await takeBucket(db, now, kind, `recipient-day:${recipientKey}`, 1_440, limit.recipientDay));
     await db.query(allowed ? "commit" : "rollback");
     return allowed;
   } catch (error) {

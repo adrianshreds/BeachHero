@@ -3,7 +3,8 @@ import { setTimeout } from "node:timers/promises";
 import type { Page } from "playwright";
 import type { Inbox } from "./plain-inbox.mts";
 
-export const NOTICE = /^Check your email for a sign-in link\./;
+export const NOTICE = /^We sent a code to your email\./;
+export const CODE_PATTERN = /^[A-HJKMNP-Z2-9]{8}$/m;
 export const PROXY_HEADERS = { "x-forwarded-host": "0.0.0.0:3000", "x-forwarded-proto": "http" };
 
 /**
@@ -22,20 +23,40 @@ export async function mailLink(inbox: Inbox, appUrl: string, email: string, prev
       if (!anchor || anchor.replaceAll("&amp;", "&") !== href) throw new Error("Missing clickable email button");
       const link = new URL(href);
       if (link.origin !== appUrl) throw new Error("Email link has an unexpected origin");
-      return { id: String(index), link, subject, text, html };
+      const code = text.match(CODE_PATTERN)?.[0];
+      if (!code || !html.includes(code)) throw new Error("The email carries no verification code in both versions");
+      return { id: String(index), link, subject, text, html, code };
     }
     await setTimeout(250);
   }
   throw new Error("The local inbox did not receive the expected message");
 }
 
+/**
+ * Asks for a code on the sign-in page and waits for the code step. The browser's resend pause (30 seconds) would
+ * make a second request from the same browser send nothing, so the pause cookie is dropped first: the same as
+ * waiting it out. The pause itself is tested on its own (sign-in-code.browser.mts).
+ */
 export async function requestLink(page: Page, email: string) {
-  const form = page.getByRole("form", { name: "Sign in with an email link" });
+  await page.context().clearCookies({ name: "bh-code" });
+  // A page still showing the code step goes back to asking for an address, as a person would.
+  const different = page.getByRole("button", { name: "Use a different email" });
+  if (await different.isVisible()) await different.tap();
+  const form = page.getByRole("form", { name: "Sign in with an email code" });
   await form.getByLabel("Email", { exact: true }).fill(email);
-  await form.getByRole("button", { name: "Send sign-in link" }).tap();
-  const notice = form.getByRole("status").filter({ hasText: NOTICE });
+  await form.getByRole("button", { name: "Continue with email" }).tap();
+  await page.getByRole("heading", { name: "Check your email" }).waitFor();
+  const notice = page.locator("#code-notice");
   await notice.waitFor();
   return notice.textContent();
+}
+
+/** Types the code from the email into the page that asked for it. */
+export async function typeCode(page: Page, code: string, destination: string | RegExp) {
+  const form = page.getByRole("form", { name: "Check your email" });
+  await form.getByLabel("Login code").fill(code);
+  await form.getByRole("button", { name: "Sign in", exact: true }).tap();
+  await page.waitForURL((url) => typeof destination === "string" ? url.pathname + url.search === destination : destination.test(url.pathname + url.search));
 }
 
 export async function redeem(page: Page, link: URL, destination: string) {

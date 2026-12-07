@@ -1,6 +1,6 @@
 # BeachHero (scaled-back MVP) on one Hostinger VPS
 
-Photographers sign in with an email link and publish surf photos and short clips once, tagged with a beach and a date.
+Photographers sign in with an emailed code (or its button) and publish surf photos and short clips once, tagged with a beach and a date.
 Anyone can browse a beach/date gallery, open a photo or play and seek a clip. The same BeachHero account can download published captures and publish new ones.
 Signed-in viewers can report media, and moderators can hide it. Only the owner can change their own media, and the owner can always delete it, including after a moderator hid it.
 
@@ -30,7 +30,7 @@ gateway.
 | --- | --- | --- |
 | Privacy model | `db/migrations`, `db/tests` | RLS, column grants and SECURITY DEFINER functions, unchanged from the reviewed set. `00000000000000_platform_shim.sql` supplies the roles `anon`, `authenticated`, `service_role`, `auth.uid()/jwt()` and a `storage.objects` registry table that the policies read. |
 | Data access | `apps/web/src/lib/db` | Each call is one transaction: the `bh_app` login runs `SET LOCAL ROLE anon|authenticated|beachhero_media_reader` with the caller's claims, so the policies decide. `bh_app` owns nothing, bypasses nothing and is never `service_role`. |
-| Sign-in | `apps/web/src/lib/better-auth` | Better Auth with magic links, in its own `better_auth` schema, through the `bh_better_auth_app` login. |
+| Sign-in | `apps/web/src/lib/better-auth` | Better Auth with magic links plus an 8-character code per link (`sign-in-code*.ts`), in its own `better_auth` schema, through the `bh_better_auth_app` login. A password is the second way in (set in Settings). |
 | Files | `apps/web/src/lib/storage` | One immutable file per object id under `BEACHHERO_MEDIA_ROOT` (`originals/`, `renditions/`, `quarantine/`, `tmp/`), mode 0600/0700. Bytes are written first, then registered in `storage.objects` under the uploader's policies; a refused row removes the file; the sweep removes unregistered leftovers. |
 | Delivery | `apps/web/src/lib/db/media-delivery.ts`, `src/app/api/media/[id]` | Every request asks Postgres afresh. Published bytes come from the validated public rendition through the reader role, never the original. |
 | Abuse limits | `db/migrations/20261209010000_*`, `src/lib/media/upload-slot.ts`, `src/lib/storage/disk-guard.ts` | Per account: at most 5 unpublished drafts, 450 MB of draft bytes and 3 GB of originals (row `beachhero_private.upload_limits`, tune with SQL), one upload at a time (cut off after a deadline that scales with size, or when slower than 100 KB/s after 30 s), 12 publish attempts an hour and a 30-minute cooldown for media that failed for good; three uploads at a time overall. An account that has never published may store one clip (150 MB) until its first publish. The upload route answers before reading a byte (statuses below); new uploads stop while less than 20% of the media filesystem is free (`BEACHHERO_MEDIA_RESERVE_PERCENT`). Drafts older than 7 days are deleted daily (`deploy/media/beachhero-draft-expiry.timer`). |
@@ -68,7 +68,7 @@ and `startApp` runs the production build against it. Use synthetic data only.
 | `BEACHHERO_SWEEP_DB_URL` | The `bh_sweep` login for the operator timers (orphan sweep, draft expiry): it may call only `media_object_registered` and the `expire_draft_*` / `stale_drafts` functions; it is NOT a read-only login |
 | `BEACHHERO_MEDIA_ROOT` | Absolute path, owned by the app user, e.g. `/var/lib/beachhero/media` |
 | `BEACHHERO_AUTH_CLIENT_DAY_LIMIT` | Optional: sign-in emails one client address may request per day (default 30, 1 to 100000: shared mobile-carrier addresses carry many people; the browser test stack raises it) |
-| `BEACHHERO_AUTH_GLOBAL_DAY_LIMIT` | Optional: sign-in emails the whole site sends per day (default 1000, 10 to 100000). Match it to the mail provider's daily send allowance. The hourly limit follows (a fifth of it, at least 40). One mailbox receives at most 6 in 15 minutes and 12 a day |
+| `BEACHHERO_AUTH_GLOBAL_DAY_LIMIT` | Optional: sign-in emails the whole site sends per day (default 1000, 10 to 100000). Match it to the mail provider's daily send allowance. The hourly limit follows (a fifth of it, at least 40). One mailbox receives at most 6 fresh requests in 15 minutes and 12 a day (a resend from a browser that already holds a live code for the same address uses its own allowance of 10 per 15 minutes instead, so asking for codes for someone else's address cannot lock them out) |
 | `BEACHHERO_REQUEST_TIMEOUT_SECONDS` | Optional, read by `scripts/http-timeouts.cjs`: how long Node lets one request take to arrive (default 1920, 60 to 7200) |
 | `BEACHHERO_MEDIA_RESERVE_PERCENT`, `BEACHHERO_UPLOAD_SLOTS` | Optional: share of the media filesystem kept free (default 20, 5-90) and uploads at a time overall (default 3, 1-8) |
 | `BETTER_AUTH_SECRET`, `BEACHHERO_INGRESS_KEY` | Random secrets (the ingress key is 32 random bytes in hex, shared with the reverse proxy) |
@@ -91,7 +91,7 @@ npm run expire-drafts -- --apply                       # deletes drafts older th
 
 1. `npm run migrate` (the database owner, `BEACHHERO_ADMIN_DB_URL`): schemas, policies and functions.
 2. `db/provision-roles.sql` (passwords in the environment): the three logins and an empty `better_auth` schema owned by `bh_better_auth_app`.
-3. `npm run auth-schema` (the app's environment: `BEACHHERO_AUTH_DB_URL` as `bh_better_auth_app`, `APP_ORIGIN`, `BETTER_AUTH_SECRET`): Better Auth's tables and BeachHero's three helper tables. Without this step no one can sign in. It sends no mail and needs no SMTP, media or ingress settings. `scripts/auth-schema.integration.mts` provisions a database exactly this way and sends a sign-in link through it.
+3. `npm run auth-schema` (the app's environment: `BEACHHERO_AUTH_DB_URL` as `bh_better_auth_app`, `APP_ORIGIN`, `BETTER_AUTH_SECRET`): Better Auth's tables and BeachHero's three helper tables. Without this step no one can sign in. It sends no mail and needs no SMTP, media or ingress settings. `scripts/auth-schema.integration.mts` provisions a database exactly this way and sends a sign-in email (button and code) through it. The script also creates `sign_in_code`: **rerun `npm run auth-schema` on deploy**, it is idempotent and needs no SQL migration.
 
 ### Upload route answers (`PUT /api/upload/<id>`)
 

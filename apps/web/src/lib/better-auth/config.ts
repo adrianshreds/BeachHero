@@ -5,16 +5,15 @@ import { nextCookies } from "better-auth/next-js";
 import { magicLink } from "better-auth/plugins";
 import { Pool } from "pg";
 import { parseLocale } from "../i18n/locale.ts";
-import { translations } from "../i18n/messages.ts";
 import { environmentOrigin, identityDatabaseOptions, validateHostedConfig } from "../runtime-policy.ts";
-import {
-  classifyMailFailure, createMailer, logMailFailure, mayReceive, parseMailConfig, senderFor, signInMessage,
-} from "./mail.ts";
+import { renderLoginEmail } from "../email/login-email.ts";
+import { classifyMailFailure, createMailer, logMailFailure, mayReceive, parseMailConfig, senderFor } from "./mail.ts";
+import { CODE_TTL_SECONDS, generateCode } from "./sign-in-code-core.ts";
+import { forgetCode, storeCode } from "./sign-in-code-store.ts";
 
 export { isPreviewMailbox } from "./mail.ts";
 
 export const IDENTITY_REALM = "urn:beachhero:identity:better-auth:primary";
-const LINK_SECONDS = 600;
 export const settingsGrantSeconds = 300;
 
 export function requiredEnv(name: string) {
@@ -59,7 +58,7 @@ export function buildConfig({ schemaOnly = false }: { schemaOnly?: boolean } = {
     secret: requiredEnv("BETTER_AUTH_SECRET"),
     database: pool,
     disabledPaths: ["/token", "/jwks", "/.well-known/openid-configuration", "/sign-up/email", "/change-password", "/request-password-reset",
-      "/reset-password", "/reset-password/:token"],
+      "/reset-password", "/reset-password/:token", "/set-password"],
     // Sessions do not keep the visitor's IP address (rate limits use the proxy's client address and
     // keep only a keyed hash of it, with a counter, for one day: see throttle.ts and auth-budget.ts). The browser's
     // user-agent text is still stored with the session, and /privacy says so.
@@ -81,32 +80,41 @@ export function buildConfig({ schemaOnly = false }: { schemaOnly?: boolean } = {
     },
     plugins: [
       magicLink({
-        expiresIn: LINK_SECONDS,
+        // The link and the code are one thing with one lifetime: the code is stored beside the link's own
+        // token (sign-in-code-store.ts), so neither can outlive the other.
+        expiresIn: CODE_TTL_SECONDS,
         storeToken: "hashed",
         async sendMagicLink({ email, token, metadata }) {
           if (!mayReceive(mailConfig, email)) {
             logMailFailure("not-allowed");
             throw new Error("Recipient is not approved");
           }
+          if (typeof metadata?.browser !== "string" || typeof metadata.cookieKey !== "string") throw new Error("Missing browser intent");
 
-          const link = new URL("/auth/callback", origin);
-          if (typeof metadata?.browser !== "string") throw new Error("Missing browser intent");
-          link.searchParams.set("token", token);
           const purpose = typeof metadata.settingsSubject === "string" ? metadata.settingsSubject : "sign-in";
+          const link = new URL("/auth/callback", origin);
+          link.searchParams.set("token", token);
           link.searchParams.set("browser", proofSignature("browser-link", metadata.browser, token, purpose));
-          if (typeof metadata?.settingsSubject === "string") {
-            const subject = metadata.settingsSubject;
-            link.searchParams.set("settings", subject);
-            link.searchParams.set("proof", proofSignature("settings-link", subject, token));
+          if (typeof metadata.settingsSubject === "string") {
+            link.searchParams.set("settings", metadata.settingsSubject);
+            link.searchParams.set("proof", proofSignature("settings-link", metadata.settingsSubject, token));
           }
-          const t = translations(parseLocale(metadata.locale));
+
+          // The code is stored BEFORE the email goes, so it can never be mailed without being checkable,
+          // and it is taken back if the email fails.
+          const store = { pool, secret: requiredEnv("BETTER_AUTH_SECRET") };
+          const code = generateCode();
+          await storeCode(store, {
+            cookieKey: metadata.cookieKey, linkIntent: metadata.browser, purpose, code, token, email, ttlSeconds: CODE_TTL_SECONDS,
+          });
+          const message = renderLoginEmail({
+            link: link.href, code, locale: parseLocale(metadata.locale), ttlMinutes: CODE_TTL_SECONDS / 60,
+          });
           try {
-            await mail.sendMail(signInMessage({
-              from: senderFor(mailConfig), to: email, link: link.href,
-              subject: t("emailSubject"), intro: t("emailIntro"), button: t("emailButton"), hint: t("emailBrowserHint"),
-            }));
+            await mail.sendMail({ from: senderFor(mailConfig), to: email, subject: message.subject, text: message.text, html: message.html });
           } catch (error) {
             // The visitor sees the same notice either way. The operator sees a category.
+            await forgetCode(store, metadata.cookieKey).catch(() => undefined);
             logMailFailure(classifyMailFailure(error));
             throw new Error("Sign-in email was not sent");
           }
