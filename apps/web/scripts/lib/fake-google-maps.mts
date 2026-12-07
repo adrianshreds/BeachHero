@@ -1,6 +1,6 @@
 // A stand-in for the Maps JavaScript API in browser tests: these checks prove what the page does with
 // the map (its options, its projection of the beaches, selection, failure), not that Google draws one.
-// The stand-in draws no tiles. It keeps a deterministic linear projection of the area the page fitted
+// The stand-in draws no tiles. It keeps a deterministic Web Mercator projection of the area the page fitted
 // (and of every later pan or zoom) so the beach buttons land on stable, distinct screen points.
 // Everything the page hands to Google is recorded in window.__maps.
 import type { Page } from "playwright";
@@ -21,44 +21,60 @@ const SCRIPT = `
     setMap(map) {
       if (this.map) { this.map.overlays.delete(this); this.onRemove(); window.__maps.overlays--; }
       this.map = map;
-      if (map) { map.overlays.add(this); window.__maps.overlays++; this.onAdd(); queueMicrotask(() => this.draw()); }
+      if (map) { map.overlays.add(this); window.__maps.overlays++; this.onAdd(); queueMicrotask(() => { if (!window.__mapsNoDraw) this.draw(); }); }
     }
     getProjection() { return this.map && { fromLatLngToContainerPixel: (p) => this.map.project(p) }; }
   }
+  // Web Mercator in miniature: 256px at zoom 0 for 360 degrees, with the map's center in the middle of the box.
+  // A fit chooses the fractional zoom that makes the bounds fill the padded box, as Google does.
+  const worldX = (lng, zoom) => (lng / 360) * 256 * 2 ** zoom;
+  const worldY = (lat, zoom) => { const s = Math.sin(lat * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256 * 2 ** zoom; };
   class FakeMap {
     constructor(element, options) {
       this.element = element; this.overlays = new Set(); this.zoom = options.zoom; this.options = options;
-      this.view = null; this.center = options.center; this.base = options.zoom;
+      this.center = options.center;
       window.__maps.options.push(options);
       const inner = document.createElement("div"); inner.className = "gm-style"; element.append(inner);
     }
     size() { return { w: this.element.clientWidth || 1, h: this.element.clientHeight || 1 }; }
     fitBounds(bounds, padding) {
       window.__maps.fits.push({ bounds, padding });
-      this.view = { bounds, padding: typeof padding === "number" ? { top: padding, right: padding, bottom: padding, left: padding } : padding };
-      this.zoom = this.base; this.center = null; this.redraw();
+      const pad = typeof padding === "number" ? { top: padding, right: padding, bottom: padding, left: padding } : padding;
+      const { w, h } = this.size();
+      const probe = 10;
+      const spanX = worldX(bounds.east, probe) - worldX(bounds.west, probe), spanY = worldY(bounds.south, probe) - worldY(bounds.north, probe);
+      const room = { w: Math.max(1, w - pad.left - pad.right), h: Math.max(1, h - pad.top - pad.bottom) };
+      this.zoom = probe + Math.log2(Math.min(room.w / spanX, room.h / spanY));
+      // Put the bounds' middle in the middle of the padded box: the map's center sits half the padding difference away.
+      const middle = { lat: (bounds.north + bounds.south) / 2, lng: (bounds.east + bounds.west) / 2 };
+      const dx = (pad.right - pad.left) / 2, dy = (pad.bottom - pad.top) / 2;
+      this.centerAt(middle, dx, dy);
+      this.redraw();
+    }
+    // The center that puts the point at (w/2 - dx, h/2 - dy) on screen.
+    centerAt(at, dx, dy) {
+      const x = worldX(at.lng, this.zoom) + dx, y = worldY(at.lat, this.zoom) + dy;
+      const world = 256 * 2 ** this.zoom;
+      this.center = { lng: (x / world) * 360, lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * y / world))) * 180 / Math.PI };
     }
     panTo(position) { window.__maps.pans.push(position); this.center = position; this.redraw(); }
     setZoom(zoom) { window.__maps.zooms.push(zoom); this.zoom = zoom; this.redraw(); }
     getZoom() { return this.zoom; }
     project(p) {
-      const { w, h } = this.size(); const { bounds, padding: pad } = this.view;
-      const k = Math.min((w - pad.left - pad.right) / (bounds.east - bounds.west), (h - pad.top - pad.bottom) / (bounds.north - bounds.south));
-      const scale = k * 2 ** (this.zoom - this.base);
-      const fit = (q) => ({ x: pad.left + (q.lng - bounds.west) * k + ((w - pad.left - pad.right) - (bounds.east - bounds.west) * k) / 2,
-        y: pad.top + (bounds.north - q.lat) * k + ((h - pad.top - pad.bottom) - (bounds.north - bounds.south) * k) / 2 });
-      if (!this.center) return fit(p);
-      const c = fit(this.center);
-      return { x: w / 2 + (fit(p).x - c.x) * 2 ** (this.zoom - this.base), y: h / 2 + (fit(p).y - c.y) * 2 ** (this.zoom - this.base) };
+      const { w, h } = this.size();
+      return { x: w / 2 + worldX(p.lng, this.zoom) - worldX(this.center.lng, this.zoom), y: h / 2 + worldY(p.lat, this.zoom) - worldY(this.center.lat, this.zoom) };
     }
-    redraw() { for (const overlay of this.overlays) overlay.draw(); }
+    redraw() { if (!window.__mapsNoDraw) for (const overlay of this.overlays) overlay.draw(); }
   }
   window.google = { maps: { importLibrary: async (name) => name === "maps" ? { Map: FakeMap, OverlayView: FakeOverlay } : {} } };
   window.beachheroMapsReady();
 `;
 
-export async function fakeGoogle(page: Page, requests: URL[] = []) {
+// `stall: "script"` never answers the Maps script; `stall: "draw"` loads the library but never draws the map.
+export async function fakeGoogle(page: Page, requests: URL[] = [], options: { stall?: "script" | "draw" } = {}) {
+  if (options.stall === "draw") await page.addInitScript(() => { (window as unknown as { __mapsNoDraw: boolean }).__mapsNoDraw = true; });
   await page.route(MAPS_URL, (route) => {
+    if (options.stall === "script") return new Promise<void>(() => undefined);
     requests.push(new URL(route.request().url()));
     return route.fulfill({ contentType: "text/javascript", body: SCRIPT });
   });

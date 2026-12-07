@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import type { Locator, Page } from "playwright";
+import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { fakeGoogle, mapsState } from "./lib/fake-google-maps.mts";
@@ -63,10 +64,15 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
       const art = await page.locator(".landing-map").boundingBox();
       const dock = await panel(page).boundingBox();
       assert.ok(art && dock);
-      // The Google map fills its column; the preview sits beside it on a desktop and below it on a phone.
-      if (viewport.width === DESKTOP.width) {
-        assert.ok(art.height >= 520 && art.x + art.width <= dock.x + 1);
-      } else assert.ok(art.y + art.height <= dock.y + 1);
+      assert.ok(dock.x >= art.x && dock.y >= art.y && dock.x + dock.width <= art.x + art.width &&
+        dock.y + dock.height <= art.y + art.height, "The preview floats over the same full Google map");
+      if (viewport.width === DESKTOP.width) assert.ok(art.height >= 520);
+      // ...and the beaches are never hidden under it.
+      for (const id of LANDING_BEACH_IDS) {
+        const box = await pin(page, id).boundingBox();
+        assert.ok(box && (box.x + box.width <= dock.x || box.x >= dock.x + dock.width || box.y + box.height <= dock.y || box.y >= dock.y + dock.height),
+          `${id} is clear of the preview at ${viewport.width}px`);
+      }
       const poster = page.locator(".landing-poster img");
       assert.ok(await poster.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.currentSrc.endsWith(".webp"); }));
       if (viewport.width === PHONE.width) {
@@ -520,4 +526,70 @@ test("HERO-10: the beach list replaces the map, with a message, if Google is blo
   await listBeach(refused, "dominical").tap();
   await clipIs(refused, "Playa Dominical", dominical);
   await assertNoOverflow(refused);
+});
+
+test("HERO-10: after the map zooms, no hidden beach takes focus and the map never scrolls", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const dominical = BEACH_PLACES.dominical.position;
+  for (const viewport of [DESKTOP, PHONE]) {
+    const page = await browser.newPage({ viewport, permissions: ["geolocation"], geolocation: { latitude: dominical.lat, longitude: dominical.lng, accuracy: 20 } });
+    await fakeGoogle(page);
+    await page.goto(app, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Use my location", exact: true }).click();
+    await page.getByText("Nearest listed beach: Playa Dominical.", { exact: true }).waitFor();
+    assert.equal(await page.locator(".landing-map").getAttribute("data-centered-beach"), "dominical");
+    await pin(page, "dominical").waitFor();
+    assert.ok((await mapsState(page)).zooms.some((zoom) => zoom >= 10), "the map zoomed in on the beach");
+    // Zoomed in, the far beaches are out of sight: they have no button, not an invisible one that can take focus.
+    assert.ok(await page.locator(".landing-map-pin").count() < 5, "beaches out of sight have no button");
+    const checkFrame = async () => {
+      const frame = await page.locator(".landing-map").evaluate((element) => ({ left: element.scrollLeft, top: element.scrollTop,
+        body: document.querySelector(".landing-map-body")?.scrollTop ?? 0 }));
+      assert.deepEqual(frame, { left: 0, top: 0, body: 0 }, `the map does not scroll at ${viewport.width}px`);
+    };
+    const checkFocus = async () => {
+      const where = await page.evaluate(() => {
+        const focused = document.activeElement;
+        if (!focused?.matches(".landing-map-pin")) return null;
+        const map = document.querySelector(".landing-map")!.getBoundingClientRect();
+        const card = document.querySelector("#landing-beach-preview")!.getBoundingClientRect();
+        const box = focused.getBoundingClientRect();
+        return { inside: box.left >= map.left - 1 && box.top >= map.top - 1 && box.right <= map.right + 1 && box.bottom <= map.bottom + 1,
+          underCard: box.left < card.right && box.right > card.left && box.top < card.bottom && box.bottom > card.top };
+      });
+      if (where) assert.deepEqual(where, { inside: true, underCard: false }, "a focused beach is fully visible and not covered");
+    };
+    await page.locator("#landing-beaches-heading").focus();
+    for (let tabs = 0; tabs < 14; tabs++) { await page.keyboard.press("Tab"); await checkFocus(); await checkFrame(); }
+    await page.locator("#landing-location-note").scrollIntoViewIfNeeded();
+    for (let tabs = 0; tabs < 14; tabs++) { await page.keyboard.press("Shift+Tab"); await checkFocus(); await checkFrame(); }
+    await page.close();
+  }
+});
+
+test("HERO-10: a map that never loads or never draws shows the list, and focus does not get lost", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  for (const stall of ["script", "draw"] as const) {
+    const page = await newMobilePage(browser, PHONE);
+    await fakeGoogle(page, [], { stall });
+    await page.goto(app, { waitUntil: "domcontentloaded" });
+    await page.getByText("Loading the map", { exact: false }).first().waitFor();
+    // One deadline for the script, the library and the first draw: never "Loading map" for good.
+    await page.getByText(UNAVAILABLE, { exact: true }).waitFor({ timeout: 15_000 });
+    assert.equal(await page.locator(".landing-map-list button").count(), 5, `${stall}: the list takes over`);
+    assert.equal(await page.getByText("Loading the map", { exact: false }).count(), 0);
+    await page.close();
+  }
+
+  // Google refuses the key while a beach button has focus: focus moves to the heading above the list.
+  const page = await newMobilePage(browser, PHONE);
+  await fakeGoogle(page);
+  await page.goto(app, { waitUntil: "networkidle" });
+  await pin(page, "uvita").focus();
+  assert.ok(await active(pin(page, "uvita")));
+  await page.evaluate(() => window.gm_authFailure?.());
+  await page.getByText(UNAVAILABLE, { exact: true }).waitFor();
+  assert.ok(await active(page.locator("#landing-beaches-heading")), "focus moves to the heading, not the top of the page");
 });

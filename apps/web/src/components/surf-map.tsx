@@ -1,7 +1,7 @@
 "use client";
 
-import type { CSSProperties, HTMLAttributes, ReactNode } from "react";
-import { placePins, type PinPlacement } from "@/lib/maps/place-pins";
+import { useEffect, useRef, type CSSProperties, type HTMLAttributes, type ReactNode, type RefObject } from "react";
+import { isUsable, placePins, type PinArea, type PinPlacement } from "@/lib/maps/place-pins";
 import type { Point } from "@/lib/maps/use-surf-map";
 import styles from "./surf-map.module.css";
 
@@ -18,14 +18,16 @@ type FrameProps = Omit<HTMLAttributes<HTMLDivElement>, "children"> & {
 // events, so dragging anywhere else moves the map.
 export function SurfMapFrame({ container, loading, label, className, children, ...rest }: FrameProps) {
   return (
-    <div {...rest} className={`${styles.frame} ${className ?? ""}`} role="region" aria-label={label} aria-busy={loading}>
+    <div {...rest} className={`${styles.frame} ${className ?? ""}`} role="region" aria-label={label} aria-busy={loading} data-surf-map="">
       <div ref={container} className={styles.canvas} />
       <div className={styles.pins}>{children}</div>
     </div>
   );
 }
 
-// Places one beach button and its dot. Nothing is drawn until the map reports the point.
+// Places one beach button and its dot. Nothing is drawn until the map reports the point, and a beach
+// panned or zoomed out of sight (or under the preview) gets no placement, so it has no button to focus
+// or click: focus never lands on something the visitor cannot see. The beach list reaches every beach.
 export function PinSlot({ point, placement, selected, children }: {
   point: Point | undefined; placement: PinPlacement | undefined; selected: boolean; children: ReactNode;
 }) {
@@ -44,7 +46,27 @@ export const pinClass = styles.pin;
 
 // Where each beach label goes, from the points the map reports. Nothing is placed until the map
 // has reported a size and every point.
-export function layoutPins(pins: { id: string; name: string }[], positions: Record<string, Point>, size: { w: number; h: number }) {
-  const known = pins.flatMap((pin) => positions[pin.id] ? [{ ...pin, ...positions[pin.id] }] : []);
+export function layoutPins(pins: { id: string; name: string }[], positions: Record<string, Point>, size: PinArea) {
+  // Beaches out of sight get no label and take no room from the ones in view.
+  const known = pins.flatMap((pin) => positions[pin.id] && isUsable(positions[pin.id], size) ? [{ ...pin, ...positions[pin.id] }] : []);
   return size.w > 0 && known.length > 0 ? placePins(known, size) : {};
+}
+
+// When the map stops working (Google refuses the key, or never answers) while a beach button on it
+// has focus, the buttons go away and focus would fall to the top of the page. Move it to `target`
+// (the heading above the list, or the message) instead. Someone not using the map is left alone.
+export function useRescueFocus(failed: boolean, target: RefObject<HTMLElement | null>) {
+  const onMap = useRef(false);
+  useEffect(() => {
+    const entered = (event: FocusEvent) => { onMap.current = event.target instanceof Element && event.target.closest("[data-surf-map]") !== null; };
+    const left = (event: FocusEvent) => { if (event.target instanceof Element && event.target.isConnected) onMap.current = false; };
+    document.addEventListener("focusin", entered);
+    document.addEventListener("focusout", left);
+    return () => { document.removeEventListener("focusin", entered); document.removeEventListener("focusout", left); };
+  }, []);
+  useEffect(() => {
+    if (!failed || !onMap.current) return;
+    onMap.current = false;
+    target.current?.focus({ preventScroll: true });
+  }, [failed, target]);
 }

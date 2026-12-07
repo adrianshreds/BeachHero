@@ -3,6 +3,8 @@
   position: relative;
   min-width: 0;
   overflow: hidden;
+  /* Never scrolls, even when focus lands on something outside it. */
+  overflow: clip;
   background: color-mix(in srgb, var(--coastal-teal) 37%, var(--coastal-paper));
 }
 .canvas { position: absolute; inset: 0; }

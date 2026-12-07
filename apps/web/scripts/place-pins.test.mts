@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
-import { fitPadding } from "../src/lib/maps/surf-style.ts";
-import { PIN_HEIGHT, labelWidth, placePins, type PinPlacement } from "../src/lib/maps/place-pins.ts";
+import { centerFor, fitPadding } from "../src/lib/maps/surf-style.ts";
+import { PIN_HEIGHT, isUsable, labelWidth, placePins, type PinPlacement } from "../src/lib/maps/place-pins.ts";
 
 const IDS = ["tamarindo", "santa-teresa", "dominical", "uvita", "pavones"] as const;
 const NAMES: Record<string, string> = {
@@ -56,4 +56,36 @@ for (const [w, h] of [[284, 400], [320, 400], [352, 400], [390, 437], [600, 500]
 
 test("a lone beach keeps its label beside its point", () => {
   assert.deepEqual(placePins([{ id: "a", name: "Pavones", x: 100, y: 100 }], { w: 400, h: 300 }), { a: { side: "right", dy: 0 } });
+});
+
+test("fit padding leaves room for what covers the map, and the zoom buttons move with their side", () => {
+  assert.deepEqual(fitPadding(1152), { top: 36, right: 52, bottom: 36, left: 28 });
+  assert.deepEqual(fitPadding(1152, { right: 400, bottom: 0 }, "left"), { top: 36, right: 28 + 400, bottom: 36, left: 52 });
+  assert.deepEqual(fitPadding(390, { right: 0, bottom: 372 }, "left"), { top: 36, right: 28, bottom: 36 + 372, left: 52 });
+});
+
+test("a chosen beach is centred in the part of the map nothing covers", () => {
+  const dominical = BEACH_PLACES.dominical.position;
+  assert.deepEqual(centerFor(dominical, 10, { right: 0, bottom: 0 }), dominical);
+  // Covered on the right: the center moves east, so the beach sits left of the middle by half the cover.
+  const east = centerFor(dominical, 10, { right: 400, bottom: 0 });
+  assert.ok(Math.abs(east.lat - dominical.lat) < 1e-9);
+  const pixels = (east.lng - dominical.lng) / 360 * 256 * 2 ** 10;
+  assert.ok(Math.abs(pixels - 200) < 0.001, `half of 400px, got ${pixels}`);
+  // Covered along the bottom: the center moves south.
+  const south = centerFor(dominical, 10, { right: 0, bottom: 300 });
+  assert.ok(south.lat < dominical.lat && Math.abs(south.lng - dominical.lng) < 1e-9);
+  const world = 256 * 2 ** 10;
+  const y = (lat: number) => { const s = Math.sin(lat * Math.PI / 180); return world * (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)); };
+  assert.ok(Math.abs(y(south.lat) - y(dominical.lat) - 150) < 0.01);
+});
+
+test("beaches under the cover or out of sight are not placed and take no room", () => {
+  const size = { w: 1000, h: 600, right: 400, bottom: 0 };
+  assert.equal(isUsable({ x: 500, y: 300 }, size), true);
+  assert.equal(isUsable({ x: 700, y: 300 }, size), false);
+  assert.equal(isUsable({ x: -5, y: 300 }, size), false);
+  const placed = placePins([{ id: "a", name: "Pavones", x: 560, y: 100 }], size);
+  // Beside its point it would reach under the cover, so the label hangs on the other side.
+  assert.equal(placed.a.side, "left");
 });

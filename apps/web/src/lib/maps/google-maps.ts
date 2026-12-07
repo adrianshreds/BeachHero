@@ -36,47 +36,55 @@ declare global {
   }
 }
 
-const LOAD_TIMEOUT = 10_000;
+// One deadline covers the whole start: the script, the library and the first draw.
+export const LOAD_TIMEOUT = 10_000;
 let script: Promise<void> | undefined;
+let loaded = false;
 let rejected = false;
 const failures = new Set<() => void>();
 
 function loadScript(apiKey: string, locale: Locale) {
   script ??= new Promise<void>((resolve, reject) => {
     const element = document.createElement("script");
-    const fail = () => {
-      clearTimeout(timer);
-      element.remove();
-      // Allow a later visit to try again.
-      script = undefined;
-      reject(new Error("Google Maps could not load"));
-    };
-    const timer = setTimeout(fail, LOAD_TIMEOUT);
-    window.beachheroMapsReady = () => {
-      clearTimeout(timer);
-      resolve();
-    };
+    window.beachheroMapsReady = () => { loaded = true; resolve(); };
     // Google calls this when it refuses the key, sometimes after loading.
     window.gm_authFailure = () => {
       rejected = true;
-      for (const report of failures) report();
+      for (const report of [...failures]) report();
     };
     element.async = true;
+    element.dataset.beachheroMaps = "";
     element.src = `https://maps.googleapis.com/maps/api/js?${new URLSearchParams({
       key: apiKey, v: "weekly", loading: "async", callback: "beachheroMapsReady",
       language: locale === "es-CR" ? "es" : "en", region: "CR",
     })}`;
-    element.addEventListener("error", fail);
+    element.addEventListener("error", () => {
+      element.remove();
+      // Allow a later visit to try again.
+      script = undefined;
+      reject(new Error("Google Maps could not load"));
+    });
     document.head.append(element);
   });
   return script;
 }
 
-export async function loadGoogleMaps(apiKey: string, locale: Locale, onRefused: () => void): Promise<Libraries> {
+// Gives up on a script that has not finished loading, so a later visit starts afresh.
+export function abandonGoogleMaps() {
+  if (loaded) return;
+  document.head.querySelector("script[data-beachhero-maps]")?.remove();
+  script = undefined;
+}
+
+// Starts Google Maps for one mounted map. `release` drops this map's refusal callback.
+export function loadGoogleMaps(apiKey: string, locale: Locale, onRefused: () => void) {
   failures.add(onRefused);
   if (rejected) onRefused();
-  await loadScript(apiKey, locale);
-  const load = window.google?.maps?.importLibrary;
-  if (!load) throw new Error("Google Maps could not load");
-  return (await load("maps")) as Libraries;
+  const libraries = (async (): Promise<Libraries> => {
+    await loadScript(apiKey, locale);
+    const load = window.google?.maps?.importLibrary;
+    if (!load) throw new Error("Google Maps could not load");
+    return (await load("maps")) as Libraries;
+  })();
+  return { libraries, release: () => { failures.delete(onRefused); } };
 }

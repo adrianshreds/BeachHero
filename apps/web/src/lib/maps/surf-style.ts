@@ -36,9 +36,30 @@ export const SURF_MAP_STYLE: MapStyle[] = [
 // The Pacific coast of Costa Rica around the surf beaches. The map cannot be dragged away from it.
 export const SURF_MAP_BOUNDS = { north: 11.0, south: 7.6, east: -82.4, west: -86.6 };
 
+// Room on the map that something drawn over it (the beach preview) takes up, in pixels.
+export type Inset = { right: number; bottom: number };
+export const NO_INSET: Inset = { right: 0, bottom: 0 };
+
 // Room kept around the five beaches when the map fits them: a little at the sides (labels hang
-// inward from the points) and, on wider maps, on the right for Google's zoom control. A very narrow
-// phone gives up the zoom control's room so the labels have somewhere to go.
-export function fitPadding(width: number) {
-  return width < 340 ? { top: 36, right: 24, bottom: 36, left: 24 } : { top: 36, right: 52, bottom: 36, left: 28 };
+// inward from the points), room for Google's zoom control on the side it sits, and whatever the page
+// draws over the map. A very narrow phone gives up the zoom control's room so the labels have somewhere to go.
+export function fitPadding(width: number, inset: Inset = NO_INSET, zoomSide: "left" | "right" = "right") {
+  const control = width < 340 ? 24 : 52;
+  const other = width < 340 ? 24 : 28;
+  return {
+    top: 36, bottom: 36 + inset.bottom,
+    left: zoomSide === "left" ? control : other,
+    right: (zoomSide === "right" ? control : other) + inset.right,
+  };
+}
+
+// Where the map's center must be so that `position` appears in the middle of the part of the map
+// that nothing covers (the map minus the inset), at the given zoom. Web Mercator, 256px tiles.
+export function centerFor(position: { lat: number; lng: number }, zoom: number, inset: Inset) {
+  if (inset.right === 0 && inset.bottom === 0) return position;
+  const world = 256 * 2 ** zoom;
+  const sine = Math.sin((position.lat * Math.PI) / 180);
+  const y = world * (0.5 - Math.log((1 + sine) / (1 - sine)) / (4 * Math.PI)) + inset.bottom / 2;
+  const lat = (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / world))) * 180) / Math.PI;
+  return { lat, lng: position.lng + ((inset.right / 2) / world) * 360 };
 }
