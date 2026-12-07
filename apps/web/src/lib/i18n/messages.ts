@@ -49,8 +49,8 @@ export const messages = {
   unexpectedErrorHelp: ["Could not load this page. Try again.", "No se pudo cargar esta página. Intente de nuevo."],
 
   // Homepage and gallery
-  heroFirst: ["Your session,", "Su sesión,"],
-  heroSecond: ["from shore.", "desde la orilla."],
+  heroFirst: ["Catch", "Atrape"],
+  heroSecond: ["the Wave", "la ola"],
   heroHelp: ["Someone on the beach might have caught your ride. Find your photos and clips by beach and date.", "Tal vez alguien en la playa grabó su ola. Encuentre sus fotos y videos por playa y fecha."],
   landingCoast: ["Pacific coast, Costa Rica", "Costa del Pacífico, Costa Rica"],
   landingShare: ["Share a capture", "Comparta una captura"],
