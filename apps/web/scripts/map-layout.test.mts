@@ -157,6 +157,13 @@ test("labels: a narrow phone map merges the closest beaches until every label is
   assert.deepEqual(merged.groups.map(({ ids, x, sub }) => [ids, x, sub]), [[["a", "b"], 5, true]]);
   const again = mergeClosest(["c"], merged.groups, { a: { x: 0, y: 0 }, b: { x: 10, y: 0 }, c: { x: 100, y: 0 } });
   assert.deepEqual(again.groups.map(({ ids }) => [...ids].sort()), [["a", "b", "c"]]);
+  // Beaches that keep their buttons (a near view's, an open player's) are never merged: the next closest pair is.
+  const near = mergeClosest(["a", "b", "c"], [], { a: { x: 0, y: 0 }, b: { x: 10, y: 0 }, c: { x: 40, y: 0 } }, ["a"]);
+  assert.deepEqual(near.groups.map(({ ids }) => ids), [["b", "c"]]);
+  assert.deepEqual(mergeClosest(["a", "b"], [], { a: { x: 0, y: 0 }, b: { x: 10, y: 0 } }, ["a", "b"]).groups, []);
+  // Never clean, both kept: the loop gives up with both still beaches of their own.
+  const stuck = mergeUntilClean(["dominical", "uvita"], [], { dominical: { x: 52, y: 232 }, uvita: { x: 235, y: 345 } }, () => ({ clean: false }), ["dominical", "uvita"]);
+  assert.deepEqual([stuck.singles, stuck.groups], [["dominical", "uvita"], []]);
 });
 
 const MAP: Box = { left: 0, top: 0, right: 1238, bottom: 650 };

@@ -104,6 +104,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // The beach the map last moved for to make room for its player, and by how much in all (undone on close).
   const nudged = useRef<{ for: string | null; tries: number; by: Offset }>({ for: null, tries: 0, by: { x: 0, y: 0 } });
   const scrolledFor = useRef<string | null>(null);
+  // The map is on its way into view for a player: the steps after it wait for the final room.
+  const scrolling = useRef(false);
   const [asideFor, setAsideFor] = useState<number | null>(null);
   const [topHeight, setTopHeight] = useState(0);
   const body = useRef<HTMLDivElement>(null);
@@ -196,12 +198,22 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const points = Object.fromEntries(visible.map((point) => [point.id, point]));
   const labelArea = (groups: Group[]): PinArea => ({ ...map.size, margin: EDGE, width: measureLabel, center: true,
     blocked: map.size.w > 0 ? [...controls, ...groups.map(markerBox)] : [] });
-  // A "Near you" tag makes a label wider: the layout reserves room for it.
-  const labelled = (ids: string[]) => beaches.flatMap((beach) => ids.includes(beach.id) && points[beach.id]
-    ? [{ ...points[beach.id], name: matched.includes(beach.id) ? `${beach.name} ${t("landingNearYou")}…` : beach.name }] : []);
-  const { labels, firstClean, ...grouping } = mergeUntilClean(first.singles, first.clusters as Group[], points,
-    (ids, groups) => map.size.w > 0 && ids.length ? layoutLabels(labelled(ids), labelArea(groups), "left")
-      : { placed: {} as Record<string, PinPlacement>, clean: true }, isMini(selection) ? selection?.id : undefined);
+  // A "Near you" tag makes a label wider: the layout reserves room for it. When the tags alone would crowd
+  // the beaches together (a narrow phone, a longer language), the map's labels go without them: the cards
+  // and each button's name still say it.
+  const labelled = (ids: string[], tags: boolean) => beaches.flatMap((beach) => ids.includes(beach.id) && points[beach.id]
+    ? [{ ...points[beach.id], name: tags && matched.includes(beach.id) ? `${beach.name} ${t("landingNearYou")}…` : beach.name }] : []);
+  const layout = (ids: string[], groups: Group[]) => {
+    if (!(map.size.w > 0 && ids.length)) return { placed: {} as Record<string, PinPlacement>, clean: true, tags: true };
+    const tagged = { ...layoutLabels(labelled(ids, true), labelArea(groups), "left"), tags: true };
+    if (tagged.clean || !ids.some((id) => matched.includes(id))) return tagged;
+    const plain = { ...layoutLabels(labelled(ids, false), labelArea(groups), "left"), tags: false };
+    return plain.clean ? plain : tagged;
+  };
+  // The beaches a near or Osa view went to keep their own buttons (they are why the map went there), as
+  // does the beach whose player is open.
+  const kept = [...(target.view === "area" || target.view === "osa" ? target.ids : []), ...(isMini(selection) && selection ? [selection.id] : [])];
+  const { labels, firstClean, ...grouping } = mergeUntilClean(first.singles, first.clusters as Group[], points, layout, kept);
   const singles = beaches.filter(({ id }) => grouping.singles.includes(id));
   const placements: Record<string, PinPlacement> = labels.placed;
   const miniId = onMap && selection && isMini(selection) && placements[selection.id] && !map.moving ? selection.id : null;
@@ -578,6 +590,25 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     // (not while either holds focus), before the player would cover another beach.
     if (compact && questionBox.length && !cardMakesRoom && !focused(card)) { setCardMakesRoom(true); return; }
     if (compact && explicit && bar && !barMakesRoom && !focused(bar)) { setBarMakesRoom(true); return; }
+    // A beach chosen on a map partly scrolled away: the map comes into view first (once), and the steps
+    // below (a move, or covering a neighbour) wait for the room it then has.
+    if (cramped && explicit && scrolledFor.current !== miniId) {
+      setMiniPlace(null);
+      setMiniDeferred(true);
+      scrolledFor.current = miniId;
+      scrolling.current = true;
+      const finish = () => {
+        if (!scrolling.current) return;
+        scrolling.current = false;
+        window.removeEventListener("scrollend", finish);
+        setTick((value) => value + 1);
+      };
+      window.addEventListener("scrollend", finish);
+      setTimeout(finish, 900);
+      frame.scrollIntoView({ block: "nearest", behavior: calm() ? "instant" : "smooth" });
+      return;
+    }
+    if (scrolling.current) { setMiniPlace(null); setMiniDeferred(true); return; }
     // Still no room beside it on a phone: after a tap (never under a resting pointer) the map moves once, as
     // little as it can, so the player fits, clear of the other beaches on the map if possible. No beach
     // is left under the zoom buttons; one may leave the map (the List view and closing the player bring it back).
@@ -600,8 +631,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     };
     // One move per player: the labels may lie differently afterwards, and the steps below take it from there.
     if (nudged.current.for !== miniId) nudged.current = { ...nudged.current, for: miniId, tries: 0 };
-    // (Not while the map is still to be scrolled into view: the room on screen is about to change.)
-    const canMove = compact && explicit && nudged.current.tries < 1 && !(cramped && scrolledFor.current !== miniId);
+    const canMove = compact && explicit && nudged.current.tries < 1;
     if (canMove) {
       nudged.current.tries++;
       const by = move(true);
@@ -1052,7 +1082,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                     }}
                     onPointerLeave={(event) => { entered.current = null; stopHover(); if (event.pointerType === "mouse") scheduleLeave(); }}>
                     {(miniId === beach.id || centred === beach.id) && <span aria-hidden="true">✓ </span>}{beach.name}
-                    {matched.includes(beach.id) ? <span className="landing-near-tag" aria-hidden="true">{t("landingNearYou")}</span> : null}</button>
+                    {matched.includes(beach.id) && labels.tags ? <span className="landing-near-tag" aria-hidden="true">{t("landingNearYou")}</span> : null}</button>
                   {miniId === beach.id && !miniDeferred ? renderMini(beach) : null}
                 </PinSlot>
               ))}
@@ -1078,8 +1108,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                   <p>{failed ? t("landingWeeklyFailed") : beach.clip ? total(beach.clip.shakas) : t("landingWeeklyEmpty")}</p>
                   <div className="landing-nearby-actions">
                     {!failed && beach.clip ? <button type="button" className="secondary" onClick={() => {
+                      // On the map, the player opens on the beach's own pin (a beach in a group comes out of it).
                       const button = section.current?.querySelector<HTMLButtonElement>(`button.landing-map-pin[data-beach="${beach.id}"]`);
-                      if (onMap && button) { originPin.current = button; focusMini.current = true; activate(beach.id, "pinned", true); }
+                      if (onMap && (button || points[beach.id])) { originPin.current = button ?? null; focusMini.current = true; activate(beach.id, "pinned", true); }
                       else activate(beach.id, "list", true);
                     }}>{t("landingPlayNearbyClip")}</button> : null}
                     {failed ? <button type="button" className="secondary" onClick={() => window.location.reload()}>{t("tryAgain")}</button> : null}

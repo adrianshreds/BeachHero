@@ -625,6 +625,55 @@ test("map-world: Allow near the Osa coast frames the beaches found, with cards a
   }
 });
 
+test("map-world: near Dominical on a narrow phone, in either language, each beach found keeps its own button and its player", { timeout: 150_000 }, async (t) => {
+  // Real Google at 390 px (a 339 px map beside a classic scrollbar) showed Dominical and Uvita as one marker
+  // and the card's Play opened nothing: Spanish "Cerca de usted" tags left Uvita's label no room. The near
+  // view's beaches now never merge; crowded tags leave the map's labels (cards and names keep them).
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic narrow near clip", 30);
+  const uvita = await fixtures.publish("uvita", "Synthetic narrow Uvita clip", 1);
+  const touch = await launchTestBrowser(t);
+  const classic = await launchTestBrowser(t, { scrollbars: true });
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const [browser, width, phone] of [[touch, 390, true], [classic, 390, false], [touch, 360, true], [touch, 320, true]] as const) {
+      const context = await browser.newContext({ viewport: { width, height: 844 }, locale: "en-US", isMobile: phone, hasTouch: phone });
+      if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await fakeGoogle(page);
+      await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+      const clips = clipRequests(page);
+      await page.goto(app, { waitUntil: "networkidle" });
+      await settled(page);
+      await page.locator(".landing-ask").getByRole("button", { name: locale === "en" ? "Allow location check" : "Permitir la verificación de ubicación" }).click();
+      await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "area");
+      await settled(page);
+      const where = `${locale} ${width}px${phone ? "" : " with a scrollbar"} (map ${Math.round((await mapFrame(page).boundingBox())!.width)} px)`;
+      assert.equal(await page.locator(".landing-map .landing-cluster").count(), 0, `no marker groups the beaches found, ${where}`);
+      await assertReachable(page, ["dominical", "uvita"], `near, ${where}`);
+      assert.match(await pin(page, "uvita").getAttribute("aria-label") ?? "", locale === "en" ? /Near you/ : /Cerca de usted/);
+      assert.deepEqual(clips, [], "no clip before a choice");
+      const press = (id: string) => phone ? pin(page, id).tap() : pin(page, id).click();
+      await page.locator("[data-nearby='dominical']").getByRole("button", { name: locale === "en" ? "Play clip" : "Reproducir video", exact: true }).click();
+      await miniIs(page, "Playa Dominical", dominical);
+      await assertPlayerClear(page, "dominical", where);
+      await assertReachable(page, ["uvita"], `with Dominical open, ${where}`);
+      await press("uvita");
+      await miniIs(page, "Playa Uvita", uvita);
+      await assertPlayerClear(page, "uvita", where);
+      await assertReachable(page, ["dominical"], `with Uvita open, ${where}`);
+      await press("dominical");
+      await miniIs(page, "Playa Dominical", dominical);
+      await assertReachable(page, ["uvita"], `with Dominical open again, ${where}`);
+      t.diagnostic(`near ${where}: two buttons, card Play, Uvita and back`);
+      if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/near-${locale}-${width}${phone ? "" : "-scrollbar"}.png` });
+      await context.close();
+    }
+  }
+});
+
 test("HERO-9: a pending location never overrides the visitor, and the weekly read can fail safely", { timeout: 65_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);

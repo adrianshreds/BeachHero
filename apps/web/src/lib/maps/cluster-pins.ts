@@ -44,7 +44,10 @@ export const inCostaRica = ({ lat, lng }: { lat: number; lng: number }) =>
 // zooms in to its beaches (UI-SPEC 3.3: a second press is acceptable on a phone). `points` are the
 // beaches' screen points.
 export type Group = Cluster & { sub?: boolean };
-export function mergeClosest(singles: string[], groups: Group[], points: Record<string, { x: number; y: number }>, keep?: string) {
+// `keep`: beaches that keep their own buttons whatever the crowding (an open player's, a near view's).
+export function mergeClosest(singles: string[], groups: Group[], points: Record<string, { x: number; y: number }>,
+  keep: string | readonly string[] = []) {
+  const kept = typeof keep === "string" ? [keep] : keep;
   const items: Group[] = [...singles.map((id) => ({ ids: [id], x: points[id].x, y: points[id].y })), ...groups];
   let best: [number, number] | null = null;
   let shortest = Infinity;
@@ -52,8 +55,7 @@ export function mergeClosest(singles: string[], groups: Group[], points: Record<
     for (let b = a + 1; b < items.length; b++) {
       // Two groups never merge: at least one side is a beach with its own label.
       if (items[a].ids.length > 1 && items[b].ids.length > 1) continue;
-      // The beach whose player is open keeps its own button.
-      if (keep && (items[a].ids.includes(keep) || items[b].ids.includes(keep))) continue;
+      if (kept.some((id) => items[a].ids.includes(id) || items[b].ids.includes(id))) continue;
       const distance = Math.hypot(items[a].x - items[b].x, items[a].y - items[b].y);
       if (distance < shortest) { shortest = distance; best = [a, b]; }
     }
@@ -75,7 +77,7 @@ export function mergeClosest(singles: string[], groups: Group[], points: Record<
 // Merges the closest markers until `layout` says every label is clean, or until no merge is left to
 // make (a lone beach whose label cannot be placed keeps its button; the loop never repeats a layout).
 export function mergeUntilClean<L extends { clean: boolean }>(singles: string[], groups: Group[],
-  points: Record<string, { x: number; y: number }>, layout: (singles: string[], groups: Group[]) => L, keep?: string) {
+  points: Record<string, { x: number; y: number }>, layout: (singles: string[], groups: Group[]) => L, keep: string | readonly string[] = []) {
   let grouping = { singles, groups };
   let labels = layout(singles, groups);
   const firstClean = labels.clean;
