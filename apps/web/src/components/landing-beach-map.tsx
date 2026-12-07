@@ -191,6 +191,36 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
 
   useRescueFocus(map.status === "failed", title);
 
+  // When the map fails after it was on the page (Google refuses the key or never draws), the list takes its
+  // place. The section never gets shorter, and when the list needs more room while the gallery below is on
+  // screen the page scrolls by that much, so a tap on its way to the gallery keeps its target. The browser's
+  // own scroll anchoring may already have done it: only what is still off is made up.
+  const lastHeight = useRef(0);
+  const lastScroll = useRef(0);
+  useEffect(() => {
+    const read = () => { lastScroll.current = window.scrollY; };
+    read();
+    window.addEventListener("scroll", read, { passive: true });
+    return () => window.removeEventListener("scroll", read);
+  }, []);
+  useLayoutEffect(() => {
+    if (!unavailable && section.current) lastHeight.current = section.current.getBoundingClientRect().height;
+  });
+  useLayoutEffect(() => {
+    const element = section.current;
+    if (!element) return;
+    if (!unavailable || lastHeight.current === 0) {
+      element.style.minHeight = "";
+      return;
+    }
+    element.style.minHeight = `${lastHeight.current}px`;
+    const anchored = window.scrollY - lastScroll.current;
+    const box = element.getBoundingClientRect();
+    const moved = box.height - lastHeight.current - anchored;
+    const bottomBefore = box.top + anchored + lastHeight.current;
+    if (Math.abs(moved) >= 0.5 && bottomBefore < window.innerHeight) window.scrollBy({ top: moved, behavior: "instant" });
+  }, [unavailable]);
+
   useEffect(() => {
     const element = video.current;
     if (!clipId || !shouldPlay || !element) return;
@@ -767,7 +797,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     ? t("landingBeachPin", { beach: panelBeach.name, state: t("landingClipUnavailable") })
     : panelBeach && clip ? t(playback, { beach: panelBeach.name })
     : panelBeach ? t("landingBeachPin", { beach: panelBeach.name, state: t("landingWeeklyEmpty") }) : t("landingSelectPin");
-  const previewHidden = (onMap && (showCard || nearbyCards.length > 0)) || (!onMap && nearbyCards.length > 0 && !panelBeach);
+  // On the map the idle preview text waits until the question is answered (or known answered), so the card
+  // appearing when the map is ready does not move the page under a finger.
+  const previewHidden = (onMap && (asked !== true || showCard || nearbyCards.length > 0)) || (!onMap && nearbyCards.length > 0 && !panelBeach);
   const centred = matched[0];
 
   const clusterNames = (ids: string[], sub = false) => {

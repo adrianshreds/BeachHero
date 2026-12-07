@@ -636,8 +636,14 @@ test("HERO-10: the beach list replaces the map, with a message, if Google is blo
   await fakeGoogle(refused);
   await refused.goto(app, { waitUntil: "networkidle" });
   await cluster(refused).waitFor();
+  // The list takes the map's place without moving the gallery on screen, so a tap on its way keeps its target.
+  await refused.locator("#latest-heading").evaluate((heading) => window.scrollTo({ top: heading.getBoundingClientRect().top + scrollY - 300, behavior: "instant" }));
+  const gallery = () => refused.locator("#latest-heading").evaluate((heading) => Math.round(heading.getBoundingClientRect().top));
+  const before = await gallery();
   await refused.evaluate(() => window.gm_authFailure?.());
   await refused.getByText(UNAVAILABLE, { exact: true }).waitFor();
+  const after = await gallery();
+  assert.ok(Math.abs(after - before) <= 1, `the gallery stays where it was on screen when the map fails (${before} → ${after})`);
   assert.equal(await refused.locator(".landing-map-list button").count(), 5);
   assert.equal(await refused.locator(".landing-map").count(), 0);
   assert.equal(await question(refused).count(), 0);
