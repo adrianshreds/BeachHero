@@ -9,11 +9,14 @@ export function localUrl(envName: string) {
   return loopbackOrigin(value, envName);
 }
 
-export async function launchTestBrowser(t: TestContext) {
+// `scrollbars` keeps the classic 15 px scrollbar that headless Chromium hides by default, as a desktop window
+// or an Android browser shows it: the page then has less room than the viewport that media queries see.
+export async function launchTestBrowser(t: TestContext, { scrollbars = false } = {}) {
   // The browser gets the test process's environment without anything secret-looking in it.
   const browserEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     !/(SECRET|PASSWORD|TOKEN|_KEY|DB_URL|DATABASE_URL)/i.test(name)));
-  const browser = await chromium.launch({ channel: "chromium", args: ["--lang=en-US"], env: browserEnv });
+  const browser = await chromium.launch({ channel: "chromium", args: ["--lang=en-US"], env: browserEnv,
+    ...(scrollbars ? { ignoreDefaultArgs: ["--hide-scrollbars"] } : {}) });
   t.after(() => browser.close());
   return browser;
 }

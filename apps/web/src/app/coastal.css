@@ -32,9 +32,9 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   border-bottom: 1px solid var(--coastal-line);
   background: var(--coastal-paper);
 }
-@media (max-width: 380px) {
-  .coastal-header { flex-wrap: wrap; }
-}
+/* The brand and the controls share a row only while both fit. Media queries cannot say that: a classic
+   scrollbar takes 15 px from the page but not from the viewport they measure, so the controls wrap instead. */
+.coastal-header { flex-wrap: wrap; }
 .coastal-brand { display: flex; align-items: center; min-height: 44px; }
 .coastal-brand img { display: block; width: clamp(108px, 34.6vw, 164px); height: auto; }
 .coastal-account {
@@ -101,7 +101,13 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   width: 100%;
   max-width: 1200px;
   margin-inline: auto;
-  padding: 20px var(--coastal-space) calc(112px + env(safe-area-inset-bottom));
+  padding: 20px var(--coastal-space);
+}
+
+/* The phone navigation is fixed to the bottom of the screen and the site footer comes after the content,
+   so the footer carries the room for it: scrolled to the end, its link sits above the bar. */
+body:has(> main > .coastal[data-guest]) > footer.site-footer {
+  padding-bottom: calc(112px + env(safe-area-inset-bottom));
 }
 
 .coastal-heading,
@@ -253,6 +259,7 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   .coastal-navigation img,
   .coastal-navigation a[aria-current] { box-shadow: none; }
   .coastal[data-guest] .coastal-content { grid-area: content; padding: 32px; }
+  body:has(> main > .coastal[data-guest]) > footer.site-footer { padding-bottom: 2rem; }
   .coastal-heading { margin-bottom: 28px; }
   .coastal-columns { grid-template-columns: minmax(0, 1.43fr) minmax(0, 1fr); gap: 32px; }
   .coastal-results { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }

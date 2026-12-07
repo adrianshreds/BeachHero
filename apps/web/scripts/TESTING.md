@@ -8,7 +8,7 @@ for media and the real application. Synthetic data only. Nothing here touches a 
 | Unit tests | `npm test` | No stack. |
 | SQL policies | `npm run test:db` | |
 | End-to-end (database, files, app routes) | `npm run test:integration` | `scripts/hostinger.integration.mts` is the model for a new suite: `startStack`, `startApp`, `stack.signIn`, `stack.db.*`, `stack.store`, `stack.operator` from `scripts/lib/stack.mts`. |
-| Browser (Playwright, 7 suites) | `npm run build && npm run test:browser` | `scripts/lib/browser-stack.mts` starts the stack, the app with a synthetic Maps key and a test-only fault preload (`db-fault.mjs`), and a local SMTP inbox (`plain-inbox.mts`). Google is always the stand-in in `fake-google-maps.mts`. |
+| Browser (Playwright, 8 suites) | `npm run build && npm run test:browser` | `scripts/lib/browser-stack.mts` starts the stack, the app with a synthetic Maps key and a test-only fault preload (`db-fault.mjs`), and a local SMTP inbox (`plain-inbox.mts`). Google is always the stand-in in `fake-google-maps.mts`. |
 | Legacy media backfill | `node --experimental-strip-types scripts/legacy-backfill.integration.mts` | Covers `scripts/backfill-public-media.mts`. |
 
 `node scripts/require-all-tests.mts <script>` runs one npm script and fails if any test was skipped. Use it for every
