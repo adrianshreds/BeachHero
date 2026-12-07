@@ -1,0 +1,13 @@
+Su código para ingresar a BeachHero
+
+Ingresar a BeachHero:
+https://beachhero.test/auth/callback?token=synthetic-token&browser=synthetic-proof
+
+Este enlace y este código solo son válidos durante los próximos 5 minutos. Si el enlace no funciona, puede usar directamente el código de verificación:
+
+K7M2QXH9
+
+Si usted no lo solicitó, puede ignorar este correo.
+Preguntas de privacidad: hello@beachhero.app
+
+BeachHero
