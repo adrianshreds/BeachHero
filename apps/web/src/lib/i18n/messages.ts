@@ -467,7 +467,6 @@ export const messages = {
   checkInPrivacy: ["Only the totals are shown. Your check-in ends after {duration}, or when you check out.", "Solo se muestran los totales. Su registro vence después de {duration} o cuando retire su presencia."],
   checkInDuration: ["How long are you staying?", "¿Cuánto tiempo se quedará?"],
   timeLeft: ["Time left: {time}", "Tiempo restante: {time}"],
-  checkInEnded: ["Your check-in has ended. Updating…", "Su registro terminó. Actualizando…"],
   checkingOut: ["Checking out…", "Retirando su presencia…"],
   checkOut: ["Check out", "Retirar su presencia"],
   checkInFailed: ["That did not save. Your count has not changed. Try again.", "No se guardó el registro. El total sigue igual. Intente de nuevo."],

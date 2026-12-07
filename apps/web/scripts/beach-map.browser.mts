@@ -912,3 +912,114 @@ test("HERO-5 timers: pick 1–4 or 1–8 hours by phone and keyboard, count down
   await es.getByRole("status").filter({ hasText: "Su presencia no está registrada en ninguna playa." }).waitFor();
   assert.equal(saved(), "");
 });
+
+// The device's date and time run six minutes fast; performance.now() (monotonic) is left alone, as on a real device.
+function fastDeviceClock() {
+  const offset = 6 * 60_000;
+  const RealDate = Date;
+  class FastDate extends RealDate {
+    constructor(...args: unknown[]) {
+      if (args.length === 0) super(RealDate.now() + offset);
+      else super(...(args as [string]));
+    }
+    static now() { return RealDate.now() + offset; }
+  }
+  globalThis.Date = FastDate as DateConstructor;
+}
+
+test("HERO-5 timers: a fast device clock neither ends the countdown early nor keeps asking; it still ends on time", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const { sql } = fixtures();
+  const browser = await launchTestBrowser(t);
+  const { page, accountId } = await signedInPage(browser, fastDeviceClock);
+  const region = page.getByRole("region", { name: "Your session" });
+  const status = region.getByRole("status");
+  const refreshes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "GET" && request.headers().rsc === "1" && new URL(request.url()).pathname === "/map") refreshes.push(request.url());
+  });
+
+  await page.goto(`${app}/map?beach=uvita`);
+  const skew = await page.evaluate(() => Date.now() - (performance.timeOrigin + performance.now()));
+  assert.ok(skew > 5 * 60_000, `the device clock is fast by ${skew} ms`);
+  await region.getByRole("button", { name: "Check in at Playa Uvita", exact: true }).tap();
+  await status.filter({ hasText: "You are counted at Playa Uvita as surfing until" }).waitFor();
+
+  // Two minutes left in the database. The device thinks the expiry passed four minutes ago.
+  sql("update beachhero_private.beach_check_ins set expires_at = clock_timestamp() + interval '2 minutes' where account_id = :'id';", { id: accountId });
+  await page.reload();
+  await region.getByText("Time left: 2 minutes", { exact: true }).waitFor();
+  refreshes.length = 0;
+  await page.waitForTimeout(8_000);
+  assert.equal(await region.getByText("Time left: 2 minutes", { exact: true }).count(), 1, "still counting down from the server's answer");
+  assert.ok(await status.filter({ hasText: "You are counted at Playa Uvita" }).count(), "the status stays active");
+  assert.equal(await region.getByRole("button", { name: "Check out", exact: true }).count(), 1);
+  assert.equal(await region.getByText(/ended/i).count(), 0, "nothing says it ended");
+  assert.deepEqual(refreshes, [], "no early or repeated expiry checks");
+
+  // A real end, five seconds away: the page still finds it on time, with one check.
+  sql("update beachhero_private.beach_check_ins set expires_at = clock_timestamp() + interval '5 seconds' where account_id = :'id';", { id: accountId });
+  await page.reload();
+  await region.getByText("Time left: 1 minute", { exact: true }).waitFor();
+  refreshes.length = 0;
+  await page.waitForTimeout(2_000);
+  assert.ok(await status.filter({ hasText: "You are counted at Playa Uvita" }).count(), "still active before the database's expiry");
+  await status.filter({ hasText: "You are not counted at any beach." }).waitFor({ timeout: 15_000 });
+  assert.ok(refreshes.length >= 1 && refreshes.length <= 2, `${refreshes.length} checks around the expiry`);
+  assert.equal(await region.getByRole("button", { name: "Check out", exact: true }).count(), 0);
+});
+
+test("HERO-5 timers: a refresh that removes a focused Check out keeps focus in the panel, and never takes it from elsewhere", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const { sql } = fixtures();
+  const browser = await launchTestBrowser(t);
+  const { page, accountId } = await signedInPage(browser);
+  const region = page.getByRole("region", { name: "Your session" });
+  const status = region.getByRole("status");
+  const checkout = region.getByRole("button", { name: "Check out", exact: true });
+  const hours = region.getByLabel("How long are you staying?");
+  const focused = () => page.evaluate(() => {
+    const element = document.activeElement;
+    return !element || element === document.body ? "body" : element.getAttribute("role") ?? element.tagName.toLowerCase();
+  });
+  // Ended elsewhere (another device, or the database), long before this page's own expiry timer.
+  const endedElsewhere = () => sql("delete from beachhero_private.beach_check_ins where account_id = :'id';", { id: accountId });
+  // What the page does when it comes back into view (the minute poll calls the same refresh).
+  const backInView = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const checkIn = async () => {
+    await region.getByRole("button", { name: /^(Check in at|Update or renew at) Santa Teresa$/ }).tap();
+    await status.filter({ hasText: "You are counted at Santa Teresa" }).waitFor();
+    await page.waitForFunction(() => !document.querySelector('button[aria-disabled="true"]'));
+  };
+
+  await page.goto(`${app}/map?beach=santa-teresa`);
+  await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
+
+  // Focus waits on Check out, by keyboard: the refresh removes it, focus continues from the status.
+  await checkIn();
+  await region.getByText("Time left: 2 hours", { exact: true }).waitFor();
+  await checkout.focus();
+  endedElsewhere();
+  await backInView();
+  await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
+  assert.equal(await checkout.count(), 0);
+  assert.equal(await focused(), "status");
+
+  // The person had moved on to the duration picker: focus stays there.
+  await checkIn();
+  await checkout.focus();
+  await hours.focus();
+  endedElsewhere();
+  await backInView();
+  await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
+  assert.equal(await focused(), "select", "focus is not taken from another control");
+
+  // Focus on another control the whole time: untouched.
+  await checkIn();
+  const locate = page.getByRole("button", { name: "Use my location to suggest a beach", exact: true });
+  await locate.focus();
+  endedElsewhere();
+  await backInView();
+  await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
+  assert.equal(await locate.evaluate((button) => button === document.activeElement), true);
+});

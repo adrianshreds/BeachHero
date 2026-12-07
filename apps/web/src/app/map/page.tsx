@@ -24,6 +24,12 @@ type Props = { searchParams: Promise<{ beach?: string | string[] }> };
 // lifetime_minutes is the legacy default for the old two-argument check-in; durations are now chosen per check-in.
 type Totals = { beach_id: string; surfing: number; filming: number; lifetime_minutes: number };
 
+// The time left as the server sees it when the page is made. The browser counts it down on its own monotonic
+// clock, so a device whose date or time is wrong neither ends the countdown early nor keeps asking again.
+function timeLeftFrom(expiresAt: string) {
+  return { remainingMs: Math.max(0, Date.parse(expiresAt) - Date.now()), checkedAt: Date.now() };
+}
+
 export default async function MapPage({ searchParams }: Props) {
   const locale = await getLocale();
   const t = translations(locale);
@@ -49,7 +55,7 @@ export default async function MapPage({ searchParams }: Props) {
   const row = (mine?.data as { beach_id: string; activity: Activity; expires_at: string }[] | null)?.[0];
   const checkIn: CheckIn | null = row ? {
     beachId: row.beach_id, beachName: beaches.find((b) => b.id === row.beach_id)?.name ?? row.beach_id,
-    activity: row.activity, expiresAt: row.expires_at,
+    activity: row.activity, expiresAt: row.expires_at, ...timeLeftFrom(row.expires_at),
   } : null;
 
   const pins: MapPin[] = beaches.flatMap(({ id, name }) =>

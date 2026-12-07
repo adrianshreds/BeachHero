@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-  CHECK_IN_MAX_HOURS, DEFAULT_CHECK_IN_HOURS, hourChoices, hoursForActivity, minutesLeft, parseCheckInHours,
+  CHECK_IN_MAX_HOURS, DEFAULT_CHECK_IN_HOURS, EXPIRY_RECHECK_MS, expiryCheckDelay, hourChoices, hoursForActivity, minutesLeft,
+  parseCheckInHours,
 } from "../src/lib/check-in-hours.ts";
 import { formatDuration, formatHoursMinutes } from "../src/lib/i18n/messages.ts";
 
@@ -35,14 +36,20 @@ test("the server accepts only whole hours within the role's limit", () => {
   for (const value of [null, undefined, 2, ["2"], {}]) assert.equal(parseCheckInHours("filming", value), null);
 });
 
-test("time left counts whole minutes up from the database expiry, and is 0 once it has passed", () => {
-  const now = Date.parse("2026-12-07T10:00:00Z");
-  assert.equal(minutesLeft("2026-12-07T18:00:00Z", now), 480, "a fresh 8-hour check-in shows 8 hours");
-  assert.equal(minutesLeft("2026-12-07T11:59:00.500Z", now), 120);
-  assert.equal(minutesLeft("2026-12-07T10:00:01Z", now), 1);
-  assert.equal(minutesLeft("2026-12-07T10:00:00Z", now), 0);
-  assert.equal(minutesLeft("2026-12-07T09:59:00Z", now), 0);
-  assert.equal(minutesLeft("not a date", now), 0);
+test("time left counts whole minutes up, and is 0 once it has run out", () => {
+  assert.equal(minutesLeft(8 * 3_600_000), 480, "a fresh 8-hour check-in shows 8 hours");
+  assert.equal(minutesLeft(119 * 60_000 + 500), 120);
+  assert.equal(minutesLeft(90_000), 2);
+  assert.equal(minutesLeft(1_000), 1);
+  for (const none of [0, -1, -600_000, NaN, Infinity * -1]) assert.equal(minutesLeft(none), 0);
+});
+
+test("the server is asked again just after the time left, and only every few seconds once none is left", () => {
+  assert.equal(expiryCheckDelay(120_000), 120_500);
+  assert.equal(expiryCheckDelay(1), 501);
+  for (const none of [0, -1, -360_000, NaN]) assert.equal(expiryCheckDelay(none), EXPIRY_RECHECK_MS);
+  assert.equal(EXPIRY_RECHECK_MS, 5_000);
+  assert.equal(expiryCheckDelay(40 * 86_400_000), 2 ** 31 - 1, "never beyond what setTimeout can wait");
 });
 
 test("durations read naturally in English and Costa Rican Spanish", () => {
