@@ -52,8 +52,21 @@ test("deployment units run the same node the runbook installs, and match the app
     assert.match(text, /^ExecStart=\/usr\/local\/bin\/node /m, `${name} must use /usr/local/bin/node`);
     assert.doesNotMatch(text, /\/usr\/bin\/node/, name);
   }
+  for (const name of readdirSync(units).filter((file) => file.endsWith(".service"))) {
+    const text = readFileSync(join(units, name), "utf8");
+    assert.doesNotMatch(text, /root:beachhero|0640/, `${name}: media-sweep.env stays root:root 0600`);
+  }
   const expiry = readFileSync(join(units, "beachhero-draft-expiry.service"), "utf8");
+  assert.match(expiry, /^TimeoutStartSec=30min$/m, "a stuck draft run ends and alerts instead of blocking later runs");
   assert.ok(expiry.includes(`--older-than-hours ${DRAFT_RETENTION_DAYS * 24}`), "the timer's window is the 7 days the privacy text states");
+  const published = readFileSync(join(units, "beachhero-media-expiry.service"), "utf8");
+  assert.match(published, /^ExecStart=\/usr\/local\/bin\/node --experimental-strip-types scripts\/media-expiry\.mts --apply --limit 50 --max-items 500$/m, "the tripwire size comes from the env file (default 10)");
+  assert.doesNotMatch(published, /^ExecStart=.*--accept-due/m, "the tripwire override is for hand runs only");
+  assert.match(published, /^TimeoutStartSec=30min$/m, "a stuck run ends and alerts instead of blocking later runs");
+  assert.doesNotMatch(published, /^Environment=.*BEACHHERO_MEDIA_EXPIRY/m, "the kill switch lives only in the env file, so the unit can never force deletion");
+  assert.match(published, /^EnvironmentFile=\/etc\/beachhero\/media-sweep\.env$/m);
+  const timers = ["beachhero-draft-expiry.timer", "beachhero-media-expiry.timer"].map((name) => readFileSync(join(units, name), "utf8").match(/^OnCalendar=(.+)$/m)?.[1]);
+  assert.notEqual(timers[0], timers[1], "the two expiry jobs do not start together");
 });
 
 test("the migration tool never takes the database URL from the command line", async () => {

@@ -9,7 +9,7 @@ OnFailure=beachhero-alert@%n.service
 Type=oneshot
 User=beachhero
 Group=beachhero
-# /etc/beachhero/media-sweep.env (root:beachhero, mode 0640) holds BEACHHERO_SWEEP_DB_URL, the bh_sweep login.
+# /etc/beachhero/media-sweep.env (root:root, mode 0600; systemd reads it as root, do not loosen it) holds BEACHHERO_SWEEP_DB_URL, the bh_sweep login.
 EnvironmentFile=/etc/beachhero/media-sweep.env
 Environment=BEACHHERO_MEDIA_ROOT=/var/lib/beachhero/media
 WorkingDirectory=/opt/beachhero/current/apps/web
@@ -23,3 +23,5 @@ ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 UMask=0077
+# a stuck run ends (and alerts) instead of blocking the next day's run
+TimeoutStartSec=30min

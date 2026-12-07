@@ -16,6 +16,7 @@ import { getViewer } from "@/lib/auth";
 import { loginPath } from "@/lib/auth-links";
 import { formatDate } from "@/lib/beaches";
 import { mediaUrlError } from "@/lib/media/errors";
+import { expiryDay, formatExpiryDate } from "@/lib/media/expiry";
 import { MAX_CAPTION, REPORT_REASONS, isUuid } from "@/lib/media/rules";
 
 type Props = {
@@ -33,6 +34,9 @@ type Row = {
   status: "draft" | "published" | "hidden";
   hidden_reason?: string | null;
   deleting_at?: string | null;
+  expires_at?: string | null;
+  /** By the database clock. Only the owner and moderators can still read an expired row. */
+  expired?: boolean;
 };
 
 const REPORT_MESSAGES: Record<string, { key: MessageKey; error?: boolean }> = {
@@ -60,8 +64,8 @@ export default async function MediaPage({ params, searchParams }: Props) {
   if (!isUuid(id)) notFound();
 
   const { db, user, isModerator } = await getViewer();
-  const { data } = await db.query<Record<string, unknown> & { id: string; beach_id: string; captured_on: string; kind: string; caption: string | null; status: string; deleting_at: string | null }>(
-    "select id, beach_id, captured_on, kind, caption, status, deleting_at from public.media where id = $1", [id],
+  const { data } = await db.query<Record<string, unknown> & { id: string; beach_id: string; captured_on: string; kind: string; caption: string | null; status: string; deleting_at: string | null; expires_at: string | null; expired: boolean }>(
+    "select id, beach_id, captured_on, kind, caption, status, deleting_at, expires_at, coalesce(expires_at <= now(), false) as expired from public.media where id = $1", [id],
   ).then((r) => ({ data: r.data?.[0] ?? null }));
   // A published capture without a validated public rendition is not readable as a
   // row by visitors. Its id still answers with the same "being prepared" notice
@@ -99,13 +103,20 @@ export default async function MediaPage({ params, searchParams }: Props) {
 
   const isOwner = Boolean(user && item.is_owner);
   const deleting = Boolean(item.deleting_at);
+  // Past its expiry date and not yet deleted by the daily job: only the owner and moderators
+  // still read the row, and they get no player, download, credit, reactions or reports.
+  const expired = Boolean(item.expired) && item.status !== "draft";
+  const removing = deleting || expired;
   // Only owners and moderators can read such a row; they see the notice too, and
   // keep their own controls, but no player, image, download, credit or reactions.
-  const preparing = Boolean(user && item.status === "published" && !deleting && await awaitingCopy());
+  const preparing = Boolean(user && item.status === "published" && !removing && await awaitingCopy());
+  // The last day it is available, in Costa Rica.
+  const untilText = item.status !== "draft" && !removing ? formatExpiryDate(item.expires_at, locale) : null;
+  const until = untilText ? <time key="date" dateTime={expiryDay(item.expires_at) ?? undefined}>{untilText}</time> : null;
   const [{ data: beach }, credit] = await Promise.all([
     db.query<{ name: string }>("select name from public.beaches where id = $1", [item.beach_id])
       .then((r) => ({ data: r.data?.[0] ?? null })),
-    item.status === "published" && !deleting && !preparing ? captureProfileCredit(db, id) : null,
+    item.status === "published" && !removing && !preparing ? captureProfileCredit(db, id) : null,
   ]);
   let alreadyReported = false;
   if (user && !isOwner && item.status === "published") {
@@ -114,7 +125,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
   }
 
   let shaka = null;
-  if (item.status === "published" && !deleting && !preparing) {
+  if (item.status === "published" && !removing && !preparing) {
     const { data: summary, error } = await db
       .rpc("capture_shakas", { p_media_id: id })
       .maybeSingle<ShakaSummary>();
@@ -127,7 +138,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
   const modMsg = messageForCode(MOD_MESSAGES, query.mod);
   const gallery = `/gallery?beach=${encodeURIComponent(item.beach_id)}&date=${item.captured_on}`;
   const beachName = beach?.name ?? item.beach_id;
-  const preview = !deleting && !preparing && (item.status !== "hidden" || isModerator) ? (
+  const preview = !removing && !preparing && (item.status !== "hidden" || isModerator) ? (
     <div className="viewer">
       {item.kind === "photo" ? (
         <img src={src} alt={title} />
@@ -150,6 +161,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
             <div>
               <h2 id="footage-title">{title}</h2>
               <p>{beachName} · {formatDate(item.captured_on, locale)}</p>
+              {until && item.status === "published" ? <p className="muted">{messageParts(t("availableUntil"), { date: until })}</p> : null}
             </div>
             {credit ? <PublisherCredit credit={credit} captureId={id} /> : null}
             {shaka}
@@ -158,6 +170,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
             <Link className="button coastal-button" href={loginPath(`/media/${id}`)} prefetch={false}>
               {t("downloadSignIn")}
             </Link>
+            {until && item.status === "published" ? <p className="muted">{messageParts(t("keepGuest"), { date: until })}</p> : null}
             <Link className="button secondary coastal-button" href={gallery}>{t("backToResults")}</Link>
             <section className="panel coastal-help coastal-report" aria-labelledby="guest-report-heading">
               <h2 id="guest-report-heading">{t("report")}</h2>
@@ -179,6 +192,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
       <header className="coastal-heading">
         <h1>{title}</h1>
         <p>{item.kind === "clip" ? t("clip") : t("photo")} · {beachName} · {formatDate(item.captured_on, locale)}</p>
+        {until && !isOwner && item.status === "published" ? <p className="muted">{messageParts(t("availableUntil"), { date: until })}</p> : null}
       </header>
       <div className="coastal-columns">
         <div className="coastal-detail">
@@ -203,6 +217,13 @@ export default async function MediaPage({ params, searchParams }: Props) {
             </section>
           ) : null}
 
+          {expired && !deleting ? (
+            <section className="panel error" role="status" aria-labelledby="removing-heading">
+              <h2 id="removing-heading">{t("beingRemoved")}</h2>
+              <p>{t("deletingHelp")}</p>
+            </section>
+          ) : null}
+
           {item.status === "draft" && !deleting ? (
             <p className="notice">{t("draftVisibility")}</p>
           ) : null}
@@ -224,8 +245,11 @@ export default async function MediaPage({ params, searchParams }: Props) {
           <Link className="button secondary coastal-button" href={gallery}>{t("backToResults")}</Link>
         </div>
         <div className="coastal-side-stack">
-          {item.status === "published" && !deleting && !preparing ? (
+          {item.status === "published" && !removing && !preparing ? (
             <a className="button coastal-button" href={`${src}?download=1`}>{t(item.kind === "photo" ? "downloadPhoto" : "downloadClip")}</a>
+          ) : null}
+          {until && !isOwner && item.status === "published" && !preparing ? (
+            <p className="muted">{messageParts(t("keepSignedIn"), { date: until })}</p>
           ) : null}
 
           {isOwner && item.status === "draft" && !deleting ? (
@@ -238,7 +262,8 @@ export default async function MediaPage({ params, searchParams }: Props) {
           {isOwner && !deleting ? (
             <section className="panel" aria-labelledby="owner-heading">
               <h2 id="owner-heading">{t("yourUpload")}</h2>
-              {item.status !== "hidden" ? (
+              {until ? <p className="muted">{messageParts(t("removedOn"), { date: until })}</p> : null}
+              {expired ? null : item.status !== "hidden" ? (
                 <form className="stack" action={updateCaptionAction}>
                   <input type="hidden" name="id" value={id} />
                   <label>
@@ -261,7 +286,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
             </section>
           ) : null}
 
-          {item.status === "published" && !isOwner && !preparing ? (
+          {item.status === "published" && !isOwner && !preparing && !removing ? (
             <section className="panel" aria-labelledby="report-heading">
               <h2 id="report-heading">{t("report")}</h2>
               {reportMsg ? (
@@ -307,10 +332,10 @@ export default async function MediaPage({ params, searchParams }: Props) {
                   {t(modMsg.key)}
                 </p>
               ) : null}
-              {item.status === "published" && !deleting ? (
+              {item.status === "published" && !removing ? (
                 <HideForm mediaId={id} back="media" />
               ) : (
-                <p className="muted">{t("moderationStatus", { status: t(deleting ? "statusBeingDeleted" : mediaStatuses[item.status]) })}</p>
+                <p className="muted">{t("moderationStatus", { status: t(removing ? "statusBeingDeleted" : mediaStatuses[item.status]) })}</p>
               )}
             </section>
           ) : null}

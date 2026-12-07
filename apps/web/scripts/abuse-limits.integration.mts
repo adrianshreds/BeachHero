@@ -362,5 +362,10 @@ test("/privacy tells visitors what is kept, who else sees it, and where to write
   assert.match(html, /href="https:\/\/policies\.google\.com\/privacy"/);
   assert.match(html, /user-agent/);
   assert.match(html, /days after you start them/);
-  assert.equal(/\b\d+\s*(days|weeks|months)\b[^<]{0,40}backups?/i.test(html), false, "no backup retention number is promised");
+  // The only backup period promised is the confirmed upper bound, BACKUP_RETENTION_DAYS (30).
+  const near = [...html.matchAll(/\b(\d+)\s*(?:days|weeks|months)\b[^<]{0,60}backups?|backups?[^<]{0,60}?\b(\d+)\s*(?:days|weeks|months)\b/gi)];
+  assert.ok(near.length > 0, "the backup period is stated");
+  assert.deepEqual([...new Set(near.map((m) => m[1] ?? m[2]))], ["30"], "no backup period other than 30 days is promised");
+  assert.match(html, /copies may remain in our server backups for up to 30 days after deletion/);
+  assert.match(html, /copies in backups disappear within 30 days/);
 });

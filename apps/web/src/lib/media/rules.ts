@@ -12,6 +12,12 @@ export function uploadByteLimit(kind: MediaKind) {
 export const MAX_CLIP_SECONDS = 20;
 /** Drafts nobody published are deleted this many days after they were started (deploy/media draft-expiry timer). */
 export const DRAFT_RETENTION_DAYS = 7;
+/** Published captures are deleted this many days after publication (deploy/media media-expiry timer). For copy only:
+ *  the database (beachhero_private.upload_limits.published_retention_days, public.media.expires_at) decides. */
+export const PUBLISHED_RETENTION_DAYS = 30;
+/** The longest any backup keeps a deleted capture (Hostinger: 2 daily + 2 weekly VPS backups, about 2 weeks;
+ *  pgBackRest: up to 4 fulls within 28 days). Stated on /privacy as an upper bound. */
+export const BACKUP_RETENTION_DAYS = 30;
 export const MAX_CAPTION = 280;
 
 const TYPES: Record<string, { kind: MediaKind; ext: string }> = {

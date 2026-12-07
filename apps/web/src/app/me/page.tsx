@@ -1,13 +1,14 @@
 import { pageTitle } from "@/lib/i18n/page-title";
 import { getLocale } from "@/lib/i18n/server";
-import { mediaStatuses, translations } from "@/lib/i18n/messages";
+import { mediaStatuses, messageParts, translations } from "@/lib/i18n/messages";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { deleteMediaAction, publishFormAction } from "@/app/actions/media";
 import { getViewer } from "@/lib/auth";
 import { formatDate } from "@/lib/beaches";
 import { mediaUrlError } from "@/lib/media/errors";
-import { DRAFT_RETENTION_DAYS } from "@/lib/media/rules";
+import { expiresSoon, expiryDay, formatExpiryDate } from "@/lib/media/expiry";
+import { DRAFT_RETENTION_DAYS, PUBLISHED_RETENTION_DAYS } from "@/lib/media/rules";
 
 type Props = { searchParams: Promise<{ error?: string; deleted?: string }> };
 
@@ -20,6 +21,9 @@ type Row = {
   caption: string | null;
   status: "draft" | "published" | "hidden";
   deleting_at: string | null;
+  /** Set once published; `expired` is the database's answer to "has it passed". */
+  expires_at: string | null;
+  expired: boolean;
 };
 
 export default async function MyUploadsPage({ searchParams }: Props) {
@@ -57,6 +61,7 @@ export default async function MyUploadsPage({ searchParams }: Props) {
           {t("deleted")}
         </p>
       ) : null}
+      <p className="muted" role="note">{t("publishedExpiryNotice", { days: PUBLISHED_RETENTION_DAYS })}</p>
       {rows.some((r) => r.status === "draft") ? (
         <p className="muted" role="note">
           {t("draftExpiryNotice", { days: DRAFT_RETENTION_DAYS })} <Link href="/privacy">{t("privacy")}</Link>
@@ -69,7 +74,9 @@ export default async function MyUploadsPage({ searchParams }: Props) {
       ) : (
         <ul className="record-list" aria-label={t("yourCaptures")}>
           {rows.map((r) => {
-            const needsCopy = r.status === "published" && ready !== null && !ready.error && !readyIds.has(r.id);
+            const needsCopy = r.status === "published" && !r.expired && ready !== null && !ready.error && !readyIds.has(r.id);
+            const removing = r.expired && !r.deleting_at;
+            const until = r.status !== "draft" && !r.deleting_at && !r.expired ? formatExpiryDate(r.expires_at, locale) : null;
             return (
             <li key={r.id} className="panel upload-record">
               <div className="upload-record-description">
@@ -77,6 +84,14 @@ export default async function MyUploadsPage({ searchParams }: Props) {
                 <p className="muted">
                   {r.beaches?.name ?? r.beach_id} · <time dateTime={r.captured_on}>{formatDate(r.captured_on, locale)}</time>
                 </p>
+                {until ? (
+                  <p className="muted">
+                    {(() => {
+                      const text = messageParts(t("removedOn"), { date: <time key="date" dateTime={expiryDay(r.expires_at) ?? undefined}>{until}</time> });
+                      return expiresSoon(r.expires_at) ? <strong>{text}</strong> : text;
+                    })()}
+                  </p>
+                ) : null}
               </div>
               <div className="action-row">
                 {r.deleting_at ? (
@@ -87,6 +102,8 @@ export default async function MyUploadsPage({ searchParams }: Props) {
                       <button type="submit" className="danger">{t("finishDeleting")}</button>
                     </form>
                   </>
+                ) : removing ? (
+                  <span className="badge hidden">{t("beingRemoved")}</span>
                 ) : (
                   <span className={`badge ${r.status}`}>{t(mediaStatuses[r.status])}</span>
                 )}
