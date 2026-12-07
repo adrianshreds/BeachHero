@@ -177,13 +177,20 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   await pin(page, "Playa Dominical").focus();
   await page.keyboard.press("Enter");
   await assertSelected(page, "Playa Dominical", "dominical");
+  // The map moved to Dominical, so its neighbour is still in view and can be tapped.
+  await pin(page, "Playa Uvita").tap();
+  await assertSelected(page, "Playa Uvita", "uvita");
   await listItem(page, "Tamarindo").focus();
   await page.keyboard.press("Enter");
   await assertSelected(page, "Tamarindo", "tamarindo");
   assert.deepEqual((await mapsState(page)).pans.at(-1), BEACH_PLACES.tamarindo.position);
-  await pin(page, "Playa Uvita").tap();
+  // Beaches the map has moved away from have no button to focus or tap; the list still reaches every beach.
+  await page.waitForFunction(() => document.querySelectorAll('[aria-label="Map of beaches"] button').length < 5);
+  assert.equal(await pin(page, "Tamarindo").count(), 1);
+  assert.equal(await beachList(page).getByRole("link").count(), 5);
+  await listItem(page, "Playa Uvita").tap();
   await assertSelected(page, "Playa Uvita", "uvita");
-  assert.equal(await page.getByRole("region", { name: "Map of beaches" }).getByRole("button").count(), 5);
+  await pin(page, "Playa Uvita").waitFor();
 
   // Until HERO-6 is in the tree the page must say it could not load, never
   // claim there are no Shakas. Once it is, the guest query has to work.
