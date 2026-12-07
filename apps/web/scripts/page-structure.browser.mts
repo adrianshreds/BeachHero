@@ -137,7 +137,7 @@ test("HERO-2: a file the site cannot take is said next to the file field when it
   await page.waitForFunction(() => document.activeElement?.getAttribute("type") === "file");
 });
 
-test("HERO-2: after the sign-in link is sent, keyboard focus is on the confirmation", { timeout: 60_000 }, async (t) => {
+test("HERO-2: after the code is sent, keyboard focus is on the code field, described by the confirmation", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const mailboxes = fixtureMailboxes((email) => fx.sql(`select i.account_id from beachhero_private.better_auth_identities i
     join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email }), (id) => fx.cleanup(id));
@@ -148,7 +148,12 @@ test("HERO-2: after the sign-in link is sent, keyboard focus is on the confirmat
   const email = mailboxes.next("focus");
   await requestLink(page, email);
   await mailLink(fx.inbox, app, email);
-  const focus = await page.evaluate(() => ({ role: document.activeElement?.getAttribute("role"), text: document.activeElement?.textContent ?? "" }));
-  assert.deepEqual(focus.role, "status", `focus is on the confirmation, not the page (got ${JSON.stringify(focus)})`);
-  assert.match(focus.text, /Check your email for a sign-in link/);
+  const focus = await page.evaluate(() => {
+    const field = document.activeElement;
+    return { name: field?.getAttribute("name"), autocomplete: field?.getAttribute("autocomplete"),
+      described: (field?.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ") };
+  });
+  assert.equal(focus.name, "code", `focus is on the code field, not the page (got ${JSON.stringify(focus)})`);
+  assert.equal(focus.autocomplete, "one-time-code");
+  assert.match(focus.described, /We sent a code to your email/);
 });

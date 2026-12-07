@@ -12,8 +12,12 @@
 //                                          holds the file read of the public copy until its stream closes
 //   { accountId, mediaId, failReads }      Shaka reads/writes of that media by that account are recorded;
 //                                          reads also fail when failReads is true
+//   { accountCheck: true }                 the next check for an active BeachHero account behind a sign-in
+//                                          fails, once (the fault then switches itself off, so the page
+//                                          rendered after it works)
+//   { sessionDelete: true }                deleting a session by its token fails
 import { createRequire } from "node:module";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const fixture = new URL(import.meta.url).searchParams.get("fixture");
 if (!fixture) throw new Error("The test fault preload needs a private fixture path");
@@ -36,6 +40,23 @@ pg.Client.prototype.query = function patched(config, values, ...rest) {
   const faults = plain ? scope() : null;
   if (plain && typeof text === "string" && text.includes("request.jwt.claims") && Array.isArray(values)) {
     try { actors.set(this, JSON.parse(values[0])); } catch { /* not a claims statement */ }
+  }
+  // Sign-in statements go through pg's Pool (callback style), so these two are matched on the text alone.
+  const signIn = typeof text === "string" && (text.includes("active_better_auth_account(") || text.includes("delete from session where token"));
+  const signInFaults = signIn ? scope() : null;
+  const signInFault = signInFaults?.accountCheck && text.includes("active_better_auth_account(") ? "account-check"
+    : signInFaults?.sessionDelete && text.includes("delete from session where token") ? "session-delete" : null;
+  if (signInFault) {
+    record(signInFault);
+    if (signInFault === "account-check") {
+      const remaining = { ...signInFaults };
+      delete remaining.accountCheck;
+      writeFileSync(fixture, JSON.stringify(remaining), { mode: 0o600 });
+    }
+    const error = fail(`Synthetic ${signInFault} failure`);
+    const callback = [values, ...rest].find((item) => typeof item === "function");
+    if (callback) { process.nextTick(() => callback(error)); return undefined; }
+    return Promise.reject(error);
   }
   if (faults) {
     if (faults.weekly && calls(text, "landing_weekly_clips")) return Promise.reject(fail("Synthetic landing weekly read failure"));

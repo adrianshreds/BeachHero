@@ -24,7 +24,10 @@ export function appOrigin(): string {
   return url.origin;
 }
 
-export function loginPath(next: string, error?: "link") {
+// "link": the link is expired, used or invalid. "browser": it was opened somewhere other than the browser that asked for it.
+export type LoginError = "link" | "browser";
+
+export function loginPath(next: string, error?: LoginError) {
   const params = new URLSearchParams({ next: authReturnPath(next) });
   if (error) params.set("error", error);
   return `/login?${params}`;

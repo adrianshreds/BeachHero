@@ -44,7 +44,7 @@ test("a database provisioned the production way refuses sign-in until `npm run a
   const { buildConfig } = await import("../src/lib/better-auth/config.ts");
   const email = `new-server-${randomUUID().slice(0, 8)}@example.test`;
   const request = (config: ReturnType<typeof buildConfig>) =>
-    config.auth.api.signInMagicLink({ headers: new Headers(), body: { email, metadata: { browser: "synthetic", locale: "en" } } });
+    config.auth.api.signInMagicLink({ headers: new Headers(), body: { email, metadata: { browser: "synthetic", locale: "en", cookieKey: randomUUID() } } });
   // Better Auth remembers a failed start (a missing schema), so a server needs a restart after the
   // script has run, as a new deploy does: the next lines use a second configuration for that.
   const empty = buildConfig();
@@ -61,7 +61,7 @@ test("a database provisioned the production way refuses sign-in until `npm run a
     assert.equal(first.status, 0, first.stderr);
     assert.match(first.stdout, /Sign-in tables are in place/);
     const created = await tables();
-    for (const name of ["user", "session", "account", "verification", "settings_proof", "auth_budget", "legacy_link_challenge"]) {
+    for (const name of ["user", "session", "account", "verification", "settings_proof", "auth_budget", "legacy_link_challenge", "sign_in_code"]) {
       assert.ok(created.includes(name), `${name} exists`);
     }
 

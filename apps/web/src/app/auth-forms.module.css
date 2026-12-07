@@ -19,3 +19,20 @@
 }
 
 .passwordOption p { margin-bottom: 12px; }
+
+.code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 1.25rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.linkButton {
+  min-height: 44px;
+  padding: 9px 4px;
+  background: none;
+  border: 0;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}

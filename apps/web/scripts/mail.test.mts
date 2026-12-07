@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   classifyMailFailure, createMailer, logMailFailure, mayReceive, MailConfigError, parseAllowedRecipients, parseMailConfig,
-  senderFor, signInMessage, type MailConfig,
+  senderFor, type MailConfig,
 } from "../src/lib/better-auth/mail.ts";
+import { renderLoginEmail } from "../src/lib/email/login-email.ts";
 import { startSyntheticSmtp } from "./lib/synthetic-smtp.mts";
 
 // Synthetic sentinels. None is a real address, host or credential.
@@ -17,12 +18,10 @@ const smtpEnv = (overrides: Record<string, string | undefined> = {}) => ({
   BEACHHERO_SMTP_PASS: PASS, BEACHHERO_MAIL_FROM: "signin@mail.example", BEACHHERO_MAIL_ALLOWED_RECIPIENTS: OWNER,
   ...overrides,
 });
-const message = (to: string, locale = 0) => signInMessage({
-  from: "BeachHero <signin@mail.example>", to, link: LINK,
-  subject: ["Your BeachHero sign-in link", "Su enlace para ingresar a BeachHero"][locale],
-  intro: ["Open this link to continue to BeachHero:", "Abra este enlace para continuar a BeachHero:"][locale],
-  button: ["Continue to BeachHero", "Continuar a BeachHero"][locale],
-});
+const message = (to: string, locale = 0) => {
+  const built = renderLoginEmail({ link: LINK, code: "ABCD2345", locale: ["en", "es-CR"][locale] as "en" | "es-CR", ttlMinutes: 5 });
+  return { from: "BeachHero <signin@mail.example>", to, subject: built.subject, text: built.text, html: built.html };
+};
 const refuses = (env: Record<string, string | undefined>, pattern: RegExp) => {
   assert.throws(() => parseMailConfig(env), (error: unknown) => {
     assert.ok(error instanceof MailConfigError);
@@ -95,19 +94,17 @@ test("fixture mode reaches only example.test; smtp mode only the list, never exa
   assert.equal(senderFor(smtp), "BeachHero <signin@mail.example>");
 });
 
-test("the email carries the working link in both versions, in either language, with no images or trackers", () => {
+test("the email carries the working link and the code in both versions, in either language (the template's own rules are in login-email.test.mts)", () => {
   for (const locale of [0, 1]) {
     const mail = message(OWNER, locale);
     assert.equal(mail.to, OWNER);
     assert.ok(mail.text.includes(LINK));
+    assert.ok(mail.text.includes("ABCD2345") && mail.html.includes("ABCD2345"));
     assert.ok(mail.html.includes(`href="${LINK.replaceAll("&", "&amp;")}"`));
-    assert.doesNotMatch(mail.html, /<img|<script|<link|src=|tracking|pixel/i);
-    assert.equal(mail.html.match(/href=/g)?.length, 1);
+    assert.doesNotMatch(mail.html, /<script|<link|tracking|pixel/i);
+    assert.doesNotMatch(mail.subject, /ABCD2345/, "no code in the subject");
   }
-  assert.match(message(OWNER, 0).subject, /^Your BeachHero sign-in link$/);
-  assert.match(message(OWNER, 1).subject, /^Su enlace para ingresar a BeachHero$/);
-  assert.match(message(OWNER, 1).text, /^Abra este enlace/);
-  assert.match(message(OWNER, 1).html, />Continuar a BeachHero</);
+  assert.equal(message(OWNER, 0).subject, "Your BeachHero login code");
 });
 
 test("failures are sorted into categories without keeping the error text", () => {

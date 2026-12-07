@@ -1,9 +1,11 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { appOrigin, AUTH_RETURN_COOKIE, authReturnPath, loginPath } from "@/lib/auth-links";
-import { betterAccount, prepareEmailSignIn, withActiveMailbox } from "@/lib/better-auth/account";
-import { betterAuthRuntime, proofSignature, settingsGrantSeconds, validSignature } from "@/lib/better-auth/config";
-import { issueSettingsProof, SETTINGS_PROOF_COOKIE } from "@/lib/better-auth/settings-proof";
+import { proofSignature, settingsGrantSeconds, validSignature } from "@/lib/better-auth/config";
+import { linkRefusalLine, refusalError, type LinkRefusal } from "@/lib/better-auth/link-diagnostics";
+import { SETTINGS_PROOF_COOKIE } from "@/lib/better-auth/settings-proof";
+import { clearedCodeCookies, codeStore, redeemSignIn } from "@/lib/better-auth/sign-in-code";
+import { takeLink } from "@/lib/better-auth/sign-in-code-store";
 
 function finish(location: string) {
   return new NextResponse(null, {
@@ -22,48 +24,43 @@ export async function GET(request: Request) {
   const subject = params.get("settings");
   const settingsProof = params.get("proof");
   const purpose = subject ?? "sign-in";
-  const failure = loginPath(next, "link");
+  // Which message the person sees depends only on checks that need no database and say nothing about the token:
+  // a link opened outside the browser that asked for it is told so, whatever the token.
+  const refuse = (reason: LinkRefusal) => {
+    console.error(linkRefusalLine(reason, request.headers.get("user-agent")));
+    return finish(loginPath(next, refusalError(reason)));
+  };
 
-  if (!token || token.length > 128 || !browser || !browserProof ||
-      !validSignature(browserProof, proofSignature("browser-link", browser, token, purpose))) {
-    return finish(failure);
+  if (!token || token.length > 128) return refuse("bad-token");
+  if (!browser) return refuse("no-cookie");
+  // The binding is an opaque keyed value (see sendCode); anything else is not one this site set.
+  if (!/^[A-Za-z0-9_-]{43}$/.test(browser)) return refuse("bad-intent");
+  if (!browserProof || !validSignature(browserProof, proofSignature("browser-link", browser, token, purpose))) {
+    return refuse("bad-browser-proof");
   }
   if (subject && (!settingsProof || !validSignature(settingsProof, proofSignature("settings-link", subject, token)))) {
-    return finish(failure);
+    return refuse("bad-settings-proof");
   }
 
   try {
-    const [, email]: [string, unknown] = JSON.parse(Buffer.from(browser, "base64url").toString());
-    if (typeof email !== "string") return finish(failure);
+    // The checks above need no database and say nothing about the token, so a scanner or a mail app's own
+    // browser (which has no cookie) is turned away before anything is used up. Only now is the code row taken:
+    // the link works for the token this browser's live row holds, for its purpose, and once. The address is the
+    // one sealed in that row.
+    const taken = await takeLink(codeStore(), browser, token, purpose);
+    if (!taken) return refuse("not-accepted");
+    const redeemed = await redeemSignIn({ token: taken.token, email: taken.email, subject: subject ?? undefined, headers: request.headers });
+    if (!redeemed) return refuse("not-accepted");
 
-    const result = await withActiveMailbox(email, async () => {
-      const { auth } = betterAuthRuntime();
-      const verified = await auth.api.magicLinkVerify({
-        query: { token }, headers: request.headers, asResponse: true,
-      });
-      if (!verified.ok) return null;
-
-      const result = await verified.json();
-      if (!result.user?.emailVerified || result.user.email !== email || typeof result.token !== "string" ||
-          (subject && result.user.id !== subject)) return null;
-      if (subject && !await betterAccount(subject)) return null;
-      // There are no native accounts to link: anything but a ready account is refused.
-      const state = subject ? "ready" : await prepareEmailSignIn(result.user.id);
-      if (state === "blocked" || state === "prove") return null;
-
-      const grant = subject ? await issueSettingsProof(subject, result.token) : null;
-      const response = finish(grant ? "/settings" : next);
-      const options = { httpOnly: true, secure: appOrigin().startsWith("https:"), sameSite: "lax" as const };
-      response.cookies.set("bh-link-intent", "", { path: "/auth/callback", maxAge: 0 });
-      response.cookies.set(AUTH_RETURN_COOKIE, "", { path: "/auth/callback", maxAge: 0 });
-      response.cookies.set(SETTINGS_PROOF_COOKIE, grant ?? "", {
-        ...options, path: "/", maxAge: grant ? settingsGrantSeconds : 0,
-      });
-      for (const cookie of verified.headers.getSetCookie()) response.headers.append("Set-Cookie", cookie);
-      return response;
-    });
-    return result ?? finish(failure);
+    const response = finish(subject ? "/settings" : next);
+    const options = { httpOnly: true, secure: appOrigin().startsWith("https:"), sameSite: "lax" as const };
+    response.cookies.set("bh-link-intent", "", { path: "/auth/callback", maxAge: 0 });
+    response.cookies.set(AUTH_RETURN_COOKIE, "", { path: "/auth/callback", maxAge: 0 });
+    response.cookies.set(SETTINGS_PROOF_COOKIE, redeemed.settingsGrant, { ...options, path: "/", maxAge: settingsGrantSeconds });
+    for (const cookie of clearedCodeCookies()) response.headers.append("Set-Cookie", cookie);
+    for (const cookie of redeemed.sessionCookies) response.headers.append("Set-Cookie", cookie);
+    return response;
   } catch {
-    return finish(failure);
+    return refuse("not-accepted");
   }
 }

@@ -37,10 +37,10 @@ test("real browser and Storage enforce the decimal clip limit and prepare a priv
     const browser = await launchTestBrowser(t);
     const page = await newMobilePage(browser, { width: 390, height: 844 });
     await page.goto(`${app}/login?next=/upload`);
-    const signIn = page.getByRole("form", { name: "Sign in with an email link" });
+    const signIn = page.getByRole("form", { name: "Sign in with an email code" });
     await signIn.getByLabel("Email", { exact: true }).fill(email);
-    await signIn.getByRole("button", { name: "Send sign-in link" }).tap();
-    await signIn.getByRole("status").filter({ hasText: "Check your email" }).waitFor();
+    await signIn.getByRole("button", { name: "Continue with email" }).tap();
+    await page.getByRole("heading", { name: "Check your email" }).waitFor();
     const message = await fx.inbox.waitFor(email);
     const link = message.text.match(/https?:\/\/\S+\/auth\/callback\?\S+/)?.[0];
     const callback = link ? new URL(link) : undefined;
