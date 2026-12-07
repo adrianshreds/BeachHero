@@ -144,7 +144,7 @@ export function renderLoginEmail(input: LoginEmailInput): LoginEmail {
       <tr><td align="left" style="padding:0 0 36px 0;">
         <img src="${e(logo)}" width="${LOGO_WIDTH}" height="${LOGO_HEIGHT}" alt="${e(copy.logoAlt)}" style="display:block;border:0;outline:none;text-decoration:none;width:${LOGO_WIDTH}px;height:${LOGO_HEIGHT}px;${wordmark}">
       </td></tr>
-      <tr><td class="bh-heading" style="padding:0 0 28px 0;font-family:${SANS};font-size:28px;line-height:34px;font-weight:700;color:${COLORS.ink};">${e(copy.heading)}</td></tr>
+      <tr><td style="padding:0 0 28px 0;"><h1 class="bh-heading" style="margin:0;padding:0;font-family:${SANS};font-size:28px;line-height:34px;font-weight:700;color:${COLORS.ink};mso-line-height-rule:exactly;">${e(copy.heading)}</h1></td></tr>
       <tr><td align="left" style="padding:0 0 28px 0;">
         <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
           <td align="center" bgcolor="${COLORS.coral}" style="border-radius:8px;background-color:${COLORS.coral};">
