@@ -20,7 +20,7 @@ export function readMigrations(directory = migrationsDirectory): MigrationFile[]
   });
 }
 
-export async function migrate(databaseUrl: string, { directory = migrationsDirectory, log = (_: string) => {} } = {}) {
+export async function migrate(databaseUrl: string, { directory = migrationsDirectory, log = () => {} } = {}) {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   const applied: string[] = [];

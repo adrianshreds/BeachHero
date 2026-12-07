@@ -32,7 +32,7 @@ export async function putAndRegister(args: {
   }
   const inserted = await args.db.query(
     `insert into storage.objects (id, bucket_id, name, owner, owner_id, metadata)
-     values ($1, 'media', $2, $3, $3, $4::jsonb)`,
+     values ($1::uuid, 'media', $2, $3::uuid, $3::text, $4::jsonb)`,
     [id, args.path, args.owner, JSON.stringify({ size: file.size, mimetype: args.contentType, eTag: file.etag })],
   );
   if (inserted.error) {

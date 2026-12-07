@@ -1,57 +1,50 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseMailConfig, mayReceive } from "../src/lib/better-auth/mail.ts";
-import { environmentOrigin, gatewayFetch, hostedRuntime, identityDatabaseOptions, ingressClient,
+import { databaseOptions, environmentOrigin, hostedRuntime, identityDatabaseOptions, ingressClient,
   validateHostedConfig } from "../src/lib/runtime-policy.ts";
 
 const httpsApp = "https://beachhero.app";
 const env = {
-  BEACHHERO_DEPLOYMENT: "hosted", APP_ORIGIN: httpsApp, BEACHHERO_OIDC_ISSUER: httpsApp,
-  NEXT_PUBLIC_SUPABASE_URL: "https://synthetic.example.invalid",
-  BEACHHERO_AUTH_DB_URL: "postgresql://bh_better_auth_app.fixture:synthetic@db.example.invalid/postgres",
+  BEACHHERO_DEPLOYMENT: "hosted", APP_ORIGIN: httpsApp,
+  BEACHHERO_AUTH_DB_URL: "postgresql://bh_better_auth_app:synthetic@127.0.0.1:5432/beachhero",
+  BEACHHERO_DB_URL: "postgresql://bh_app:synthetic@127.0.0.1:5432/beachhero",
+  BEACHHERO_MEDIA_ROOT: "/var/lib/beachhero/media",
   BEACHHERO_INGRESS_KEY: "ab".repeat(32), BEACHHERO_MAIL_MODE: "smtp", BEACHHERO_SMTP_HOST: "smtp.example.invalid",
   BEACHHERO_SMTP_PORT: "587", BEACHHERO_SMTP_USER: "synthetic", BEACHHERO_SMTP_PASS: "synthetic",
   BEACHHERO_MAIL_FROM: "sender@example.invalid",
 };
 
-test("production app, issuer, gateway and database require explicit hosted configuration", () => {
+test("production app, database and media root require explicit hosted configuration", () => {
   assert.equal(hostedRuntime({}), false);
   assert.throws(() => hostedRuntime({ BEACHHERO_DEPLOYMENT: "production" }));
   assert.throws(() => environmentOrigin(httpsApp, "APP_ORIGIN", {}));
   assert.equal(environmentOrigin(httpsApp, "APP_ORIGIN", env), httpsApp);
   assert.doesNotThrow(() => validateHostedConfig(env));
   for (const invalid of [
-    { APP_ORIGIN: "http://beachhero.app" }, { BEACHHERO_OIDC_ISSUER: "https://staging.beachhero.app" },
-    { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321" }, { APP_ORIGIN: httpsApp + "/settings" },
+    { APP_ORIGIN: "http://beachhero.app" }, { APP_ORIGIN: httpsApp + "/settings" },
     { BEACHHERO_MAIL_MODE: "fixture" }, { BEACHHERO_TEST_SMTP_PORT: "12345" },
-    { BEACHHERO_TOKEN_BRIDGE_ORIGIN: "http://127.0.0.1:39331" }, { BEACHHERO_INGRESS_KEY: "" },
+    { BEACHHERO_INGRESS_KEY: "" }, { BEACHHERO_MEDIA_ROOT: "media" }, { BEACHHERO_MEDIA_ROOT: "" },
+    { BEACHHERO_DB_URL: "" },
+    // Each pool must use its own login: the data pool never gets the identity login or the reverse.
+    { BEACHHERO_DB_URL: env.BEACHHERO_AUTH_DB_URL }, { BEACHHERO_AUTH_DB_URL: env.BEACHHERO_DB_URL },
   ]) assert.throws(() => validateHostedConfig({ ...env, ...invalid }));
-
-  assert.deepEqual(identityDatabaseOptions(env.BEACHHERO_AUTH_DB_URL, env).ssl, { rejectUnauthorized: true });
-  for (const url of [
-    env.BEACHHERO_AUTH_DB_URL.replace("bh_better_auth_app.fixture", "postgres"),
-    env.BEACHHERO_AUTH_DB_URL + "?sslmode=disable",
-    env.BEACHHERO_AUTH_DB_URL + "?host=127.0.0.1",
-  ]) assert.throws(() => identityDatabaseOptions(url, env));
 });
 
-test("only the configured TLS gateway receives credentials and cannot redirect them", async () => {
-  const destination = env.NEXT_PUBLIC_SUPABASE_URL;
-  const seen: string[] = [];
-  const get = gatewayFetch(destination, async (input, init) => {
-    seen.push(String(input));
-    assert.equal(init?.redirect, "error");
-    assert.equal(init?.cache, "no-store");
-    return new Response("true");
-  });
-  const response = await get("/rest/v1/rpc/hosted_credential_ready", { redirect: "follow" });
-  assert.equal(await response.json(), true);
-  assert.deepEqual(seen, [destination + "/rest/v1/rpc/hosted_credential_ready"]);
+test("database URLs name the right login and database and verify any remote host", () => {
+  assert.deepEqual(databaseOptions(env.BEACHHERO_DB_URL, "bh_app"), { connectionString: env.BEACHHERO_DB_URL });
+  const remote = env.BEACHHERO_DB_URL.replace("127.0.0.1", "db.example.invalid");
+  assert.deepEqual(databaseOptions(remote, "bh_app").ssl, { rejectUnauthorized: true });
+  assert.deepEqual(identityDatabaseOptions(env.BEACHHERO_AUTH_DB_URL.replace("127.0.0.1", "db.example.invalid")).ssl,
+    { rejectUnauthorized: true });
   for (const url of [
-    "https://elsewhere.invalid", "//elsewhere.invalid", "http://synthetic.example.invalid",
-    "https://synthetic.example.invalid:8443", "https://someuser@synthetic.example.invalid",
-  ]) assert.throws(() => get(url));
-  assert.equal(seen.length, 1);
+    env.BEACHHERO_DB_URL.replace("bh_app", "postgres"),
+    env.BEACHHERO_DB_URL.replace("/beachhero", "/postgres"),
+    env.BEACHHERO_DB_URL.replace("bh_app:synthetic", "bh_app"),
+    env.BEACHHERO_DB_URL + "?sslmode=disable",
+    env.BEACHHERO_DB_URL + "?host=10.0.0.1",
+    env.BEACHHERO_DB_URL + "?options=-c%20role%3Dservice_role",
+  ]) assert.throws(() => databaseOptions(url, "bh_app"));
 });
 
 test("hosted throttling accepts exactly one authenticated client IP and rejects spoofed forwarding headers", () => {

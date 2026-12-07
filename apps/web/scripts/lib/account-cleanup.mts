@@ -1,64 +1,45 @@
-// Operator-only removal of one account and everything it uploaded, using the
-// service-role client. Order matters so bytes are never orphaned:
-//   1. begin_account_deletion: refuse any new draft row or upload for the
-//      owner (waiting for ones already in progress to commit) and mark the
-//      owner's media as being deleted, in one transaction (leaves every view
-//      at once; see migration 20261202020000),
-//   2. remove every stored file in the owner's folder through the Storage API,
-//      and confirm the folder is empty,
-//   3. delete the media rows (reports go with them; the moderation audit
-//      keeps media_id and media_owner_id), once Postgres confirms that the
-//      marked owner's folder contains no Storage objects,
-//   4. delete the Auth user (media.owner_id is ON DELETE RESTRICT, so this
-//      step fails loudly if any media row was missed).
-//   5. finalize the canonical account, including the linked Better Auth user.
+// Operator-only removal of one account and everything it uploaded. Runs as the database
+// operator (the local postgres login), never as the application. Order matters so files are
+// never orphaned and rows never outlive their files:
+//   1. begin_account_deletion: refuse any new draft row or upload for the owner (waiting for ones
+//      already in progress to commit) and mark the owner's media as being deleting, in one
+//      transaction (leaves every view at once),
+//   2. remove every stored file of the owner from disk (originals and public copies, live or
+//      quarantined) and then its registry row, and confirm the folder is empty,
+//   3. delete the media rows (reports go with them; the moderation audit keeps media_id and
+//      media_owner_id) once Postgres confirms that the owner's folder has no registry rows,
+//   4. finish the canonical account, including the linked Better Auth user.
 // Safe to re-run after a failure at any step.
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { ObjectKind, ObjectStore } from "../../src/lib/storage/object-store.ts";
 
-const BUCKET = "media";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-async function listFolder(admin: SupabaseClient, userId: string): Promise<string[]> {
-  const names: string[] = [];
-  for (let offset = 0; ; offset += 100) {
-    const { data, error } = await admin.storage.from(BUCKET).list(userId, { limit: 100, offset });
-    if (error) throw new Error(`listing ${userId}/ failed: ${error.message}`);
-    for (const f of data ?? []) names.push(`${userId}/${f.name}`);
-    if (!data || data.length < 100) return names;
-  }
-}
+type Operator = { query<T = Record<string, unknown>>(text: string, values?: unknown[]): Promise<{ rows: T[]; rowCount: number | null }> };
 
-export type CleanupReport = { mediaRows: number; filesRemoved: number; userDeleted: boolean };
+export type CleanupReport = { mediaRows: number; filesRemoved: number; accountDeleted: boolean };
 
-export async function deleteAccountAndMedia(admin: SupabaseClient, userId: string): Promise<CleanupReport> {
+export async function deleteAccountAndMedia(operator: Operator, store: ObjectStore, userId: string): Promise<CleanupReport> {
   if (!UUID.test(userId)) throw new Error("userId must be a UUID");
 
-  const marked = await admin.rpc("begin_account_deletion", { p_user_id: userId });
-  if (marked.error) throw new Error(`starting account deletion failed: ${marked.error.message}`);
+  await operator.query("select public.begin_account_deletion($1)", [userId]);
 
-  const rows = await admin.from("media").select("storage_path").eq("owner_id", userId);
-  if (rows.error) throw new Error(`reading media failed: ${rows.error.message}`);
-  const rowPaths = (rows.data ?? []).map((r) => r.storage_path as string);
-
-  const paths = [...new Set([...rowPaths, ...(await listFolder(admin, userId))])];
+  const files = await operator.query<{ id: string; kind: ObjectKind }>(
+    `select o.id::text as id,
+            case when exists (select 1 from beachhero_private.media_renditions r
+                               where r.object_id = o.id or r.storage_path = o.name)
+                 then 'rendition' else 'original' end as kind
+       from storage.objects o
+      where o.bucket_id = 'media' and o.name like $1 || '/%'`, [userId]);
   let filesRemoved = 0;
-  for (let i = 0; i < paths.length; i += 100) {
-    const batch = paths.slice(i, i + 100);
-    const { data, error } = await admin.storage.from(BUCKET).remove(batch);
-    if (error) throw new Error(`removing files failed: ${error.message}`);
-    filesRemoved += data?.length ?? 0;
+  for (const { id, kind } of files.rows) {
+    // Disk first, then the row: a failure in between leaves a row that a re-run removes.
+    if (await store.remove(kind, id) === "removed") filesRemoved++;
+    await operator.query("delete from storage.objects where id = $1 and bucket_id = 'media'", [id]);
   }
-  const left = await listFolder(admin, userId);
-  if (left.length > 0) throw new Error(`${left.length} stored file(s) remain in ${userId}/; nothing else was deleted`);
+  const left = await operator.query("select 1 from storage.objects where bucket_id = 'media' and name like $1 || '/%'", [userId]);
+  if (left.rowCount) throw new Error(`${left.rowCount} stored file(s) remain in ${userId}/; nothing else was deleted`);
 
-  const del = await admin.rpc("finish_account_media_deletion", { p_user_id: userId });
-  if (del.error) throw new Error(`deleting media rows failed: ${del.error.message}`);
-  if (typeof del.data !== "number") throw new Error("deleting media rows did not return a count");
-
-  const user = await admin.auth.admin.deleteUser(userId);
-  if (user.error && user.error.status !== 404) throw new Error(`deleting the user failed: ${user.error.message}`);
-
-  const account = await admin.rpc("finish_canonical_account_deletion", { p_user_id: userId });
-  if (account.error) throw new Error(`deleting the canonical account failed: ${account.error.message}`);
-  return { mediaRows: del.data, filesRemoved, userDeleted: account.data === true };
+  const media = await operator.query<{ count: number }>("select public.finish_account_media_deletion($1) as count", [userId]);
+  const done = await operator.query<{ done: boolean }>("select public.finish_canonical_account_deletion($1) as done", [userId]);
+  return { mediaRows: Number(media.rows[0].count), filesRemoved, accountDeleted: done.rows[0].done === true };
 }

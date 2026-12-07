@@ -9,7 +9,7 @@ export function createFixtureSql(connection: string) {
     PATH: process.env.PATH,
     PGHOST: url.hostname.toLowerCase() === "localhost" ? "127.0.0.1" : url.hostname.replace(/^\[|\]$/g, ""),
     PGPORT: url.port,
-    PGDATABASE: "postgres",
+    PGDATABASE: url.pathname.slice(1),
     PGUSER: decodeURIComponent(url.username),
     PGPASSWORD: decodeURIComponent(url.password),
     PGCLIENTENCODING: "UTF8",

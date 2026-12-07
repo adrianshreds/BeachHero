@@ -27,8 +27,7 @@ export function environmentOrigin(value: string, setting: string, env: Env = pro
   return origin;
 }
 
-const LOGINS = ["bh_better_auth_app", "bh_app"] as const;
-export type DatabaseLogin = (typeof LOGINS)[number];
+export type DatabaseLogin = "bh_better_auth_app" | "bh_app";
 
 function loopbackHost(host: string) {
   return host === "localhost" || host === "[::1]" || (host.startsWith("127.") && isIP(host) === 4);
