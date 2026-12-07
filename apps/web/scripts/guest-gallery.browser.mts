@@ -4,6 +4,7 @@ import { after, before, test, type TestContext } from "node:test";
 import type { ElementHandle, Locator, Page } from "playwright";
 import { formatDate } from "../src/lib/beaches.ts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
+import { fakeGoogle } from "./lib/fake-google-maps.mts";
 import {
   assertDecodedFixturePhoto,
   assertGuest,
@@ -125,6 +126,10 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   const browser = await launchTestBrowser(t);
   const captions = await publishFixtures(t);
   const page = await newMobilePage(browser, VIEWPORT);
+  // The landing's map must not depend on Google's real servers: with the suite's synthetic key Google refuses it
+  // about a second after load and the map turns into the beach list, 396 px shorter, so the captures below jump
+  // up under a tap that is already on its way (CI run on 473bb60: the tap opened the next capture).
+  await fakeGoogle(page);
   const main = page.getByRole("main");
   const gallery = main.getByRole("list", { name: "Published media" });
   const form = searchForm(page);
@@ -218,6 +223,7 @@ test("HERO-2: the landing highlights the gallery on compact phones and desktop",
     const page = viewport.width < 768
       ? await newMobilePage(browser, viewport)
       : await browser.newPage({ viewport, locale: "en-US" });
+    await fakeGoogle(page);
     try {
       await page.goto(appUrl);
       const landing = page.getByRole("main");
@@ -262,6 +268,10 @@ test("HERO-2: the landing page shows the six newest public captures and defers m
   const deleting = await add(newest, "deleting");
 
   const page = await newMobilePage(browser, VIEWPORT);
+  // The landing's map must not depend on Google's real servers: with the suite's synthetic key Google refuses it
+  // about a second after load and the map turns into the beach list, 396 px shorter, so the captures below jump
+  // up under a tap that is already on its way (CI run on 473bb60: the tap opened the next capture).
+  await fakeGoogle(page);
   const requested: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
