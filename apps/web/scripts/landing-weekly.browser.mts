@@ -27,6 +27,16 @@ async function active(element: Locator) {
   return element.evaluate((node) => document.activeElement === node);
 }
 
+// The map refits after a viewport change and the labels move: wait until all five stop moving.
+async function pinsStill(page: Page) {
+  await page.waitForFunction(async () => {
+    const read = () => [...document.querySelectorAll(".landing-map-pin")].map((pin) => { const box = pin.getBoundingClientRect(); return `${box.x},${box.y}`; }).join("|");
+    const first = read();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return document.querySelectorAll(".landing-map-pin").length === 5 && first === read();
+  }, undefined, { timeout: 5_000 });
+}
+
 // With a clip open the preview is at its tallest: it stays on the map and no beach button is under it.
 async function assertCardClear(page: Page, where: string) {
   await page.waitForFunction(() => {
@@ -77,6 +87,13 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
     for (const viewport of [{ width: 320, height: 750 }, { width: 375, height: 812 }, PHONE, DESKTOP]) {
       await page.setViewportSize(viewport);
       await assertNoOverflow(page);
+      // The map refits and the labels move after a resize, so wait for them to settle on the map.
+      await pinsStill(page);
+      await page.waitForFunction(() => {
+        const map = document.querySelector(".landing-map")?.getBoundingClientRect();
+        const pins = [...document.querySelectorAll(".landing-map-pin")].map((pin) => pin.getBoundingClientRect());
+        return Boolean(map) && pins.length === 5 && pins.every((box) => map && box.left >= map.left - 0.5 && box.right <= map.right + 0.5 && box.top >= map.top - 0.5 && box.bottom <= map.bottom + 0.5);
+      }, undefined, { timeout: 5_000 }).catch(() => { throw new Error(`Every beach label is fully on the map at ${viewport.width}px`); });
       const languagePicker = page.locator("header .language-options");
       assert.equal(await languagePicker.getByRole("button", { name: locale === "en" ? "English" : "Español", exact: true }).getAttribute("aria-pressed"), "true");
       assert.deepEqual(await languagePicker.locator("img").evaluateAll((images) => images.map((image) => image.getAttribute("src"))),
@@ -108,12 +125,6 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
       // Neighbouring labels sit side by side or one above the other, never overlapping.
       assert.ok(a.y + a.height + 8 <= b.y || b.y + b.height + 8 <= a.y || a.x + a.width + 8 <= b.x || b.x + b.width + 8 <= a.x,
         "The neighboring beach buttons must have distinct touch areas");
-      // The map refits and the labels move after a resize, so wait for them to settle on the map.
-      await page.waitForFunction(() => {
-        const map = document.querySelector(".landing-map")?.getBoundingClientRect();
-        const pins = [...document.querySelectorAll(".landing-map-pin")].map((pin) => pin.getBoundingClientRect());
-        return Boolean(map) && pins.length === 5 && pins.every((box) => map && box.left >= map.left - 0.5 && box.right <= map.right + 0.5 && box.top >= map.top - 0.5 && box.bottom <= map.bottom + 0.5);
-      }, undefined, { timeout: 5_000 }).catch(() => { throw new Error(`Every beach label is fully on the map at ${viewport.width}px`); });
     }
   }
   await page.setViewportSize(PHONE);
@@ -129,13 +140,7 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
   });
   async function tapAdjacentPin(id: string, edge: "top" | "bottom") {
     const button = pin(page, id);
-    // The map refits after a viewport change and the labels move: wait until they stop.
-    await page.waitForFunction(async () => {
-      const read = () => [...document.querySelectorAll(".landing-map-pin")].map((pin) => { const box = pin.getBoundingClientRect(); return `${box.x},${box.y}`; }).join("|");
-      const first = read();
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      return document.querySelectorAll(".landing-map-pin").length === 5 && first === read();
-    }, undefined, { timeout: 5_000 });
+    await pinsStill(page);
     await button.scrollIntoViewIfNeeded();
     const box = await button.boundingBox();
     assert.ok(box && box.width >= 44 && box.height >= 44);
