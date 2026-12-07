@@ -81,3 +81,30 @@ export async function fakeGoogle(page: Page, requests: URL[] = [], options: { st
 }
 
 export const mapsState = (page: Page) => page.evaluate(() => (window as unknown as { __maps: FakeMapsState }).__maps);
+
+// A background tab: the page reports itself hidden and runs no animation frames until it is shown, as Chrome
+// does for a tab that has not been switched to. Call before the first navigation.
+export async function backgroundTab(page: Page) {
+  await page.addInitScript(() => {
+    const state = { hidden: true, queued: [] as FrameRequestCallback[] };
+    Object.defineProperty(window, "__tab", { value: state });
+    Object.defineProperty(document, "visibilityState", { get: () => (state.hidden ? "hidden" : "visible") });
+    Object.defineProperty(document, "hidden", { get: () => state.hidden });
+    const frame = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) => {
+      if (!state.hidden) return frame(callback);
+      state.queued.push(callback);
+      return state.queued.length;
+    };
+  });
+}
+
+/** Switches to the background tab: it becomes visible and its queued animation frames run. */
+export function showTab(page: Page) {
+  return page.evaluate(() => {
+    const state = (window as unknown as { __tab: { hidden: boolean; queued: FrameRequestCallback[] } }).__tab;
+    state.hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    for (const callback of state.queued.splice(0)) requestAnimationFrame(callback);
+  });
+}

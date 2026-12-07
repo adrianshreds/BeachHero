@@ -13,7 +13,7 @@ import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
 import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
 import { HERO_6_INCLUDED, requireHighlightRows } from "./lib/shaka-expectation.mts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
-import { fakeGoogle, mapsState, MAPS_URL } from "./lib/fake-google-maps.mts";
+import { backgroundTab, fakeGoogle, mapsState, MAPS_URL, showTab } from "./lib/fake-google-maps.mts";
 import { startBrowserStack, type Account, type BrowserStack } from "./lib/browser-stack.mts";
 
 const VIEWPORT = { width: 390, height: 844 };
@@ -759,4 +759,21 @@ test("HERO-7: a language switch preserves the live map, location lookup and chec
   await page.getByRole("region", { name: "Mapa de playas" }).getByRole("button", { name: "Tamarindo", exact: true }).waitFor();
   assert.equal(requests.at(-1)?.searchParams.get("language"), "es");
   assert.equal(requests.at(-1)?.searchParams.get("region"), "CR");
+});
+
+test("HERO-5: /map opened in a background tab still draws its beaches when the visitor switches to it", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, VIEWPORT);
+  await backgroundTab(page);
+  await fakeGoogle(page);
+  await page.goto(`${app}/map?beach=dominical`, { waitUntil: "domcontentloaded" });
+  await selectedHeading(page, "Playa Dominical").waitFor();
+  await page.waitForTimeout(12_000);
+  assert.equal(await page.getByText(FALLBACK, { exact: true }).count(), 0, "a hidden tab is not a failed map");
+  assert.equal(await page.getByRole("region", { name: "Map of beaches" }).getByRole("button").count(), 0);
+  await showTab(page);
+  await page.waitForFunction(() => document.querySelectorAll('[aria-label="Map of beaches"] button').length === 5, undefined, { timeout: 8_000 })
+    .catch(() => { throw new Error("the five beaches appear once the tab is shown"); });
+  assert.equal(await page.getByText(FALLBACK, { exact: true }).count(), 0);
 });
