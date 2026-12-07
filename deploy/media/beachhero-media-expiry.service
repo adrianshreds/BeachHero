@@ -1,4 +1,4 @@
-# Deletes published photos and clips past their expiry date (30 days after publication): files, registry rows, then
+# Deletes published photos and clips past their expiry date (about 30 days after publication): files, registry rows, then
 # the item. Install with the exact-SHA deploy; see deploy/media/README.md. It deletes only when
 # /etc/beachhero/media-sweep.env says BEACHHERO_MEDIA_EXPIRY=apply; unset is a dry run, "off" does nothing.
 [Unit]
@@ -11,12 +11,15 @@ OnFailure=beachhero-alert@%n.service
 Type=oneshot
 User=beachhero
 Group=beachhero
-# /etc/beachhero/media-sweep.env (root:beachhero, mode 0640) holds BEACHHERO_SWEEP_DB_URL, the bh_sweep login, and
-# BEACHHERO_MEDIA_EXPIRY (apply | dry-run | off; unset means dry-run).
+# /etc/beachhero/media-sweep.env (root:root, mode 0600: systemd reads it as root; do not loosen it) holds
+# BEACHHERO_SWEEP_DB_URL, the bh_sweep login, and BEACHHERO_MEDIA_EXPIRY (exactly apply | dry-run | off; unset means dry-run).
+# Every mode, off included, fails the unit (alert) while any item is more than a day past its date and still stored.
+# --max-due 10 suits a young library; raise it as the library grows. --accept-due is for hand runs only, never here.
 EnvironmentFile=/etc/beachhero/media-sweep.env
 Environment=BEACHHERO_MEDIA_ROOT=/var/lib/beachhero/media
 WorkingDirectory=/opt/beachhero/current/apps/web
-ExecStart=/usr/local/bin/node --experimental-strip-types scripts/media-expiry.mts --apply --limit 50 --max-due 100
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/media-expiry.mts --apply --limit 50 --max-items 500 --max-due 10
+TimeoutStartSec=30min
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

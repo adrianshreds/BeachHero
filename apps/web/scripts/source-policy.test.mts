@@ -55,7 +55,9 @@ test("deployment units run the same node the runbook installs, and match the app
   const expiry = readFileSync(join(units, "beachhero-draft-expiry.service"), "utf8");
   assert.ok(expiry.includes(`--older-than-hours ${DRAFT_RETENTION_DAYS * 24}`), "the timer's window is the 7 days the privacy text states");
   const published = readFileSync(join(units, "beachhero-media-expiry.service"), "utf8");
-  assert.match(published, /^ExecStart=\/usr\/local\/bin\/node --experimental-strip-types scripts\/media-expiry\.mts --apply --limit 50 --max-due 100$/m);
+  assert.match(published, /^ExecStart=\/usr\/local\/bin\/node --experimental-strip-types scripts\/media-expiry\.mts --apply --limit 50 --max-items 500 --max-due 10$/m);
+  assert.doesNotMatch(published, /^ExecStart=.*--accept-due/m, "the tripwire override is for hand runs only");
+  assert.match(published, /^TimeoutStartSec=30min$/m, "a stuck run ends and alerts instead of blocking later runs");
   assert.doesNotMatch(published, /^Environment=.*BEACHHERO_MEDIA_EXPIRY/m, "the kill switch lives only in the env file, so the unit can never force deletion");
   assert.match(published, /^EnvironmentFile=\/etc\/beachhero\/media-sweep\.env$/m);
   const timers = ["beachhero-draft-expiry.timer", "beachhero-media-expiry.timer"].map((name) => readFileSync(join(units, name), "utf8").match(/^OnCalendar=(.+)$/m)?.[1]);

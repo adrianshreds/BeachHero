@@ -282,7 +282,7 @@ do $$
 declare
   r text;
   f text;
-  fns constant text[] := array['beachhero_private.due_published_media(integer)', 'beachhero_private.expiry_overview()',
+  fns constant text[] := array['beachhero_private.due_published_media(integer,timestamptz,uuid)', 'beachhero_private.expiry_overview()',
     'beachhero_private.expire_media_begin(uuid)', 'beachhero_private.expire_media_files(uuid)',
     'beachhero_private.expire_media_file_removed(uuid,uuid)', 'beachhero_private.expire_media_finish(uuid)'];
 begin
@@ -311,7 +311,28 @@ begin
 end $$;
 
 -- ---- 6. the job's steps
+-- X1's date passed two days ago: it is overdue (the page promise is broken), the others only due.
+update public.media set expires_at = now() - interval '2 days' where id = '65000000-0000-4000-8001-000000000001';
 set local role beachhero_sweeper;
+do $$
+declare
+  v_first uuid[];
+  v_rest uuid[];
+  v_last record;
+begin
+  if (select overdue from beachhero_private.expiry_overview()) <> 1 then
+    raise exception 'FAIL: overdue count %', (select overdue from beachhero_private.expiry_overview());
+  end if;
+  -- Paging by cursor walks the whole due set once, in order, with no repeats.
+  select array_agg(media_id order by expires_at, media_id) into v_first from beachhero_private.due_published_media(4);
+  select expires_at, media_id into v_last from beachhero_private.due_published_media(4) order by expires_at desc, media_id desc limit 1;
+  select array_agg(media_id order by expires_at, media_id) into v_rest from beachhero_private.due_published_media(4, v_last.expires_at, v_last.media_id);
+  if cardinality(v_first) <> 4 or cardinality(v_rest) <> 2 or v_first && v_rest
+     or (select array_agg(x order by x) from unnest(v_first || v_rest) x) is distinct from
+        (select array_agg(media_id order by media_id) from beachhero_private.due_published_media(500)) then
+    raise exception 'FAIL: cursor paging % then %', v_first, v_rest;
+  end if;
+end $$;
 do $$
 declare
   x1 constant uuid := '65000000-0000-4000-8001-000000000001';

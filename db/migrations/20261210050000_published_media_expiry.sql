@@ -242,8 +242,10 @@ returns boolean language sql stable set search_path = '' as $$
 $$;
 
 -- Oldest first. Includes items a previous run marked but did not finish. Ids, dates and the kinds of
--- file still registered; never a path, caption or account.
-create function beachhero_private.due_published_media(p_limit integer default 50)
+-- file still registered; never a path, caption or account. The optional cursor (the expires_at and id
+-- of the last item seen) lets one run walk the whole due set in batches, past items that failed.
+create function beachhero_private.due_published_media(p_limit integer default 50,
+  p_after_expires timestamptz default null, p_after_id uuid default null)
 returns table (media_id uuid, published_at timestamptz, expires_at timestamptz, file_kinds text[])
 language sql stable security definer set search_path = '' as $$
   select m.id, m.published_at, m.expires_at,
@@ -257,16 +259,20 @@ language sql stable security definer set search_path = '' as $$
   from public.media m
   where m.expires_at <= pg_catalog.now()
     and beachhero_private.media_expiry_due(m.status, m.published_at, m.expires_at)
+    and (p_after_expires is null or (m.expires_at, m.id) > (p_after_expires, coalesce(p_after_id, '00000000-0000-0000-0000-000000000000'::uuid)))
   order by m.expires_at, m.id
   limit greatest(1, least(coalesce(p_limit, 50), 500));
 $$;
 
--- Counts only, for the job's tripwire.
+-- Counts only, for the job's tripwire and its overdue alarm: due now, all published and hidden items,
+-- and due items whose date passed more than a day ago (the promise on the page is already broken).
 create function beachhero_private.expiry_overview()
-returns table (due bigint, total bigint)
+returns table (due bigint, total bigint, overdue bigint)
 language sql stable security definer set search_path = '' as $$
   select count(*) filter (where beachhero_private.media_expiry_due(m.status, m.published_at, m.expires_at)),
-         count(*) filter (where m.status in ('published', 'hidden'))
+         count(*) filter (where m.status in ('published', 'hidden')),
+         count(*) filter (where beachhero_private.media_expiry_due(m.status, m.published_at, m.expires_at)
+                            and m.expires_at <= pg_catalog.now() - interval '24 hours')
   from public.media m;
 $$;
 
@@ -365,12 +371,12 @@ $$;
 
 revoke all on function
   beachhero_private.media_expiry_due(text, timestamptz, timestamptz),
-  beachhero_private.due_published_media(integer), beachhero_private.expiry_overview(),
+  beachhero_private.due_published_media(integer, timestamptz, uuid), beachhero_private.expiry_overview(),
   beachhero_private.expire_media_begin(uuid), beachhero_private.expire_media_files(uuid),
   beachhero_private.expire_media_file_removed(uuid, uuid), beachhero_private.expire_media_finish(uuid)
   from public, anon, authenticated, beachhero_media_reader;
 grant execute on function
-  beachhero_private.due_published_media(integer), beachhero_private.expiry_overview(),
+  beachhero_private.due_published_media(integer, timestamptz, uuid), beachhero_private.expiry_overview(),
   beachhero_private.expire_media_begin(uuid), beachhero_private.expire_media_files(uuid),
   beachhero_private.expire_media_file_removed(uuid, uuid), beachhero_private.expire_media_finish(uuid)
   to beachhero_sweeper;

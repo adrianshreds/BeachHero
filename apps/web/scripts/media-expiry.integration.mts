@@ -122,6 +122,33 @@ function jobAsync(mode: string, ...args: string[]) {
   });
 }
 
+test("a clock jump in a 9-item library is refused; only the operator's exact --accept-due passes it", async () => {
+  const library = [];
+  for (let i = 0; i < 9; i++) library.push(await publishPhoto());
+  // As if the database clock jumped a month ahead: six of the nine items look due.
+  const jumped = library.slice(0, 6);
+  await backdate(jumped);
+  const refused = job("apply", "--apply");
+  assert.equal(refused.status, 1, refused.output);
+  assert.match(refused.stderr, /Refused: 6 due is more than half of all 9 item\(s\)/);
+  assert.match(refused.stderr, /--accept-due=6/);
+  assert.equal(await rowsLeft(library), 9, "nothing deleted");
+  const wrong = job("apply", "--apply", "--accept-due=5");
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /does not match the 6 item\(s\) due now/);
+  assert.equal(await rowsLeft(library), 9);
+  const accepted = job("apply", "--apply", "--accept-due=6");
+  assert.equal(accepted.status, 0, accepted.output);
+  assert.match(accepted.stderr, /OPERATOR OVERRIDE: --accept-due=6 matches the 6 item\(s\) due now; the tripwire \(more than half the library\) is skipped for this run only/);
+  assert.match(accepted.stdout, /Expired 6 item\(s\)/);
+  assert.equal(await rowsLeft(library), 3);
+  // One-shot: the next run is judged afresh.
+  const next = await publishPhoto();
+  await backdate([next, ...library.slice(6)]);
+  assert.equal(job("apply", "--apply", "--accept-due=6").status, 1, "a stale count is refused");
+  await stack.operator.query("update public.media set expires_at = now() + interval '30 days' where id = any($1::uuid[])", [[next, ...library.slice(6)]]);
+});
+
 test("the date is shown in Costa Rica time, and an expired item leaves every public surface before the job runs", async () => {
   const expiring = await publishPhoto();
   const clip = await publishClip();
@@ -143,9 +170,9 @@ test("the date is shown in Costa Rica time, and an expired item leaves every pub
   assert.ok(mine.body.includes("Removed automatically on"), "the owner sees the removal date");
   assert.ok(!mine.body.includes("Want to keep it?"));
   const list = await page("/me", { cookie: owner.cookie });
-  assert.ok(list.body.includes("Published photos and clips are removed automatically 30 days after you publish them"));
+  assert.ok(list.body.includes("Published photos and clips are removed automatically about 30 days after you publish them"));
   assert.ok(list.body.includes(english));
-  assert.ok((await page("/upload", { cookie: owner.cookie })).body.includes("Published photos and clips are removed automatically 30 days"));
+  assert.ok((await page("/upload", { cookie: owner.cookie })).body.includes("Published photos and clips are removed automatically about 30 days"));
 
   await backdate([expiring, clip]);
   for (const cookie of [undefined, viewer.cookie, owner.cookie, moderator.cookie]) {
@@ -159,9 +186,9 @@ test("the date is shown in Costa Rica time, and an expired item leaves every pub
   for (const cookie of [undefined, viewer.cookie]) {
     const gone = await page(`/media/${expiring}`, { cookie });
     assert.equal(gone.status, 404);
-    assert.ok(gone.body.includes("captures are deleted automatically 30 days after they are published"));
+    assert.ok(gone.body.includes("captures are deleted automatically about 30 days after they are published"));
   }
-  assert.ok((await page(`/media/${expiring}`, { spanish: true })).body.includes("se borran automáticamente 30 días después de publicarse"));
+  assert.ok((await page(`/media/${expiring}`, { spanish: true })).body.includes("se borran automáticamente unos 30 días después de publicarse"));
   const removing = await page(`/media/${expiring}`, { cookie: owner.cookie });
   assert.equal(removing.status, 200);
   assert.ok(removing.body.includes("Being removed."));
@@ -194,6 +221,16 @@ test("the job: off and dry run touch nothing; apply removes files, registry rows
   const off = job("off", "--apply");
   assert.equal(off.status, 0, off.output);
   assert.match(off.stdout, /disabled/);
+  assert.doesNotMatch(off.stdout, /Would expire/);
+  // Two days past the date: overdue. Every mode that deletes nothing now fails (the unit alerts).
+  await stack.operator.query("update public.media set expires_at = now() - interval '2 days' where id = $1", [photoId]);
+  for (const mode of ["off", "dry-run", undefined]) {
+    const late = job(mode, "--apply");
+    assert.equal(late.status, 1, `${mode}: ${late.output}`);
+    assert.match(late.stderr, /Overdue: 1 item\(s\) are more than a day past their expiry date and still stored/);
+  }
+  assert.ok(objects.every(onDisk), "the alarm deletes nothing");
+  await backdate([photoId]);
   const unset = job(undefined, "--apply");
   assert.equal(unset.status, 0, unset.output);
   assert.match(unset.stdout, /dry run/);
@@ -207,7 +244,7 @@ test("the job: off and dry run touch nothing; apply removes files, registry rows
 
   const applied = job("apply", "--apply");
   assert.equal(applied.status, 0, applied.output);
-  assert.match(applied.stdout, /Expired 3 item\(s\), removed 6 file\(s\)/);
+  assert.match(applied.stdout, /Expired 3 item\(s\) in 1 batch\(es\), removed 6 file\(s\)/);
   assert.ok(!objects.some(onDisk), "every file is gone, including the quarantined ones");
   assert.equal(await rowsLeft(due), 0);
   const left = await stack.operator.query<{ objects: number; renditions: number; shakas: number; reports: number; audit: number }>(`select
@@ -298,13 +335,37 @@ test("the tripwire: more due than --max-due deletes nothing and exits 1; a dry r
   const review = job("dry-run", "--max-due", "2");
   assert.equal(review.status, 1);
   for (const id of ids) assert.match(review.stdout, new RegExp(`Would expire ${id}`));
-  const limited = job("apply", "--apply", "--max-due", "3", "--limit", "2");
-  assert.equal(limited.status, 0, limited.output);
-  assert.match(limited.stdout, /Expired 2 item\(s\).*1 more due for the next run/);
+  const capped = job("apply", "--apply", "--max-due", "3", "--limit", "1", "--max-items", "2");
+  assert.equal(capped.status, 0, capped.output);
+  assert.match(capped.stdout, /Expired 2 item\(s\) in 2 batch\(es\).*1 more due for the next run/);
   assert.equal(await rowsLeft(ids), 1);
   assert.equal(job("apply", "--apply").status, 0);
   assert.equal(await rowsLeft(ids), 0);
   assert.notEqual(job("apply", "--apply", "--limit", "501").status, 0);
+});
+
+test("120 items due on one day are all deleted in one run, in batches of 50", { timeout: 120_000 }, async () => {
+  const bulk = await stack.signIn("expiry-bulk");
+  const admin = stack.client.admin();
+  const ids: string[] = [];
+  for (let i = 0; i < 120; i++) {
+    const id = randomUUID();
+    const path = `${bulk.id}/${id}.jpg`;
+    await stack.operator.query(
+      `insert into public.media (id, owner_id, beach_id, captured_on, kind, content_type, storage_path, status, published_at)
+       values ($1, $2, 'pavones', '2026-11-21', 'photo', 'image/jpeg', $3, 'published', now())`, [id, bulk.id, path]);
+    assert.ifError((await admin.storage.from("media").upload(path, photo, { contentType: "image/jpeg" })).error);
+    ids.push(id);
+  }
+  await backdate(ids);
+  const objects = await objectIds(ids);
+  assert.equal(objects.length, 120);
+  // 120 is more than the launch --max-due and more than half this library: the operator states the count.
+  const run = job("apply", "--apply", "--accept-due=120");
+  assert.equal(run.status, 0, run.output);
+  assert.match(run.stdout, /Expired 120 item\(s\) in 3 batch\(es\), removed 120 file\(s\)\./);
+  assert.equal(await rowsLeft(ids), 0);
+  assert.ok(!objects.some(onDisk));
 });
 
 test("owner deletion, a moderator hide and an account deletion racing the job all end with files and rows gone", async () => {
@@ -314,11 +375,13 @@ test("owner deletion, a moderator hide and an account deletion racing the job al
   const byAccount = await publishPhoto(leaver);
   const others = [await publishPhoto(), await publishPhoto(), await publishClip()];
   const all = [byOwner, byModerator, byAccount, ...others];
+  // Enough live items that six due are not "more than half the library" (that rule has its own test).
+  for (let i = 0; i < 4; i++) await publishPhoto();
   await backdate(all);
   const objects = await objectIds(all);
   const flows = (actor: Actor) => ({ rpc: (fn: string, args: Record<string, unknown>) => stack.db.account(actor.id).rpc(fn, args), store: stack.store });
   const [run, deleted, hidden, account] = await Promise.all([
-    jobAsync("apply", "--apply"),
+    jobAsync("apply", "--apply", "--max-due", "100"),
     deleteMediaFlow(flows(owner), byOwner),
     hideMediaFlow(flows(moderator), byModerator, "Synthetic race"),
     deleteAccountAndMedia(stack.operator, stack.store, leaver.id),
