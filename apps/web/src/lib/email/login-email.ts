@@ -47,6 +47,7 @@ const COPY = {
     heading: "Your login code for BeachHero",
     button: "Log in to BeachHero",
     body: "This link and code will only be valid for the next {ttl}. If the link does not work, you can use the login verification code directly:",
+    security: "Only type this code on beachhero.app, in the browser where you asked for it. Never share it. Ignore this email if it was not you.",
     ignore: "If you did not request this, you can ignore this email.",
     contact: "Privacy questions:",
     minute: "minute", minutes: "minutes",
@@ -60,6 +61,7 @@ const COPY = {
     heading: "Su código para ingresar a BeachHero",
     button: "Ingresar a BeachHero",
     body: "Este enlace y este código solo son válidos durante los próximos {ttl}. Si el enlace no funciona, puede usar directamente el código de verificación:",
+    security: "Escriba este código solo en beachhero.app, en el navegador donde lo solicitó. No lo comparta con nadie. Ignore este correo si no fue usted.",
     ignore: "Si usted no lo solicitó, puede ignorar este correo.",
     contact: "Preguntas de privacidad:",
     minute: "minuto", minutes: "minutos",
@@ -156,6 +158,7 @@ export function renderLoginEmail(input: LoginEmailInput): LoginEmail {
           <td class="bh-code" bgcolor="${COLORS.neutral}" style="padding:10px 14px;background-color:${COLORS.neutral};border-radius:6px;font-family:${MONO};font-size:22px;line-height:26px;font-weight:700;letter-spacing:3px;color:${COLORS.ink};">${e(code)}</td>
         </tr></table>
       </td></tr>
+      <tr><td style="padding:20px 0 0 0;font-family:${SANS};font-size:14px;line-height:21px;color:${COLORS.ink};">${e(copy.security)}</td></tr>
     </table>
   </td></tr>
   <tr><td class="bh-footer" style="padding:24px 8px 0 8px;font-family:${SANS};font-size:13px;line-height:20px;color:${COLORS.slate};">
@@ -179,6 +182,8 @@ export function renderLoginEmail(input: LoginEmailInput): LoginEmail {
     body,
     "",
     code,
+    "",
+    copy.security,
     "",
     copy.ignore,
     `${copy.contact} ${CONTACT_EMAIL}`,

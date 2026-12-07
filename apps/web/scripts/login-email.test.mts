@@ -37,6 +37,7 @@ test("English wording is the approved reference wording", () => {
     "Log in to BeachHero",
     "This link and code will only be valid for the next 5 minutes. If the link does not work, you can use the login verification code directly:",
     "If you did not request this, you can ignore this email.",
+    "Only type this code on beachhero.app, in the browser where you asked for it. Never share it. Ignore this email if it was not you.",
     CONTACT_EMAIL, "BeachHero",
   ]) {
     assert.ok(html.includes(phrase), `html has: ${phrase}`);
@@ -52,6 +53,7 @@ test("Spanish version is es-CR, formal, complete and has no English left over", 
     "Su código para ingresar a BeachHero", "Ingresar a BeachHero",
     "Este enlace y este código solo son válidos durante los próximos 5 minutos.",
     "Si usted no lo solicitó, puede ignorar este correo.", CONTACT_EMAIL,
+    "Escriba este código solo en beachhero.app, en el navegador donde lo solicitó. No lo comparta con nadie. Ignore este correo si no fue usted.",
   ]) {
     assert.ok(html.includes(phrase), `html has: ${phrase}`);
     assert.ok(text.includes(phrase), `text has: ${phrase}`);
@@ -96,6 +98,20 @@ test("the code is one selectable monospace block shown once in the html, as give
   assert.ok(!html.includes("K 7 M"));
   // The preview line must not leak the code into an inbox list or lock screen.
   assert.ok(!/display:none[^>]*>[^<]*K7M2QXH9/.test(html));
+});
+
+test("the security line sits below the code, and the code and link never reach the subject or the hidden preview", () => {
+  for (const locale of ["en", "es-CR"] as const) {
+    const { subject, html, text } = render(locale);
+    const security = locale === "en" ? "Only type this code on beachhero.app" : "Escriba este código solo en beachhero.app";
+    assert.ok(html.indexOf(security) > html.indexOf(CODE), "html: below the code");
+    assert.ok(text.indexOf(security) > text.indexOf(CODE), "text: below the code");
+    assert.ok(!subject.includes(CODE) && !subject.includes("beachhero.test"), "subject carries neither code nor link");
+    const hidden = [...html.matchAll(/<div style="display:none[^>]*>([^<]*)<\/div>/g)].map((match) => match[1]).join("");
+    assert.ok(hidden.length > 0 && !hidden.includes(CODE) && !hidden.includes("beachhero.test") && !hidden.includes("token"), "preheader is generic");
+    assert.ok(!html.slice(0, html.indexOf("<body")).includes(CODE), "head has no code");
+    assert.equal(subject, locale === "en" ? "Your BeachHero login code" : "Su código para ingresar a BeachHero");
+  }
 });
 
 test("safe for email clients: tables, inline css, no script, no trackers, one logo image", () => {
