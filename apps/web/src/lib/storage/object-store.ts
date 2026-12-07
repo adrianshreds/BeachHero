@@ -21,6 +21,9 @@ import { isUuid } from "../media/rules.ts";
 export type ObjectKind = "original" | "rendition";
 export type StoredFile = { id: string; size: number; /** Quoted strong SHA-256 entity tag. */ etag: string };
 export type Expected = { size: number; etag?: string; contentType?: string };
+/** `quarantined: true` also reads a hidden item's file from quarantine (a moderator's review). The
+ *  caller must already have authorized that audience; by default a quarantined file is not found. */
+export type ReadOptions = { quarantined?: boolean };
 export type ByteRange = { start: number; end: number };
 
 export class ObjectExists extends Error {
@@ -42,16 +45,18 @@ export interface ObjectStore {
   stat(kind: ObjectKind, id: string): Promise<{ size: number } | null>;
   /** A 200 or 206 Response with content-length, content-range, etag and content-type, or 404 when the
    *  file is absent, replaced or a different size from `expect.size`. Aborting `signal` closes the file. */
-  open(kind: ObjectKind, id: string, expect: Expected, range: ByteRange | null, signal: AbortSignal): Promise<Response>;
+  open(kind: ObjectKind, id: string, expect: Expected, range: ByteRange | null, signal: AbortSignal,
+    options?: ReadOptions): Promise<Response>;
   /** The whole file, only when its size is `expect.size` and it hashes to `expect.etag` when given. */
-  readAll(kind: ObjectKind, id: string, expect: Expected, signal: AbortSignal): Promise<Buffer | null>;
+  readAll(kind: ObjectKind, id: string, expect: Expected, signal: AbortSignal, options?: ReadOptions): Promise<Buffer | null>;
   /** Idempotent. Also removes a quarantined copy. */
   remove(kind: ObjectKind, id: string): Promise<"removed" | "absent">;
   /** Idempotent move out of the live tree. New opens fail at once; a transfer that already holds the
    *  file open may finish (the caller's transfer deadline bounds it). */
   quarantine(kind: ObjectKind, id: string): Promise<"moved" | "absent">;
   /** Removes stale temp files and files older than `olderThanMs` that `isKnown` does not accept. */
-  sweep(isKnown: (kind: ObjectKind, id: string) => Promise<boolean>, olderThanMs: number): Promise<number>;
+  sweep(isKnown: (kind: ObjectKind, id: string) => Promise<boolean>, olderThanMs: number,
+    options?: { dryRun?: boolean }): Promise<number>;
 }
 
 const DIRECTORY: Record<ObjectKind, string> = { original: "originals", rendition: "renditions" };
@@ -81,6 +86,11 @@ export function createObjectStore(root: string): ObjectStore {
       if (missing(error) || (error as NodeJS.ErrnoException).code === "ELOOP") return null;
       throw error;
     }
+  }
+
+  // The live file; with the explicit option, a quarantined copy too (a hide may still be moving files).
+  async function openReadable(kind: ObjectKind, id: string, options?: ReadOptions) {
+    return (await openFile(live(kind, id))) ?? (options?.quarantined === true ? await openFile(quarantined(kind, id)) : null);
   }
 
   async function fileSize(path: string) {
@@ -153,11 +163,11 @@ export function createObjectStore(root: string): ObjectStore {
       return size === null ? null : { size };
     },
 
-    async open(kind, id, expect, range, signal) {
+    async open(kind, id, expect, range, signal, options) {
       check(kind, id);
       const gone = () => new Response(null, { status: 404 });
       if (signal.aborted) throw signal.reason ?? new Error("Aborted");
-      const file = await openFile(live(kind, id));
+      const file = await openReadable(kind, id, options);
       if (!file) return gone();
       try {
         const info = await file.stat();
@@ -192,9 +202,9 @@ export function createObjectStore(root: string): ObjectStore {
       }
     },
 
-    async readAll(kind, id, expect, signal) {
+    async readAll(kind, id, expect, signal, options) {
       check(kind, id);
-      const file = await openFile(live(kind, id));
+      const file = await openReadable(kind, id, options);
       if (!file) return null;
       try {
         const info = await file.stat();
@@ -241,7 +251,8 @@ export function createObjectStore(root: string): ObjectStore {
       }
     },
 
-    async sweep(isKnown, olderThanMs) {
+    async sweep(isKnown, olderThanMs, options) {
+      const dryRun = options?.dryRun === true;
       const cutoff = Date.now() - olderThanMs;
       let removed = 0;
       const stale = async (path: string) => {
@@ -258,7 +269,7 @@ export function createObjectStore(root: string): ObjectStore {
       };
       for (const name of await list(join(root, "tmp"))) {
         const path = join(root, "tmp", name);
-        if (await stale(path)) { await unlink(path).catch(() => undefined); removed += 1; }
+        if (await stale(path)) { if (!dryRun) await unlink(path).catch(() => undefined); removed += 1; }
       }
       for (const kind of KINDS) {
         for (const prefix of await list(join(root, DIRECTORY[kind]))) {
@@ -267,7 +278,7 @@ export function createObjectStore(root: string): ObjectStore {
             // Only a well-formed name in its own folder can be an object; anything else is left for a person to look at.
             if (!isUuid(name) || name.slice(0, 2).toLowerCase() !== prefix || !await stale(path)) continue;
             if (await isKnown(kind, name)) continue;
-            await unlink(path).catch(() => undefined);
+            if (!dryRun) await unlink(path).catch(() => undefined);
             removed += 1;
           }
         }

@@ -1,0 +1,23 @@
+# Removes media files no database row accepted. Install with the exact-SHA deploy; see deploy/media/README.md.
+[Unit]
+Description=BeachHero unreferenced media sweep
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=beachhero
+Group=beachhero
+# /etc/beachhero/media-sweep.env (root:beachhero, mode 0640) holds BEACHHERO_SWEEP_DB_URL for a read-only login.
+EnvironmentFile=/etc/beachhero/media-sweep.env
+Environment=BEACHHERO_MEDIA_ROOT=/var/lib/beachhero/media
+WorkingDirectory=/opt/beachhero/current/apps/web
+ExecStart=/usr/bin/node --experimental-strip-types scripts/media-sweep.mts --apply --older-than-minutes 60
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/beachhero/media
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077

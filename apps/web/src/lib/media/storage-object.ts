@@ -24,7 +24,7 @@ export function untilAborted<T>(signal: AbortSignal, promise: Promise<T>): Promi
  * that already holds the file open may finish; the transfer deadline in stream-delivery bounds it.
  * Files are immutable and named by id, so the id is the revision and nothing needs pinning.
  */
-export function fileObject({ store, kind, id, contentType, length, etag, validator }: {
+export function fileObject({ store, kind, id, contentType, length, etag, validator, quarantined }: {
   store: ObjectStore;
   kind: ObjectKind;
   id: string;
@@ -34,11 +34,13 @@ export function fileObject({ store, kind, id, contentType, length, etag, validat
   etag?: string;
   /** Opaque client-facing validator; see renditionValidator. */
   validator?: string;
+  /** Moderator review of a hidden item: also read the file from quarantine. Authorize that audience first. */
+  quarantined?: boolean;
 }): DeliveryObject {
   return {
     contentType, length, etag, validator,
     open(range, signal) {
-      return store.open(kind, id, { size: length, etag, contentType }, range, signal);
+      return store.open(kind, id, { size: length, etag, contentType }, range, signal, quarantined ? { quarantined: true } : undefined);
     },
   };
 }
