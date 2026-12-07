@@ -33,11 +33,12 @@ gateway.
 | Sign-in | `apps/web/src/lib/better-auth` | Better Auth with magic links, in its own `better_auth` schema, through the `bh_better_auth_app` login. |
 | Files | `apps/web/src/lib/storage` | One immutable file per object id under `BEACHHERO_MEDIA_ROOT` (`originals/`, `renditions/`, `quarantine/`, `tmp/`), mode 0600/0700. Bytes are written first, then registered in `storage.objects` under the uploader's policies; a refused row removes the file; the sweep removes unregistered leftovers. |
 | Delivery | `apps/web/src/lib/db/media-delivery.ts`, `src/app/api/media/[id]` | Every request asks Postgres afresh. Published bytes come from the validated public rendition through the reader role, never the original. |
+| Abuse limits | `db/migrations/20261209010000_*`, `src/lib/media/upload-slot.ts`, `src/lib/storage/disk-guard.ts` | Per account: at most 5 unpublished drafts, 450 MB of draft bytes and 3 GB of originals (row `beachhero_private.upload_limits`, tune with SQL), one upload at a time, 12 publish attempts an hour and a 30-minute cooldown for media that failed for good; three uploads at a time overall. The upload route answers 409 (file exists), 507 (limit or disk) or 429 (busy) before reading a byte; new uploads stop while less than 20% of the media filesystem is free (`BEACHHERO_MEDIA_RESERVE_PERCENT`). Drafts older than 48 h are deleted daily (`deploy/media/beachhero-draft-expiry.timer`). |
 | Hide and delete | `src/lib/media/hide.ts`, `delete.ts` | Hide blocks every NEW request at once; a transfer already open may finish within the transfer deadline (at most 15 minutes). Hidden and deleted media may remain in host backups for at most 30 days. |
 
 Layout:
 
-- `db/migrations`: ordered, forward-only SQL (run by the operator, never by the app). `db/provision-roles.sql` creates the two application logins afterwards. `db/tests`: transactional policy tests.
+- `db/migrations`: ordered, forward-only SQL (run by the operator, never by the app). `db/provision-roles.sql` creates the three application logins afterwards (passwords from the environment, never the command line: `BEACHHERO_APP_PASSWORD`, `BEACHHERO_AUTH_PASSWORD`, `BEACHHERO_SWEEP_PASSWORD`). `deploy/postgres/pg_hba.conf.example` pins them to the one database. `db/tests`: transactional policy tests.
 - `apps/web`: the app. `apps/web/scripts`: tests and operator tools.
 
 ## Local development and tests
@@ -64,6 +65,7 @@ and `startApp` runs the production build against it. Use synthetic data only.
 | `BEACHHERO_DB_URL` | `postgresql://bh_app:...@127.0.0.1:5432/beachhero` (loopback; any remote host must present a verifiable certificate) |
 | `BEACHHERO_AUTH_DB_URL` | Same database as `bh_better_auth_app` |
 | `BEACHHERO_MEDIA_ROOT` | Absolute path, owned by the app user, e.g. `/var/lib/beachhero/media` |
+| `BEACHHERO_MEDIA_RESERVE_PERCENT`, `BEACHHERO_UPLOAD_SLOTS` | Optional: share of the media filesystem kept free (default 20, 5-90) and uploads at a time overall (default 3, 1-8) |
 | `BETTER_AUTH_SECRET`, `BEACHHERO_INGRESS_KEY` | Random secrets (the ingress key is 32 random bytes in hex, shared with the reverse proxy) |
 | `BEACHHERO_MAIL_MODE=smtp`, `BEACHHERO_SMTP_*`, `BEACHHERO_MAIL_FROM` | Sign-in email |
 
@@ -72,6 +74,7 @@ and `startApp` runs the production build against it. Use synthetic data only.
 ```sh
 npm run delete-account -- <account-uuid>   # needs BEACHHERO_OPERATOR_DB_URL and BEACHHERO_MEDIA_ROOT
 npm run sweep-media                        # removes files no registry row names (older than one hour)
+node --experimental-strip-types scripts/draft-expiry.mts --apply   # deletes drafts older than 48 h (BEACHHERO_SWEEP_DB_URL, the bh_sweep login)
 ```
 
 Deploying, DNS, HTTPS ingress, backups and the restore drill belong to the VPS runbook, not this file.

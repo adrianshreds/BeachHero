@@ -26,7 +26,7 @@ export async function openSuite(t?: TestContext) {
     async account(label: string, options?: { moderator?: boolean }) {
       const made = await stack.signIn(label, options);
       accounts.set(made.id, made);
-      return { id: made.id, email: made.email, cookie: made.cookie, client: stack.client.account(made.id) };
+      return { id: made.id, email: made.email, subject: made.subject, cookie: made.cookie, client: stack.client.account(made.id) };
     },
   };
 }

@@ -1,7 +1,7 @@
 # Suites still to port from the Supabase-era harness
 
 These files still talk to supabase-js, the Supabase CLI launcher or the JWT/OIDC bridge, so they are NOT in `package.json`
-and do not run. They keep their assertions for porting; delete each file once its replacement passes.
+and do not run. They keep their assertions for porting; delete each file once its replacement passes. (Ported and in `npm run test:integration`: hostinger, mvp, beach-activity, public-profiles, read-side-delivery, abuse-limits.)
 
 Port them onto `scripts/lib/stack.mts` (`startStack`, `startApp`, `stack.signIn`, `stack.db.*`, `stack.store`,
 `stack.operator`). `scripts/hostinger.integration.mts` is the model. Pattern for an old `client.from(t)` call:
@@ -11,8 +11,6 @@ for Storage reads, `/api/media/:id` or `store.readAll` after a registry lookup.
 
 | Suite | Notes |
 | --- | --- |
-| `mvp.integration.mts` | Lifecycle, reports, moderation, hide/delete, account deletion. Largest. Replace `admin.auth.admin.*`/service role with `stack.operator`. |
-| `beach-activity.integration.mts`, `public-profiles.integration.mts`, `read-side-delivery.integration.mts` | Same pattern. read-side-delivery's reader login becomes the `reader` actor (`stack.db.reader()`). |
 | `legacy-backfill.integration.mts`, `backfill-public-media.mts` | Needs the `beachhero_legacy_backfill` role and `prepareStoredMedia(..., legacyOnly=true)`. Only relevant when legacy rows are imported. |
 | `lib/published-rendition-fixture.mts`, `verified-clip-fixture.mts`, `better-auth-session-fixture.mts`, `email-auth.mts` | Only `mvp.integration.mts` still uses these; delete them when it is ported (use `stack.signIn` and `prepareStoredMedia`). |
 

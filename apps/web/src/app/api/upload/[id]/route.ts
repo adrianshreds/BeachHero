@@ -3,8 +3,10 @@ import { identityOrigin } from "@/lib/better-auth/config";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import { checkUpload, isUuid, uploadByteLimit } from "@/lib/media/rules";
 import { createClient, scopedAccountDb } from "@/lib/db/server";
+import { appPool } from "@/lib/db/pool";
+import { withUploadSlot } from "@/lib/media/upload-slot";
 import { putAndRegister } from "@/lib/db/objects";
-import { mediaStore } from "@/lib/storage";
+import { mediaRoom, mediaStore } from "@/lib/storage";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -30,22 +32,35 @@ export async function PUT(request: Request, context: Context) {
     return new Response(null, { status: 404 });
   }
 
-  let received = 0;
-  const stream = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      received += chunk.byteLength;
-      if (received > uploadByteLimit(check.kind) || received > size) throw new Error("Upload exceeds declared size");
-      controller.enqueue(chunk);
-    },
-    flush() {
-      if (received !== size) throw new Error("Incomplete upload");
-    },
-  }));
-  const stored = await putAndRegister({
-    store: mediaStore(), db: scopedAccountDb(account.id, { upload_path: draft.storage_path }), kind: "original",
-    path: draft.storage_path, owner: account.id, contentType: type, body: stream,
-    maxBytes: uploadByteLimit(check.kind), expectedSize: size, signal: request.signal,
+  // Everything below runs before one byte of the body is read: a draft that already has its file, one
+  // that would break a limit, a full disk or a busy server answers at once.
+  const slot = await withUploadSlot(appPool(), account.id, id, async () => {
+    const { data: admission, error } = await supabase.rpc("upload_admission", { p_media_id: id, p_size: size });
+    if (error) return new Response(null, { status: 502 });
+    if (admission === "exists") return new Response(null, { status: 409 });
+    if (admission === "draft_bytes" || admission === "account_bytes") return new Response(null, { status: 507 });
+    if (admission !== "ok") return new Response(null, { status: 404 });
+    if (!(await mediaRoom(size)).ok) return new Response(null, { status: 507, headers: { "retry-after": "900" } });
+
+    let received = 0;
+    const stream = request.body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        if (received > uploadByteLimit(check.kind) || received > size) throw new Error("Upload exceeds declared size");
+        controller.enqueue(chunk);
+      },
+      flush() {
+        if (received !== size) throw new Error("Incomplete upload");
+      },
+    }));
+    const stored = await putAndRegister({
+      store: mediaStore(), db: scopedAccountDb(account.id, { upload_path: draft.storage_path }), kind: "original",
+      path: draft.storage_path, owner: account.id, contentType: type, body: stream,
+      maxBytes: uploadByteLimit(check.kind), expectedSize: size, signal: request.signal,
+    });
+    if (stored.ok) return new Response(null, { status: 204 });
+    return new Response(null, { status: stored.reason === "exists" ? 409 : stored.reason === "quota" ? 507 : stored.reason === "refused" ? 403 : 502 });
   });
-  if (!stored.ok) return new Response(null, { status: stored.reason === "exists" ? 409 : stored.reason === "refused" ? 403 : 502 });
-  return new Response(null, { status: 204 });
+  if (!slot.ok) return new Response(null, { status: 429, headers: { "retry-after": "30" } });
+  return slot.value;
 }

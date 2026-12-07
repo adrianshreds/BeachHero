@@ -127,7 +127,7 @@ function bucket(db: Db, store: ObjectStore) {
     async download(path: string) {
       const row = await find(path);
       if (!row) return fail("Object not found");
-      const bytes = await store.readAll(row.kind, row.id, { size: row.size }, AbortSignal.timeout(10_000));
+      const bytes = await store.readAll(row.kind, row.id, { size: row.size }, AbortSignal.timeout(10_000), { quarantined: true });
       if (!bytes) return fail("Object not found");
       return { data: new Blob([new Uint8Array(bytes)]), error: null };
     },

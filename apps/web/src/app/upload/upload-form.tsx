@@ -92,6 +92,14 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
           setPhase({ step: "error", message: check.kind === "clip" ? "uploadClipSize" : "uploadPhotoSize" });
           return;
         }
+        if (response.status === 507) {
+          setPhase({ step: "error", message: "uploadNoRoom" });
+          return;
+        }
+        if (response.status === 429) {
+          setPhase({ step: "error", message: "uploadBusy" });
+          return;
+        }
         if (!response.ok && response.status !== 409) throw new Error("Upload failed");
       } catch {
         setPhase({ step: "error", message: "uploadNetworkFailed" });
