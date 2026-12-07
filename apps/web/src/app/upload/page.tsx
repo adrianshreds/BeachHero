@@ -4,7 +4,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getViewer } from "@/lib/auth";
 import { listBeaches } from "@/lib/beaches";
-import { DRAFT_RETENTION_DAYS, MAX_CLIP_SECONDS } from "@/lib/media/rules";
+import { DRAFT_RETENTION_DAYS, MAX_CLIP_SECONDS, PUBLISHED_RETENTION_DAYS } from "@/lib/media/rules";
 import { UploadForm } from "./upload-form";
 
 export default async function UploadPage() {
@@ -24,6 +24,7 @@ export default async function UploadPage() {
           <p>{t("uploadLimits", { seconds: MAX_CLIP_SECONDS })}</p>
           <p>{t("publishedVisibility")}</p>
           <p>{t("draftExpiryNotice", { days: DRAFT_RETENTION_DAYS })} <Link href="/privacy">{t("privacy")}</Link></p>
+          <p>{t("publishedExpiryNotice", { days: PUBLISHED_RETENTION_DAYS })}</p>
         </aside>
         <UploadForm beaches={beaches} />
       </div>

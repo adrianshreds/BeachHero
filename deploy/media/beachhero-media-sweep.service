@@ -9,7 +9,7 @@ OnFailure=beachhero-alert@%n.service
 Type=oneshot
 User=beachhero
 Group=beachhero
-# /etc/beachhero/media-sweep.env (root:beachhero, mode 0640) holds BEACHHERO_SWEEP_DB_URL for the bh_sweep login (not read-only: it may also call the draft-expiry functions).
+# /etc/beachhero/media-sweep.env (root:root, mode 0600; systemd reads it as root, do not loosen it) holds BEACHHERO_SWEEP_DB_URL for the bh_sweep login (not read-only: it may also call the draft-expiry functions).
 EnvironmentFile=/etc/beachhero/media-sweep.env
 Environment=BEACHHERO_MEDIA_ROOT=/var/lib/beachhero/media
 WorkingDirectory=/opt/beachhero/current/apps/web

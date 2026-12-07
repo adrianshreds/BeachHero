@@ -67,7 +67,7 @@ test("the command line exits 1 without leaking settings when it cannot send", ()
 
 test("the failing jobs start the alert, and the alert unit is hardened and never alerts itself", () => {
   const unit = (name: string) => readFileSync(fileURLToPath(new URL(`../../../deploy/media/${name}`, import.meta.url)), "utf8");
-  for (const job of ["beachhero-media-space.service", "beachhero-media-sweep.service", "beachhero-draft-expiry.service"]) {
+  for (const job of ["beachhero-media-space.service", "beachhero-media-sweep.service", "beachhero-draft-expiry.service", "beachhero-media-expiry.service"]) {
     assert.match(unit(job), /^OnFailure=beachhero-alert@%n\.service$/m, `${job} alerts on failure`);
   }
   const alert = unit("beachhero-alert@.service");
@@ -81,7 +81,7 @@ test("the failing jobs start the alert, and the alert unit is hardened and never
 });
 
 test("the name systemd passes (%n of the failed job, as the instance) is accepted, and its unescaped form is not", async () => {
-  const jobs = ["beachhero-media-space.service", "beachhero-media-sweep.service", "beachhero-draft-expiry.service", "deploy", "test-alert"];
+  const jobs = ["beachhero-media-space.service", "beachhero-media-sweep.service", "beachhero-draft-expiry.service", "beachhero-media-expiry.service", "deploy", "test-alert"];
   for (const job of jobs) {
     // OnFailure=beachhero-alert@%n.service starts beachhero-alert@<job>.service; %i is <job>.
     assert.equal(await sendAlert(`${job}-unit`, { env: env(), stateDir: dir, now: new Date("2032-01-01T00:00:00Z") }), "sent");
