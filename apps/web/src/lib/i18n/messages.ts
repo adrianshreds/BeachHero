@@ -127,6 +127,7 @@ export const messages = {
   linkOtherBrowser: ["This button works only in the browser where you asked for the code, for 5 minutes.", "Este botón solo funciona en el navegador donde solicitó el código, durante 5 minutos."],
   linkOtherBrowserBack: ["Asked on another device or browser? Go back to that page and type the 8-character code from the email there.", "¿Lo solicitó en otro dispositivo o navegador? Vuelva a esa página y escriba ahí el código de 8 caracteres del correo."],
   linkOtherBrowserFresh: ["Or enter your email below to get a new code for this browser.", "O ingrese su correo aquí abajo para recibir un código nuevo para este navegador."],
+  linkOtherBrowserPending: ["This browser is waiting for a different code: type that one below, or choose “Use a different email” to start over and get a new code here.", "Este navegador espera otro código: escríbalo abajo, o elija “Usar otro correo” para empezar de nuevo y recibir un código nuevo aquí."],
   emailSignIn: ["Sign in with an email code", "Iniciar sesión con un código por correo"],
   email: ["Email", "Correo electrónico"],
   linkMyAccount: ["Link my existing BeachHero account", "Vincular mi cuenta de BeachHero"],

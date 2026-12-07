@@ -82,37 +82,44 @@ export function LoginForms({ next, awaitingCode, waitSeconds, refused }: {
   }, [inCode, asked, email, keptEntry]);
   // The destination of the code being typed (Settings, for a forgotten password) is put in the address bar, so a
   // reload keeps it: the code typed after a reload, and a resend's new email, land where the request said.
+  // A refused button's message stays in the address bar (through a reload, and back on the address form) until a
+  // request made on this page has moved on to typing a code; a code this browser was already waiting for does not
+  // end it.
+  const requested = asked.step === "code" && asked.at !== dismissed;
   useEffect(() => {
     if (!inCode) return;
     const destination = asked.next ?? next;
     const url = new URL(window.location.href);
-    if (url.searchParams.get("next") === destination && !url.searchParams.has("error")) return;
+    if (url.searchParams.get("next") === destination && !(requested && url.searchParams.has("error"))) return;
     url.searchParams.set("next", destination);
-    // A refused button's message is over once a code is on its way: a reload does not bring it back.
-    url.searchParams.delete("error");
+    if (requested) url.searchParams.delete("error");
     window.history.replaceState(window.history.state, "", url);
-  }, [inCode, asked.next, next]);
+  }, [inCode, requested, asked.next, next]);
   const codeError = last === "code" ? asked.error : undefined;
   const forgotError = last === "forgot" ? asked.error : undefined;
   const passwordError = last === "password" ? signIn.error : undefined;
   return (
     <>
       {/* The button was refused before anything was looked up or used: say how to go on, with no address and no
-          email sent. The form below sends a new code for this browser only when the person asks, with the usual
-          limits; the message goes once they have. */}
+          email sent, for the step this browser is on. On the address form, the form sends a new code for this
+          browser when the person asks (the usual limits). If this browser is waiting for a code of its own, that
+          code stays: type it, or start over with "Use a different email" (which drops it, by choice). The message
+          goes once a request made here has moved on to typing a code. One alert element throughout, so it is
+          focused once, when the page loads. */}
       {refused && asked.step !== "code" ? (
         refused === "browser" ? (
           <LoadAlert>
             <p><strong>{t("linkOtherBrowser")}</strong></p>
             <ul className={styles.recovery}>
               <li>{t("linkOtherBrowserBack")}</li>
-              <li>{t("linkOtherBrowserFresh")}</li>
+              <li>{t(inCode ? "linkOtherBrowserPending" : "linkOtherBrowserFresh")}</li>
             </ul>
           </LoadAlert>
         ) : <LoadAlert><p>{t("expiredLink")}</p></LoadAlert>
       ) : null}
       {inCode ? (
         <CodeEntry verify={verifyCodeAction} resend={resendCodeAction} next={asked.next ?? next} email={email || kept || undefined}
+          focusOnOpen={!(refused && asked.step !== "code")}
           initialWait={asked.waitSeconds ?? waitSeconds}
           different={
             <form action={async () => {

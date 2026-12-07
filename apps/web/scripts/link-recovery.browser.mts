@@ -35,6 +35,7 @@ const VIEWPORT = { width: 390, height: 844 };
 const TITLE = "This button works only in the browser where you asked for the code, for 5 minutes.";
 const BACK = "Asked on another device or browser? Go back to that page and type the 8-character code from the email there.";
 const FRESH = "Or enter your email below to get a new code for this browser.";
+const PENDING = "This browser is waiting for a different code: type that one below, or choose “Use a different email” to start over and get a new code here.";
 
 const accountFor = (email: string) => fx.sql(`select i.account_id from beachhero_private.better_auth_identities i
   join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
@@ -179,4 +180,82 @@ test("Spanish: the refused button's page says the same in es-CR", { timeout: 60_
     "O ingrese su correo aquí abajo para recibir un código nuevo para este navegador.",
   ]);
   await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "alert");
+  // A browser waiting for a code of its own is told to type that one or start over.
+  await page.context().addCookies([{ name: "bh-locale", value: "en", url: app }]);
+  await page.goto(`${app}/login`);
+  await requestLink(page, `spanish-${randomUUID()}@example.test`);
+  await page.context().addCookies([{ name: "bh-locale", value: "es-CR", url: app }]);
+  await page.goto(`${app}/login?next=%2Fupload&error=browser`);
+  await page.getByRole("heading", { name: "Revise su correo" }).waitFor();
+  assert.equal((await alert.getByRole("listitem").allTextContents())[1],
+    "Este navegador espera otro código: escríbalo abajo, o elija “Usar otro correo” para empezar de nuevo y recibir un código nuevo aquí.");
+});
+
+test("both browsers waiting for a code: A's button in B is refused, B keeps its code and the message through a reload, and starting over is B's choice", { timeout: 120_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const emailA = `pending-a-${randomUUID()}@example.test`;
+  const emailB = `pending-b-${randomUUID()}@example.test`;
+  forget(t, emailA, emailB);
+  const browser = await launchTestBrowser(t);
+  const a = await newBrowser(browser);
+  const b = await newBrowser(browser);
+  const start = await rows();
+  await a.goto(`${app}/login?next=%2Fupload`);
+  await requestLink(a, emailA);
+  const mailA = await mailLink(fx.inbox, app, emailA);
+  await b.goto(`${app}/login?next=%2Fupload`);
+  await requestLink(b, emailB);
+  const mailB = await mailLink(fx.inbox, app, emailB);
+  const before = { rows: await rows(), a: fx.inbox.to(emailA).length, b: fx.inbox.to(emailB).length };
+  assert.equal(before.rows, start + 2, "a code row for each browser");
+
+  // A's button in B (a new tab of B's browser, from the mail page): refused; B's own code step, with the matching way on.
+  const refused = await pressButton(b, mailA.link);
+  assert.equal(where(refused), "/login?next=%2Fupload&error=browser");
+  const alert = refused.locator("main").getByRole("alert");
+  const items = () => alert.getByRole("listitem").allTextContents();
+  await alert.filter({ hasText: TITLE }).waitFor();
+  await refused.getByRole("heading", { name: "Check your email" }).waitFor();
+  assert.deepEqual(await items(), [BACK, PENDING]);
+  assert.equal(await refused.getByRole("form", { name: "Sign in with an email code" }).count(), 0, "no address form is promised or shown");
+  await refused.waitForFunction(() => document.activeElement?.getAttribute("role") === "alert");
+  // The message stays in the address bar and through a reload; nothing was sent, used or dropped.
+  await sleep(500);
+  assert.equal(where(refused), "/login?next=%2Fupload&error=browser");
+  await refused.reload();
+  await alert.filter({ hasText: TITLE }).waitFor();
+  assert.deepEqual(await items(), [BACK, PENDING]);
+  assert.equal(where(refused), "/login?next=%2Fupload&error=browser");
+  assert.deepEqual({ rows: await rows(), a: fx.inbox.to(emailA).length, b: fx.inbox.to(emailB).length }, before);
+  assert.equal(await sessions(emailA) + await sessions(emailB), 0);
+
+  // Starting over is B's own choice: back to the address form, the message (now pointing at that form) and the
+  // address-bar flag stay, through a reload too. Only B's code is dropped.
+  await refused.getByRole("button", { name: "Use a different email" }).click();
+  const form = refused.getByRole("form", { name: "Sign in with an email code" });
+  await form.waitFor();
+  await refused.waitForFunction(() => document.activeElement?.getAttribute("type") === "email");
+  assert.deepEqual(await items(), [BACK, FRESH]);
+  assert.equal(where(refused), "/login?next=%2Fupload&error=browser");
+  assert.equal(await rows(), start + 1, "B's code is dropped; A's stays");
+  await refused.reload();
+  await form.waitFor();
+  assert.deepEqual(await items(), [BACK, FRESH]);
+
+  // A fresh request here moves on to typing a code: now the message goes, also from the address bar and a reload.
+  await requestLink(refused, emailA);
+  assert.equal(await alert.count(), 0);
+  assert.equal(new URL(refused.url()).searchParams.has("error"), false);
+  await refused.reload();
+  await refused.getByRole("heading", { name: "Check your email" }).waitFor();
+  assert.equal(await alert.count(), 0);
+  const fresh = await mailLink(fx.inbox, app, emailA, mailA.id);
+  await typeCode(refused, fresh.code, "/upload");
+  assert.ok(await signedIn(refused));
+  // A's original code still works where it was asked for; B's dropped code is gone.
+  await typeCode(a, mailA.code, "/upload");
+  assert.ok(await signedIn(a));
+  assert.equal(await sessions(emailA), 2);
+  assert.equal(await sessions(emailB), 0);
+  assert.ok(mailB.code);
 });

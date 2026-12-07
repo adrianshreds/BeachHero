@@ -43,8 +43,10 @@ function Resend({ seconds, pending, sent, focus }: { seconds: number; pending: b
  * The page where a typed code is accepted, for signing in and for confirming the email in Settings. The code is
  * checked on the server against this browser's own cookie, so it works when the email was read on another device.
  */
-export function CodeEntry({ verify, resend, next, email, initialWait, different, level = 2 }: {
+export function CodeEntry({ verify, resend, next, email, initialWait, different, level = 2, focusOnOpen = true }: {
   level?: 2 | 3; verify: Action; resend: Action; next?: string; email?: string; initialWait: number; different?: ReactNode;
+  /** False when a message above the step takes focus as the page opens (a refused email button). */
+  focusOnOpen?: boolean;
 }) {
   const t = useTranslations();
   const router = useRouter();
@@ -57,7 +59,8 @@ export function CodeEntry({ verify, resend, next, email, initialWait, different,
   const error = typed.error && (typed.at ?? 0) > (again.sent ? again.at ?? 0 : 0) ? typed.error : undefined;
   // Focus lands on the field when the step opens and again after a wrong code, so a keyboard or screen-reader
   // person is back where they type, with the error read out as an alert.
-  useEffect(() => { input.current?.focus(); }, [typed]);
+  // (Not when the page opens with a message above the step, which takes focus itself; after an answer, always.)
+  useEffect(() => { if (focusOnOpen || typed.at !== undefined) input.current?.focus(); }, [typed, focusOnOpen]);
   // The emailed button may have been used in another tab (webmail opens it in a new one). Coming back to this
   // tab asks the server again, which moves a person who is now signed in (or confirmed) on.
   useEffect(() => {
