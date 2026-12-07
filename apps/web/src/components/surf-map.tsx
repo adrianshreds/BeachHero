@@ -59,13 +59,12 @@ export function useRescueFocus(failed: boolean, target: RefObject<HTMLElement | 
   const onMap = useRef(false);
   useEffect(() => {
     const entered = (event: FocusEvent) => { onMap.current = event.target instanceof Element && event.target.closest("[data-surf-map]") !== null; };
-    const left = (event: FocusEvent) => { if (event.target instanceof Element && event.target.isConnected) onMap.current = false; };
     document.addEventListener("focusin", entered);
-    document.addEventListener("focusout", left);
-    return () => { document.removeEventListener("focusin", entered); document.removeEventListener("focusout", left); };
+    return () => document.removeEventListener("focusin", entered);
   }, []);
   useEffect(() => {
-    if (!failed || !onMap.current) return;
+    // The last thing focused was on the map and nothing else has focus now: the focused button was removed.
+    if (!failed || !onMap.current || (document.activeElement && document.activeElement !== document.body)) return;
     onMap.current = false;
     target.current?.focus({ preventScroll: true });
   }, [failed, target]);
