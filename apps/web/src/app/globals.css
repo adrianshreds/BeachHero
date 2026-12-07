@@ -67,41 +67,52 @@ header.site nav { display: flex; flex-wrap: wrap; gap: 0 14px; align-items: cent
    - medium: the brand row, then the links on one line, from the width where the longest locale fits on one line;
    - wide: everything on one row, from the width where the longest locale fits beside the brand row.
    Each threshold is the width that the Spanish labels need in Geist, plus 16 px for how differently browsers
-   round text; header-layout.browser.mts measures them and fails when a label outgrows its threshold. A container
-   query reads the header's own content width, so a classic scrollbar cannot push the links off their row. */
+   round text, written in em (of 16 px) so that it grows with the text: at a larger text size the header takes
+   the narrower layouts sooner and the grid has fewer columns (one, when even the longest single word needs the
+   whole width), so labels never run into each other. header-layout.browser.mts measures them at standard and
+   doubled text and fails when a label outgrows its threshold. A container query reads the header's own content
+   width (and font size), so a classic scrollbar cannot push the links off their row. */
 header.site { container: site-header / inline-size; }
 header.site > nav {
-  --site-nav-columns: 3;
+  --site-nav-columns: 1;
   display: grid;
   flex: 1 1 100%;
   grid-template-columns: repeat(var(--site-nav-columns), minmax(0, 1fr));
-  gap: 0 12px;
+  /* The row gap keeps a focused link's outline (3 px, 3 px out) off the labels of the row below. */
+  gap: 6px 12px;
   min-width: 0;
 }
-header.site > nav > * { justify-self: start; max-width: 100%; overflow-wrap: break-word; }
+/* A word longer than its cell breaks rather than running into the next cell (only at very large text sizes). */
+header.site > nav > * { justify-self: start; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 header.site > nav :is(a, button) { justify-content: flex-start; line-height: 1.25; text-align: start; }
-header.site:not([data-nav="guest"]) > nav { --site-nav-columns: 2; }
-@container site-header (width >= 340px) {
-  header.site:not([data-nav="guest"]) > nav { --site-nav-columns: 3; }
-}
-@container site-header (width >= 408px) {
+/* Columns: three for a guest's three links from 16.5em, two from 10.75em; signed-in links, whose longest single
+   word is longer ("Configuración"), three from 21.25em and two from 13.5em. */
+@container site-header (width >= 10.75em) { header.site[data-nav="guest"] > nav { --site-nav-columns: 2; } }
+@container site-header (width >= 16.5em) { header.site[data-nav="guest"] > nav { --site-nav-columns: 3; } }
+@container site-header (width >= 13.5em) { header.site:not([data-nav="guest"]) > nav { --site-nav-columns: 2; } }
+@container site-header (width >= 21.25em) { header.site:not([data-nav="guest"]) > nav { --site-nav-columns: 3; } }
+@container site-header (width >= 25.5em) {
   body:not(:has(> main > .coastal-landing)) > header.site[data-nav="guest"] > nav { display: flex; gap: 0 14px; }
 }
-@container site-header (width >= 782px) {
+@container site-header (width >= 48.875em) {
   body:not(:has(> main > .coastal-landing)) > header.site[data-nav="guest"] > nav { flex: 0 1 auto; justify-content: flex-end; }
 }
-@container site-header (width >= 848px) {
+@container site-header (width >= 53em) {
   body:not(:has(> main > .coastal-landing)) > header.site[data-nav="member"] > nav { display: flex; gap: 0 14px; }
 }
-@container site-header (width >= 1222px) {
+@container site-header (width >= 76.375em) {
   body:not(:has(> main > .coastal-landing)) > header.site[data-nav="member"] > nav { flex: 0 1 auto; justify-content: flex-end; }
 }
-@container site-header (width >= 924px) {
+@container site-header (width >= 57.75em) {
   body:not(:has(> main > .coastal-landing)) > header.site[data-nav="moderator"] > nav { display: flex; gap: 0 14px; }
 }
-@container site-header (width >= 1298px) {
+@container site-header (width >= 81.125em) {
   body:not(:has(> main > .coastal-landing)) > header.site[data-nav="moderator"] > nav { flex: 0 1 auto; justify-content: flex-end; }
 }
+/* The logo and the language buttons share a row while they fit; at a large text size the buttons go below the
+   logo (and below each other) instead of past the edge of the page. */
+header.site .site-brand-row { flex-wrap: wrap; row-gap: 0; min-width: 0; max-width: 100%; }
+header.site .language-options { flex-wrap: wrap; }
 header.site .brand,
 header.site nav :is(a, button) { display: inline-flex; align-items: center; min-height: 44px; }
 header.site .brand img { display: block; width: clamp(108px, 28vw, 164px); height: auto; }

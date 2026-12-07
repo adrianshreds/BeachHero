@@ -19,7 +19,33 @@ type Mode = "grid" | "line" | "row";
 type Layout = {
   mode: Mode; height: number; content: number; brandTop: number; navTop: number;
   items: { text: string; top: number; left: number; height: number }[]; problems: string[]; scrollbar?: number;
+  focus?: Focused[];
 };
+type Focused = { text: string; left: number; right: number; top: number; bottom: number; page: number; view: number; outline: string };
+
+/** Tabs from the top of the page through the header: every stop in it, where it is and how its focus is drawn. */
+async function focusPath(page: Page) {
+  // Start just before the header (the skip link), the way a keyboard user arrives, whatever was focused before.
+  await page.evaluate(() => { window.scrollTo(0, 0); document.querySelector<HTMLElement>("header.site .brand")!.focus(); });
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await page.evaluate(() => !!document.activeElement?.closest("header.site")), false, "the stop before the header is outside it");
+  const stops: Focused[] = [];
+  for (let press = 0; press < 20; press++) {
+    await page.keyboard.press("Tab");
+    const stop = await page.evaluate(() => {
+      const element = document.activeElement as HTMLElement | null;
+      if (!element?.closest("header.site")) return null;
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return { text: element.textContent?.trim() || element.querySelector("img")?.alt || "", left: rect.left, right: rect.right,
+        top: rect.top, bottom: rect.bottom, page: document.documentElement.clientWidth, view: window.innerHeight,
+        outline: element.matches(":focus-visible") ? `${style.outlineStyle} ${style.outlineWidth}` : "none" };
+    });
+    if (stop) stops.push(stop);
+    else if (stops.length) break;
+  }
+  return stops;
+}
 
 const WIDTHS = [
   ...Array.from({ length: (1480 - 320) / 4 + 1 }, (_, index) => 320 + index * 4),
@@ -51,16 +77,35 @@ function readLayout(page: Page): Promise<Layout> {
       if (rect.left < inner.left - 0.5 || rect.right > inner.right + 0.5) problems.push(`"${text}" outside the header`);
       if (rect.height < 44 || rect.width < 1) problems.push(`"${text}" is ${rect.width}x${rect.height}`);
       if (control.scrollWidth > control.clientWidth + 1 || control.scrollHeight > control.clientHeight + 1) problems.push(`"${text}" is cropped`);
-      return { text, top: Math.round(rect.top - box.top), left: Math.round(rect.left - box.left), height: Math.round(rect.height) };
+      return { text, top: Math.round(rect.top - box.top), left: Math.round(rect.left - box.left), height: Math.round(rect.height), rect };
     });
+    // Nothing in the header runs into anything else, and the logo and both language buttons stay inside the page.
+    const parts = [
+      ...[header.querySelector<HTMLElement>(".brand")!, ...header.querySelectorAll<HTMLElement>(".language-options button")]
+        .map((element) => ({ text: element.textContent || "logo", rect: element.getBoundingClientRect() })),
+      ...items,
+    ];
+    for (const { text, rect } of parts.slice(0, 3)) {
+      if (rect.left < -0.5 || rect.right > doc.clientWidth + 0.5) problems.push(`"${text}" outside the page`);
+    }
+    parts.forEach((a, index) => parts.slice(index + 1).forEach((b) => {
+      const x = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+      const y = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+      if (x > 0.5 && y > 0.5) problems.push(`"${a.text}" overlaps "${b.text}"`);
+    }));
     return {
       mode, height: Math.round(box.height), content: Math.round(inner.right - inner.left),
-      brandTop: Math.round(brandBox.top - box.top), navTop: Math.round(navBox.top - box.top), items, problems,
+      brandTop: Math.round(brandBox.top - box.top), navTop: Math.round(navBox.top - box.top),
+      items: items.map(({ text, top, left, height }) => ({ text, top, left, height })), problems,
     };
   });
 }
 
-async function sweep(browser: Browser, account: Account | null, path: string, locale: Locale, widths = WIDTHS, height = 800) {
+/** Twice the text size, as a browser's text-size setting gives (the root font size, here 32 px instead of 16). */
+const DOUBLE_TEXT = () => { document.documentElement.style.fontSize = "32px"; };
+
+async function sweep(browser: Browser, account: Account | null, path: string, locale: Locale, widths = WIDTHS, height = 800,
+  { doubleText = false, focus = [] as number[] } = {}) {
   const context = account ? await fx.signedInContext(browser, account) : await browser.newContext();
   await context.addCookies([{ name: "bh-locale", value: locale, url: fx.origin }]);
   const page = await context.newPage();
@@ -70,10 +115,12 @@ async function sweep(browser: Browser, account: Account | null, path: string, lo
   assert.equal(await page.evaluate(() => document.documentElement.lang), locale);
   await page.evaluate(() => document.fonts.ready);
   assert.ok(await page.evaluate(() => document.fonts.check("650 14px Geist")), "Geist must be loaded before measuring");
+  if (doubleText) await page.evaluate(DOUBLE_TEXT);
   const layouts = new Map<number, Layout>();
   for (const width of widths) {
     await page.setViewportSize({ width, height });
-    layouts.set(width, { ...await readLayout(page), scrollbar: await page.evaluate(() => window.innerWidth - document.documentElement.clientWidth) });
+    layouts.set(width, { ...await readLayout(page), scrollbar: await page.evaluate(() => window.innerWidth - document.documentElement.clientWidth),
+      ...(focus.includes(width) ? { focus: await focusPath(page) } : {}) });
   }
   await context.close();
   return layouts;
@@ -122,6 +169,41 @@ test("HERO-7: the shared header places English and Spanish alike at every width"
     // Every mode shows up in the sweep, so each is compared in both languages.
     const modes = new Set([...english.values()].map(({ mode }) => mode));
     assert.deepEqual([...modes].sort(), item.wide === "row" ? ["grid", "line", "row"] : ["grid", "line"], `${item.name} layouts`);
+  }
+});
+
+// WCAG 1.4.4: at twice the text size (Accessibility's repro: es-CR member Settings at 390 px, "Configuración" ran into
+// "Cerrar sesión") every label stays whole inside its own cell, the logo and both language buttons stay on the page,
+// and Tab reaches every header control, fully in view, with its focus outline drawn. The layout still follows the
+// width and the account alone; only the label heights may differ between the languages.
+test("HERO-7: at twice the text size nothing in the header overlaps, is cut off or leaves the page, in both languages", { timeout: 600_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  const accounts = { guest: null, member: await fx.account("header-big-member"), moderator: await fx.account("header-big-moderator", { moderator: true }) };
+  const widths = [...Array.from({ length: (1480 - 320) / 8 + 1 }, (_, index) => 320 + index * 8), 390, 1000, 1920].sort((a, b) => a - b);
+  for (const item of CASES) {
+    const [english, spanish] = [
+      await sweep(browser, accounts[item.who], item.path, "en", widths, 800, { doubleText: true, focus: [320, 390] }),
+      await sweep(browser, accounts[item.who], item.path, "es-CR", widths, 800, { doubleText: true, focus: [320, 390] })];
+    for (const width of widths) {
+      const en = english.get(width)!, es = spanish.get(width)!;
+      const where = `${item.name} at ${width}px, text 200%`;
+      assert.deepEqual([...en.problems, ...es.problems], [], where);
+      assert.equal(es.mode, en.mode, `${where}: layout`);
+      const columns = (layout: Layout) => [...new Set(layout.items.map(({ left }) => left))];
+      if (en.mode === "grid") assert.deepEqual(columns(es), columns(en), `${where}: link columns`);
+      else assert.equal(new Set(es.items.map(({ top }) => top)).size, 1, `${where}: links on one line`);
+    }
+    for (const width of [320, 390]) {
+      for (const [locale, layout] of [["en", english.get(width)!], ["es-CR", spanish.get(width)!]] as const) {
+        const where = `${item.name} at ${width}px, text 200%, ${locale}`;
+        const stops = layout.focus!;
+        assert.equal(stops.length, 3 + item.links, `${where}: Tab reaches the logo, both languages and every link`);
+        for (const stop of stops) {
+          assert.ok(stop.left >= 0 && stop.right <= stop.page && stop.top >= 0 && stop.bottom <= stop.view, `${where}: "${stop.text}" in view when focused`);
+          assert.match(stop.outline, /^solid [3-9]/, `${where}: "${stop.text}" shows its focus`);
+        }
+      }
+    }
   }
 });
 

@@ -32,7 +32,7 @@ body:has(> main > .coastal-landing) > .site {
 
 body:has(> main > .coastal-landing) { background: var(--landing-paper); }
 body:has(> main > .coastal-landing) > .site .brand img { width: clamp(104px, 23vw, 157px); }
-body:has(> main > .coastal-landing) > .site nav { gap: 0 clamp(10px, 2vw, 27px); }
+body:has(> main > .coastal-landing) > .site nav { gap: 6px clamp(10px, 2vw, 27px); }
 body:has(> main > .coastal-landing) > .site nav :is(a, button) {
   display: inline-flex;
   align-items: center;
@@ -55,20 +55,20 @@ body:has(> main > .coastal-landing) > .site nav .site-landing-publish { display:
 /* The landing's own header rows (see "Header rows" in globals.css): its header is narrower and its labels lighter.
    Signed-in links keep the app's 14 px gap so that six fit beside the brand; with the moderator's seven they never do
    within the landing's 1240 px, so a moderator always gets two rows here, in both languages. */
-body:has(> main > .coastal-landing) > .site:not([data-nav="guest"]) nav { gap: 0 14px; }
-@container site-header (width >= 465px) {
+body:has(> main > .coastal-landing) > .site:not([data-nav="guest"]) nav { gap: 6px 14px; }
+@container site-header (width >= 29.0625em) {
   body:has(> main > .coastal-landing) > .site[data-nav="guest"] > nav { display: flex; }
 }
-@container site-header (width >= 824px) {
+@container site-header (width >= 51.5em) {
   body:has(> main > .coastal-landing) > .site[data-nav="guest"] > nav { flex: 0 1 auto; justify-content: flex-end; }
 }
-@container site-header (width >= 837px) {
+@container site-header (width >= 52.3125em) {
   body:has(> main > .coastal-landing) > .site[data-nav="member"] > nav { display: flex; }
 }
-@container site-header (width >= 1196px) {
+@container site-header (width >= 74.75em) {
   body:has(> main > .coastal-landing) > .site[data-nav="member"] > nav { flex: 0 1 auto; justify-content: flex-end; }
 }
-@container site-header (width >= 913px) {
+@container site-header (width >= 57.0625em) {
   body:has(> main > .coastal-landing) > .site[data-nav="moderator"] > nav { display: flex; }
 }
 body:has(> main > .coastal-landing) > .site-landing-skip { display: block; }
