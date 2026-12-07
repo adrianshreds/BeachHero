@@ -37,6 +37,26 @@ async function pinsStill(page: Page) {
   }, undefined, { timeout: 5_000 });
 }
 
+// The status line says "Playing" only while a clip plays, and the synthetic clips last three seconds.
+// Polling for that text can miss it when the machine stalls for a few seconds, so the page itself watches
+// the status line from before the action that starts playback and answers once it has said so.
+async function sawStatus(page: Page, text: string) {
+  await page.evaluate((expected) => {
+    const root = document.querySelector("#landing-beach-preview");
+    const now = () => root?.querySelector("[role=status]")?.textContent === expected;
+    (window as unknown as { __statusSeen: Promise<void> }).__statusSeen = new Promise<void>((resolve, reject) => {
+      if (!root) return reject(new Error("The beach preview is missing"));
+      if (now()) return resolve();
+      const watcher = new MutationObserver(() => { if (now()) { watcher.disconnect(); clearTimeout(giveUp); resolve(); } });
+      const giveUp = setTimeout(() => { watcher.disconnect(); reject(new Error(`The preview never said "${expected}"`)); }, 8_000);
+      watcher.observe(root, { childList: true, characterData: true, subtree: true });
+    });
+    // A rejection nobody has awaited yet is not an error.
+    (window as unknown as { __statusSeen: Promise<void> }).__statusSeen.catch(() => undefined);
+  }, text);
+  return () => page.evaluate(() => (window as unknown as { __statusSeen: Promise<void> }).__statusSeen);
+}
+
 // With a clip open the preview is at its tallest: it stays on the map and no beach button is under it.
 async function assertCardClear(page: Page, where: string) {
   await page.waitForFunction(() => {
@@ -174,14 +194,16 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
   await selected.evaluate((element: HTMLVideoElement) => { element.pause(); element.currentTime = 0.5; });
   await page.getByRole("button", { name: "Lista", exact: true }).tap();
   assert.equal(await page.locator(".landing-map-list button").count(), 5);
-  assert.equal(await pin(page, "uvita").getAttribute("aria-pressed"), "true");
+  // The list is what is on screen: the hidden map takes its beach buttons away once it reports zero size.
+  assert.equal(await listBeach(page, "uvita").getAttribute("aria-pressed"), "true");
   await page.getByRole("button", { name: "English", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.lang === "en");
   assert.deepEqual(await selected.evaluate((element: HTMLVideoElement) => [element.isConnected, element.paused, element.currentTime]), [true, true, 0.5]);
   await page.getByRole("button", { name: "Map", exact: true }).tap();
   assert.equal(await pin(page, "uvita").getAttribute("aria-pressed"), "true");
+  const uvitaPlaying = await sawStatus(page, "Playing · Playa Uvita");
   await selected.evaluate((element: HTMLVideoElement) => { void element.play().catch(() => {}); });
-  await panel(page).getByText("Playing · Playa Uvita", { exact: true }).waitFor();
+  await uvitaPlaying();
   await page.getByRole("button", { name: "Español", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.lang === "es-CR");
   assert.ok(await selected.evaluate((element: HTMLVideoElement) => element.isConnected && element.currentTime >= 0.5));
@@ -233,8 +255,9 @@ test("HERO-9: hover, keyboard, reduced motion, and a withdrawn weekly clip", { t
   assert.ok(await active(name(page)));
   await page.keyboard.press("Tab");
   assert.ok(await active(video(page)));
+  const playing = await sawStatus(page, "Playing · Playa Dominical");
   await page.keyboard.press("Space");
-  await panel(page).getByText("Playing · Playa Dominical", { exact: true }).waitFor();
+  await playing();
   await page.keyboard.press("Escape");
   await video(page).waitFor({ state: "detached" });
   assert.ok(await active(pin(page, "dominical")));
@@ -360,9 +383,10 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
   assert.equal(await video(page).count(), 0);
   assert.equal(await panel(page).getByRole("link", { name: "Open clip" }).count(), 0);
   assert.ok(!requests.some(({ url }) => url.endsWith(source(id)) || new URL(url).searchParams.has("beach")));
+  const playing = await sawStatus(page, "Playing · Playa Dominical");
   await panel(page).getByRole("button", { name: "Play clip", exact: true }).click();
   await clipIs(page, "Playa Dominical", id);
-  await panel(page).getByText("Playing · Playa Dominical", { exact: true }).waitFor();
+  await playing();
 
   for (const [index, [mode, expected]] of Object.entries({ far: /No supported beach/, denied: /access denied/,
     timeout: /request timed out/, unavailable: /Location is unavailable/, imprecise: /too imprecise/ }).entries()) {
@@ -406,9 +430,10 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
   assert.equal(await calls(), 10);
   assert.equal(await video(page).count(), 0);
   assert.equal(clipReads(), beforeMatch);
+  const replaying = await sawStatus(page, "Playing · Playa Dominical");
   await pin(page, "dominical").click();
   await clipIs(page, "Playa Dominical", id);
-  await panel(page).getByText("Playing · Playa Dominical", { exact: true }).waitFor();
+  await replaying();
   // Playback can reuse bytes from the earlier explicit Play in this document.
   assert.equal(new URL(page.url()).search, "");
   assert.ok(beforeMatch > 0, "The clip is requested after explicit Play");
