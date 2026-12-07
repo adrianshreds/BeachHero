@@ -104,7 +104,7 @@ test("a wrong code gets one answer, five misses end the code and its link, and t
   await assertGuest(page);
 });
 
-test("the page after asking: reload keeps it, 'different email' goes back, resend waits its 30 seconds and replaces the code", { timeout: 120_000 }, async (t) => {
+test("after a reload: the pause, the keyboard, repeated errors, resend from the sealed address, and 'different email'", { timeout: 150_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const email = `resend-${randomUUID()}@example.test`;
   forget(t, email);
@@ -118,51 +118,154 @@ test("the page after asking: reload keeps it, 'different email' goes back, resen
     assert.equal(await field.getAttribute(name), value, name);
   }
   await assertNoOverflow(page);
-
-  // Asking again straight away does nothing: the button is off and says for how long.
   const resend = page.getByRole("button", { name: "Send a new code" });
-  assert.equal(await resend.isDisabled(), true);
+  assert.equal(await resend.getAttribute("aria-disabled"), "true", "off during the pause, but still focusable");
   await page.getByRole("status").filter({ hasText: /You can ask for a new code in \d+ seconds\./ }).waitFor();
   assert.equal(fx.inbox.to(email).length, 1);
 
-  // A reload comes back to typing the code, from the browser's own cookie.
+  // A reload comes back to typing the code, from the browser's own cookie. The page no longer knows the address.
   await page.reload();
   await page.getByRole("heading", { name: "Check your email" }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Send a new code" }).isDisabled(), true);
+  assert.equal(await resend.getAttribute("aria-disabled"), "true");
+  // Record what live regions say from here on.
+  await page.evaluate(() => {
+    const log: { role: string; text: string }[] = [];
+    (window as unknown as { liveLog: typeof log }).liveLog = log;
+    const record = (node: Node | null) => {
+      const element = node instanceof Element ? node : node?.parentElement;
+      const region = element?.closest("[role=status], [role=alert]");
+      if (region) log.push({ role: region.getAttribute("role")!, text: region.textContent ?? "" });
+    };
+    new MutationObserver((changes) => changes.forEach((change) => {
+      record(change.target);
+      change.addedNodes.forEach((node) => record(node));
+    })).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  const liveLog = () => page.evaluate(() => (window as unknown as { liveLog: { role: string; text: string }[] }).liveLog);
 
-  // Keyboard: the field, then Sign in, then the way out.
-  await page.getByLabel("Login code").focus();
-  await page.keyboard.press("Tab");
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Sign in");
-  await page.keyboard.press("Tab");
-  // (Send a new code is switched off during the pause, so the keyboard passes it by.)
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Use a different email");
+  // Keyboard: the field, Sign in, Send a new code (focusable even while waiting), then the way out.
+  await field.focus();
+  for (const name of ["Sign in", "Send a new code", "Use a different email"]) {
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), name);
+  }
+  // Pressing it during the pause does nothing and keeps focus.
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Send a new code");
+  assert.equal(fx.inbox.to(email).length, 1);
 
-  // Back to the address form: the waiting code is dropped with the cookie that pointed at it.
+  // The same wrong code twice is announced twice.
+  await submitCode(page, "AAAAAAAA" === first.code ? "BBBBBBBB" : "AAAAAAAA");
+  await page.getByRole("alert").filter({ hasText: WRONG }).waitFor();
+  await submitCode(page, "AAAAAAAA" === first.code ? "BBBBBBBB" : "AAAAAAAA");
+  await page.getByRole("alert").filter({ hasText: WRONG }).waitFor();
+  const alerts = (await liveLog()).filter((entry) => entry.role === "alert" && WRONG.test(entry.text));
+  assert.ok(new Set(alerts.map((entry) => entry.text)).size >= 1 && alerts.length >= 2, `alerts: ${JSON.stringify(alerts)}`);
+
+  // The pause runs out. The countdown is not read out every second: the status changed at most twice.
+  await page.getByRole("status").filter({ hasText: "You can ask for a new code now." }).waitFor({ timeout: 40_000 });
+  const statuses = (await liveLog()).filter((entry) => entry.role === "status");
+  assert.ok(new Set(statuses.map((entry) => entry.text)).size <= 2, `status changes: ${JSON.stringify([...new Set(statuses.map((entry) => entry.text))])}`);
+
+  // Resend by keyboard after the reload: the address comes from this browser's live code, focus stays, the page
+  // says a new code was sent, and the old error goes away.
+  await resend.focus();
+  await page.keyboard.press("Enter");
+  const second = await mailLink(fx.inbox, app, email, first.id);
+  assert.notEqual(second.code, first.code);
+  await page.getByRole("status").filter({ hasText: "We sent you a new code." }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Send a new code");
+  assert.equal(await page.getByRole("alert").filter({ hasText: WRONG }).count(), 0, "the old error is cleared");
+  assert.equal(await resend.getAttribute("aria-disabled"), "true", "a new pause");
+  await submitCode(page, first.code);
+  await page.getByRole("alert").filter({ hasText: WRONG }).waitFor();
+
+  // Back to the address form: the waiting code is dropped with its cookie, and focus is on the address field.
   const before = await rows();
   await page.getByRole("button", { name: "Use a different email" }).click();
   await page.getByRole("form", { name: "Sign in with an email code" }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute("name") === "email");
   assert.equal(await rows(), before - 1);
   assert.equal((await page.context().cookies()).some((cookie) => cookie.name === "bh-code"), false);
-  await page.reload();
-  await page.getByRole("form", { name: "Sign in with an email code" }).waitFor();
-
-  // Ask again (the cookie was dropped, so a new pause starts), wait the pause out, and resend.
-  await page.context().clearCookies({ name: "bh-code" });
-  const form = page.getByRole("form", { name: "Sign in with an email code" });
-  await form.getByLabel("Email", { exact: true }).fill(email);
-  await form.getByRole("button", { name: "Continue with email" }).click();
-  await page.getByRole("heading", { name: "Check your email" }).waitFor();
-  const second = await mailLink(fx.inbox, app, email, first.id);
-  const again = page.getByRole("button", { name: "Send a new code" });
-  await page.getByRole("status").filter({ hasText: "You can ask for a new code now." }).waitFor({ timeout: 40_000 });
-  await again.click();
+  await requestLink(page, email);
   const third = await mailLink(fx.inbox, app, email, second.id);
-  assert.notEqual(third.code, second.code);
-  // The old code and the old button are dead; the new code works.
-  await submitCode(page, second.code);
-  await page.getByRole("alert").filter({ hasText: WRONG }).waitFor();
   await submitCode(page, third.code);
+  await page.waitForURL((url) => url.pathname === "/upload");
+});
+
+test("focus and messages: a link opened elsewhere, 'forgot password' with no address, and Settings confirmed by code", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  // The message about a link opened in another browser is in the page at load: focus goes to it, so it is read.
+  const elsewhere = await newMobilePage(browser, VIEWPORT);
+  await elsewhere.goto(`${app}/login?next=%2Fupload&error=browser`);
+  await elsewhere.waitForFunction(() => document.activeElement?.getAttribute("role") === "alert");
+  assert.match(await elsewhere.evaluate(() => document.activeElement?.textContent ?? ""), /Open the page where you asked for the code/);
+
+  // "Forgot your password" with no address: one error, next to that button, and focus on the address it needs.
+  const page = await newMobilePage(browser, VIEWPORT);
+  await page.goto(`${app}/login`);
+  await page.getByText("Use a password", { exact: true }).tap();
+  const form = page.getByRole("form", { name: "Sign in with a password" });
+  await form.getByLabel("Email", { exact: true }).fill(`nobody-${randomUUID()}@example.test`);
+  await form.getByLabel("Password", { exact: true }).fill("not-the-password-0");
+  await form.getByRole("button", { name: "Sign in", exact: true }).tap();
+  await form.getByRole("alert").filter({ hasText: "Could not sign in with that email and password." }).waitFor();
+  assert.equal(await form.getByLabel("Password", { exact: true }).getAttribute("aria-invalid"), "true");
+  await form.getByLabel("Email", { exact: true }).fill("");
+  await form.getByRole("button", { name: "Forgot your password? Email me a code" }).tap();
+  await form.getByRole("alert").filter({ hasText: "Enter a valid email address." }).waitFor();
+  // (Next's own route announcer is also an alert, outside main: count only the page's messages.)
+  assert.equal(await page.locator("main").getByRole("alert").count(), 1, "the earlier password error is gone; only one message shows");
+  await page.waitForFunction(() => document.activeElement?.closest("form")?.getAttribute("aria-label") === "Sign in with a password" &&
+    document.activeElement?.getAttribute("type") === "email");
+
+  // Settings: a password session confirms the email by code; the page says so and focus is on the new password.
+  const account = await fx.account("confirm-focus");
+  const settings = await fx.signedInPage(browser, account, { viewport: VIEWPORT, locale: "en-US", isMobile: true, hasTouch: true });
+  settings.setDefaultTimeout(8_000);
+  await settings.goto(`${app}/settings`);
+  await settings.getByRole("button", { name: "Email me a code" }).click();
+  await settings.getByRole("heading", { name: "Check your email" }).waitFor();
+  const mail = await mailLink(fx.inbox, app, account.email);
+  await submitCode(settings, mail.code);
+  await settings.waitForURL((url) => url.pathname === "/settings" && url.searchParams.get("email") === "confirmed");
+  await settings.getByRole("status").filter({ hasText: "Email confirmed. You can set your password now." }).waitFor();
+  await settings.waitForFunction(() => document.activeElement?.getAttribute("name") === "password");
+  // A save error puts focus on the field it is about (never on the page or the skip link).
+  const set = settings.getByRole("form", { name: "Set a password" });
+  await set.getByLabel("New password", { exact: true }).fill(`Mismatch-${randomUUID()}`);
+  await set.getByLabel("Confirm password", { exact: true }).fill(`Different-${randomUUID()}`);
+  await set.getByRole("button", { name: "Enable password sign-in" }).click();
+  await set.getByRole("alert").filter({ hasText: "Enter the same password in both fields." }).waitFor();
+  await settings.waitForFunction(() => document.activeElement?.getAttribute("name") === "confirm");
+  assert.equal(await set.getByLabel("Confirm password", { exact: true }).getAttribute("aria-invalid"), "true");
+  await set.getByLabel("New password", { exact: true }).fill("Password12345");
+  await set.getByLabel("Confirm password", { exact: true }).fill("Password12345");
+  await set.getByRole("button", { name: "Enable password sign-in" }).click();
+  await set.getByRole("alert").filter({ hasText: /too easy to guess/ }).waitFor();
+  await settings.waitForFunction(() => document.activeElement?.getAttribute("name") === "password");
+  assert.equal(await set.getByLabel("New password", { exact: true }).getAttribute("aria-invalid"), "true");
+  assert.equal(await settings.getByRole("link", { name: "Skip to content" }).evaluate((link) => link === document.activeElement), false);
+});
+
+test("Engineer B's repro: ask, reload, wait out the pause, press 'Send a new code': a second email comes", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const email = `reload-${randomUUID()}@example.test`;
+  forget(t, email);
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, VIEWPORT);
+  await page.goto(`${app}/login`);
+  await requestLink(page, email);
+  const first = await mailLink(fx.inbox, app, email);
+  await page.reload();
+  await page.getByRole("heading", { name: "Check your email" }).waitFor();
+  await page.getByRole("status").filter({ hasText: "You can ask for a new code now." }).waitFor({ timeout: 40_000 });
+  await page.getByRole("button", { name: "Send a new code" }).click();
+  const second = await mailLink(fx.inbox, app, email, first.id);
+  await page.getByRole("status").filter({ hasText: "We sent you a new code." }).waitFor();
+  await submitCode(page, second.code);
   await page.waitForURL((url) => url.pathname === "/upload");
 });
 
@@ -208,7 +311,7 @@ test("every address looks the same: an unknown one, a known one and one being de
       afterReload: (await page.locator("main").innerText()).replaceAll(/\d+ seconds/g, "N seconds"),
       cookie: { httpOnly: cookie.httpOnly, secure: cookie.secure, sameSite: cookie.sameSite, path: cookie.path,
         life: Math.round((cookie.expires - Date.now() / 1000) / 10), shape: cookie.value.replace(/[A-Za-z0-9_-]{43}/g, "X").replace(/\.\d+\./, ".T.") },
-      resendOff: await page.getByRole("button", { name: "Send a new code" }).isDisabled(),
+      resendOff: await page.getByRole("button", { name: "Send a new code" }).getAttribute("aria-disabled"),
       newRows: await rows() - rowsBefore,
     });
   }

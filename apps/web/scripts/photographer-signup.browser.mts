@@ -378,7 +378,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   await requestSettingsProof(page);
   // A session made with a password has not confirmed the mailbox: the code from the email is typed here.
   const change = await mailLink(mail, app, email, returning.id);
-  await typeCode(page, change.code, "/settings");
+  await typeCode(page, change.code, "/settings?email=confirmed");
   await fillPassword(page, replacement, "Change password");
   await page.waitForURL((url) => url.pathname === "/login");
   await assertGuest(page);

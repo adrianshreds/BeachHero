@@ -213,17 +213,36 @@ test("liveFor says whether this browser holds a live code for this address and p
   assert.equal(await store.liveFor(codeStore(), sent.cookieKey, sent.email, "sign-in"), false);
 });
 
-test("a resend from a browser holding a live code spends its own small allowance, not the recipient's", async () => {
+test("resends have 3 per 15 minutes of their own, and every email, resend or not, counts toward 12 a day per mailbox", async () => {
   const pool = config.pool;
-  const recipient = `victim-${randomUUID()}`;
-  const attempt = (resend: boolean, client = randomUUID()) => budget.takeDatabaseAuthBudget(pool, "mail", recipient, client, undefined, { resend });
-  // Someone who keeps asking for codes for another person's address from one browser...
-  for (let index = 0; index < 10; index++) assert.equal(await attempt(true), true, `resend ${index + 1}`);
-  assert.equal(await attempt(true), false, "...runs out of resends");
-  // ...has not used the person's own allowance of 6 fresh requests every 15 minutes.
-  for (let index = 0; index < 6; index++) assert.equal(await attempt(false), true, `request ${index + 1}`);
-  assert.equal(await attempt(false), false, "the recipient limit still holds");
-  assert.equal(await attempt(true), false, "and a resend does not get around it");
+  const recipient = `mailbox-${randomUUID()}`;
+  const start = new Date("2031-01-01T00:00:00Z");
+  const at = (minutes: number) => new Date(start.getTime() + minutes * 60_000);
+  const attempt = (resend: boolean, minutes: number) =>
+    budget.takeDatabaseAuthBudget(pool, "mail", recipient, randomUUID(), at(minutes), { resend });
+  // First window: 3 resends, then no more resends...
+  for (let index = 0; index < 3; index++) assert.equal(await attempt(true, 1), true, `resend ${index + 1}`);
+  assert.equal(await attempt(true, 1), false, "a fourth resend in 15 minutes");
+  // ...and they did not use the 6 fresh requests of that window.
+  for (let index = 0; index < 6; index++) assert.equal(await attempt(false, 1), true, `request ${index + 1}`);
+  assert.equal(await attempt(false, 1), false, "a seventh fresh request in 15 minutes");
+  // 9 emails so far today. A new window allows 3 more of any kind, and then the day is used up.
+  assert.equal(await attempt(true, 20), true);
+  assert.equal(await attempt(false, 20), true);
+  assert.equal(await attempt(false, 20), true);
+  assert.equal(await attempt(false, 40), false, "12 a day, from anyone");
+  assert.equal(await attempt(true, 40), false, "a resend does not get around the day either");
+  // The next day starts fresh.
+  assert.equal(await attempt(false, 24 * 60 + 1), true);
+});
+
+test("liveEmail gives the address sealed in this browser's live code, so a resend after a reload knows where to go", async () => {
+  const sent = await request(`reload-${randomUUID().slice(0, 8)}@example.test`);
+  assert.equal(await store.liveEmail(codeStore(), sent.cookieKey, "sign-in"), sent.email);
+  assert.equal(await store.liveEmail(codeStore(), sent.cookieKey, randomUUID()), null, "another purpose");
+  assert.equal(await store.liveEmail(codeStore(), randomUUID(), "sign-in"), null, "another browser");
+  assert.equal((await store.tryCode(codeStore(), sent.cookieKey, sent.code, "sign-in")).status, "ok");
+  assert.equal(await store.liveEmail(codeStore(), sent.cookieKey, "sign-in"), null, "used up");
 });
 
 test("passwords: an account is tried six times in 15 minutes and 25 times a day", async () => {

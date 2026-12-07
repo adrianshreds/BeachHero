@@ -5,22 +5,26 @@ const minute = 60_000;
 // Sign-in emails. Three things are being protected, and each has its own limit:
 //  - the people on the site: one client address cannot lock others out, so the global limits are far
 //    above what any real day needs (a few hundred sign-ins) and no single address can use much of them;
-//  - one recipient: nobody can mail-bomb a person (recipient: 6 per 15 minutes, recipientDay: 12 a day);
+//  - one recipient: at most 12 sign-in emails a day reach one mailbox, from anyone (recipientDay), and
+//    6 fresh requests in 15 minutes (recipient);
 //  - the mail provider: `day` is the site's ceiling, and it is the number to match to the provider's
 //    daily send allowance (BEACHHERO_AUTH_GLOBAL_DAY_LIMIT; the hourly limit follows as a fifth of it).
 // clientDay is per client address and covers shared mobile-carrier addresses (many real people behind
 // one address) while still bounding how many new accounts one address can make: 30 a day.
 // Passwords: one account is tried at most 6 times in 15 minutes (that is also the lock after repeated
-// failures) and 25 times a day, whoever the client is.
-// A resend from a browser that already holds a live code for the same address spends its own small
-// allowance (`resend`, per 15 minutes) instead of the recipient's, so someone who asks for codes for
-// another person's address cannot use up that person's allowance and lock them out of signing in; the
-// client and site limits still apply to every resend.
+// failures) and 25 times a day, whoever the client is. Anyone who knows the address can use that up and
+// lock the password way in for a while; the email code still works.
+// A resend from a browser that already holds a live code for the same address spends a small allowance
+// of its own (`resend`, 3 per 15 minutes) instead of the 6 fresh requests, and still counts toward the 12 a
+// day. This keeps one person's own resends from using up their fresh requests. It does NOT stop a lockout:
+// someone who asks 12 times for another person's address from fresh browsers uses up that mailbox's day,
+// and the person gets no code until the next day (a password, if set, still works). Accepted for launch and
+// watched in the first week; a CAPTCHA or proof of work on a first request would be the real fix.
 // Exhausting the site-wide ceiling takes about 34 addresses at the default, not the 8 that 12 a day
 // against a 90 ceiling needed. A site-wide ceiling can always be used up by enough addresses; the
 // operator alert and these env knobs are the response (see deploy/README.md).
 const limits = {
-  mail: { client: 24, clientDay: 30, recipient: 6, recipientDay: 12, resend: 10, global: 200, day: 1_000 },
+  mail: { client: 24, clientDay: 30, recipient: 6, recipientDay: 12, resend: 3, global: 200, day: 1_000 },
   password: { client: 30, clientDay: 500, recipient: 6, recipientDay: 25, resend: 0, global: 150, day: 500 },
 };
 
@@ -73,8 +77,8 @@ export async function takeDatabaseAuthBudget(
       await takeBucket(db, now, kind, "global-hour", 60, hour) &&
       (override.resend
         ? await takeBucket(db, now, kind, `resend:${recipientKey}`, 15, limit.resend)
-        : await takeBucket(db, now, kind, recipientKey, 15, limit.recipient) &&
-          await takeBucket(db, now, kind, `recipient-day:${recipientKey}`, 1_440, limit.recipientDay));
+        : await takeBucket(db, now, kind, recipientKey, 15, limit.recipient)) &&
+      await takeBucket(db, now, kind, `recipient-day:${recipientKey}`, 1_440, limit.recipientDay);
     await db.query(allowed ? "commit" : "rollback");
     return allowed;
   } catch (error) {

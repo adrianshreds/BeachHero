@@ -51,13 +51,17 @@ async function kill(store: CodeStore, row: Row) {
 // (Every statement below is constant text: the column list is spelled out each time, never spliced in.)
 const DUMMY = codeHash("dummy", "00000000-0000-0000-0000-000000000000", "sign-in", "AAAAAAAA");
 
-/** Whether this browser holds a live code that was sent to this address (for the resend allowance). */
-export async function liveFor(store: CodeStore, cookieKey: string, email: string, purpose: string): Promise<boolean> {
+/** The address this browser's live code was sent to, for this purpose, or null (no row, used up, expired). */
+export async function liveEmail(store: CodeStore, cookieKey: string, purpose: string): Promise<string | null> {
   const { rows } = await store.pool.query<Row>(
     `select id, code_hash, sealed, purpose, attempts, floor(extract(epoch from expires_at) * 1000)::bigint::text as expires_ms from sign_in_code where intent_hash = $1 and expires_at > now() and attempts < $2 and purpose = $3`,
     [intentHash(store.secret, cookieKey), MAX_CODE_ATTEMPTS, purpose]);
-  const sealed = rows[0] ? open(store.secret, bind(rows[0]), rows[0].sealed) : null;
-  return sealed?.email === email;
+  return rows[0] ? open(store.secret, bind(rows[0]), rows[0].sealed)?.email ?? null : null;
+}
+
+/** Whether this browser holds a live code that was sent to this address (for the resend allowance). */
+export async function liveFor(store: CodeStore, cookieKey: string, email: string, purpose: string): Promise<boolean> {
+  return await liveEmail(store, cookieKey, purpose) === email;
 }
 
 /**

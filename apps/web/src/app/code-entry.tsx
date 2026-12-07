@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useActionState, useEffect, useRef, useState, type ReactNode } from "react";
 import type { AuthState } from "@/app/actions/auth";
 import { useTranslations } from "@/lib/i18n/client";
@@ -7,21 +8,33 @@ import styles from "./auth-forms.module.css";
 
 type Action = (previous: AuthState, formData: FormData) => Promise<AuthState>;
 
-// The pause before another code can be asked for. It restarts from the server's answer (the key changes with every
-// answer), and it announces only the two things a person needs: that they have to wait, and that they no longer do.
-function Resend({ seconds, pending, children }: { seconds: number; pending: boolean; children: (waiting: boolean) => ReactNode }) {
+/**
+ * The pause before another code can be asked for. It restarts from every server answer (the key changes).
+ * The visible countdown is plain text, not a live region, so a screen reader is not told every second. One
+ * hidden status changes twice: when the pause starts (with "We sent you a new code." after a resend) and when
+ * it ends. The button stays focusable during the pause (aria-disabled), so keyboard focus never drops to the page.
+ */
+function Resend({ seconds, pending, sent, focus }: { seconds: number; pending: boolean; sent: boolean; focus: boolean }) {
   const t = useTranslations();
   const [left, setLeft] = useState(seconds);
+  const button = useRef<HTMLButtonElement>(null);
+  // A new answer makes a new countdown (and button); if the old button had keyboard focus, the new one takes it.
+  useEffect(() => { if (focus) button.current?.focus(); }, [focus]);
   useEffect(() => {
     if (left <= 0) return;
     const timer = setTimeout(() => setLeft((value) => value - 1), 1000);
     return () => clearTimeout(timer);
   }, [left]);
   const waiting = left > 0 || pending;
+  const start = `${sent ? `${t("codeResent")} ` : ""}${t("codeResendIn", { seconds })}`;
   return (
     <>
-      {children(waiting)}
-      <p className={`muted ${styles.hint}`} role="status">{left > 0 ? t("codeResendIn", { seconds: left }) : t("codeResendReady")}</p>
+      {/* While waiting it is a plain button that does nothing (and keeps focus); after the pause it submits. */}
+      <button ref={button} type={waiting ? "button" : "submit"} className="secondary" aria-disabled={waiting || undefined}>
+        {t("codeResend")}
+      </button>
+      <p className={`muted ${styles.hint}`} aria-hidden="true">{left > 0 ? t("codeResendIn", { seconds: left }) : t("codeResendReady")}</p>
+      <p className="visually-hidden" role="status">{left > 0 ? start : t("codeResendReady")}</p>
     </>
   );
 }
@@ -34,13 +47,24 @@ export function CodeEntry({ verify, resend, next, email, initialWait, different,
   level?: 2 | 3; verify: Action; resend: Action; next?: string; email?: string; initialWait: number; different?: ReactNode;
 }) {
   const t = useTranslations();
+  const router = useRouter();
   const [typed, check, checking] = useActionState<AuthState, FormData>(verify, {});
   const [again, ask, asking] = useActionState<AuthState, FormData>(resend, {});
   const input = useRef<HTMLInputElement>(null);
+  const [resendFocused, setResendFocused] = useState(false);
   const Heading = level === 2 ? "h2" : "h3";
+  // A wrong-code message belongs to the code it was about: a new code clears it.
+  const error = typed.error && (typed.at ?? 0) > (again.sent ? again.at ?? 0 : 0) ? typed.error : undefined;
   // Focus lands on the field when the step opens and again after a wrong code, so a keyboard or screen-reader
   // person is back where they type, with the error read out as an alert.
   useEffect(() => { input.current?.focus(); }, [typed]);
+  // The emailed button may have been used in another tab (webmail opens it in a new one). Coming back to this
+  // tab asks the server again, which moves a person who is now signed in (or confirmed) on.
+  useEffect(() => {
+    const refresh = () => { if (document.visibilityState === "visible") router.refresh(); };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, [router]);
   return (
     <div className="stack">
       <form className={`stack ${styles.form}`} action={check} aria-labelledby="code-heading">
@@ -51,19 +75,21 @@ export function CodeEntry({ verify, resend, next, email, initialWait, different,
           {t("codeLabel")}
           <input ref={input} name="code" className={styles.code} type="text" inputMode="text" autoComplete="one-time-code"
             autoCapitalize="characters" autoCorrect="off" spellCheck={false} maxLength={24} required
-            aria-describedby={typed.error ? "code-notice code-hint code-error" : "code-notice code-hint"}
-            aria-invalid={typed.error ? true : undefined} />
+            aria-describedby={error ? "code-notice code-hint code-error" : "code-notice code-hint"}
+            aria-invalid={error ? true : undefined} />
         </label>
         <p className={`muted ${styles.hint}`} id="code-hint">{t("codeHint")}</p>
-        {typed.error ? <p className="error" id="code-error" role="alert">{t(typed.error)}</p> : null}
+        {/* A new element for every answer, so the same message twice is announced twice. */}
+        {error ? <p key={typed.at} className="error" id="code-error" role="alert">{t(error)}</p> : null}
         <button type="submit" disabled={checking}>{checking ? t("signingIn") : t("codeSubmit")}</button>
       </form>
-      <form className={`stack ${styles.form}`} action={ask}>
+      <form className={`stack ${styles.form}`} action={ask}
+        onSubmit={() => setResendFocused(document.activeElement instanceof HTMLButtonElement)}>
         {email ? <input type="hidden" name="email" value={email} /> : null}
         {next ? <input type="hidden" name="next" value={next} /> : null}
-        <Resend key={again.at ?? 0} seconds={again.waitSeconds ?? initialWait} pending={asking}>
-          {(waiting) => <button type="submit" className="secondary" disabled={waiting}>{t("codeResend")}</button>}
-        </Resend>
+        {again.error ? <p key={again.at} className="error" role="alert">{t(again.error)}</p> : null}
+        <Resend key={again.at ?? 0} seconds={again.waitSeconds ?? initialWait} pending={asking} sent={again.sent === true}
+          focus={again.at !== undefined && resendFocused} />
       </form>
       {different}
     </div>

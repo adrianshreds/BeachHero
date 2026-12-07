@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { getViewer } from "@/lib/auth";
 import { authReturnPath } from "@/lib/auth-links";
 import { codeProgress } from "@/lib/better-auth/sign-in-code";
+import { LoadAlert } from "./load-alert";
 import { LoginForms } from "./login-forms";
 
 type Props = { searchParams: Promise<{ next?: string; error?: string }> };
@@ -23,9 +24,7 @@ export default async function LoginPage({ searchParams }: Props) {
         <p className="muted">{t("loginHelp")}</p>
       </div>
       {params.error === "link" || params.error === "browser" ? (
-        <p className="error" role="alert">
-          {t(params.error === "browser" ? "linkOtherBrowser" : "expiredLink")}
-        </p>
+        <LoadAlert>{t(params.error === "browser" ? "linkOtherBrowser" : "expiredLink")}</LoadAlert>
       ) : null}
       <LoginForms next={next} awaitingCode={awaiting} waitSeconds={waitSeconds} />
     </section>

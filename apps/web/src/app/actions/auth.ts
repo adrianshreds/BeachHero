@@ -11,14 +11,18 @@ import { betterAuthRuntime, replacePassword, settingsGrantSeconds } from "@/lib/
 import { logMailFailure, mayReceive } from "@/lib/better-auth/mail";
 import { parseSetCookieHeader, toCookieOptions } from "better-auth/cookies";
 import { CODE_TTL_SECONDS, RESEND_COOLDOWN_SECONDS, normalizeCode, withinResendPause } from "@/lib/better-auth/sign-in-code-core";
-import { forgetCode, liveFor, tryCode } from "@/lib/better-auth/sign-in-code-store";
+import { forgetCode, liveEmail, liveFor, tryCode } from "@/lib/better-auth/sign-in-code-store";
 import { clearCode, codeStore, readCode, redeemSignIn, writeCode, type CodeKind } from "@/lib/better-auth/sign-in-code";
 import { authSession, currentAccount } from "@/lib/better-auth/viewer";
 import { betterAccount, withActiveMailbox } from "@/lib/better-auth/account";
 import { takeAuthBudget } from "@/lib/better-auth/throttle";
 import { SETTINGS_PROOF_COOKIE, checkSettingsProof } from "@/lib/better-auth/settings-proof";
 
-export type AuthState = { error?: MessageKey; info?: MessageKey; step?: "code"; waitSeconds?: number; at?: number; next?: string };
+// `at` marks each answer (so the same error twice is announced twice); `sent` is true when a new code was asked
+// for (whether or not one could be sent: the page says the same either way), false during the resend pause.
+export type AuthState = {
+  error?: MessageKey; info?: MessageKey; step?: "code"; waitSeconds?: number; at?: number; next?: string; sent?: boolean;
+};
 const CODE_NOTICE = "codeNotice" as const;
 const PASSWORD_ERROR = "passwordError" as const;
 
@@ -32,14 +36,17 @@ function emailAddress(formData: FormData) {
  * unknown, not approved, being deleted or over its limits looks exactly like one that got a code, and the pause
  * before asking again comes from the browser's own cookie, never from whether a code exists.
  */
-async function sendCode(kind: CodeKind, email: string, next: string, settingsSubject?: string): Promise<AuthState> {
+async function sendCode(kind: CodeKind, email: string | null, next: string, settingsSubject?: string): Promise<AuthState> {
   const { auth, mailConfig } = betterAuthRuntime();
   const now = Math.floor(Date.now() / 1000);
   const previous = await readCode(kind);
   if (previous && withinResendPause(previous.issuedSec, now)) {
-    return { step: "code", info: CODE_NOTICE, waitSeconds: RESEND_COOLDOWN_SECONDS - (now - previous.issuedSec), at: Date.now(), next };
+    return { step: "code", info: CODE_NOTICE, waitSeconds: RESEND_COOLDOWN_SECONDS - (now - previous.issuedSec), at: Date.now(), next, sent: false };
   }
   const cookieKey = await writeCode(kind, previous?.cookieKey);
+  const state: AuthState = { step: "code", info: CODE_NOTICE, waitSeconds: RESEND_COOLDOWN_SECONDS, at: Date.now(), next, sent: true };
+  // A resend with no live code behind it (none was ever stored, or it was used up) has no address to go to.
+  if (!email) return state;
   const browser = Buffer.from(JSON.stringify([randomBytes(32).toString("base64url"), email])).toString("base64url");
   const store = await cookies();
   const locale = await getLocale();
@@ -47,7 +54,6 @@ async function sendCode(kind: CodeKind, email: string, next: string, settingsSub
     sameSite: "lax" as const, path: "/auth/callback", maxAge: CODE_TTL_SECONDS };
   store.set("bh-link-intent", browser, cookieOptions);
   store.set(AUTH_RETURN_COOKIE, next, cookieOptions);
-  const state: AuthState = { step: "code", info: CODE_NOTICE, waitSeconds: RESEND_COOLDOWN_SECONDS, at: Date.now(), next };
   try {
     // A resend to the address this browser already holds a live code for has its own small allowance.
     const resend = previous ? await liveFor(codeStore(), previous.cookieKey, email, settingsSubject ?? "sign-in") : false;
@@ -73,9 +79,21 @@ async function sendCode(kind: CodeKind, email: string, next: string, settingsSub
 
 export async function emailCodeAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
   const email = emailAddress(formData);
-  if (!email) return { error: "emailInvalid" };
+  if (!email) return { error: "emailInvalid", at: Date.now() };
   // "Forgot your password" is the same code, and it lands on Settings, where the new password is set.
   return sendCode("sign-in", email, formData.get("forgot") ? "/settings" : authReturnPath(formData.get("next")));
+}
+
+/**
+ * "Send a new code" on the sign-in page. The address is the one sealed in this browser's live code, so it works
+ * after a reload (when the page no longer knows what was typed) and cannot be changed on the way. Without a live
+ * code (used up by wrong tries, or never stored because the address was refused) the address the page still
+ * holds is used if there is one; otherwise the answer is the same neutral one and nothing is sent.
+ */
+export async function resendCodeAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
+  const cookie = await readCode("sign-in");
+  const sealed = cookie ? await liveEmail(codeStore(), cookie.cookieKey, "sign-in").catch(() => null) : null;
+  return sendCode("sign-in", sealed ?? emailAddress(formData), authReturnPath(formData.get("next")));
 }
 
 /** Types a code on the page that asked for it. Every way to fail says the same thing. */
@@ -119,18 +137,19 @@ export async function differentEmailAction(): Promise<void> {
 export async function passwordSignInAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
   const email = emailAddress(formData);
   const password = String(formData.get("password") ?? "");
-  if (!email || !password || password.length > 128) return { error: PASSWORD_ERROR };
+  const failed: AuthState = { error: PASSWORD_ERROR, at: Date.now() };
+  if (!email || !password || password.length > 128) return failed;
   const { auth } = betterAuthRuntime();
 
   try {
-    if (!await takeAuthBudget("password", email)) return { error: PASSWORD_ERROR };
+    if (!await takeAuthBudget("password", email)) return failed;
     const result = await withActiveMailbox(email, async () => {
       const result = await auth.api.signInEmail({ headers: await headers(), body: { email, password } });
       return betterAccount(result.user.id);
     });
-    if (!result) return { error: PASSWORD_ERROR };
+    if (!result) return failed;
   } catch {
-    return { error: PASSWORD_ERROR };
+    return failed;
   }
   redirect(authReturnPath(formData.get("next")));
 }
@@ -146,7 +165,7 @@ export async function verifySettingsCodeAction(_prev: AuthState, formData: FormD
   if (!session?.user.emailVerified || !await currentAccount()) redirect("/login?next=%2Fsettings");
   const outcome = await checkCode("settings", formData, session.user.id);
   if (outcome !== "ok") return outcome;
-  redirect("/settings");
+  redirect("/settings?email=confirmed");
 }
 
 export async function setPasswordAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
@@ -155,10 +174,12 @@ export async function setPasswordAction(_prev: AuthState, formData: FormData): P
 
   const password = String(formData.get("password") ?? "");
   const passwordError = signUpPasswordError(password, session.user.email);
-  if (passwordError) return { error: passwordError };
-  if (password !== formData.get("confirm")) return { error: "passwordMismatch" };
+  if (passwordError) return { error: passwordError, at: Date.now() };
+  if (password !== formData.get("confirm")) return { error: "passwordMismatch", at: Date.now() };
   if (!await checkSettingsProof(session.user.id, session.session.token, true)) {
-    return { error: "verifyBeforeSaving" };
+    // The confirmation ran out: drop its cookie so the page turns back into "Email me a code".
+    (await cookies()).delete(SETTINGS_PROOF_COOKIE);
+    return { error: "verifyBeforeSaving", at: Date.now() };
   }
 
   (await cookies()).delete(SETTINGS_PROOF_COOKIE);
@@ -174,7 +195,7 @@ export async function setPasswordAction(_prev: AuthState, formData: FormData): P
     });
     if (!saved) throw new Error("Account is unavailable");
   } catch {
-    return { error: "passwordSaveFailed" };
+    return { error: "passwordSaveFailed", at: Date.now() };
   }
 
   if (replaced) redirect("/login?next=%2Fsettings");

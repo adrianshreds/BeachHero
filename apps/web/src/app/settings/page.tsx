@@ -11,14 +11,14 @@ import { createClient } from "@/lib/db/server";
 import { ProfileEditor } from "./profile-editor";
 import { PasswordForm } from "./password-form";
 
-type Props = { searchParams: Promise<{ password?: string }> };
+type Props = { searchParams: Promise<{ password?: string; email?: string }> };
 
 export default async function SettingsPage({ searchParams }: Props) {
   const t = await getTranslations();
   const session = await authSession();
   if (!session?.user.emailVerified || !await currentAccount()) redirect("/login?next=%2Fsettings");
   const { auth } = betterAuthRuntime();
-  const [accounts, verified, { password }, profile] = await Promise.all([
+  const [accounts, verified, { password, email: confirmation }, profile] = await Promise.all([
     auth.api.listUserAccounts({ headers: await headers() }),
     checkSettingsProof(session.user.id, session.session.token, false),
     searchParams,
@@ -39,7 +39,8 @@ export default async function SettingsPage({ searchParams }: Props) {
         <h2 id="password-heading">{t("settingsPassword")}</h2>
         <p className="muted">{t("settingsHelp")}</p>
         {enabled ? <p className="ok" role="status">{password === "enabled" ? t("passwordEnabled") : t("passwordEnabledAccount")}</p> : null}
-        <PasswordForm enabled={enabled} verified={verified} awaitingCode={awaiting} waitSeconds={waitSeconds} />
+        <PasswordForm enabled={enabled} verified={verified} awaitingCode={awaiting} waitSeconds={waitSeconds}
+          confirmed={verified && confirmation === "confirmed"} />
       </section>
     </section>
   );

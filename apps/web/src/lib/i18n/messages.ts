@@ -139,6 +139,8 @@ export const messages = {
   codeResend: ["Send a new code", "Enviar un código nuevo"],
   codeResendIn: ["You can ask for a new code in {seconds} seconds.", "Podrá pedir un código nuevo en {seconds} segundos."],
   codeResendReady: ["You can ask for a new code now.", "Ya puede pedir un código nuevo."],
+  codeResent: ["We sent you a new code.", "Le enviamos un código nuevo."],
+  emailConfirmed: ["Email confirmed. You can set your password now.", "Correo confirmado. Ya puede crear su contraseña."],
   codeDifferentEmail: ["Use a different email", "Usar otro correo"],
   forgotPassword: ["Forgot your password? Email me a code", "¿Olvidó su contraseña? Envíeme un código por correo"],
   usePassword: ["Use a password", "Usar contraseña"],
