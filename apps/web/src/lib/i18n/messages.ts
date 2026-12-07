@@ -88,7 +88,6 @@ export const messages = {
   landingLocationTimeout: ["The location request timed out.", "Se agotó el tiempo de espera."],
   landingLocationImprecise: ["Location is too imprecise.", "La ubicación es demasiado imprecisa."],
   landingLocationFar: ["No supported beach within 50 km.", "No hay playas disponibles en un radio de 50 km."],
-  landingMapCredit: ["Coastline from {land}. Beach locations from {points}.", "Costa de {land}. Ubicaciones de las playas de {points}."],
   heroAction: ["Find my footage", "Encuentre sus fotos y videos"],
   guestBrowse: ["Browse without signing in.", "Explore sin iniciar sesión."],
   latestCaptures: ["Latest captures", "Capturas recientes"],

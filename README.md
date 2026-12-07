@@ -75,3 +75,34 @@ npm run sweep-media                        # removes files no registry row names
 ```
 
 Deploying, DNS, HTTPS ingress, backups and the restore drill belong to the VPS runbook, not this file.
+
+## Google map of the surf beaches
+
+The homepage and `/map` show a real Google map (Maps JavaScript API) of the five
+MVP surf beaches, and only those: Tamarindo, Santa Teresa, Dominical, Uvita and
+Pavones (public positions in `src/lib/beach-geography.ts`, OpenStreetMap
+contributors; the Uvita point is the village, as no beach outline is mapped). The map is
+a styled raster map in the Coastal palette. Its style (`src/lib/maps/surf-style.ts`) hides
+points of interest, businesses, transit, roads and town and neighbourhood labels, and
+the map is restricted to the Pacific coast. The beach buttons are ordinary page buttons
+placed over the map from its own projection (`src/lib/maps/use-surf-map.ts`), so they keep
+their accessible names, keyboard focus ring and Coastal colors, and they move apart when
+two labels would overlap (`src/lib/maps/place-pins.ts`). If the map cannot load (no key,
+a blocked script, a refused key or a 10 second timeout), the page says so and shows the plain beach list,
+which selects beaches and plays clips exactly like the map.
+
+The key is a browser key (`NEXT_PUBLIC_GOOGLE_MAPS_API_KEY`). The server pages read it
+from the process environment on each request and hand it to the page, so it only has to
+be present when the app starts: no rebuild is needed to add or rotate it, and a
+build with the key present also works. Never commit it. In Google Cloud, restrict it to
+the **Maps JavaScript API** only and to **HTTP referrers**: the production site
+(`https://beachhero.app/*` plus any `www` or staging host actually used) and, for a
+demo, the exact local origins used such as `http://127.0.0.1:<port>/*`. The Cloud
+project needs billing and the Maps JavaScript API enabled; neither can be checked from
+this repository. An unrestricted key can be used by anyone who reads the page source.
+The app sets no Content-Security-Policy today. If the host adds one, the map needs
+`script-src` and `connect-src` `https://maps.googleapis.com`, `img-src`
+`https://maps.gstatic.com https://*.googleapis.com https://*.ggpht.com`, inline styles and
+`font-src` `https://fonts.gstatic.com`. Google draws its own logo and attribution; the page
+adds only the OpenStreetMap credit for beach positions. Google receives the five public
+beach positions and the area on screen; a visitor's reading for the nearby-beach button is never given to it.

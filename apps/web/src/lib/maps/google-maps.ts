@@ -1,21 +1,31 @@
 import type { Locale } from "@/lib/i18n/locale";
 
-// The few parts of the Maps JavaScript API this page uses.
-export type MapMarker = {
-  map: unknown;
-  content: Node | null | undefined;
-  zIndex: number | null | undefined;
-  addEventListener(type: "gmp-click", listener: () => void): void;
+// The few parts of the Maps JavaScript API the surf map uses.
+export type Position = { lat: number; lng: number };
+export type Bounds = { north: number; south: number; east: number; west: number };
+export type Padding = { top: number; right: number; bottom: number; left: number };
+
+export type GoogleMapInstance = {
+  fitBounds(bounds: Bounds, padding?: number | Padding): void;
+  panTo(position: Position): void;
+  setZoom(zoom: number): void;
+  getZoom(): number | undefined;
 };
 
-type Position = { lat: number; lng: number };
+export type MapProjection = {
+  fromLatLngToContainerPixel(position: Position): { x: number; y: number } | null;
+};
 
-type Libraries = {
-  Map: new (element: HTMLElement, options: Record<string, unknown>) => {
-    fitBounds(bounds: { north: number; south: number; east: number; west: number }, padding: number): void;
-    panTo(position: Position): void;
-  };
-  AdvancedMarkerElement: new (options: Record<string, unknown>) => MapMarker;
+// google.maps.OverlayView: the page subclasses it to learn where a point is on screen.
+export type OverlayViewInstance = {
+  setMap(map: GoogleMapInstance | null): void;
+  getProjection(): MapProjection | undefined | null;
+};
+export type OverlayViewConstructor = new () => OverlayViewInstance;
+
+export type Libraries = {
+  Map: new (element: HTMLElement, options: Record<string, unknown>) => GoogleMapInstance;
+  OverlayView: OverlayViewConstructor;
 };
 
 declare global {
@@ -68,6 +78,5 @@ export async function loadGoogleMaps(apiKey: string, locale: Locale, onRefused: 
   await loadScript(apiKey, locale);
   const load = window.google?.maps?.importLibrary;
   if (!load) throw new Error("Google Maps could not load");
-  const [maps, marker] = await Promise.all([load("maps"), load("marker")]);
-  return { ...(maps as Pick<Libraries, "Map">), ...(marker as Pick<Libraries, "AdvancedMarkerElement">) };
+  return (await load("maps")) as Libraries;
 }

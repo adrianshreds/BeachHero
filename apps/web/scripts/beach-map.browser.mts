@@ -20,48 +20,13 @@ import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
 import { HERO_6_INCLUDED, requireHighlightRows } from "./lib/shaka-expectation.mts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
+import { fakeGoogle, mapsState, MAPS_URL } from "./lib/fake-google-maps.mts";
 import { fixtureUpload, publishRenditionFixture } from "./lib/published-rendition-fixture.mts";
 
 const VIEWPORT = { width: 390, height: 844 };
 const BEACHES = ["Pavones", "Playa Dominical", "Playa Uvita", "Santa Teresa", "Tamarindo"];
 const FALLBACK = "The map is not available right now. Choose a beach from the list; everything else still works.";
-const MAPS = "https://maps.googleapis.com/**";
-
-// Just enough of the Maps API: each marker is a focusable button, and every
-// value the page hands to Google is recorded.
-const FAKE_GOOGLE = `
-  window.__maps = { anchors: [], markers: [], pans: [], centers: [] };
-  class FakeMap {
-    constructor(element, options) { this.element = element; window.__maps.centers.push(options.center); }
-    fitBounds(bounds) { window.__maps.bounds = bounds; }
-    panTo(position) { window.__maps.pans.push(position); }
-  }
-  class FakeMarker {
-    constructor(options) {
-      Object.assign(this, options);
-      window.__maps.markers.push({ title: options.title, position: options.position });
-      window.__maps.anchors.push(options.title + " " + options.anchorLeft + " " + options.anchorTop);
-      this.button = document.createElement("button");
-      this.button.type = "button";
-      this.button.setAttribute("aria-label", options.title);
-      this.button.append(options.content);
-      options.map.element.append(this.button);
-    }
-    addEventListener(type, listener) { if (type === "gmp-click") this.button.addEventListener("click", listener); }
-    set map(value) { if (value) this._map = value; else this.button?.remove(); }
-    get map() { return this._map; }
-  }
-  window.google = { maps: { importLibrary: async (name) =>
-    name === "maps" ? { Map: FakeMap } : { AdvancedMarkerElement: FakeMarker } } };
-  window.beachheroMapsReady();
-`;
-
-async function fakeGoogle(page: Page, requests: URL[] = []) {
-  await page.route(MAPS, (route) => {
-    requests.push(new URL(route.request().url()));
-    return route.fulfill({ contentType: "text/javascript", body: FAKE_GOOGLE });
-  });
-}
+const MAPS = MAPS_URL;
 
 function fixtures() {
   const api = localUrl("NEXT_PUBLIC_SUPABASE_URL");
@@ -177,16 +142,37 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   assert.equal(await page.getByRole("button", { name: /Check in at|Use my location/ }).count(), 0);
 
   await pin(page, "Playa Dominical").waitFor();
-  const maps = await page.evaluate(() => (window as unknown as {
-    __maps: { markers: { title: string; position: unknown }[] };
-  }).__maps);
+  // Google gets only the public beach positions: the page fits the five beaches (and nothing else is
+  // marked), restricts the map to the Pacific coast, styles the base map and uses no demo map id.
+  const maps = await mapsState(page);
   const ids = ["pavones", "dominical", "uvita", "santa-teresa", "tamarindo"];
-  assert.deepEqual(maps.markers, BEACHES.map((title, index) => ({ title, position: BEACH_PLACES[ids[index]].position })));
+  const lats = ids.map((id) => BEACH_PLACES[id].position.lat);
+  const lngs = ids.map((id) => BEACH_PLACES[id].position.lng);
+  assert.deepEqual(maps.fits.at(-1)?.bounds, { north: Math.max(...lats), south: Math.min(...lats), east: Math.max(...lngs), west: Math.min(...lngs) });
+  // The homepage map the visit began on was removed with its page; only the newest one is live.
+  assert.equal(maps.overlays, 1);
+  const options = maps.options.at(-1) as { mapId?: string; styles: { featureType?: string; stylers: { visibility?: string }[] }[]; gestureHandling: string; restriction: unknown };
+  assert.equal(options.mapId, undefined);
+  assert.equal(options.gestureHandling, "cooperative");
+  assert.ok(options.restriction);
+  for (const feature of ["poi", "transit", "road", "administrative.locality"]) {
+    assert.ok(options.styles.some((rule) => rule.featureType === feature && rule.stylers.some((style) => style.visibility === "off")), `${feature} is hidden`);
+  }
   assert.equal(requests.length, 1);
   assert.equal(requests[0].searchParams.get("key"), "synthetic-maps-test-key");
-  // The two beaches that nearly coincide hang their labels on different sides.
-  assert.deepEqual(await page.evaluate(() => (window as unknown as { __maps: { anchors: string[] } }).__maps.anchors
-    .filter((entry) => /Dominical|Uvita/.test(entry))), ["Playa Dominical -50% -100%", "Playa Uvita 0% 0%"]);
+  assert.equal(requests[0].searchParams.get("loading"), "async");
+  // The two beaches that nearly coincide keep labels with separate touch targets, and every label stays on the map.
+  const [dominicalBox, uvitaBox] = await Promise.all([pin(page, "Playa Dominical").boundingBox(), pin(page, "Playa Uvita").boundingBox()]);
+  assert.ok(dominicalBox && uvitaBox);
+  assert.ok(dominicalBox.y + dominicalBox.height + 8 <= uvitaBox.y || uvitaBox.y + uvitaBox.height + 8 <= dominicalBox.y
+    || dominicalBox.x + dominicalBox.width + 8 <= uvitaBox.x || uvitaBox.x + uvitaBox.width + 8 <= dominicalBox.x,
+  "the two nearby labels have separate touch targets");
+  const frame = await page.getByRole("region", { name: "Map of beaches" }).boundingBox();
+  assert.ok(frame);
+  for (const button of await page.getByRole("region", { name: "Map of beaches" }).getByRole("button").all()) {
+    const box = await button.boundingBox();
+    assert.ok(box && box.x >= frame.x && box.x + box.width <= frame.x + frame.width && box.y >= frame.y && box.y + box.height <= frame.y + frame.height, "every beach label is fully on the map");
+  }
 
   await pin(page, "Playa Dominical").focus();
   await page.keyboard.press("Enter");
@@ -194,8 +180,7 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   await listItem(page, "Tamarindo").focus();
   await page.keyboard.press("Enter");
   await assertSelected(page, "Tamarindo", "tamarindo");
-  assert.deepEqual(await page.evaluate(() => (window as unknown as { __maps: { pans: unknown[] } }).__maps.pans.at(-1)),
-    BEACH_PLACES.tamarindo.position);
+  assert.deepEqual((await mapsState(page)).pans.at(-1), BEACH_PLACES.tamarindo.position);
   await pin(page, "Playa Uvita").tap();
   await assertSelected(page, "Playa Uvita", "uvita");
   assert.equal(await page.getByRole("region", { name: "Map of beaches" }).getByRole("button").count(), 5);
