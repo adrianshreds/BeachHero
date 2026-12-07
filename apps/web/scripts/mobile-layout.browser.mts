@@ -29,7 +29,7 @@ async function openPage(browser: Browser, width: number, mode: (typeof MODES)[nu
 }
 
 // Ready to measure: the page has loaded, its fonts are in, no map is still loading (the shared map frame says
-// aria-busy while it does), and the page's size has not changed for 10 animation frames in a row.
+// aria-busy while it does), and two samples of the page's scroll size taken 10 animation frames apart are equal.
 async function ready(page: Page) {
   await page.waitForFunction(async () => {
     await document.fonts.ready;
