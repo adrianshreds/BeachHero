@@ -88,8 +88,17 @@ the map is restricted to the Pacific coast. The beach buttons are ordinary page 
 placed over the map from its own projection (`src/lib/maps/use-surf-map.ts`), so they keep
 their accessible names, keyboard focus ring and Coastal colors, and they move apart when
 two labels would overlap (`src/lib/maps/place-pins.ts`). If the map cannot load (no key,
-a blocked script, a refused key or a 10 second timeout), the page says so and shows the plain beach list,
-which selects beaches and plays clips exactly like the map.
+a blocked script, a refused key, or no first draw within one 10 second deadline that covers the script, the
+library and the first draw), the page says so, moves focus to the heading if a beach button had it, and shows the
+plain beach list, which selects beaches and plays clips exactly like the map.
+
+On the homepage the beach preview card floats over the Google map (a card on the right on a desktop, a sheet
+along the bottom on a phone). The map fits the five beaches into the part the card leaves free
+(`src/lib/maps/preview-inset.ts`, matching `landing.css`), centres a chosen beach there and moves Google's zoom
+buttons to the top left so the card never hides them. A beach zoomed out of sight or under the card has no button:
+focus only reaches what can be seen, and the map frame never scrolls (`overflow: clip`). Known limit: Google
+draws its own controls and attribution in the language the page had when the map first loaded, so after
+switching language they keep that language until the page is reloaded; the beach buttons and the map's name change at once.
 
 The key is a browser key (`NEXT_PUBLIC_GOOGLE_MAPS_API_KEY`). The server pages read it
 from the process environment on each request and hand it to the page, so it only has to

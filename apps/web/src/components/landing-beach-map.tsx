@@ -7,7 +7,8 @@ import { messageParts, plural, type MessageKey } from "@/lib/i18n/messages";
 import { nearestLandingBeach } from "@/lib/landing-beach";
 import type { LandingBeach } from "@/lib/landing";
 import { useSurfMap } from "@/lib/maps/use-surf-map";
-import { PinSlot, layoutPins, SurfMapFrame, pinClass } from "./surf-map";
+import { previewInset } from "@/lib/maps/preview-inset";
+import { PinSlot, layoutPins, SurfMapFrame, pinClass, useRescueFocus } from "./surf-map";
 
 const HOVER_DELAY = 190;
 
@@ -53,10 +54,12 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const clipId = clip?.id;
   // Google shows only the surf beaches. Without a key, or when Google fails or refuses
   // the key, the plain list below is the whole picker and says so.
-  const map = useSurfMap({ apiKey, pins: beaches });
+  const map = useSurfMap({ apiKey, pins: beaches, inset: previewInset });
   const placements = layoutPins(beaches, map.positions, map.size);
   const unavailable = map.status === "off" || map.status === "failed";
   const shownView = unavailable ? "list" : view;
+
+  useRescueFocus(map.status === "failed", title);
 
   useEffect(() => {
     const element = video.current;

@@ -157,6 +157,21 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   min-height: clamp(520px, 49vw, 650px);
 }
 .landing-map { min-width: 0; min-height: 100%; }
+/* The Google map fills the whole body and the beach preview floats over it: a card on the right on a
+   desktop, a sheet along the bottom on a phone. The map keeps the beaches clear of the card
+   (src/lib/maps/preview-inset.ts has the matching sizes). */
+.landing-map-frame[data-view="map"] .landing-map { position: absolute; inset: 0; min-height: 0; }
+.landing-map-frame[data-view="map"] .landing-preview {
+  position: absolute;
+  z-index: 3;
+  top: 16px;
+  right: 16px;
+  width: clamp(280px, 34%, 380px);
+  max-height: calc(100% - 32px);
+  margin: 0;
+  overflow-y: auto;
+  align-self: auto;
+}
 .landing-map-frame[data-view="list"] .landing-map-body { min-height: 0; }
 .landing-map-list, .landing-preview { position: relative; }
 .landing-map-note {
@@ -240,6 +255,8 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   .landing-map-body { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .landing-map { min-height: clamp(400px, 112vw, 500px); }
   .landing-preview { margin-top: 0; }
+  .landing-map-frame[data-view="map"] .landing-map-body { min-height: 700px; }
+  .landing-map-frame[data-view="map"] .landing-preview { inset: auto 8px 8px 8px; width: auto; max-height: calc(100% - 16px); }
 }
 .landing-preview-links { display: flex; flex-wrap: wrap; gap: 0 20px; }
 .landing-preview-links a { display: inline-flex; align-items: center; min-height: 44px; text-underline-offset: 4px; }

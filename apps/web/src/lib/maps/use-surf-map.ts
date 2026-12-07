@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useLocale } from "@/lib/i18n/client";
-import { loadGoogleMaps, type Bounds, type GoogleMapInstance, type MapProjection, type Position } from "./google-maps";
-import { fitPadding, SURF_MAP_BOUNDS, SURF_MAP_STYLE } from "./surf-style";
+import { abandonGoogleMaps, loadGoogleMaps, LOAD_TIMEOUT, type Bounds, type GoogleMapInstance, type MapProjection, type Position } from "./google-maps";
+import { centerFor, fitPadding, NO_INSET, SURF_MAP_BOUNDS, SURF_MAP_STYLE, type Inset } from "./surf-style";
+import type { PinArea } from "./place-pins";
 
 export type SurfPin = { id: string; position: Position };
 export type Point = { x: number; y: number };
@@ -11,6 +12,8 @@ export type Point = { x: number; y: number };
 export type MapStatus = "off" | "loading" | "ready" | "failed";
 
 const NEAR_ZOOM = 10;
+// google.maps.ControlPosition.TOP_LEFT
+const TOP_LEFT = 1;
 
 function boundsOf(pins: SurfPin[]): Bounds {
   const lat = pins.map(({ position }) => position.lat);
@@ -28,7 +31,13 @@ const NO_CONTROLS: Controls = { panTo: () => undefined, zoomTo: () => undefined,
 // The pins are not Google markers: the page draws them as ordinary buttons and this hook
 // reports where each one is on screen (the map's own projection), so they keep their
 // accessible names, focus ring and Coastal styling, and work with the styled raster map.
-export function useSurfMap({ apiKey, pins }: { apiKey: string | null; pins: SurfPin[] }) {
+//
+// `inset` says how much of the map, in pixels for a given map width, the page covers with something
+// of its own (the beach preview). The whole coast is fitted into the rest, a chosen beach is centred
+// in the rest, and the zoom buttons move to the left so the cover never hides them.
+export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pins: SurfPin[]; inset?: (width: number) => Inset }) {
+  const coverage = useRef(inset);
+  coverage.current = inset;
   // The Maps script takes its language on its first load. The page's labels may change
   // later without rebuilding the map.
   const [scriptLocale] = useState(useLocale());
@@ -36,7 +45,7 @@ export function useSurfMap({ apiKey, pins }: { apiKey: string | null; pins: Surf
   const controls = useRef<Controls>(NO_CONTROLS);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [positions, setPositions] = useState<Record<string, Point>>({});
-  const [size, setSize] = useState({ w: 0, h: 0 });
+  const [size, setSize] = useState<PinArea>({ w: 0, h: 0 });
 
   // Only the ids and positions matter to the map, not the rest of what a page knows about a beach.
   const places = JSON.stringify(pins.map(({ id, position }) => ({ id, position })));
@@ -47,21 +56,33 @@ export function useSurfMap({ apiKey, pins }: { apiKey: string | null; pins: Surf
     let projector: { setMap(map: GoogleMapInstance | null): void } | null = null;
     let observer: ResizeObserver | null = null;
     const list = JSON.parse(places) as SurfPin[];
-    loadGoogleMaps(apiKey, scriptLocale, () => setState("failed")).then(({ Map: GoogleMap, OverlayView }) => {
+    const zoomLeft = Boolean(coverage.current);
+    const covered = () => coverage.current?.(container.current?.clientWidth ?? 1000) ?? NO_INSET;
+    const load = loadGoogleMaps(apiKey, scriptLocale, () => setState("failed"));
+    // The script, the library and the first draw share one deadline. A stall shows the list, never a spinner.
+    const deadline = setTimeout(() => {
+      abandonGoogleMaps();
+      if (!cancelled) setState((current) => current === "ready" ? current : "failed");
+    }, LOAD_TIMEOUT);
+    load.libraries.then(({ Map: GoogleMap, OverlayView }) => {
       if (cancelled || !container.current || list.length === 0) return;
       const map = new GoogleMap(container.current, {
         center: list[0].position, zoom: 8, minZoom: 7, maxZoom: 13,
         styles: SURF_MAP_STYLE, backgroundColor: "#bfe9e5",
         restriction: { latLngBounds: SURF_MAP_BOUNDS, strictBounds: false },
-        disableDefaultUI: true, zoomControl: true, gestureHandling: "cooperative", clickableIcons: false,
+        disableDefaultUI: true, zoomControl: true, ...(zoomLeft ? { zoomControlOptions: { position: TOP_LEFT } } : {}),
+        gestureHandling: "cooperative", clickableIcons: false,
       });
-      const fitAll = () => map.fitBounds(boundsOf(list), fitPadding(container.current?.clientWidth ?? 1000));
+      const fitAll = () => map.fitBounds(boundsOf(list), fitPadding(container.current?.clientWidth ?? 1000, covered(), zoomLeft ? "left" : "right"));
       let zoomed = false;
 
       let latest: MapProjection | null | undefined;
       const publish = () => {
         frame = 0;
         if (!latest) return;
+        // The first projection means the map is drawn and the beaches can be placed.
+        clearTimeout(deadline);
+        setState((current) => current === "failed" ? current : "ready");
         const next: Record<string, Point> = {};
         for (const { id, position } of list) {
           const point = latest.fromLatLngToContainerPixel(position);
@@ -92,24 +113,30 @@ export function useSurfMap({ apiKey, pins }: { apiKey: string | null; pins: Surf
           const position = at(id);
           if (!position) return;
           zoomed = true;
-          map.panTo(position);
-          map.setZoom(Math.max(map.getZoom() ?? 0, NEAR_ZOOM));
+          const zoom = Math.max(map.getZoom() ?? 0, NEAR_ZOOM);
+          map.setZoom(zoom);
+          map.panTo(centerFor(position, zoom, covered()));
         },
         reset: () => { zoomed = false; fitAll(); },
       };
       // A new size (rotating a phone, resizing a window) keeps the whole coast in view.
       observer = new ResizeObserver(() => {
         const element = container.current;
-        if (element) setSize((current) => current.w === element.clientWidth && current.h === element.clientHeight ? current : { w: element.clientWidth, h: element.clientHeight });
+        if (element) {
+          const { right, bottom } = covered();
+          setSize((current) => current.w === element.clientWidth && current.h === element.clientHeight && current.right === right && current.bottom === bottom
+            ? current : { w: element.clientWidth, h: element.clientHeight, right, bottom });
+        }
         if (!zoomed) fitAll();
       });
       observer.observe(container.current);
-      setState((current) => current === "failed" ? current : "ready");
     }).catch(() => {
       if (!cancelled) setState("failed");
     });
     return () => {
       cancelled = true;
+      clearTimeout(deadline);
+      load.release();
       controls.current = NO_CONTROLS;
       cancelAnimationFrame(frame);
       observer?.disconnect();

@@ -37,15 +37,22 @@ const dotBox = (pin: PinInput): Box => ({ left: pin.x - DOT, right: pin.x + DOT,
 
 type Choice = { side: "left" | "right"; dy: number };
 
-export function placePins(pins: PinInput[], size: { w: number; h: number }): Record<string, PinPlacement> {
-  const frame: Box = { left: MARGIN, top: MARGIN, right: size.w - MARGIN, bottom: size.h - MARGIN };
+// `size.right` and `size.bottom` are room that something drawn over the map covers.
+export type PinArea = { w: number; h: number; right?: number; bottom?: number };
+
+// Whether a beach's point is on the part of the map the visitor can see and use.
+export const isUsable = (point: { x: number; y: number }, size: PinArea) =>
+  point.x >= 0 && point.y >= 0 && point.x <= size.w - (size.right ?? 0) && point.y <= size.h - (size.bottom ?? 0);
+
+export function placePins(pins: PinInput[], size: PinArea): Record<string, PinPlacement> {
+  const frame: Box = { left: MARGIN, top: MARGIN, right: size.w - (size.right ?? 0) - MARGIN, bottom: size.h - (size.bottom ?? 0) - MARGIN };
   // The most crowded beaches first, so the tightest spots are settled while there is still room.
   const crowd = (pin: PinInput) => pins.filter((other) => other !== pin && Math.hypot(other.x - pin.x, other.y - pin.y) < 140).length;
   const order = [...pins].sort((a, b) => crowd(b) - crowd(a) || a.y - b.y || a.x - b.x);
   const dots = pins.map((pin) => ({ id: pin.id, box: dotBox(pin) }));
 
   const candidates = (pin: PinInput) => {
-    const roomier = pin.x > size.w / 2 ? ["left", "right"] as const : ["right", "left"] as const;
+    const roomier = pin.x > (size.w - (size.right ?? 0)) / 2 ? ["left", "right"] as const : ["right", "left"] as const;
     return SHIFTS.flatMap((dy) => roomier.map((side, rank) => ({ side, dy, cost: Math.abs(dy) / STEP + rank * 0.25 })))
       .sort((a, b) => a.cost - b.cost);
   };

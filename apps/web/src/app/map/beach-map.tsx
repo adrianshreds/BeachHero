@@ -2,7 +2,7 @@
 
 import { useTranslations } from "@/lib/i18n/client";
 import { useSurfMap } from "@/lib/maps/use-surf-map";
-import { PinSlot, layoutPins, SurfMapFrame, pinClass } from "@/components/surf-map";
+import { PinSlot, layoutPins, SurfMapFrame, pinClass, useRescueFocus } from "@/components/surf-map";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
 import styles from "./map.module.css";
@@ -26,10 +26,14 @@ export function BeachMap({ apiKey, pins, selected }: { apiKey: string | null; pi
     panTo(selected);
   }, [selected, status, panTo]);
 
-  if (status === "off" || status === "failed") {
+  const notice = useRef<HTMLParagraphElement>(null);
+  const unavailable = status === "off" || status === "failed";
+  useRescueFocus(status === "failed", notice);
+
+  if (unavailable) {
     return (
       <div className={styles.mapArea}>
-        <p className={`panel ${styles.mapNotice}`} role="status">{t("mapUnavailable")}</p>
+        <p ref={notice} tabIndex={-1} className={`panel ${styles.mapNotice}`} role="status">{t("mapUnavailable")}</p>
       </div>
     );
   }
@@ -39,7 +43,7 @@ export function BeachMap({ apiKey, pins, selected }: { apiKey: string | null; pi
         {pins.map((pin) => (
           <PinSlot key={pin.id} point={map.positions[pin.id]} placement={placements[pin.id]} selected={pin.id === selected}>
             <button type="button" className={pinClass} data-selected={String(pin.id === selected)}
-              onClick={() => router.replace(`/map?beach=${pin.id}`, { scroll: false })}>{pin.name}</button>
+              aria-pressed={pin.id === selected} onClick={() => router.replace(`/map?beach=${pin.id}`, { scroll: false })}>{pin.name}</button>
           </PinSlot>
         ))}
       </SurfMapFrame>
