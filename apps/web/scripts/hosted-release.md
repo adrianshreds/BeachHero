@@ -24,7 +24,7 @@ From `apps/web`, install locked dependencies with `npm ci` and build with `npm r
 | `BEACHHERO_MAIL_MODE` | `smtp` |
 | `BEACHHERO_SMTP_HOST`, `BEACHHERO_SMTP_PORT`, `BEACHHERO_SMTP_USER`, `BEACHHERO_SMTP_PASS`, `BEACHHERO_MAIL_FROM` | Approved sender and TLS SMTP provider. Use STARTTLS on 587 where supported |
 | `BEACHHERO_MAIL_ALLOWED_RECIPIENTS` | Omit for public registration. An explicit list keeps the site restricted to those addresses |
-| `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | Existing browser key restricted to the exact production site when the Google live map is enabled |
+| `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | Browser key for the surf-beach Google map, set in the app's runtime environment (read per request, no rebuild). In Google Cloud restrict it to the Maps JavaScript API and to the HTTP referrers of the production site (`https://beachhero.app/*`); the project needs billing and that API enabled. Without it, or if Google refuses it, pages show the beach list instead |
 
 The trusted HTTPS proxy must strip public values of `X-BeachHero-Ingress-Key`, `X-BeachHero-Client-IP` and any forwarded client/host/scheme headers, derive the peer address using its trusted proxy topology, and set the app's ingress key and one client IP. Preserve the public host and scheme for Next actions. Block untrusted direct access to the Node listener. Logs and errors must omit the ingress key and query strings from both email callback paths. Confirm the ingress accepts and streams 150,000,000-byte requests without truncation and allows time for isolated media verification. The native signing key, preview token bridge, preview reader credentials and test inbox do not belong in this distribution.
 

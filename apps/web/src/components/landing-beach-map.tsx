@@ -4,36 +4,24 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "@/lib/i18n/client";
 import { messageParts, plural, type MessageKey } from "@/lib/i18n/messages";
-import { nearestLandingBeach, type LandingBeachId } from "@/lib/landing-beach";
+import { nearestLandingBeach } from "@/lib/landing-beach";
 import type { LandingBeach } from "@/lib/landing";
+import { useSurfMap } from "@/lib/maps/use-surf-map";
+import { PinSlot, layoutPins, SurfMapFrame, pinClass } from "./surf-map";
 
-const MAP_WIDTH = 640;
-const MAP_HEIGHT = 420;
 const HOVER_DELAY = 190;
-
-// Fixed label anchors keep the five interactive targets separate at phone widths.
-// The gold dots remain on the actual beach positions, joined to the labels.
-const LABELS: Record<LandingBeachId, [number, number]> = {
-  tamarindo: [144, 94], "santa-teresa": [196, 193], dominical: [475, 179],
-  uvita: [509, 272], pavones: [437, 363],
-};
-
-function project({ lat, lng }: LandingBeach["position"]) {
-  return { x: (lng + 87.5) * 112, y: (11.4 - lat) * 112 };
-}
 
 type Selection = { id: string; autoPlay: boolean; center: boolean; loadClip: boolean };
 type Playback = "landingClipLoading" | "landingClipPlaying" | "landingClipPaused" | "landingClipManual";
 
-type Props = { beaches: LandingBeach[]; failed: boolean };
+type Props = { beaches: LandingBeach[]; failed: boolean; apiKey: string | null };
 
-export function LandingBeachMap({ beaches, failed }: Props) {
+export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const locale = useLocale();
   const t = useTranslations();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [brokenClip, setBrokenClip] = useState<string | null>(null);
-  const [view, setView] = useState<"map" | "list">("map");
-  const [mapLayout, setMapLayout] = useState({ x: 1, y: 1, cardX: 0, cardY: 0, stacked: false });
+  const [view, setView] = useState<"map" | "list">(apiKey ? "map" : "list");
   const [playback, setPlayback] = useState<Playback>("landingClipManual");
   const [checking, setChecking] = useState(false);
   const [locationMessage, setLocationMessage] = useState<MessageKey | null>(null);
@@ -57,14 +45,18 @@ export function LandingBeachMap({ beaches, failed }: Props) {
   const originPin = useRef<HTMLButtonElement>(null);
   const returningFocus = useRef(false);
   const panel = useRef<HTMLDivElement>(null);
-  const canvas = useRef<HTMLDivElement>(null);
-  const pinPlane = useRef<HTMLDivElement>(null);
   const selected = beaches.find(({ id }) => id === selection?.id);
   const clip = !failed && selected?.clip ? selected.clip : null;
   const clipFailed = clip !== null && brokenClip === clip.id;
   const loadClip = Boolean(clip && selection?.loadClip && !clipFailed);
   const shouldPlay = loadClip && Boolean(selection?.autoPlay);
   const clipId = clip?.id;
+  // Google shows only the surf beaches. Without a key, or when Google fails or refuses
+  // the key, the plain list below is the whole picker and says so.
+  const map = useSurfMap({ apiKey, pins: beaches });
+  const placements = layoutPins(beaches, map.positions, map.size);
+  const unavailable = map.status === "off" || map.status === "failed";
+  const shownView = unavailable ? "list" : view;
 
   useEffect(() => {
     const element = video.current;
@@ -77,28 +69,16 @@ export function LandingBeachMap({ beaches, failed }: Props) {
     });
   }, [clipId, shouldPlay]);
 
+  const centeredId = selection?.center ? selection.id : null;
+  const centered = useRef<string | null>(null);
+  const { status: mapStatus, zoomTo, reset } = map;
   useEffect(() => {
-    const body = canvas.current;
-    const pins = pinPlane.current;
-    const card = panel.current;
-    if (!body || !pins || !card) return;
-    const resize = () => {
-      if (!body.clientWidth || !body.clientHeight) return;
-      const area = body.getBoundingClientRect();
-      const dock = card.getBoundingClientRect();
-      const stacked = pins.clientWidth === body.clientWidth;
-      const x = pins.clientWidth / area.width;
-      const y = pins.clientHeight / area.height;
-      const cardX = (dock.left - area.left + (stacked ? dock.width / 2 : 0)) / area.width * MAP_WIDTH;
-      const cardY = (dock.top - area.top + (stacked ? 0 : dock.height / 2)) / area.height * MAP_HEIGHT;
-      setMapLayout({ x, y, cardX, cardY, stacked });
-    };
-    const observer = new ResizeObserver(resize);
-    observer.observe(body);
-    observer.observe(pins);
-    observer.observe(card);
-    return () => observer.disconnect();
-  }, [view]);
+    if (mapStatus !== "ready" || centered.current === centeredId) return;
+    const previous = centered.current;
+    centered.current = centeredId;
+    if (centeredId) zoomTo(centeredId);
+    else if (previous) reset();
+  }, [centeredId, mapStatus, zoomTo, reset]);
 
   const stopHover = useCallback(() => {
     if (hoverTimer.current !== null) clearTimeout(hoverTimer.current);
@@ -226,16 +206,7 @@ export function LandingBeachMap({ beaches, failed }: Props) {
     { enableHighAccuracy: false, maximumAge: 0, timeout: 10_000 });
   }
 
-  const center = selected && selection?.center ? project(selected.position) : null;
-  const scale = center ? .78 : 1;
-  const offsetX = center ? MAP_WIDTH / 2 - scale * center.x : 0;
-  const offsetY = center ? MAP_HEIGHT / 2 - scale * center.y : 0;
-  const label = selected ? LABELS[selected.id] : null;
-  const anchorX = label ? label[0] * mapLayout.x : 0;
-  const anchorY = label ? label[1] * mapLayout.y : 0;
-  const dockLine = mapLayout.stacked
-    ? `M${anchorX},${anchorY} V${mapLayout.cardY - 12} H${mapLayout.cardX} V${mapLayout.cardY}`
-    : `M${anchorX},${anchorY} H${mapLayout.cardX - 14} V${mapLayout.cardY} H${mapLayout.cardX}`;
+  const center = selected && selection?.center ? selected : null;
   const total = (shakas: number) => plural(locale, shakas, "landingWeeklyShakaOne", "landingWeeklyShakaOther");
   const beachStatus = ({ clip }: LandingBeach) =>
     failed ? t("landingPinUnavailable") : clip ? total(clip.shakas) : t("landingPinEmpty");
@@ -265,59 +236,41 @@ export function LandingBeachMap({ beaches, failed }: Props) {
         <h2 id="landing-beaches-heading" ref={title} tabIndex={-1}>{t("landingChooseBeach")}</h2>
         <p>{t("landingWeeklyHelp")}</p>
       </div>
-      <div className="landing-map-switcher" role="group" aria-label={t("landingBeachView")}>
-        <button className="secondary" type="button" aria-pressed={view === "map"} onClick={() => setView("map")}>{t("landingBeachMap")}</button>
-        <button className="secondary" type="button" aria-pressed={view === "list"} onClick={() => setView("list")}>{t("landingBeachList")}</button>
-      </div>
+      {unavailable ? <p className="landing-map-unavailable panel" role="status">{t("mapUnavailable")}</p> : (
+        <div className="landing-map-switcher" role="group" aria-label={t("landingBeachView")}>
+          <button className="secondary" type="button" aria-pressed={view === "map"} onClick={() => setView("map")}>{t("landingBeachMap")}</button>
+          <button className="secondary" type="button" aria-pressed={view === "list"} onClick={() => setView("list")}>{t("landingBeachList")}</button>
+        </div>
+      )}
       <p className="landing-pin-hint" id="landing-pin-hint">{t("landingPinKeyboard")}</p>
-      <div className="landing-map-frame" data-view={view}>
-        <div className="landing-map-body" ref={canvas}>
-          <svg className="landing-map-art" viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`} preserveAspectRatio="none"
-            aria-hidden="true" focusable="false">
-            <defs><pattern id="landing-map-grid" width="40" height="30" patternUnits="userSpaceOnUse">
-              <path d="M40 0H0V30" className="landing-map-grid-line" vectorEffect="non-scaling-stroke" />
-            </pattern></defs>
-            <g transform={`scale(${mapLayout.x} ${mapLayout.y})`}>
-              <image href="/landing/costa-rica-coast.svg" x={-360} y={-300} width={1600} height={1300}
-                transform={`translate(${offsetX} ${offsetY}) scale(${scale})`} />
-            </g>
-            <rect width={MAP_WIDTH} height={MAP_HEIGHT} fill="url(#landing-map-grid)" />
-            {view === "map" && label && mapLayout.cardY > 0 &&
-              <path className="landing-map-dock-line" d={dockLine} vectorEffect="non-scaling-stroke" />}
-            {view === "map" && <g transform={`scale(${mapLayout.x} ${mapLayout.y})`}>
-              {beaches.map(({ id, position }) => {
-                const point = project(position);
-                const [labelX, labelY] = LABELS[id];
-                const x = offsetX + scale * point.x;
-                const y = offsetY + scale * point.y;
-                return <g key={id} className="landing-map-callout" data-active={selected?.id === id}>
-                  <line x1={x} y1={y} x2={labelX} y2={labelY} vectorEffect="non-scaling-stroke" />
-                  <circle cx={x} cy={y} r="5" vectorEffect="non-scaling-stroke" />
-                </g>;
-              })}
-            </g>}
-          </svg>
-          {view === "map" ? <div className="landing-map" ref={pinPlane} data-centered-beach={center ? selected?.id : undefined}>
-            {beaches.map((beach) => {
-              const [x, y] = LABELS[beach.id];
-              return <button key={beach.id} type="button" className="landing-map-pin"
-                style={{ left: `${100 * x / MAP_WIDTH}%`, top: `${100 * y / MAP_HEIGHT}%` }}
-                aria-label={pinName(beach)} aria-pressed={selected?.id === beach.id} aria-controls="landing-beach-preview" aria-describedby="landing-pin-hint"
-                data-beach={beach.id}
-                onClick={(event) => selectFromButton(beach, event.currentTarget, event.detail === 0)}
-                onFocus={(event) => focusPin(beach, event.currentTarget)}
-                onPointerEnter={(event) => {
-                  if (event.pointerType !== "mouse" || pinnedSelection.current) return;
-                  stopHover();
-                  const button = event.currentTarget;
-                  hoverTimer.current = setTimeout(() => {
-                    if (pinnedSelection.current) return;
-                    originPin.current = button;
-                    activate(beach.id);
-                  }, HOVER_DELAY);
-                }} onPointerLeave={stopHover}>{selected?.id === beach.id && <span aria-hidden="true">✓ </span>}{beach.name}</button>;
-            })}
-          </div> : <ul className="landing-map-list">{beaches.map((beach) => <li key={beach.id}>
+      <div className="landing-map-frame" data-view={shownView}>
+        <div className="landing-map-body">
+          {apiKey && !unavailable ? (
+            <SurfMapFrame container={map.container} loading={map.status === "loading"} label={t("mapRegion")}
+              className="landing-map" hidden={shownView !== "map"} data-centered-beach={center ? center.id : undefined}>
+              {map.status === "loading" ? <p className="landing-map-note" role="status">{t("mapLoading")}</p> : null}
+              {beaches.map((beach) => (
+                <PinSlot key={beach.id} point={map.positions[beach.id]} placement={placements[beach.id]} selected={selected?.id === beach.id}>
+                  <button type="button" className={`${pinClass} landing-map-pin`}
+                    aria-label={pinName(beach)} aria-pressed={selected?.id === beach.id} aria-controls="landing-beach-preview" aria-describedby="landing-pin-hint"
+                    data-beach={beach.id}
+                    onClick={(event) => selectFromButton(beach, event.currentTarget, event.detail === 0)}
+                    onFocus={(event) => focusPin(beach, event.currentTarget)}
+                    onPointerEnter={(event) => {
+                      if (event.pointerType !== "mouse" || pinnedSelection.current) return;
+                      stopHover();
+                      const button = event.currentTarget;
+                      hoverTimer.current = setTimeout(() => {
+                        if (pinnedSelection.current) return;
+                        originPin.current = button;
+                        activate(beach.id);
+                      }, HOVER_DELAY);
+                    }} onPointerLeave={stopHover}>{selected?.id === beach.id && <span aria-hidden="true">✓ </span>}{beach.name}</button>
+                </PinSlot>
+              ))}
+            </SurfMapFrame>
+          ) : null}
+          {shownView === "list" ? <ul className="landing-map-list">{beaches.map((beach) => <li key={beach.id}>
             <button className="secondary" type="button" aria-label={pinName(beach)} aria-pressed={selected?.id === beach.id}
               data-beach={beach.id} aria-controls="landing-beach-preview" aria-describedby="landing-pin-hint"
               onFocus={(event) => focusPin(beach, event.currentTarget)}
@@ -325,7 +278,7 @@ export function LandingBeachMap({ beaches, failed }: Props) {
               <span>{selected?.id === beach.id && <span aria-hidden="true">✓ </span>}{beach.name}</span>
               <span>{beachStatus(beach)}</span>
             </button>
-          </li>)}</ul>}
+          </li>)}</ul> : null}
           <div className="landing-preview" id="landing-beach-preview" ref={panel} role="region"
             data-selected={Boolean(selected)} data-has-player={loadClip} aria-labelledby="landing-preview-title">
             <h3 id="landing-preview-title" ref={previewTitle} tabIndex={-1}>{selected?.name ?? t("landingChooseBeach")}</h3>
@@ -361,9 +314,8 @@ export function LandingBeachMap({ beaches, failed }: Props) {
             </div>}
           </div>
         </div>
-        <p className="landing-map-credit">{messageParts(t("landingMapCredit"), {
-          land: <a key="land" href="https://www.naturalearthdata.com/about/terms-of-use/">Natural Earth</a>,
-          points: <a key="points" href="https://www.openstreetmap.org/copyright">{t("mapCreditLink")}</a>,
+        <p className="landing-map-credit">{messageParts(t("mapCredit"), {
+          source: <a key="source" href="https://www.openstreetmap.org/copyright">{t("mapCreditLink")}</a>,
         })}</p>
       </div>
       <div className="landing-map-options">
