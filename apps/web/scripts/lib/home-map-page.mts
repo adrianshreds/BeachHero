@@ -134,7 +134,7 @@ export async function mapBoxes(page: Page) {
   return page.evaluate(() => {
     const rect = (element: Element) => { const box = element.getBoundingClientRect(); return { left: box.left, top: box.top, right: box.right, bottom: box.bottom }; };
     const frame = rect(document.querySelector(".landing-map")!);
-    const shown = (element: Element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
+    const shown = (element: Element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility === "visible"; };
     const cards = [...document.querySelectorAll(".landing-top > *, .landing-side > *")].filter(shown).map(rect)
       .filter((box) => box.left < frame.right && box.right > frame.left && box.top < frame.bottom && box.bottom > frame.top);
     const player = document.querySelector("[data-mini-player]");

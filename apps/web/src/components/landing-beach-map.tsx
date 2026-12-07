@@ -6,7 +6,7 @@ import { useLocale, useTranslations } from "@/lib/i18n/client";
 import { formatList, messageParts, plural, type MessageKey } from "@/lib/i18n/messages";
 import { locationView, nearbyLandingBeaches, OSA_BEACH_IDS, type LocationOutcome, type MapView } from "@/lib/landing-beach";
 import type { LandingBeach } from "@/lib/landing";
-import { clusterPins, inCostaRica, LABEL_ZOOM, mergeClosest, type Group } from "@/lib/maps/cluster-pins";
+import { clusterPins, inCostaRica, LABEL_ZOOM, mergeUntilClean, type Group } from "@/lib/maps/cluster-pins";
 import { isUsable, labelWidth, layoutLabels, type PinArea, type PinPlacement } from "@/lib/maps/place-pins";
 import { placePopover, type Box, type PopoverPlacement } from "@/lib/maps/popover-place";
 import { ATTRIBUTION_BAND, columnWidth, homeInset, zoomBox } from "@/lib/maps/preview-inset";
@@ -25,11 +25,16 @@ const ASKED_KEY = "beachhero.location-question";
 const EDGE = 8;
 const MINI_MAX = 320;
 const COMPACT_MAP = 480;
+// How far a pointer may move and still be a tap (not the start of a pan).
+const TAP_SLOP = 10;
+// The narrower player a phone falls back to when the usual one has no room.
+const NARROW_MINI = 200;
 
 // hover / focus: the mini player opened by resting on a pin. pinned: opened or kept by a click, tap,
 // Enter or a player control. location: the nearest beach of a location result (no clip until a tap).
 // list: chosen in the List view, which keeps the preview panel and its player.
 type Source = "hover" | "focus" | "pinned" | "location" | "list";
+type Offset = { x: number; y: number };
 type Selection = { id: string; source: Source; autoPlay: boolean; loadClip: boolean };
 type Playback = "landingClipLoading" | "landingClipPlaying" | "landingClipPaused" | "landingClipManual" | "landingClipEnded";
 type Located = { outcome: LocationOutcome; ids: string[] };
@@ -86,12 +91,18 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const asked = answered || storedAnswer;
   const [target, setTarget] = useState<Target>({ view: "world", ids: [], motion: "jump", expanded: null, key: 0 });
   const [announcement, setAnnouncement] = useState("");
-  const [miniPlace, setMiniPlace] = useState<(PopoverPlacement & { shrink: Shrink | null; cut: number }) | null>(null);
+  const [miniPlace, setMiniPlace] = useState<(PopoverPlacement & { width: number; shrink: Shrink | null; cut: number }) | null>(null);
   const [miniHeight, setMiniHeight] = useState(0);
   // UI-SPEC 7.1 shrink order when neither side has room: the video down to 96 px high, then (desktop) the meta line.
   const fullHeight = useRef(0);
   const sizedFor = useRef<string | null>(null);
   const [cardMakesRoom, setCardMakesRoom] = useState(false);
+  const [barMakesRoom, setBarMakesRoom] = useState(false);
+  // No room for the player anywhere it may go: it waits until there is.
+  const [miniDeferred, setMiniDeferred] = useState(false);
+  // The beach the map last moved for to make room for its player, and by how much in all (undone on close).
+  const nudged = useRef<{ for: string | null; tries: number; by: Offset }>({ for: null, tries: 0, by: { x: 0, y: 0 } });
+  const scrolledFor = useRef<string | null>(null);
   const [asideFor, setAsideFor] = useState<number | null>(null);
   const [topHeight, setTopHeight] = useState(0);
   const [tick, setTick] = useState(0);
@@ -115,6 +126,14 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // After a keyboard expand, the first beach; after "Show all beaches", the Costa Rica marker.
   const focusAfterMove = useRef<"pin" | "cluster" | null>(null);
   const attachVideo = useCallback((element: HTMLVideoElement | null) => {
+    // A player that leaves the page (its pin panned away or merged, the view switched) stops here, on its
+    // way out: without a source the element drops its download (AC-37), whatever removed it.
+    const leaving = video.current;
+    if (leaving && leaving !== element) {
+      leaving.pause();
+      leaving.removeAttribute("src");
+      leaving.load();
+    }
     video.current = element;
     if (element && focusPlayer.current) {
       focusPlayer.current = false;
@@ -150,13 +169,15 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const unavailable = map.status === "off" || map.status === "failed";
   const shownView = unavailable ? "list" : view;
   const onMap = shownView === "map";
-  const { status: mapStatus, show, refresh } = map;
+  const { status: mapStatus, show, refresh, nudge } = map;
 
   const matched = located?.outcome === "match" ? located.ids : [];
   // At world and regional zooms the beaches merge into one marker; from the coast on, each has a label.
+  // A dot under Google's zoom buttons is not a usable beach on the map (the List view still has it).
+  const controls = map.size.w > 0 ? [zoomBox(map.size)] : [];
   const visible = beaches.flatMap(({ id }) => {
     const point = map.positions[id];
-    return point && isUsable(point, map.size) ? [{ id, x: point.x, y: point.y }] : [];
+    return point && isUsable(point, { ...map.size, blocked: controls }) ? [{ id, x: point.x, y: point.y }] : [];
   });
   // Once the visitor opens a marker, its beaches stay apart near the zoom it reached (UI-SPEC 3.3, held
   // expanded); only crowding (below) merges them again, as it does when the visitor zooms far out.
@@ -166,17 +187,13 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // Labels for the beaches on their own; while they cannot all be laid out cleanly, the closest merge.
   const points = Object.fromEntries(visible.map((point) => [point.id, point]));
   const labelArea = (groups: Group[]): PinArea => ({ ...map.size, margin: EDGE, width: measureLabel, center: true,
-    blocked: map.size.w > 0 ? [zoomBox(map.size), ...groups.map(markerBox)] : [] });
+    blocked: map.size.w > 0 ? [...controls, ...groups.map(markerBox)] : [] });
   // A "Near you" tag makes a label wider: the layout reserves room for it.
   const labelled = (ids: string[]) => beaches.flatMap((beach) => ids.includes(beach.id) && points[beach.id]
     ? [{ ...points[beach.id], name: matched.includes(beach.id) ? `${beach.name} ${t("landingNearYou")}…` : beach.name }] : []);
-  let grouping = { singles: first.singles, groups: first.clusters as Group[] };
-  let labels = map.size.w > 0 && grouping.singles.length ? layoutLabels(labelled(grouping.singles), labelArea(grouping.groups), "left") : { placed: {}, clean: true };
-  const firstClean = labels.clean;
-  while (!labels.clean && grouping.singles.length > 0) {
-    grouping = mergeClosest(grouping.singles, grouping.groups, points);
-    labels = layoutLabels(labelled(grouping.singles), labelArea(grouping.groups), "left");
-  }
+  const { labels, firstClean, ...grouping } = mergeUntilClean(first.singles, first.clusters as Group[], points,
+    (ids, groups) => map.size.w > 0 && ids.length ? layoutLabels(labelled(ids), labelArea(groups), "left")
+      : { placed: {} as Record<string, PinPlacement>, clean: true }, isMini(selection) ? selection?.id : undefined);
   const singles = beaches.filter(({ id }) => grouping.singles.includes(id));
   const placements: Record<string, PinPlacement> = labels.placed;
   const miniId = onMap && selection && isMini(selection) && placements[selection.id] && !map.moving ? selection.id : null;
@@ -375,16 +392,52 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
 
   useEffect(() => () => { stopHover(); stopLeave(); stopFocusTimer(); invalidateLocation(); }, [stopHover, stopLeave, stopFocusTimer, invalidateLocation]);
 
-  // A tap or click anywhere but the open player and the beach buttons closes the player.
+  // Whether a finger or mouse button is down anywhere on the page.
+  const pressing = useRef(false);
+  useEffect(() => {
+    const down = () => { pressing.current = true; };
+    const up = (event: PointerEvent) => { if (event.isPrimary) pressing.current = false; };
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("pointerup", up, true);
+    document.addEventListener("pointercancel", up, true);
+    return () => {
+      document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("pointerup", up, true);
+      document.removeEventListener("pointercancel", up, true);
+    };
+  }, []);
+
+  // A tap or click anywhere but the open player and the beach buttons closes the player. Only a finished
+  // tap counts: a drag or pinch that pans or zooms the map keeps the player on its pin while the pin is in
+  // view (it closes with the pin, below).
   useEffect(() => {
     if (!miniId) return;
-    function outside(event: PointerEvent) {
+    let start: { id: number; x: number; y: number } | null = null;
+    const down = (event: PointerEvent) => {
       const target = event.target as Element | null;
+      if (start || !event.isPrimary) { start = null; return; } // a second finger: a pinch, not a tap
       if (!target || mini.current?.contains(target) || target.closest(".landing-map-pin, .landing-cluster")) return;
+      start = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    };
+    const move = (event: PointerEvent) => {
+      if (start?.id === event.pointerId && Math.hypot(event.clientX - start.x, event.clientY - start.y) > TAP_SLOP) start = null;
+    };
+    const up = (event: PointerEvent) => {
+      if (start?.id !== event.pointerId) return;
+      start = null;
       dismissSelection(false);
-    }
-    document.addEventListener("pointerdown", outside, true);
-    return () => document.removeEventListener("pointerdown", outside, true);
+    };
+    const cancel = () => { start = null; };
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("pointermove", move, true);
+    document.addEventListener("pointerup", up, true);
+    document.addEventListener("pointercancel", cancel, true);
+    return () => {
+      document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("pointermove", move, true);
+      document.removeEventListener("pointerup", up, true);
+      document.removeEventListener("pointercancel", cancel, true);
+    };
   }, [miniId, dismissSelection]);
 
   // A player whose beach left the visible map (panned away, merged into a marker) closes with it.
@@ -415,7 +468,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [miniId]);
+  }, [miniId, miniDeferred]);
 
   const anchor = miniId ? map.positions[miniId] : undefined;
   const shrink = miniPlace?.shrink ?? null;
@@ -423,9 +476,19 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // Before the first measurement: with a video, or the shorter empty / error card.
   const estimatedHeight = !(loadClip && clip) ? 150
     : compact ? Math.round(miniWidth * 9 / 16) + 60 : Math.round((miniWidth - 16) * 9 / 16) + 128;
+  const chosen = selection?.source;
+  const moving = map.moving;
   useLayoutEffect(() => {
     const frame = section.current?.querySelector<HTMLElement>(".landing-map");
-    if (!miniId || !anchor || !frame) { setMiniPlace(null); setCardMakesRoom(false); fullHeight.current = 0; sizedFor.current = null; return; }
+    if (!miniId || !anchor || !frame) {
+      setMiniPlace(null); setCardMakesRoom(false); setBarMakesRoom(false); setMiniDeferred(false);
+      fullHeight.current = 0; sizedFor.current = null; scrolledFor.current = null;
+      // The map goes back to where it was before it moved for the player (not during a flight elsewhere).
+      const back = nudged.current.by;
+      if (!miniId && (back.x || back.y) && !moving) nudge(-back.x, -back.y);
+      if (!miniId) nudged.current = { for: null, tries: 0, by: { x: 0, y: 0 } };
+      return;
+    }
     // Another beach starts again from the full size.
     if (sizedFor.current !== miniId) {
       sizedFor.current = miniId;
@@ -433,50 +496,117 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     }
     const box = frame.getBoundingClientRect();
     const local = (rect: DOMRect): Box => ({ left: rect.left - box.left, top: rect.top - box.top, right: rect.right - box.left, bottom: rect.bottom - box.top });
-    // The part of the map on screen, less a margin and Google's logo and attribution along the bottom.
+    const shown = (element: Element | null | undefined) => {
+      const rect = element?.getBoundingClientRect();
+      return rect && rect.width > 0 && rect.height > 0 && rect.top < box.bottom && rect.bottom > box.top && rect.left < box.right && rect.right > box.left ? [local(rect)] : [];
+    };
+    const focused = (element: Element | null | undefined) => Boolean(element?.contains(document.activeElement));
+    // The usable map (inside its edges, above Google's logo and attribution), and the part of it on screen.
+    const usable: Box = { left: EDGE, top: EDGE, right: box.width - EDGE, bottom: box.height - ATTRIBUTION_BAND };
     const room: Box = {
       left: Math.max(0, -box.left) + EDGE, top: Math.max(0, -box.top) + EDGE,
       right: Math.min(box.width, window.innerWidth - box.left) - EDGE,
-      bottom: Math.min(box.height - ATTRIBUTION_BAND, window.innerHeight - box.top - EDGE),
+      bottom: Math.min(usable.bottom, window.innerHeight - box.top - EDGE),
     };
     const pin = frame.querySelector<HTMLElement>(`button[data-beach="${miniId}"]`);
     const own = pin ? local(pin.getBoundingClientRect()) : undefined;
-    // Google's zoom buttons at the bottom right, the result bar and the location or preview cards.
-    const hard: Box[] = [zoomBox({ w: box.width, h: box.height })];
-    const cards = [side.current, top.current?.querySelector<HTMLElement>(".landing-bar[data-empty='false']")]
-      .flatMap((element) => {
-        const rect = element?.getBoundingClientRect();
-        return rect && rect.width > 0 && rect.height > 0 && rect.top < box.bottom && rect.bottom > box.top && rect.left < box.right && rect.right > box.left ? [local(rect)] : [];
-      });
-    hard.push(...cards);
+    // Never covered: Google's zoom buttons, the location or preview cards, and the result bar unless it
+    // stepped aside. The question card is spared too, and never steps aside while it holds focus.
+    const bar = top.current?.querySelector<HTMLElement>(".landing-bar[data-empty='false']");
     const card = top.current?.querySelector<HTMLElement>(".landing-ask");
-    const question = card && !cardMakesRoom ? card.getBoundingClientRect() : null;
-    const questionBox = question && question.width > 0 ? [local(question)] : [];
-    // Other beach labels are spared when some position allows it.
+    const hard: Box[] = [zoomBox({ w: box.width, h: box.height }), ...shown(side.current), ...(barMakesRoom && !focused(bar) ? [] : shown(bar))];
+    const questionBox = cardMakesRoom && !focused(card) ? [] : shown(card);
+    // Other beach buttons are spared whenever some position allows it.
     const others = [...frame.querySelectorAll<HTMLElement>(".landing-map-pin")].filter((element) => element !== pin).map((element) => local(element.getBoundingClientRect()));
     const w = Math.min(miniWidth, room.right - room.left);
     const full = fullHeight.current || estimatedHeight;
     const video = Math.round((w - 16) * 9 / 16);
     // Each size the player may take, largest first, and how much shorter than the full player it is.
-    const sizes: { shrink: Shrink | null; cut: number }[] = [{ shrink: null, cut: 0 }];
+    const sizes: { width: number; shrink: Shrink | null; cut: number }[] = [{ width: w, shrink: null, cut: 0 }];
     // Only a player with a video shrinks; the empty and error cards keep their message.
     const playable = Boolean(loadClip && clip);
-    if (playable) for (const height of [128, 96]) if (video > height) sizes.push({ shrink: { video: height, meta: true }, cut: video - height });
-    if (playable && !compact) sizes.push({ shrink: { video: Math.min(96, video), meta: false }, cut: Math.max(0, video - 96) + 24 });
-    const attempts = [[...hard, ...questionBox, ...others], [...hard, ...questionBox]];
-    for (const avoid of attempts) {
+    if (playable) for (const height of compact ? [128, 96, 72] : [128, 96]) if (video > height) sizes.push({ width: w, shrink: { video: height, meta: true }, cut: video - height });
+    if (playable && !compact) sizes.push({ width: w, shrink: { video: Math.min(96, video), meta: false }, cut: Math.max(0, video - 96) + 24 });
+    // Last on a phone, a narrower player (it can then pass beside the zoom buttons or a beach near an edge).
+    if (compact && w > NARROW_MINI + 8) {
+      const narrowVideo = Math.round((NARROW_MINI - 16) * 9 / 16);
+      sizes.push({ width: NARROW_MINI, shrink: null, cut: playable ? video - narrowVideo : 0 });
+      if (playable) for (const height of [96, 72]) if (narrowVideo > height) sizes.push({ width: NARROW_MINI, shrink: { video: height, meta: true }, cut: video - height });
+    }
+    // `by` is how far the map would move first (see the nudge below).
+    const shift = (b: Box, by: Offset): Box => ({ left: b.left + by.x, right: b.right + by.x, top: b.top + by.y, bottom: b.bottom + by.y });
+    const fit = (avoid: Box[], by: Offset = { x: 0, y: 0 }, others: Box[] = []) => {
       for (const option of sizes) {
-        const place = placePopover({ anchor, size: { w, h: full - option.cut }, box: room, own, avoid });
-        if (!place.fits) continue;
-        setMiniPlace({ ...place, shrink: option.shrink, cut: option.cut });
-        return;
+        const place = placePopover({ anchor: { x: anchor.x + by.x, y: anchor.y + by.y }, size: { w: option.width, h: full - option.cut }, box: room, own: own && shift(own, by), avoid: [...avoid, ...others.map((b) => shift(b, by))] });
+        if (place.fits) return { ...place, ...option };
+      }
+      return null;
+    };
+    const done = (place: NonNullable<ReturnType<typeof fit>>) => { setMiniPlace(place); setMiniDeferred(false); };
+    const spared = fit([...hard, ...questionBox], undefined, others);
+    if (spared) return done(spared);
+    const explicit = chosen !== "hover" && chosen !== "focus";
+    const cramped = room.top > usable.top || room.bottom < usable.bottom;
+    // On a narrow map the idle question card, then the result bar, step aside while the player is open
+    // (not while either holds focus), before the player would cover another beach.
+    if (compact && questionBox.length && !cardMakesRoom && !focused(card)) { setCardMakesRoom(true); return; }
+    if (compact && explicit && bar && !barMakesRoom && !focused(bar)) { setBarMakesRoom(true); return; }
+    // Still no room beside it on a phone: after a tap (never under a resting pointer) the map moves once, as
+    // little as it can, so the player fits, clear of the other beaches on the map if possible. No beach
+    // is left under the zoom buttons; one may leave the map (the List view and closing the player bring it back).
+    const move = (spare: boolean) => {
+      const zone = hard[0];
+      const clear = (b: Box) => b.left >= usable.left && b.right <= usable.right && b.top >= usable.top && b.bottom <= usable.bottom
+        && !(b.left < zone.right && b.right > zone.left && b.top < zone.bottom && b.bottom > zone.top);
+      const under = (b: Box) => b.left < zone.right && b.right > zone.left && b.top < zone.bottom && b.bottom > zone.top;
+      const moves: Offset[] = [];
+      for (let x = -box.width / 2; x <= box.width / 2; x += 12) for (let y = -box.height / 2; y <= box.height / 2; y += 12) moves.push({ x: Math.round(x), y: Math.round(y) });
+      moves.sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y));
+      return moves.find((by) => own && clear(shift(own, by)) && others.every((b) => !under(shift(b, by)))
+        && fit([...hard, ...questionBox], by, spare ? others : []));
+    };
+    const go = (by: Offset) => {
+      nudged.current = { ...nudged.current, by: { x: nudged.current.by.x + by.x, y: nudged.current.by.y + by.y } };
+      nudge(by.x, by.y);
+      // Placed again once the map has drawn there, even if nothing else changes.
+      requestAnimationFrame(() => setTick((value) => value + 1));
+    };
+    // One move per player: the labels may lie differently afterwards, and the steps below take it from there.
+    if (nudged.current.for !== miniId) nudged.current = { ...nudged.current, for: miniId, tries: 0 };
+    // (Not while the map is still to be scrolled into view: the room on screen is about to change.)
+    const canMove = compact && explicit && nudged.current.tries < 1 && !(cramped && scrolledFor.current !== miniId);
+    if (canMove) {
+      nudged.current.tries++;
+      const by = move(true);
+      if (by) return go(by);
+    }
+    // Covering another beach's label is the last resort; covering a control or a focused card never is.
+    const covering = fit([...hard, ...questionBox]);
+    if (covering) return done(covering);
+
+    if (questionBox.length && !cardMakesRoom && !focused(card)) { setCardMakesRoom(true); return; }
+    // A beach the visitor chose on a map with no clean spot left: the smallest player, inside the visible
+    // map and still clear of every control and card (it may sit over its own label).
+    if (explicit) {
+      const protect = [...hard, ...questionBox];
+      for (const option of [...sizes].reverse()) {
+        const place = placePopover({ anchor, size: { w: option.width, h: full - option.cut }, box: room, own, avoid: protect });
+        const rect = { left: place.left, top: place.top, right: place.left + option.width, bottom: place.top + full - option.cut };
+        if (rect.top >= room.top && rect.bottom <= room.bottom && !protect.some((b) => rect.left < b.right && rect.right > b.left && rect.top < b.bottom && rect.bottom > b.top)) {
+          return done({ ...place, ...option });
+        }
       }
     }
-    // Only if nothing fits beside it does the idle question card step aside while the player is open.
-    if (questionBox.length && !cardMakesRoom) { setCardMakesRoom(true); return; }
-    const smallest = sizes[sizes.length - 1];
-    setMiniPlace({ ...placePopover({ anchor, size: { w, h: full - smallest.cut }, box: room, own, avoid: hard }), shrink: smallest.shrink, cut: smallest.cut });
-  }, [miniId, anchor, miniWidth, miniHeight, estimatedHeight, tick, showCard, located, checking, cardMakesRoom, compact, loadClip, clip]);
+    // Nothing fits: the player waits, out of sight, until there is room; it never hangs over a control, a
+    // focused card or off the visible map. When part of the map is scrolled away, a tap or Enter brings
+    // the map into view (once); under a resting pointer it just waits for the visitor to scroll.
+    setMiniPlace(null);
+    setMiniDeferred(true);
+    if (cramped && explicit && scrolledFor.current !== miniId) {
+      scrolledFor.current = miniId;
+      frame.scrollIntoView({ block: "nearest", behavior: calm() ? "instant" : "smooth" });
+    }
+  }, [miniId, anchor, miniWidth, miniHeight, estimatedHeight, tick, showCard, located, checking, cardMakesRoom, barMakesRoom, compact, loadClip, clip, chosen, nudge, moving]);
 
   // Enter on a beach moves focus into its player once the player is placed.
   useEffect(() => {
@@ -691,12 +821,13 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       activate(beach.id, "focus");
     }, FOCUS_DELAY);
   };
-  // Keyboard focus that leaves both the beach and its player closes the player.
+  // Keyboard focus that leaves both the beach and its player closes the player. Focus lost to a press of a
+  // finger or the mouse is left to the tap rule above (a drag over the map keeps the player).
   const slotBlur = (slot: HTMLElement) => {
     stopFocusTimer();
     setTimeout(() => {
       const open = current.current;
-      if (!document.hasFocus() || slot.contains(document.activeElement) || !isMini(open) || open?.source === "hover") return;
+      if (pressing.current || !document.hasFocus() || slot.contains(document.activeElement) || !isMini(open) || open?.source === "hover") return;
       if (document.activeElement?.closest(".landing-map-pin")) return;
       if (open?.id === slot.dataset.slot) clearSelection();
     }, 0);
@@ -734,7 +865,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const renderMini = (beach: LandingBeach) => {
     const place = miniPlace;
     const point = map.positions[beach.id];
-    const w = miniWidth;
+    const w = place?.width ?? miniWidth;
     const h = miniHeight || estimatedHeight;
     const style = {
       width: w,
@@ -850,7 +981,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
               </div>
             ) : null}
             {/* The page's one polite live region for the location check: always present, empty when unused. */}
-            <div className="landing-bar" data-empty={!resultText} data-tone={tone}>
+            <div className="landing-bar" data-empty={!resultText} data-tone={tone} data-aside={(barMakesRoom && Boolean(miniId)) || undefined}>
               <p role="status" aria-atomic="true">{resultText ? <><span className="landing-bar-icon" aria-hidden="true">
                 {tone === "found" ? "✓" : tone === "failure" ? "!" : "ℹ\uFE0E"}</span>{resultText}</> : null}</p>
               {located ? <button type="button" className="landing-bar-dismiss" aria-label={t("landingLocDismiss")} onClick={() => dismissLocation("button")}>
@@ -881,7 +1012,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                 <PinSlot key={beach.id} point={map.positions[beach.id]} placement={placements[beach.id]} selected={miniId === beach.id || centred === beach.id}
                   data-slot={beach.id} onBlur={(event) => slotBlur(event.currentTarget)}>
                   <button type="button" className={`${pinClass} landing-map-pin`}
-                    aria-label={pinName(beach)} aria-expanded={miniId === beach.id} aria-controls={miniId === beach.id ? "landing-mini" : undefined}
+                    aria-label={pinName(beach)} aria-expanded={miniId === beach.id && !miniDeferred} aria-controls={miniId === beach.id && !miniDeferred ? "landing-mini" : undefined}
                     aria-describedby="landing-pin-hint" data-beach={beach.id} data-selected={centred === beach.id || miniId === beach.id}
                     onClick={(event) => pinClick(beach, event.currentTarget, event.detail === 0)}
                     onFocus={(event) => pinFocus(beach, event.currentTarget)}
@@ -894,7 +1025,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                     onPointerLeave={(event) => { entered.current = null; stopHover(); if (event.pointerType === "mouse") scheduleLeave(); }}>
                     {(miniId === beach.id || centred === beach.id) && <span aria-hidden="true">✓ </span>}{beach.name}
                     {matched.includes(beach.id) ? <span className="landing-near-tag" aria-hidden="true">{t("landingNearYou")}</span> : null}</button>
-                  {miniId === beach.id ? renderMini(beach) : null}
+                  {miniId === beach.id && !miniDeferred ? renderMini(beach) : null}
                 </PinSlot>
               ))}
               {/* The player's own polite status: "Preview of …" once per opening. */}

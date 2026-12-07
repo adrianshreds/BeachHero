@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
 import { between, fitCamera, toScreen, worldCamera } from "../src/lib/maps/camera.ts";
-import { clusterPins, inCostaRica, mergeClosest, type Group } from "../src/lib/maps/cluster-pins.ts";
+import { clusterPins, inCostaRica, mergeClosest, mergeUntilClean, type Group } from "../src/lib/maps/cluster-pins.ts";
 import { isUsable, labelWidth, layoutLabels, placePins, type PinArea } from "../src/lib/maps/place-pins.ts";
 import { placePopover, type Box } from "../src/lib/maps/popover-place.ts";
 import { zoomBox, ZOOM_KEEP_OUT, ZOOM_SIDE_PADDING } from "../src/lib/maps/preview-inset.ts";
@@ -239,4 +239,27 @@ test("popover: says when nothing fits, so the page can hide the idle question ca
   const free = placePopover({ anchor: { x: 180, y: 250 }, size, box });
   assert.equal(free.fits, true);
   assert.ok(inside(free, box, size));
+});
+
+test("labels: a lone beach whose label cannot be placed ends the merging instead of repeating the layout", () => {
+  // Review repro: zoom 11 on a 390x470 phone map, Pavones alone in view with its dot under the zoom buttons.
+  const size = { w: 390, h: 470 };
+  const controls = [zoomBox(size)];
+  assert.equal(isUsable({ x: 360, y: 385 }, { ...size, blocked: controls }), false, "a dot under the zoom buttons is not a beach on the map");
+  // Even when such a point reaches the layout, the loop stops: one beach has nothing to merge with.
+  const points = { pavones: { x: 360, y: 385 } };
+  let layouts = 0;
+  const result = mergeUntilClean(["pavones"], [], points, (singles, groups) => {
+    layouts++;
+    assert.ok(layouts < 10, "the layout is not repeated without progress");
+    return layoutLabels(singles.map((id) => ({ id, name: "Playa Pavones", ...points[id as "pavones"] })),
+      { ...size, margin: 8, center: true, blocked: [...controls, ...groups.map((group) => ({ left: group.x - 48, top: group.y - 30, right: group.x + 48, bottom: group.y + 66 }))] }, "left");
+  });
+  assert.equal(result.labels.clean, false);
+  assert.deepEqual(result.singles, ["pavones"]);
+  assert.equal(layouts, 1);
+  // A group and a beach whose label never fits: one merge, then no pair is left, and it stops.
+  const twice = mergeUntilClean(["a", "b", "c"], [], { a: { x: 10, y: 10 }, b: { x: 20, y: 10 }, c: { x: 300, y: 300 } }, () => ({ clean: false }));
+  assert.deepEqual(twice.singles, []);
+  assert.equal(twice.groups.length, 1);
 });

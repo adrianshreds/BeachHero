@@ -175,6 +175,8 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 }
 .landing-top > * { pointer-events: auto; }
 .landing-top[data-filled] { padding-bottom: 12px; }
+/* On a phone the result bar steps aside while an open player needs its room; it is back when the player closes. */
+.landing-bar[data-aside] { visibility: hidden; }
 .landing-map-frame[data-view="map"] .landing-side {
   position: absolute;
   z-index: 3;

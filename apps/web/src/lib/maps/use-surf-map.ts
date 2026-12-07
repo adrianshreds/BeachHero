@@ -5,7 +5,7 @@ import { useLocale } from "@/lib/i18n/client";
 import { abandonGoogleMaps, loadGoogleMaps, LOAD_TIMEOUT, type Bounds, type GoogleMapInstance, type MapProjection, type Position } from "./google-maps";
 import { centerFor, fitPadding, NO_INSET, SURF_MAP_BOUNDS, SURF_MAP_STYLE, type Inset } from "./surf-style";
 import type { PinArea } from "./place-pins";
-import { between, fitCamera, worldCamera, type Camera } from "./camera";
+import { between, fitCamera, project, unproject, worldCamera, type Camera } from "./camera";
 import { ZOOM_SIDE_PADDING } from "./preview-inset";
 
 export type SurfPin = { id: string; position: Position };
@@ -29,8 +29,8 @@ export type MapArea = { kind: "world" } | { kind: "beaches"; ids: string[]; maxZ
 // "fly" animates (unless the visitor asked for less motion); "jump" goes straight there.
 export type Motion = "fly" | "jump";
 
-type Controls = { panTo(id: string): void; zoomTo(id: string): void; reset(): void; show(area: MapArea, motion: Motion): void; refresh(): void };
-const NO_CONTROLS: Controls = { panTo: () => undefined, zoomTo: () => undefined, reset: () => undefined, show: () => undefined, refresh: () => undefined };
+type Controls = { panTo(id: string): void; zoomTo(id: string): void; reset(): void; show(area: MapArea, motion: Motion): void; refresh(): void; nudge(dx: number, dy: number): void };
+const NO_CONTROLS: Controls = { panTo: () => undefined, zoomTo: () => undefined, reset: () => undefined, show: () => undefined, refresh: () => undefined, nudge: () => undefined };
 const FLIGHT_MS = 1_000;
 // The whole world, for the home map. Not strict: a narrow phone shows the world once with sea above and below.
 const WORLD_BOUNDS = { north: 85, south: -85, west: -180, east: 180 };
@@ -225,6 +225,16 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
         reset: () => { zoomed = false; if (world) show(area, "jump"); else fitAll(); },
         show,
         refresh: () => undefined,
+        // Moves the picture right (dx > 0) and down (dy > 0) by that many pixels at once, at the same zoom: an
+        // open player with no room beside its beach makes some. What the map frames stays the same for a resize.
+        nudge: (dx, dy) => {
+          const from = current();
+          if (!from || (!dx && !dy)) return;
+          const scale = 2 ** from.zoom;
+          const middle = project(from.center);
+          cancelAnimationFrame(flight);
+          place({ zoom: from.zoom, center: unproject({ x: middle.x - dx / scale, y: middle.y - dy / scale }) });
+        },
       };
       // A new size (rotating a phone, resizing a window) keeps the whole coast in view.
       const measure = () => {
@@ -267,6 +277,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
   const show = useCallback((area: MapArea, motion: Motion) => controls.current.show(area, motion), []);
   // The page changed the room its cards cover: measure again and re-frame the current area.
   const refresh = useCallback(() => controls.current.refresh(), []);
+  const nudge = useCallback((dx: number, dy: number) => controls.current.nudge(dx, dy), []);
   const status: MapStatus = !apiKey ? "off" : state;
   return {
     container, status, positions, size, zoom, moving,
@@ -274,5 +285,6 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
     panTo: (id: string) => controls.current.panTo(id),
     zoomTo: (id: string) => controls.current.zoomTo(id),
     reset: () => controls.current.reset(),
+    nudge,
   };
 }

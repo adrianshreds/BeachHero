@@ -37,6 +37,14 @@ const SCRIPT = `
       this.center = options.center;
       window.__maps.options.push(options);
       const inner = document.createElement("div"); inner.className = "gm-style"; element.append(inner);
+      // Tests drag the picture as a visitor's finger would (the fake has no gestures of its own).
+      Object.defineProperty(window, "__fakeMap", { value: this, configurable: true });
+    }
+    dragBy(dx, dy) {
+      const { w, h } = this.size();
+      this.centerAt(this.center, -dx, -dy);
+      this.redraw();
+      return { w, h };
     }
     size() { return { w: this.element.clientWidth || 1, h: this.element.clientHeight || 1 }; }
     fitBounds(bounds, padding) {

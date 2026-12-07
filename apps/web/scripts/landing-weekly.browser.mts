@@ -334,7 +334,7 @@ test("map-world: on a phone a tap opens the player, the idle card steps aside on
     await showBeach(page, "dominical", "tap");
     for (const [id, beach, clip] of [["dominical", "Playa Dominical", dominical], ["uvita", "Playa Uvita", uvita]] as const) {
       // On a phone the open player may sit over a neighbour when neither side is free: close it first.
-      if (await mini(page).count()) { await mini(page).getByRole("button", { name: "Close preview" }).tap(); await mini(page).waitFor({ state: "detached" }); }
+      if (await mini(page).count()) { await mini(page).getByRole("button", { name: "Close preview" }).tap(); await mini(page).waitFor({ state: "detached" }); await settled(page); }
       await pin(page, id).tap();
       await miniIs(page, beach, clip);
       // AC-46 is set at 390 px; at 320 px the player only has to stay on the map and off the question card.
@@ -356,6 +356,7 @@ test("map-world: on a phone a tap opens the player, the idle card steps aside on
     // it aside on this narrow map.
     await pin(page, "uvita").tap();
     await mini(page).waitFor({ state: "detached" });
+    await settled(page);
     if (await page.locator(".landing-ask[hidden]").count()) assert.equal(await question(page).count(), 0, "a hidden card is out of the accessibility tree");
     else await question(page).waitFor();
     assert.equal(await asked(), null);
@@ -368,6 +369,7 @@ test("map-world: on a phone a tap opens the player, the idle card steps aside on
       await page.getByRole("button", { name: "Español", exact: true }).tap();
       await page.waitForFunction(() => document.documentElement.lang === "es-CR");
       await mini(page).waitFor({ state: "detached" });
+      await settled(page);
       await pin(page, "uvita").tap();
       await miniIs(page, "Playa Uvita", uvita);
       assert.equal(await miniTitle(page).getAttribute("aria-label"), "Vista previa de Playa Uvita");
@@ -377,6 +379,7 @@ test("map-world: on a phone a tap opens the player, the idle card steps aside on
       await page.getByRole("button", { name: "English", exact: true }).tap();
       await page.waitForFunction(() => document.documentElement.lang === "en");
       await mini(page).waitFor({ state: "detached" });
+      await settled(page);
       await showBeach(page, "tamarindo", "tap");
       await pin(page, "tamarindo").tap();
       await mini(page).getByText(/No clips at this beach received Shakas/).waitFor();
@@ -386,6 +389,88 @@ test("map-world: on a phone a tap opens the player, the idle card steps aside on
     await assertNoOverflow(page);
     await page.close();
   }
+});
+
+test("map-world: a drag or a pinch keeps the player on its pin, a tap outside closes it, and a pin that leaves takes its video down", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const clip = await fixtures.publish("dominical", "Synthetic gesture clip", 30);
+  const page = await newMobilePage(browser, PHONE);
+  await fakeGoogle(page);
+  await page.goto(app, { waitUntil: "networkidle" });
+  await expand(page, "tap");
+  await showBeach(page, "dominical", "tap");
+  await pin(page, "dominical").tap();
+  await miniIs(page, "Playa Dominical", clip);
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", points: { x: number; y: number }[]) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map((point, id) => ({ ...point, id })) });
+  // A point on the bare map: not the player, a beach, a marker or a card.
+  const bare = await page.evaluate(() => {
+    const frame = document.querySelector(".landing-map")!.getBoundingClientRect();
+    for (let y = frame.bottom - 60; y > frame.top + 20; y -= 10) for (let x = frame.left + 20; x < frame.right - 80; x += 10) {
+      const hit = document.elementFromPoint(x, y);
+      if (hit && hit.closest(".landing-map") && !hit.closest("[data-mini-player], button, .landing-top, .landing-side") && y > 0 && y < innerHeight) return { x, y };
+    }
+    return null;
+  });
+  assert.ok(bare, "a bare point on the map");
+  // The player's and its beach dot's places on the map (page scrolling moves both together).
+  const box = async () => { const boxes = await mapBoxes(page); return { y: boxes.player!.top - boxes.frame.top, dot: boxes.buttons.dominical.dot.y - boxes.frame.top }; };
+
+  // A one-finger drag (Google moves the picture with it): the player stays and follows its pin.
+  const start = await box();
+  await touch("touchStart", [bare]);
+  for (const step of [10, 20, 30]) {
+    await touch("touchMove", [{ x: bare.x, y: bare.y + step }]);
+    await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(0, 10));
+  }
+  await touch("touchEnd", []);
+  await assertPlayerClear(page, "dominical", "after a drag");
+  const moved = await box();
+  // Its beach moved with the finger and the player is still on it (above or below, its pointer on the dot).
+  assert.ok(Math.abs(moved.dot - start.dot - 30) <= 1, `the beach moved with the drag ${JSON.stringify([start, moved])}`);
+  // A pinch (two fingers) and a mouse drag do not close it either.
+  await touch("touchStart", [bare, { x: bare.x + 40, y: bare.y - 40 }]);
+  await touch("touchMove", [{ x: bare.x - 10, y: bare.y + 10 }, { x: bare.x + 50, y: bare.y - 50 }]);
+  await touch("touchEnd", []);
+  await page.mouse.move(bare.x, bare.y);
+  await page.mouse.down();
+  await page.mouse.move(bare.x + 30, bare.y, { steps: 3 });
+  await page.mouse.up();
+  await delay(200);
+  assert.equal(await mini(page).count(), 1, "a pan or pinch keeps the player open");
+  // A finished tap outside closes it.
+  await touch("touchStart", [bare]);
+  await touch("touchEnd", []);
+  await mini(page).waitFor({ state: "detached" });
+  // A map that moved to make room for the player moves back once it closes.
+  await settled(page);
+
+  // Open again, then the pin leaves the map: the player closes and its video drops its source (AC-37).
+  await pin(page, "dominical").tap();
+  await miniIs(page, "Playa Dominical", clip);
+  const element = await videos(page).first().elementHandle();
+  await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(0, 2_000));
+  await mini(page).waitFor({ state: "detached" });
+  assert.deepEqual(await element!.evaluate((video: HTMLVideoElement) => ({ connected: video.isConnected, src: video.getAttribute("src"), network: video.networkState, paused: video.paused })),
+    { connected: false, src: null, network: 0, paused: true });
+  assert.equal(await videos(page).count(), 0);
+
+  // No room on screen for the player (only the top of the map is in view, its beach below the fold): Enter
+  // brings the map into view and the player opens there, clear of the zoom buttons and the cards; it never
+  // hangs off the visible map in the meantime.
+  await page.reload({ waitUntil: "networkidle" });
+  await expand(page, "tap");
+  await showBeach(page, "dominical", "tap");
+  await settled(page);
+  await mapFrame(page).evaluate((frame) => window.scrollTo({ top: frame.getBoundingClientRect().top + scrollY - innerHeight + 100, behavior: "instant" }));
+  await pin(page, "dominical").evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => { const frame = document.querySelector(".landing-map")!.getBoundingClientRect(); return frame.top >= -1 && frame.bottom <= innerHeight + 1; });
+  await assertPlayerClear(page, "dominical", "after Enter below the fold");
 });
 
 test("map-world: Allow near the Osa coast frames the beaches found, with cards and no clip until a tap", { timeout: 90_000 }, async (t) => {
@@ -430,21 +515,30 @@ test("map-world: Allow near the Osa coast frames the beaches found, with cards a
     await miniIs(page, "Playa Dominical", id);
     await playing();
     await assertPlayerClear(page, "dominical", `near, ${viewport.width}px`);
-    // AC-46: each neighbour stays reachable. Known gap on a 390 px phone: with the result bar along the top,
-    // neither side of Dominical is free, so its player sits over Uvita's label (reported, not hidden here).
-    if (!phone) await assertReachable(page, ["uvita"], `with Dominical open, ${viewport.width}px`);
-    else {
-      t.diagnostic(`390 px area view, Dominical open: ${JSON.stringify((await mapBoxes(page)).buttons.uvita)}`);
-      await mini(page).getByRole("button", { name: "Close preview" }).tap();
-      await mini(page).waitFor({ state: "detached" });
-    }
-    if (phone) await pin(page, "uvita").tap(); else await pin(page, "uvita").click();
+    // AC-46 at both sizes: the neighbour stays directly reachable while the player is open (on a phone the
+    // result bar steps aside, and the map moves once if it must), and a tap on it switches straight over.
+    await assertReachable(page, ["uvita"], `with Dominical open, ${viewport.width}px`);
+    if (phone) {
+      assert.equal(await page.locator(".landing-bar").getAttribute("data-aside"), "true", "on a phone the result bar makes room");
+      await pin(page, "uvita").tap();
+    } else await pin(page, "uvita").click();
     await miniIs(page, "Playa Uvita", uvita);
     await assertPlayerClear(page, "uvita", `near, ${viewport.width}px`);
-    if (!phone) await assertReachable(page, ["dominical"], `with Uvita open, ${viewport.width}px`);
+    await assertReachable(page, ["dominical"], `with Uvita open, ${viewport.width}px`);
+    if (phone) {
+      // Back from Uvita to Dominical directly, then the bar and the map are as they were once it closes.
+      await pin(page, "dominical").tap();
+      await miniIs(page, "Playa Dominical", id);
+      await assertPlayerClear(page, "dominical", `near again, ${viewport.width}px`);
+      await assertReachable(page, ["uvita"], `with Dominical open again, ${viewport.width}px`);
+    }
     // Escape closes the player first, then the message, back to the world.
     await page.keyboard.press("Escape");
     await mini(page).waitFor({ state: "detached" });
+    // The bar is back, and the map with it: both beaches clear of it again.
+    assert.equal(await page.locator(".landing-bar[data-aside]").count(), 0);
+    await settled(page);
+    await assertReachable(page, ["dominical", "uvita"], `after the player closed, ${viewport.width}px`);
     await page.keyboard.press("Escape");
     await bar(page).filter({ hasText: /near you/ }).waitFor({ state: "detached" });
     await settled(page);
