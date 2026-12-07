@@ -140,7 +140,7 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   const current = page.getByRole("navigation", { name: "Main" }).locator("a[aria-current]");
 
   await page.goto(`${appUrl}/`);
-  await main.getByRole("heading", { name: "Your session, from shore.", exact: true }).waitFor();
+  await main.getByRole("heading", { name: "Catch the Wave", exact: true }).waitFor();
   assert.equal(await main.getByRole("link", { name: "Share a capture", exact: true }).getAttribute("href"), "/upload");
   await assertNoOverflow(page);
   const findFootage = main.getByRole("link", { name: "Find my footage", exact: true });
@@ -227,7 +227,7 @@ test("HERO-2: the landing highlights the gallery on compact phones and desktop",
     try {
       await page.goto(appUrl);
       const landing = page.getByRole("main");
-      await landing.getByRole("heading", { name: "Your session, from shore.", level: 1 }).waitFor();
+      await landing.getByRole("heading", { name: "Catch the Wave", level: 1 }).waitFor();
       const findFootage = landing.getByRole("link", { name: "Find my footage", exact: true });
       assert.equal(await findFootage.getAttribute("href"), "/gallery");
       const actionBox = await findFootage.boundingBox();
