@@ -16,9 +16,7 @@ export type Actor =
   | { role: "anon" }
   | { role: "authenticated"; account: string; scope?: ObjectScope }
   /** Server-only reader of published renditions; sees no owner and no original. */
-  | { role: "reader" }
-  /** Tests only: runs as the database owner, which the application login can never become. */
-  | { role: "operator" };
+  | { role: "reader" };
 
 export type QueryOptions = {
   signal?: AbortSignal;
@@ -37,7 +35,6 @@ export interface RpcCall<T = unknown> extends PromiseLike<DbResult<T>> {
 }
 
 export interface Db {
-  readonly actor: Actor;
   /** Calls public.<fn> with named arguments; data has the shape the function returns. */
   rpc<T = unknown>(fn: string, args?: Record<string, unknown>): RpcCall<T>;
   /** Runs one statement under the caller's role and claims. Use $1, $2 ... for every value. */

@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import type { Actor, Db, DbError, DbResult, QueryOptions, RpcCall } from "./types.ts";
 
-const ROLE: Record<Actor["role"], string> = { anon: "anon", authenticated: "authenticated", reader: "beachhero_media_reader", operator: "postgres" };
+const ROLE: Record<Actor["role"], string> = { anon: "anon", authenticated: "authenticated", reader: "beachhero_media_reader" };
 const READER_SUBJECT = "00000000-0000-4000-8000-000000000000";
 const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/;
 
@@ -12,8 +12,6 @@ export function claimsFor(actor: Actor): Record<string, unknown> {
       return { role: "anon" };
     case "reader":
       return { role: ROLE.reader, scope: "beachhero:published", sub: READER_SUBJECT };
-    case "operator":
-      return { role: "service_role" };
     case "authenticated":
       return { role: "authenticated", sub: actor.account, scope: "beachhero:data", ...actor.scope };
   }
@@ -50,6 +48,20 @@ function shapeOf(pool: Pool, fn: string): Promise<Shape> {
 }
 
 export function createDb(pool: Pool, actor: Actor): Db {
+  return build(pool, claimsFor(actor), ROLE[actor.role]);
+}
+
+/**
+ * Tests and operator tools only: runs as the database owner over a pool that logs in as the owner.
+ * No application code names this function (scripts/source-policy.test.mts fails the build if one
+ * does), and it refuses to run inside the production server process.
+ */
+export function createOwnerDb(pool: Pool): Db {
+  if (process.env.NODE_ENV === "production") throw new Error("The owner database handle is not available to the application");
+  return build(pool, { role: "service_role" }, "postgres");
+}
+
+function build(pool: Pool, claims: Record<string, unknown>, dbRole: string): Db {
   async function run(text: string, params: unknown[], { signal, operation }: QueryOptions = {}) {
     if (signal?.aborted) throw new Aborted("aborted");
     const client = await pool.connect();
@@ -60,7 +72,7 @@ export function createDb(pool: Pool, actor: Actor): Db {
       await client.query(
         // The role switches last: the declarations are made while the login still may make them.
         "select set_config('request.jwt.claims', $1, true), set_config('storage.operation', $2, true), set_config('role', $3, true)",
-        [JSON.stringify(claimsFor(actor)), operation ?? "", ROLE[actor.role]],
+        [JSON.stringify(claims), operation ?? "", dbRole],
       );
       const result = await client.query(text, params);
       await client.query("commit");
@@ -135,5 +147,5 @@ export function createDb(pool: Pool, actor: Actor): Db {
     };
   }
 
-  return { actor, rpc: (fn, args) => rpc(fn, args), query };
+  return { rpc: (fn, args) => rpc(fn, args), query };
 }

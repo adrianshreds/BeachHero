@@ -830,7 +830,8 @@ function tally(xs: string[]): Record<string, number> {
 
 test("HERO-1: client allowance precedes shared budgets and rolls over independently",
   async (t) => {
-    const budget = new Pool({ connectionString: suite.stack.authUrl, options: "-c search_path=pg_temp,better_auth", max: 1 });
+    // A temporary copy of the table, which the application logins may not create: use the owner's login.
+    const budget = new Pool({ connectionString: suite.stack.postgres.adminUrl, options: "-c search_path=pg_temp,better_auth", max: 1 });
     t.after(() => budget.end());
     await budget.query("create temporary table auth_budget (like better_auth.auth_budget including all)");
     const start = new Date("2030-01-01T00:00:00Z");

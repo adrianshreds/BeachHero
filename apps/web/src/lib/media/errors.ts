@@ -3,7 +3,7 @@ import { MAX_CLIP_SECONDS } from "./rules.ts";
 
 const publishErrors = [
   "uploadUnknown", "publishSignIn", "clipTooLong", "clipUnreadable", "publicCopyRetry", "photoPublishUnreadable", "photoPublishResolution", "storedUploadSize",
-  "publishHidden", "uploadUnfinished", "uploadTypeMismatch", "publishDeleting", "publishFailed",
+  "publishHidden", "uploadUnfinished", "uploadTypeMismatch", "publishDeleting", "publishFailed", "publishRateLimited",
 ] as const satisfies readonly MessageKey[];
 
 export type PublishError = (typeof publishErrors)[number];

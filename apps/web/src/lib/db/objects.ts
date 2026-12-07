@@ -20,7 +20,7 @@ export async function putAndRegister(args: {
   maxBytes: number;
   expectedSize?: number;
   signal?: AbortSignal;
-}): Promise<{ ok: true; id: string; file: StoredFile } | { ok: false; reason: "exists" | "refused" | "failed"; error?: DbError | Error }> {
+}): Promise<{ ok: true; id: string; file: StoredFile } | { ok: false; reason: "exists" | "quota" | "refused" | "failed"; error?: DbError | Error }> {
   const id = crypto.randomUUID();
   let file: StoredFile;
   try {
@@ -37,7 +37,7 @@ export async function putAndRegister(args: {
   );
   if (inserted.error) {
     await args.store.remove(args.kind, id).catch(() => undefined);
-    return { ok: false, reason: inserted.error.code === "23505" ? "exists" : "refused", error: inserted.error };
+    return { ok: false, reason: inserted.error.code === "23505" ? "exists" : inserted.error.code === "53400" ? "quota" : "refused", error: inserted.error };
   }
   return { ok: true, id, file };
 }

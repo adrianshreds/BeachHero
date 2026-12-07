@@ -1,0 +1,13 @@
+# Example pg_hba.conf for the single-VPS deployment. First match wins. The application logins may
+# reach ONE database, over the loopback or the local socket, with SCRAM passwords; nothing else is
+# reachable from outside the machine. `postgres` (the operator) only logs in through the local socket.
+# Reload after editing: systemctl reload postgresql   (listen_addresses should stay 'localhost').
+#
+# TYPE  DATABASE    USER                                          ADDRESS         METHOD
+local   all         postgres                                                      peer
+local   beachhero   bh_app,bh_better_auth_app,bh_sweep                            scram-sha-256
+host    beachhero   bh_app,bh_better_auth_app,bh_sweep            127.0.0.1/32    scram-sha-256
+host    beachhero   bh_app,bh_better_auth_app,bh_sweep            ::1/128         scram-sha-256
+# Everything else, including these logins on any other database, is refused.
+local   all         all                                                           reject
+host    all         all                                           all             reject

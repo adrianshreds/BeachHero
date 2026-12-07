@@ -29,10 +29,10 @@ export async function startStack({ authSchema = true }: { authSchema?: boolean }
   const authPassword = randomBytes(18).toString("base64url");
   const sweepPassword = randomBytes(18).toString("base64url");
   const admin = new URL(postgres.adminUrl);
-  const run = spawnSync("psql", ["--no-psqlrc", "--no-password", "--quiet", "--set=ON_ERROR_STOP=1",
-    "-v", `app_password=${appPassword}`, "-v", `auth_password=${authPassword}`, "-v", `sweep_password=${sweepPassword}`, "--file", provisioning], {
+  const run = spawnSync("psql", ["--no-psqlrc", "--no-password", "--quiet", "--set=ON_ERROR_STOP=1", "--file", provisioning], {
     encoding: "utf8",
-    env: { PATH: process.env.PATH, PGHOST: admin.hostname, PGPORT: admin.port, PGDATABASE: admin.pathname.slice(1),
+    // Passwords travel in the environment, as in production: never on the command line.
+    env: { PATH: process.env.PATH, BEACHHERO_APP_PASSWORD: appPassword, BEACHHERO_AUTH_PASSWORD: authPassword, BEACHHERO_SWEEP_PASSWORD: sweepPassword, PGHOST: admin.hostname, PGPORT: admin.port, PGDATABASE: admin.pathname.slice(1),
       PGUSER: "postgres", PGPASSWORD: decodeURIComponent(admin.password) },
   });
   if (run.status !== 0) {
@@ -55,7 +55,7 @@ export async function startStack({ authSchema = true }: { authSchema?: boolean }
 
   const sql = createFixtureSql(postgres.adminUrl);
   const operator = new pg.Pool({ connectionString: postgres.adminUrl, max: 8 });
-  const { createDb } = await import("../../src/lib/db/client.ts");
+  const { createDb, createOwnerDb } = await import("../../src/lib/db/client.ts");
   const { appPool, closeAppPool } = await import("../../src/lib/db/pool.ts");
   const { createObjectStore } = await import("../../src/lib/storage/object-store.ts");
   const store = createObjectStore(mediaRoot);
@@ -75,7 +75,7 @@ export async function startStack({ authSchema = true }: { authSchema?: boolean }
       anon: () => createDb(appPool(), { role: "anon" }),
       reader: () => createDb(appPool(), { role: "reader" }),
       /** the database owner, as operator tooling would run. */
-      admin: () => createDb(operator, { role: "operator" }),
+      admin: () => createOwnerDb(operator),
       account: (id: string, scope?: Parameters<typeof createDb>[1] extends infer A ? A extends { scope?: infer S } ? S : never : never) =>
         createDb(appPool(), { role: "authenticated", account: id, scope }),
     },

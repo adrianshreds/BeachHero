@@ -12,7 +12,7 @@ import {
 } from "@/lib/media/rules";
 import { deleteMediaFlow, DELETE_RETRY } from "@/lib/media/delete";
 import { createClient } from "@/lib/db/server";
-import { mediaStore } from "@/lib/storage";
+import { mediaRoom, mediaStore } from "@/lib/storage";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import type { MessageKey } from "@/lib/i18n/messages";
 import type { PublishError } from "@/lib/media/errors";
@@ -44,14 +44,18 @@ export async function createDraftAction(input: DraftInput): Promise<DraftResult>
   if (!check.ok) return { ok: false, error: check.message };
 
   const path = storagePathFor(user.id, input.id, check.ext);
-  const { error } = await supabase.query(
-    `insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path, caption)
-     values ($1, $2, $3, $4, $5, $6, $7)`,
-    [input.id, input.beachId, capturedOn, check.kind, input.contentType, path, normalizeCaption(input.caption)]);
+  // No new draft while the disk is short; a retry of an existing draft is answered below.
+  const room = await mediaRoom(input.size);
+  const { error } = room.ok
+    ? await supabase.query(
+      `insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path, caption)
+       values ($1, $2, $3, $4, $5, $6, $7)`,
+      [input.id, input.beachId, capturedOn, check.kind, input.contentType, path, normalizeCaption(input.caption)])
+    : { error: { code: "NO_ROOM" } };
 
   if (error) {
     // Retry of the same upload: the draft already exists and is ours.
-    if (error.code === "23505") {
+    if (error.code === "23505" || error.code === "53400" || error.code === "NO_ROOM") {
       const { data: existing } = await supabase
         .rpc("own_media_upload", { p_media_id: input.id })
         .maybeSingle<{ storage_path: string; status: string; deleting_at: string | null }>();
@@ -64,6 +68,8 @@ export async function createDraftAction(input: DraftInput): Promise<DraftResult>
         return { ok: true, path, status: existing.status as "draft" | "published" };
       }
     }
+    if (error.code === "NO_ROOM") return { ok: false, error: "uploadNoRoom" };
+    if (error.code === "53400") return { ok: false, error: "uploadDraftLimit" };
     if (error.code === "23503") return { ok: false, error: "beachFromList" };
     return { ok: false, error: "uploadStartFailed" };
   }
@@ -86,6 +92,7 @@ export async function publishAction(id: string): Promise<PublishResult> {
     if (result === "unreadable") return { ok: false, error: "clipUnreadable" };
     if (result === "photo_unreadable") return { ok: false, error: "photoPublishUnreadable" };
     if (result === "photo_resolution") return { ok: false, error: "photoPublishResolution" };
+    if (result === "rate_limited") return { ok: false, error: "publishRateLimited" };
     if (result === "temporary") return { ok: false, error: "publicCopyRetry" };
     data = result;
     error = null;

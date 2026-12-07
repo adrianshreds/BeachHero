@@ -3,6 +3,9 @@
 //
 //   BEACHHERO_MEDIA_ROOT        media directory (default /var/lib/beachhero/media)
 //   --min-free-gb N             refuse to start with less free space than N GB (default 5)
+//   --min-free-percent N        also fail when less than N% of the filesystem is free (default 20, the
+//                               share the upload guard reserves)
+//   --space-only                only the free-space checks (cheap; for the 15-minute disk alert timer)
 import { constants } from "node:fs";
 import { access, lstat, readdir, statfs } from "node:fs/promises";
 import { join } from "node:path";
@@ -12,6 +15,10 @@ const rootName = "BEACHHERO_MEDIA_ROOT";
 const root = process.env[rootName]?.trim() || "/var/lib/beachhero/media";
 const flag = process.argv.indexOf("--min-free-gb");
 const minFreeGb = flag === -1 ? 5 : Number(process.argv[flag + 1]);
+const percentFlag = process.argv.indexOf("--min-free-percent");
+const minFreePercent = percentFlag === -1 ? 20 : Number(process.argv[percentFlag + 1]);
+const spaceOnly = process.argv.includes("--space-only");
+if (!Number.isFinite(minFreeGb) || !Number.isFinite(minFreePercent)) throw new Error("--min-free-gb and --min-free-percent must be numbers");
 const problems: string[] = [];
 
 try {
@@ -22,9 +29,15 @@ try {
 }
 
 if (problems.length === 0) {
-  const rootInfo = await lstat(root);
   const free = await statfs(root);
   if (free.bavail * free.bsize < minFreeGb * 1e9) problems.push(`Less than ${minFreeGb} GB is free`);
+  if (free.blocks > 0 && (free.bavail / free.blocks) * 100 < minFreePercent) {
+    problems.push(`Less than ${minFreePercent}% of the media filesystem is free (${((free.bavail / free.blocks) * 100).toFixed(1)}%); new uploads are refused until space is freed`);
+  }
+}
+
+if (problems.length === 0 && !spaceOnly) {
+  const rootInfo = await lstat(root);
   let looseFiles = 0;
   const walk = async (dir: string, depth: number) => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {

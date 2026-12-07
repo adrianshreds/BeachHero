@@ -1033,36 +1033,17 @@ values ('ad2509e7-93aa-40d0-9f2f-9dd1d95b3627', 'authenticated', 'authenticated'
   'auth-policy@example.test', 'synthetic-old', '{"password_login_enabled":true}');
 
 do $$ begin
-  if has_function_privilege('anon', 'public.begin_password_setup()', 'execute') or
-     has_function_privilege('authenticated', 'public.beachhero_access_token(jsonb)', 'execute') or
-     has_function_privilege('anon', 'public.beachhero_password_verification(jsonb)', 'execute') or
-     has_function_privilege('authenticated', 'public.beachhero_password_verification(jsonb)', 'execute') then
-    raise exception 'FAIL: password setup or the Auth hook is exposed to the wrong role';
+  if has_function_privilege('anon', 'public.begin_password_setup()', 'execute') then
+    raise exception 'FAIL: password setup is exposed to anon';
   end if;
-  if not public.beachhero_access_token(
-    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","authentication_method":"password","claims":{}}'
-  ) ? 'error' then
-    raise exception 'FAIL: a historical password received a session';
+  if exists (select 1 from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+              where (n.nspname, p.proname) in (('public','beachhero_access_token'), ('public','beachhero_password_verification'),
+                ('public','hosted_credential_ready'), ('beachhero_private','link_verified_native_account'),
+                ('beachhero_private','hosted_gateway_enabled'))) then
+    raise exception 'FAIL: a Supabase Auth hook or gateway function survived the cleanup';
   end if;
-  if public.beachhero_password_verification(
-    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","valid":true}'
-  ) <> '{"decision":"reject","message":"Invalid login credentials","should_logout_user":false}'::jsonb then
-    raise exception 'FAIL: a historical password did not use the native invalid-credentials rejection';
-  end if;
-  if public.beachhero_password_verification(
-    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","valid":false}'
-  ) <> '{"decision":"continue"}'::jsonb then
-    raise exception 'FAIL: an incorrect password did not use normal Auth verification';
-  end if;
-  if not public.beachhero_access_token(
-    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","authentication_method":"token_refresh","claims":{"amr":[{"method":"password"}]}}'
-  ) ? 'error' then
-    raise exception 'FAIL: a historical password session was refreshed';
-  end if;
-  if not public.beachhero_access_token(
-    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","authentication_method":"otp","claims":{}}'
-  ) ? 'claims' then
-    raise exception 'FAIL: an existing account was blocked from using an email link';
+  if exists (select 1 from pg_catalog.pg_roles where rolname in ('authenticator', 'supabase_auth_admin')) then
+    raise exception 'FAIL: a Supabase service role survived the cleanup';
   end if;
 end $$;
 
@@ -1099,22 +1080,8 @@ do $$ begin
 end $$;
 
 reset role;
-do $$ begin
-  if public.beachhero_password_verification(
-    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","valid":true}'
-  ) <> '{"decision":"continue"}'::jsonb then
-    raise exception 'FAIL: the password set in Settings was rejected';
-  end if;
-end $$;
 update auth.users set encrypted_password = 'synthetic-provider-update'
 where id = 'ad2509e7-93aa-40d0-9f2f-9dd1d95b3627';
-do $$ begin
-  if not public.beachhero_access_token(
-    '{"user_id":"ad2509e7-93aa-40d0-9f2f-9dd1d95b3627","authentication_method":"password","claims":{}}'
-  ) ? 'error' then
-    raise exception 'FAIL: changing the password outside setup retained the opt-in';
-  end if;
-end $$;
 select 'password opt-in: all checks passed' as result;
 
 -- The identity bridge resolves a stable realm and never silently replaces a mapping.
@@ -1127,12 +1094,10 @@ declare
 begin
   if has_function_privilege('anon', 'beachhero_private.resolve_better_auth_account(text,text)', 'execute') or
       has_function_privilege('authenticated', 'beachhero_private.resolve_better_auth_account(text,text)', 'execute') or
-      has_function_privilege('authenticated', 'beachhero_private.link_verified_native_account(text,text,uuid)', 'execute') or
       has_function_privilege('authenticated', 'public.finish_canonical_account_deletion(uuid)', 'execute') or
       has_function_privilege('authenticated', 'beachhero_private.prepare_better_auth_sign_in(text,text)', 'execute') or
       has_function_privilege('authenticated', 'beachhero_private.complete_better_auth_link(text,text,uuid)', 'execute') or
       has_function_privilege('beachhero_identity_bridge', 'beachhero_private.resolve_better_auth_account(text,text)', 'execute') or
-      has_function_privilege('beachhero_identity_bridge', 'beachhero_private.link_verified_native_account(text,text,uuid)', 'execute') or
       has_table_privilege('beachhero_identity_bridge', 'beachhero_private.better_auth_identities', 'INSERT, UPDATE, DELETE') then
     raise exception 'FAIL: the identity mapping is writable outside the trusted resolver';
   end if;
@@ -1146,12 +1111,6 @@ begin
     perform beachhero_private.resolve_better_auth_account('http://127.0.0.1:38461', 'synthetic-subject');
     raise exception 'FAIL: mutable web origin was accepted as an identity realm';
   exception when invalid_parameter_value then null; end;
-  update auth.users set email_confirmed_at = now() where id = native_account;
-  if beachhero_private.link_verified_native_account(realm, 'synthetic-subject', native_account)
-      or not beachhero_private.link_verified_native_account(realm, 'unused-subject', native_account)
-      or beachhero_private.link_verified_native_account(realm, 'conflicting-subject', native_account) then
-    raise exception 'FAIL: the link operation replaced a conflicting account or rejected a valid link';
-  end if;
   if not exists (select 1 from public.profiles where id = first_account and not is_moderator) then
     raise exception 'FAIL: a new identity has no default photographer profile';
   end if;
@@ -1227,8 +1186,8 @@ rollback;
 
 \ir public_copy_readiness.sql
 
-\ir hosted_identity_gateway.sql
 
 \ir object_file_flows.sql
 
 \ir media_sweeper.sql
+\ir upload_limits.sql
