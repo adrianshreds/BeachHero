@@ -6,6 +6,7 @@ import { after, before, test } from "node:test";
 import type { Browser, Page } from "playwright";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { launchTestBrowser, localUrl } from "./lib/browser-harness.mts";
+import { fakeGoogle } from "./lib/fake-google-maps.mts";
 
 let fx: BrowserStack;
 before(async () => { fx = await startBrowserStack(); });
@@ -21,7 +22,23 @@ async function openPage(browser: Browser, width: number, mode: (typeof MODES)[nu
   await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
+  // The maps come from the suites' fake Google script: with the real one every map page waited on Google's own
+  // servers, and "networkidle" timed out on the homepage when they were slow (CI run 47842487060).
+  await fakeGoogle(page);
   return page;
+}
+
+// Ready to measure: the page has loaded, its fonts are in, no map is still loading (the shared map frame says
+// aria-busy while it does), and the page's size has not changed for 10 animation frames in a row.
+async function ready(page: Page) {
+  await page.waitForFunction(async () => {
+    await document.fonts.ready;
+    if (document.querySelector('[data-surf-map][aria-busy="true"]')) return false;
+    const size = () => `${document.documentElement.scrollWidth}x${document.documentElement.scrollHeight}`;
+    const before = size();
+    for (let frame = 0; frame < 10; frame++) await new Promise((resolve) => requestAnimationFrame(resolve));
+    return size() === before;
+  });
 }
 
 // Every element that sticks out past the right edge of what the visitor can see, and the page's own widths.
@@ -100,7 +117,8 @@ test("HERO-2: every page fits a phone and a tablet and keeps its footer link cle
         const page = await openPage(browsers[mode], width, mode, locale, app);
         for (const [name, path] of pages) {
           const label = `${name} at ${width}px (${mode}, ${locale})`;
-          await page.goto(app + path, { waitUntil: "networkidle" });
+          await page.goto(app + path);
+          await ready(page);
           await assertFits(page, label);
           await assertFooterReachable(page, label);
         }
