@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { test, type TestContext } from "node:test";
-import { createClient } from "@supabase/supabase-js";
+import { after, before, test, type TestContext } from "node:test";
 import type { ElementHandle, Locator, Page } from "playwright";
 import { formatDate } from "../src/lib/beaches.ts";
-import { storagePathFor } from "../src/lib/media/rules.ts";
-import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
-import { pinnedFetch } from "../src/lib/loopback-policy.ts";
-import { fixtureUpload, publishRenditionFixture } from "./lib/published-rendition-fixture.mts";
-import { signInFixtureByEmail } from "./lib/email-auth.mts";
+import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import {
   assertDecodedFixturePhoto,
   assertGuest,
@@ -27,84 +21,37 @@ const OTHER_DATE = "2000-03-01";
 const INVALID_DATE = "1999-12-31";
 const VIEWPORT = { width: 390, height: 844 };
 
-async function publishFixtures(t: TestContext, supabaseUrl: string, capturedOn = DATE) {
-  const publicKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  assert.ok(publicKey && serviceKey, "A local Supabase anon/publishable key and service-role key are required");
-  const options = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(supabaseUrl) } };
-  const admin = createClient(supabaseUrl, serviceKey, options);
-  const publisher = createClient(supabaseUrl, publicKey, options);
-  const run = randomUUID();
-  const email = `hero-2-${run}@example.test`;
-  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
-  assert.ifError(error);
-  assert.ok(data.user, "Creating the fixture photographer must return a user");
-  const ownerId = data.user.id;
-  t.after(async () => {
-    try {
-      await deleteAccountAndMedia(admin, ownerId);
-    } catch (cause) {
-      throw new Error(`Cleanup failed for synthetic fixture user ${ownerId}`, { cause });
-    }
-  });
-  await signInFixtureByEmail(admin, publisher, email);
+let fx: BrowserStack;
+before(async () => { fx = await startBrowserStack(); });
+after(async () => { await fx?.stop(); });
 
+async function publishFixtures(t: TestContext, capturedOn = DATE) {
+  const run = randomUUID();
+  const owner = await fx.account("hero-2");
+  t.after(() => fx.cleanup(owner));
   const captions = { photo: `Synthetic HERO-2 photo ${run}`, clip: `Synthetic HERO-2 clip ${run}` };
-  for (const { kind, ext, contentType } of [
-    { kind: "photo", ext: "jpg", contentType: "image/jpeg" },
-    { kind: "clip", ext: "mp4", contentType: "video/mp4" },
-  ] as const) {
-    const id = randomUUID();
-    const path = storagePathFor(ownerId, id, ext);
-    const bytes = readFileSync(new URL(`./fixtures/synthetic-${kind}.${ext}`, import.meta.url));
-    const draft = await publisher.from("media").insert({
-      id,
-      beach_id: BEACH.id,
-      captured_on: capturedOn,
-      kind,
-      content_type: contentType,
-      storage_path: path,
-      caption: captions[kind],
-    });
-    assert.ifError(draft.error);
-    assert.ifError((await fixtureUpload(ownerId, path, bytes, contentType)).error);
-    assert.ok(await publishRenditionFixture(publisher, ownerId, id));
+  for (const kind of ["photo", "clip"] as const) {
+    await fx.published(owner, { kind, beach: BEACH.id, capturedOn, caption: captions[kind] });
   }
   return captions;
 }
 
-async function landingPhotographer(t: TestContext, supabaseUrl: string, appUrl: string) {
-  const publicKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  assert.ok(publicKey && serviceKey, "A local Supabase anon/publishable key and service-role key are required");
-  const options = { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: pinnedFetch(supabaseUrl) } };
-  const admin = createClient(supabaseUrl, serviceKey, options);
-  const publisher = createClient(supabaseUrl, publicKey, options);
-  const email = `hero-2-landing-${randomUUID()}@example.test`;
-  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
-  assert.ifError(error);
-  assert.ok(data.user, "Creating the landing photographer must return a user");
-  const ownerId = data.user.id;
-  t.after(() => deleteAccountAndMedia(admin, ownerId));
-  await signInFixtureByEmail(admin, publisher, email);
-  const bytes = readFileSync(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
+async function landingPhotographer(t: TestContext, appUrl: string) {
+  const owner = await fx.account("hero-2-landing");
+  t.after(() => fx.cleanup(owner));
   const previewStatus = async (id: string) => (await fetch(`${appUrl}/api/media/${id}?preview=card`)).status;
 
   return async function add(capturedOn: string, state: "published" | "draft" | "deleting" = "published") {
-    const id = randomUUID();
-    const path = storagePathFor(ownerId, id, "jpg");
-    assert.ifError((await publisher.from("media").insert({
-      id, beach_id: "dominical", captured_on: capturedOn, kind: "photo", content_type: "image/jpeg", storage_path: path,
-    })).error);
-    assert.ifError((await fixtureUpload(ownerId, path, bytes, "image/jpeg")).error);
+    const draft = await fx.draft(owner, { beach: "dominical", capturedOn });
+    const id = draft.id;
     if (state === "draft") {
       assert.equal(await previewStatus(id), 404, "A draft has no public preview");
       return id;
     }
-    assert.ok(await publishRenditionFixture(publisher, ownerId, id));
+    await fx.publish(owner, id);
     if (state === "deleting") {
       assert.equal(await previewStatus(id), 200);
-      assert.ifError((await publisher.rpc("begin_media_deletion", { p_media_id: id })).error);
+      assert.equal((await fx.as(owner).rpc("begin_media_deletion", { p_media_id: id })).error, null);
       assert.equal(await previewStatus(id), 404, "A generated preview must not outlive the start of deletion");
     }
     return id;
@@ -175,9 +122,8 @@ async function playAndScrub(page: Page, locator: Locator) {
 
 test("HERO-2: a signed-out visitor can find and play published media on a phone viewport", { timeout: 60_000 }, async (t) => {
   const appUrl = localUrl("APP_URL");
-  const supabaseUrl = localUrl("NEXT_PUBLIC_SUPABASE_URL");
   const browser = await launchTestBrowser(t);
-  const captions = await publishFixtures(t, supabaseUrl);
+  const captions = await publishFixtures(t);
   const page = await newMobilePage(browser, VIEWPORT);
   const main = page.getByRole("main");
   const gallery = main.getByRole("list", { name: "Published media" });
@@ -303,13 +249,12 @@ test("HERO-2: the landing highlights the gallery on compact phones and desktop",
 // them. Nothing else may publish while it runs.
 test("HERO-2: the landing page shows the six newest public captures and defers media", { timeout: 60_000 }, async (t) => {
   const appUrl = localUrl("APP_URL");
-  const supabaseUrl = localUrl("NEXT_PUBLIC_SUPABASE_URL");
   const browser = await launchTestBrowser(t);
   const today = new Date().toISOString().slice(0, 10);
   const newest = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
-  const add = await landingPhotographer(t, supabaseUrl, appUrl);
+  const add = await landingPhotographer(t, appUrl);
   const seventh = await add(newest);
-  const fixtures = await publishFixtures(t, supabaseUrl, newest);
+  const fixtures = await publishFixtures(t, newest);
   const latestFour: string[] = [];
   for (let i = 0; i < 4; i++) latestFour.unshift(await add(newest));
   const olderDate = await add(today);

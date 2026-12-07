@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import type { Locator, Page } from "playwright";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
+import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { weeklyClipFixtures } from "./lib/weekly-clip-fixture.mts";
+
+let fx: BrowserStack;
+before(async () => { fx = await startBrowserStack(); });
+after(async () => { await fx?.stop(); });
 
 const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1280, height: 800 };
@@ -28,7 +33,7 @@ async function clipIs(page: Page, beach: string, id: string) {
 test("HERO-9: framed poster, bilingual touch targets, and stable list and player", { timeout: 95_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
-  const fixtures = await weeklyClipFixtures();
+  const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const dominical = await fixtures.publish("dominical", "Synthetic Dominical weekly clip", 30);
   const uvita = await fixtures.publish("uvita", "Synthetic Uvita weekly clip", 1);
@@ -139,7 +144,7 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
 test("HERO-9: hover, keyboard, reduced motion, and a withdrawn weekly clip", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
-  const fixtures = await weeklyClipFixtures();
+  const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const dominical = await fixtures.publish("dominical", "Synthetic keyboard clip", 30);
   const uvita = await fixtures.publish("uvita", "Synthetic withdrawn clip", 1);
@@ -193,7 +198,7 @@ test("HERO-9: hover, keyboard, reduced motion, and a withdrawn weekly clip", { t
 test("HERO-9: keyboard focus during hover intent keeps the same clip playable", { timeout: 35_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
-  const fixtures = await weeklyClipFixtures();
+  const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const id = await fixtures.publish("dominical", "Synthetic mixed-input clip", 30);
   const page = await browser.newPage({ viewport: DESKTOP });
@@ -244,7 +249,7 @@ test("HERO-9: keyboard focus during hover intent keeps the same clip playable", 
 test("HERO-9: location runs once per press and the weekly read can fail safely", { timeout: 65_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
-  const fixtures = await weeklyClipFixtures();
+  const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const id = await fixtures.publish("dominical", "Synthetic location match clip", 30);
   const page = await browser.newPage({ viewport: DESKTOP, permissions: ["geolocation"] });
@@ -387,7 +392,7 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
 test("HERO-9: switching beaches aborts a pending lookup or Storage read", { timeout: 40_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
-  const fixtures = await weeklyClipFixtures();
+  const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const clip = await fixtures.publish("dominical", "Synthetic preview cancellation", 30);
   const renditionPath = fixtures.renditionPath(clip);
