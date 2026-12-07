@@ -78,13 +78,12 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
       // Neighbouring labels sit side by side or one above the other, never overlapping.
       assert.ok(a.y + a.height + 8 <= b.y || b.y + b.height + 8 <= a.y || a.x + a.width + 8 <= b.x || b.x + b.width + 8 <= a.x,
         "The neighboring beach buttons must have distinct touch areas");
-      const mapBox = await page.locator(".landing-map").boundingBox();
-      assert.ok(mapBox);
-      for (const id of LANDING_BEACH_IDS) {
-        const box = await pin(page, id).boundingBox();
-        assert.ok(box && box.x >= mapBox.x && box.x + box.width <= mapBox.x + mapBox.width && box.y >= mapBox.y && box.y + box.height <= mapBox.y + mapBox.height,
-          `${id} is fully on the map at ${viewport.width}px`);
-      }
+      // The map refits and the labels move after a resize, so wait for them to settle on the map.
+      await page.waitForFunction(() => {
+        const map = document.querySelector(".landing-map")?.getBoundingClientRect();
+        const pins = [...document.querySelectorAll(".landing-map-pin")].map((pin) => pin.getBoundingClientRect());
+        return Boolean(map) && pins.length === 5 && pins.every((box) => map && box.left >= map.left - 0.5 && box.right <= map.right + 0.5 && box.top >= map.top - 0.5 && box.bottom <= map.bottom + 0.5);
+      }, undefined, { timeout: 5_000 }).catch(() => { throw new Error(`Every beach label is fully on the map at ${viewport.width}px`); });
     }
   }
   await page.setViewportSize(PHONE);
