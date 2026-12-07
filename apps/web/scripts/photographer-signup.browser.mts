@@ -617,7 +617,18 @@ test("HERO-1: a Better Auth-only account is revoked at deletion start and cleans
   assert.deepEqual(removed, { better: false, canonical: false, profile: false });
 });
 
-test("HERO-1: SDK password attempts and email/Settings delivery obey durable account-neutral limits", { timeout: 70_000 }, async (t) => {
+// The per-address limits count in fixed 15-minute windows (auth-budget.ts: floor(now / 15 min)). A test that
+// counts "6 then refused" must run inside one window: started 4 s before a boundary, the count starts again at
+// the boundary and a 7th email goes out (main's CI run 47777045850 ended at 08:15:03). So the test waits for the
+// next window when less than a minute of the current one is left. It never waits more than that minute.
+async function clearOfBudgetWindowEdge(margin = 60_000) {
+  const window = 15 * 60_000;
+  const left = window - (Date.now() % window);
+  if (left < margin) await new Promise((resolve) => setTimeout(resolve, left + 1_000));
+}
+
+test("HERO-1: SDK password attempts and email/Settings delivery obey durable account-neutral limits", { timeout: 130_000 }, async (t) => {
+  await clearOfBudgetWindowEdge();
   const app = localUrl("APP_URL");
   const mail = fx.inbox;
   const email = `limited-${randomUUID()}@example.test`;
