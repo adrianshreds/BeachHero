@@ -549,8 +549,10 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     if (sizedFor.current !== miniId) {
       sizedFor.current = miniId;
       fullHeight.current = 0;
-      // ... and may bring the map into view again (switching straight from another beach's player).
+      // ... and may bring the map into view, and move it once, again (switching straight from another
+      // beach's player, which may not have needed either).
       if (scrolledFor.current !== miniId) scrolledFor.current = null;
+      if (nudged.current.for !== miniId) nudged.current = { ...nudged.current, for: miniId, tries: 0 };
     }
     const box = frame.getBoundingClientRect();
     const local = (rect: DOMRect): Box => ({ left: rect.left - box.left, top: rect.top - box.top, right: rect.right - box.left, bottom: rect.bottom - box.top });

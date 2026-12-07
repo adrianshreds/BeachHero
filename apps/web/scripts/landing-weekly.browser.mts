@@ -722,6 +722,51 @@ test("map-world: near Dominical on a narrow phone, in either language, each beac
   }
 });
 
+test("map-world: switching straight back to a beach whose player moved the map, it may move the map again", { timeout: 90_000 }, async (t) => {
+  // Found by the evidence run on 139a6f6/2d0e5a8 (Playwright's default headless shell, 390 px with a scrollbar,
+  // the map's top 186 px down): Dominical's player moved the map once, Uvita's needed no move, and back on
+  // Dominical the move counted as used, so the player went below Dominical, over Uvita's button. That run
+  // sat on a 1 px boundary this harness's Chromium does not reach; this test keeps the flow covered.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic switch-back clip", 30);
+  const uvita = await fixtures.publish("uvita", "Synthetic switch-back Uvita clip", 1);
+  const browser = await launchTestBrowser(t, { scrollbars: true });
+  for (const locale of ["en", "es-CR"] as const) {
+    const context = await browser.newContext({ viewport: PHONE, locale: "en-US" });
+    if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    await fakeGoogle(page);
+    await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+    await page.goto(app, { waitUntil: "networkidle" });
+    await settled(page);
+    await page.locator(".landing-ask button").first().click();
+    await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "area"
+      && Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+    await settled(page);
+    await mapFrame(page).evaluate((frame) => window.scrollBy({ top: frame.getBoundingClientRect().top - 186, behavior: "instant" }));
+    const where = `${locale} 390px with a scrollbar`;
+    // As a visitor (and the evidence run) does: a moment with each player, the beach section in view.
+    const rest = async () => { await delay(1_200); await page.locator(".landing-beaches").scrollIntoViewIfNeeded(); await delay(300); };
+    await rest();
+    await page.locator("[data-nearby='dominical'] .landing-nearby-actions button").first().click();
+    await miniIs(page, "Playa Dominical", dominical);
+    await assertPlayerClear(page, "dominical", where);
+    await rest();
+    await pin(page, "uvita").click();
+    await miniIs(page, "Playa Uvita", uvita);
+    await assertPlayerClear(page, "uvita", where);
+    await rest();
+    await pin(page, "dominical").click();
+    await miniIs(page, "Playa Dominical", dominical);
+    await assertPlayerClear(page, "dominical", `${where}, back again`);
+    await assertReachable(page, ["uvita"], `with Dominical open again, ${where}`);
+    await context.close();
+  }
+});
+
 test("map-world: a card's Play after a pan or a zoom-out reframes the beaches found; a pending scroll belongs to one player", { timeout: 120_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const fixtures = await weeklyClipFixtures(fx);
