@@ -55,6 +55,26 @@ export function clearedCodeCookies() {
     `${COOKIES[kind].name}=; Max-Age=0; Path=${COOKIES[kind].path}; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`);
 }
 
+// Better Auth's session cookie, under both names it can have (the second on an https origin).
+const SESSION_COOKIES = ["bh-lifecycle.session_token", "__Secure-bh-lifecycle.session_token"];
+
+/**
+ * Ends a session Better Auth has just made but that must not be used. Its Next.js hook queued the session cookie
+ * on this response the moment the session was made; that cookie is expired here first, which needs no database,
+ * so the browser never receives a usable one even if deleting the row then fails.
+ */
+export async function discardSession(token: string | undefined) {
+  try {
+    const store = await cookies();
+    for (const name of SESSION_COOKIES) {
+      store.set(name, "", { path: "/", maxAge: 0, httpOnly: true, sameSite: "lax", secure: name.startsWith("__Secure-") });
+    }
+  } catch {
+    // Outside a request there is no response to send a cookie with.
+  }
+  if (token) await betterAuthRuntime().pool.query("delete from session where token = $1", [token]).catch(() => undefined);
+}
+
 export type Redeemed = { userId: string; sessionCookies: string[]; settingsGrant: string };
 
 /**
@@ -71,30 +91,36 @@ export async function redeemSignIn(input: {
   token: string; email: string; subject?: string; headers: Headers;
 }): Promise<Redeemed | null> {
   const { auth, pool } = betterAuthRuntime();
-  const outcome = await withActiveMailbox(input.email, async () => {
-    if (input.subject) {
-      const current = await auth.api.getSession({ headers: input.headers, query: { disableCookieCache: true } });
-      if (current?.user.id !== input.subject || !await betterAccount(input.subject)) return null;
-    }
-    const verified = await auth.api.magicLinkVerify({ query: { token: input.token }, headers: input.headers, asResponse: true });
-    if (!verified.ok) return null;
-    const result = await verified.json();
-    if (typeof result.token !== "string") return null;
-    const refuse = async () => {
-      await pool.query("delete from session where token = $1", [result.token]);
-      return null;
-    };
-    if (!result.user?.emailVerified || result.user.email !== input.email || (input.subject && result.user.id !== input.subject)) {
-      return refuse();
-    }
-    const state = input.subject ? "ready" : await prepareEmailSignIn(result.user.id);
-    if (state === "blocked" || state === "prove") return refuse();
-    return {
-      userId: String(result.user.id), sessionCookies: verified.headers.getSetCookie(),
-      settingsGrant: await issueSettingsProof(result.user.id, result.token),
-    };
-  });
+  let made: string | undefined;
+  let outcome: Redeemed | null;
+  try {
+    outcome = await withActiveMailbox(input.email, async () => {
+      if (input.subject) {
+        const current = await auth.api.getSession({ headers: input.headers, query: { disableCookieCache: true } });
+        if (current?.user.id !== input.subject || !await betterAccount(input.subject)) return null;
+      }
+      const verified = await auth.api.magicLinkVerify({ query: { token: input.token }, headers: input.headers, asResponse: true });
+      if (!verified.ok) return null;
+      const result = await verified.json();
+      if (typeof result.token !== "string") return null;
+      made = result.token;
+      if (!result.user?.emailVerified || result.user.email !== input.email || (input.subject && result.user.id !== input.subject)) {
+        return null;
+      }
+      const state = input.subject ? "ready" : await prepareEmailSignIn(result.user.id);
+      if (state === "blocked" || state === "prove") return null;
+      return {
+        userId: String(result.user.id), sessionCookies: verified.headers.getSetCookie(),
+        settingsGrant: await issueSettingsProof(result.user.id, result.token),
+      };
+    });
+  } catch (error) {
+    // A fault after the session was made (an account check, the settings proof) must not leave it usable.
+    await discardSession(made);
+    throw error;
+  }
   if (!outcome) {
+    await discardSession(made);
     await pool.query("delete from verification where identifier = $1", [magicLinkIdentifier(input.token)]);
     return null;
   }

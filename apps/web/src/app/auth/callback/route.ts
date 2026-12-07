@@ -33,6 +33,8 @@ export async function GET(request: Request) {
 
   if (!token || token.length > 128) return refuse("bad-token");
   if (!browser) return refuse("no-cookie");
+  // The binding is an opaque keyed value (see sendCode); anything else is not one this site set.
+  if (!/^[A-Za-z0-9_-]{43}$/.test(browser)) return refuse("bad-intent");
   if (!browserProof || !validSignature(browserProof, proofSignature("browser-link", browser, token, purpose))) {
     return refuse("bad-browser-proof");
   }
@@ -41,14 +43,12 @@ export async function GET(request: Request) {
   }
 
   try {
-    const [, email]: [string, unknown] = JSON.parse(Buffer.from(browser, "base64url").toString());
-    if (typeof email !== "string") return refuse("bad-intent");
-
     // The checks above need no database and say nothing about the token, so a scanner or a mail app's own
     // browser (which has no cookie) is turned away before anything is used up. Only now is the code row taken:
-    // the link works for the token this browser's live row holds, for its purpose, and once.
+    // the link works for the token this browser's live row holds, for its purpose, and once. The address is the
+    // one sealed in that row.
     const taken = await takeLink(codeStore(), browser, token, purpose);
-    if (!taken || taken.email !== email) return refuse("not-accepted");
+    if (!taken) return refuse("not-accepted");
     const redeemed = await redeemSignIn({ token: taken.token, email: taken.email, subject: subject ?? undefined, headers: request.headers });
     if (!redeemed) return refuse("not-accepted");
 

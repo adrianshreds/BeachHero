@@ -11,7 +11,7 @@ import { logMailFailure, mayReceive } from "@/lib/better-auth/mail";
 import { parseSetCookieHeader, toCookieOptions } from "better-auth/cookies";
 import { CODE_TTL_SECONDS, RESEND_COOLDOWN_SECONDS, normalizeCode, withinResendPause } from "@/lib/better-auth/sign-in-code-core";
 import { forgetCode, liveEmail, liveFor, tryCode } from "@/lib/better-auth/sign-in-code-store";
-import { clearCode, codeStore, readCode, redeemSignIn, writeCode, type CodeKind } from "@/lib/better-auth/sign-in-code";
+import { clearCode, codeStore, discardSession, readCode, redeemSignIn, writeCode, type CodeKind } from "@/lib/better-auth/sign-in-code";
 import { authSession, currentAccount } from "@/lib/better-auth/viewer";
 import { betterAccount, withActiveMailbox } from "@/lib/better-auth/account";
 import { takeAuthBudget } from "@/lib/better-auth/throttle";
@@ -44,18 +44,20 @@ async function sendCode(kind: CodeKind, email: string | null, next: string, sett
   }
   const cookieKey = await writeCode(kind, previous?.cookieKey);
   const state: AuthState = { step: "code", info: CODE_NOTICE, waitSeconds: RESEND_COOLDOWN_SECONDS, at: Date.now(), next, sent: true };
-  // A resend with no live code behind it (none was ever stored, or it was used up) has no address to go to.
-  if (!email) return state;
-  // The emailed button's browser binding. It is derived from this browser's code key and the address, so asking
-  // again from the same browser sets the same value: a resend that is refused or fails does not break the button
-  // in the earlier email (whose code still works), and the cookie looks the same whatever happened to the mail.
-  const browser = Buffer.from(JSON.stringify([proofSignature("link-intent", cookieKey, email), email])).toString("base64url");
+  // The emailed button's browser binding: an opaque value derived from this browser's code key alone (no address;
+  // the callback takes the address from the sealed code row). Every request that gets past the pause sets the same
+  // cookies here, before anything about the address or a live code is known, so the response headers are the same
+  // whether or not a code exists, is sent, is refused or fails; and because the value only depends on the key, a
+  // resend sets the value it already had and cannot break the button in an email already received.
+  const browser = proofSignature("link-intent", cookieKey);
   const store = await cookies();
-  const locale = await getLocale();
   const cookieOptions = { httpOnly: true, secure: appOrigin().startsWith("https:"),
     sameSite: "lax" as const, path: "/auth/callback", maxAge: CODE_TTL_SECONDS };
   store.set("bh-link-intent", browser, cookieOptions);
   store.set(AUTH_RETURN_COOKIE, next, cookieOptions);
+  // A resend with no live code behind it (none was ever stored, or it was used up) has no address to go to.
+  if (!email) return state;
+  const locale = await getLocale();
   try {
     // A resend to the address this browser already holds a live code for has its own small allowance.
     const resend = previous ? await liveFor(codeStore(), previous.cookieKey, email, settingsSubject ?? "sign-in") : false;
@@ -141,26 +143,26 @@ export async function passwordSignInAction(_prev: AuthState, formData: FormData)
   const password = String(formData.get("password") ?? "");
   const failed: AuthState = { error: PASSWORD_ERROR, at: Date.now() };
   if (!email || !password || password.length > 128) return failed;
-  const { auth, pool } = betterAuthRuntime();
+  const { auth } = betterAuthRuntime();
 
+  // Better Auth's Next.js hook queues the session cookie the moment the password is accepted, before BeachHero has
+  // checked the account behind it. Unless that check passes, the session is ended (its cookie expired in this same
+  // response, then its row deleted), whether the check said no or failed.
+  let made: string | undefined;
+  let accepted = false;
   try {
     if (!await takeAuthBudget("password", email)) return failed;
-    const result = await withActiveMailbox(email, async () => {
+    await withActiveMailbox(email, async () => {
       const result = await auth.api.signInEmail({ headers: await headers(), body: { email, password } });
-      if (await betterAccount(result.user.id)) return true;
-      // Better Auth accepted the password but there is no active BeachHero account behind it: end the session
-      // it just made (the row, and its cookie), the same as a refused email sign-in does.
-      await pool.query("delete from session where token = $1", [result.token]);
-      const store = await cookies();
-      for (const name of ["bh-lifecycle.session_token", "__Secure-bh-lifecycle.session_token"]) {
-        store.set(name, "", { path: "/", maxAge: 0, httpOnly: true, sameSite: "lax", secure: name.startsWith("__Secure-") });
-      }
-      return false;
+      made = result.token;
+      accepted = !!await betterAccount(result.user.id);
     });
-    if (!result) return failed;
   } catch {
-    return failed;
+    accepted = false;
+  } finally {
+    if (!accepted && made) await discardSession(made);
   }
+  if (!accepted) return failed;
   redirect(authReturnPath(formData.get("next")));
 }
 

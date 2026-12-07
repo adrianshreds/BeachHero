@@ -20,8 +20,8 @@ const minute = 60_000;
 // someone who asks 12 times for another person's address from fresh browsers uses up that mailbox's day,
 // and the person gets no code until the next day (a password, if set, still works). Accepted for launch and
 // watched in the first week; a CAPTCHA or proof of work on a first request would be the real fix.
-// Exhausting the site-wide ceiling takes about 34 addresses at the default, not the 8 that 12 a day
-// against a 90 ceiling needed. A site-wide ceiling can always be used up by enough addresses; the
+// Exhausting the site-wide ceiling at the defaults takes about 34 client addresses (30 a day each) sending
+// to at least 84 recipient mailboxes (12 a day each); before, 8 mailboxes against a 90 ceiling were enough. A site-wide ceiling can always be used up by enough addresses; the
 // operator alert and these env knobs are the response (see deploy/README.md).
 const limits = {
   mail: { client: 24, clientDay: 30, recipient: 6, recipientDay: 12, resend: 3, global: 200, day: 1_000 },

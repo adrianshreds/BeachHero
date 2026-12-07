@@ -4,7 +4,8 @@
 // Synthetic addresses only; nothing leaves the machine.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, before, test, type TestContext } from "node:test";
+import { readFile, rename, writeFile } from "node:fs/promises";
+import { after, before, beforeEach, test, type TestContext } from "node:test";
 import { hashPassword } from "better-auth/crypto";
 import type { Page } from "playwright";
 import { assertGuest, assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
@@ -14,8 +15,12 @@ import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 let fx: BrowserStack;
 before(async () => { fx = await startBrowserStack(); });
 after(async () => { await fx?.stop(); });
+// Every request here comes from one client address (loopback), and this file asks for more emails than one client
+// may in 15 minutes (24). Each test starts a fresh 15-minute client window; the per-mailbox and daily limits stay.
+beforeEach(async () => { await fx.operator.query("delete from better_auth.auth_budget where starts_with(bucket, 'mail:client:')"); });
 
 const VIEWPORT = { width: 375, height: 844 };
+const wrongCode = (not: string) => (not === "AAAAAAAA" ? "BBBBBBBB" : "AAAAAAAA");
 const WRONG = /That code did not work\. Check it and try again, or ask for a new code\./;
 const accountFor = (email: string) => fx.sql(`select i.account_id from beachhero_private.better_auth_identities i
   join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email });
@@ -275,6 +280,85 @@ test("Engineer B's repro: ask, reload, wait out the pause, press 'Send a new cod
   await page.waitForURL((url) => url.pathname === "/upload");
 });
 
+/** The Set-Cookie headers of one response, with values reduced to their shape and dates left out. */
+function cookieShapes(headers: { name: string; value: string }[]) {
+  return headers.filter((header) => header.name.toLowerCase() === "set-cookie").map((header) => {
+    const [pair, ...attributes] = header.value.split(/;\s*/);
+    const [name, ...value] = pair.split("=");
+    const shape = value.join("=").replace(/[A-Za-z0-9_-]{43}/g, "X").replace(/\.\d+\./, ".T.");
+    return [`${name}=${shape}`, ...attributes.filter((attribute) => !/^expires=/i.test(attribute)).map((item) => item.toLowerCase()).sort()].join("; ");
+  }).sort();
+}
+
+test("after a reload, 'Send a new code' answers with the same headers whether or not this browser still has a live code", { timeout: 120_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const live = `live-${randomUUID()}@example.test`;
+  const gone = `gone-${randomUUID()}@example.test`;
+  forget(t, live, gone);
+  const browser = await launchTestBrowser(t);
+  const pages = { live: await newMobilePage(browser, VIEWPORT), gone: await newMobilePage(browser, VIEWPORT) };
+  for (const [name, page] of Object.entries(pages)) {
+    await page.goto(`${app}/login?next=%2Fupload`);
+    await requestLink(page, name === "live" ? live : gone);
+  }
+  const goneMail = await mailLink(fx.inbox, app, gone);
+  // The second browser's code is ended by five wrong tries: after a reload it has no live code and no address.
+  for (let tries = 0; tries < 5; tries++) await submitCode(pages.gone, wrongCode(goneMail.code));
+  // And that tab was closed and the page opened again: it holds no address either.
+  await pages.gone.evaluate(() => sessionStorage.clear());
+  const sent = { live: fx.inbox.to(live).length, gone: fx.inbox.to(gone).length };
+  const answers: Record<string, string[]> = {};
+  await Promise.all(Object.entries(pages).map(async ([name, page]) => {
+    await page.reload();
+    await page.getByRole("heading", { name: "Check your email" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "You can ask for a new code now." }).waitFor({ timeout: 40_000 });
+    const answered = page.waitForResponse((response) => response.request().method() === "POST");
+    await page.getByRole("button", { name: "Send a new code" }).click();
+    answers[name] = cookieShapes(await (await answered).headersArray());
+    await page.getByRole("status").filter({ hasText: "We sent you a new code." }).waitFor();
+  }));
+  assert.ok(answers.live.some((line) => line.startsWith("bh-link-intent=X;")), `the binding is set: ${JSON.stringify(answers.live)}`);
+  assert.deepEqual(answers.gone, answers.live, "the same cookies, the same shapes, the same attributes");
+  await mailLink(fx.inbox, app, live, String(sent.live - 1));
+  assert.equal(fx.inbox.to(gone).length, sent.gone, "and nothing was sent where there was no live code");
+});
+
+test("a password sign-in whose account check fails leaves no session cookie, even when the session row cannot be deleted", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const account = await fx.account("faulted-password");
+  const password = "faulted sign-in check 7";
+  await fx.operator.query(`insert into better_auth.account (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+    values ($1, $2, 'credential', $2, $3, now(), now())`, [randomUUID(), account.subject, await hashPassword(password)]);
+  const setFault = async (scope: Record<string, boolean> | null) => {
+    await writeFile(`${fx.faultPath}.next`, JSON.stringify(scope), { mode: 0o600 });
+    await rename(`${fx.faultPath}.next`, fx.faultPath);
+  };
+  const sessions = async () => (await fx.operator.query(`select token from better_auth.session where "userId" = $1`, [account.subject])).rows
+    .map((row) => row.token as string);
+  const before = await sessions();
+  t.after(async () => {
+    await setFault(null);
+    await fx.operator.query(`delete from better_auth.session where "userId" = $1 and not (token = any($2))`, [account.subject, before]);
+  });
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, VIEWPORT);
+  await page.goto(`${app}/login?next=%2Fsettings`);
+  await page.getByText("Use a password", { exact: true }).tap();
+  const form = page.getByRole("form", { name: "Sign in with a password" });
+  await form.getByLabel("Email", { exact: true }).fill(account.email);
+  await form.getByLabel("Password", { exact: true }).fill(password);
+  await setFault({ accountCheck: true, sessionDelete: true });
+  await form.getByRole("button", { name: "Sign in", exact: true }).tap();
+  await form.getByRole("alert").filter({ hasText: "Could not sign in with that email and password. Use an email code to sign in." }).waitFor();
+  await setFault(null);
+  const log = await readFile(`${fx.faultPath}.log`, "utf8").catch(() => "");
+  assert.match(log, /account-check/, "the account check failed");
+  assert.match(log, /session-delete/, "and so did deleting the session");
+  assert.equal((await sessions()).length, before.length + 1, "the row Better Auth made is still there");
+  assert.equal((await page.context().cookies()).some((cookie) => cookie.name.endsWith("session_token")), false, "but its cookie never reached the browser");
+  await assertGuest(page);
+});
+
 test("every address looks the same: an unknown one, a known one and one being deleted get one page, one cookie and one pause", { timeout: 90_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const known = `known-${randomUUID()}@example.test`;
@@ -454,6 +538,57 @@ test("forgot your password: the same code, and it lands on Settings where the ne
   await set.getByLabel("Confirm password", { exact: true }).fill(password);
   await set.getByRole("button", { name: "Enable password sign-in" }).tap();
   await page.getByRole("status").filter({ hasText: "Password sign-in is enabled." }).waitFor();
+});
+
+test("a reload during 'forgot your password' keeps Settings as the destination, for the typed code and for a resend's button", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const forgot = async (label: string) => {
+    const account = await fx.account(label);
+    const page = await newMobilePage(browser, VIEWPORT);
+    await page.goto(`${app}/login`);
+    await page.getByText("Use a password", { exact: true }).tap();
+    await page.getByRole("form", { name: "Sign in with a password" }).getByLabel("Email", { exact: true }).fill(account.email);
+    await page.getByRole("button", { name: "Forgot your password? Email me a code" }).tap();
+    await page.getByRole("heading", { name: "Check your email" }).waitFor();
+    const mail = await mailLink(fx.inbox, app, account.email);
+    await page.waitForURL((url) => url.searchParams.get("next") === "/settings");
+    await page.reload();
+    await page.getByRole("heading", { name: "Check your email" }).waitFor();
+    return { account, page, mail };
+  };
+  // The code typed after the reload.
+  const typed = await forgot("forgot-reload-typed");
+  await typeCode(typed.page, typed.mail.code, "/settings");
+  await typed.page.getByRole("form", { name: "Set a password" }).waitFor();
+  // A new code asked for after the reload: its button lands on Settings too.
+  const resent = await forgot("forgot-reload-resend");
+  await resent.page.getByRole("status").filter({ hasText: "You can ask for a new code now." }).waitFor({ timeout: 40_000 });
+  await resent.page.getByRole("button", { name: "Send a new code" }).click();
+  const second = await mailLink(fx.inbox, app, resent.account.email, resent.mail.id);
+  await redeem(resent.page, second.link, "/settings");
+  await resent.page.getByRole("form", { name: "Set a password" }).waitFor();
+});
+
+test("the first email was lost (no code row), the page was reloaded: 'Send a new code' still reaches the address typed in this tab", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const email = `lost-${randomUUID()}@example.test`;
+  forget(t, email);
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, VIEWPORT);
+  await page.goto(`${app}/login?next=%2Fupload`);
+  await requestLink(page, email);
+  const first = await mailLink(fx.inbox, app, email);
+  // As if the email had failed: the send is taken back and no row is left for this browser.
+  await fx.operator.query("delete from better_auth.sign_in_code where id = (select id from better_auth.sign_in_code order by created_at desc limit 1)");
+  await page.reload();
+  await page.getByRole("heading", { name: "Check your email" }).waitFor();
+  await page.getByRole("status").filter({ hasText: "You can ask for a new code now." }).waitFor({ timeout: 40_000 });
+  await page.getByRole("button", { name: "Send a new code" }).click();
+  const second = await mailLink(fx.inbox, app, email, first.id);
+  await submitCode(page, second.code);
+  await page.waitForURL((url) => url.pathname === "/upload");
+  assert.equal(await page.evaluate(() => sessionStorage.length), 0, "nothing is left in the tab once no code is awaited");
 });
 
 test("Spanish: the code step, its labels and its answers are in es-CR", { timeout: 60_000 }, async (t) => {

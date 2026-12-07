@@ -1,12 +1,21 @@
 "use client";
 
 import { useTranslations } from "@/lib/i18n/client";
-import { useActionState, useEffect, useRef, useState, useTransition } from "react";
+import { useActionState, useEffect, useRef, useState, useSyncExternalStore, useTransition } from "react";
 import {
   differentEmailAction, emailCodeAction, passwordSignInAction, resendCodeAction, verifyCodeAction, type AuthState,
 } from "@/app/actions/auth";
 import { CodeEntry } from "../code-entry";
 import styles from "../auth-forms.module.css";
+
+const ADDRESS_KEY = "bh-code-address";
+const noSubscription = () => () => {};
+/** This tab's session storage, which a browser may refuse (storage turned off): then nothing is kept. */
+const tab = {
+  get: () => { try { return sessionStorage.getItem(ADDRESS_KEY) ?? ""; } catch { return ""; } },
+  set: (value: string) => { try { sessionStorage.setItem(ADDRESS_KEY, value); } catch { /* not kept */ } },
+  remove: () => { try { sessionStorage.removeItem(ADDRESS_KEY); } catch { /* nothing kept */ } },
+};
 
 /**
  * Email code first, a password second. `awaitingCode` is true when this browser asked for a code a moment ago:
@@ -38,16 +47,46 @@ export function LoginForms({ next, awaitingCode, waitSeconds }: { next: string; 
   useEffect(() => { if (signIn.error) passwordField.current?.focus(); }, [signIn]);
   // Back from the code step: focus goes to the address field, not to the page.
   useEffect(() => { if (dismissed !== null) emailField.current?.focus(); }, [dismissed]);
+  // Kept in this tab's session storage (sent nowhere until the person presses "Send a new code"), so that after a
+  // reload a resend still has an address when no code row holds one, as when the first email could not be sent.
+  // It is removed when the tab closes, when the person goes back to the address form, and when this page is left
+  // (signed in).
+  // Read after hydration only: the server has no tab storage, so the first render matches the server's.
+  const kept = useSyncExternalStore(noSubscription, tab.get, () => "");
+  useEffect(() => {
+    if (!inCode) {
+      tab.remove();
+      return;
+    }
+    const address = (asked.step === "code" && email) || kept;
+    if (address) tab.set(address);
+    return tab.remove;
+  }, [inCode, asked, email, kept]);
+  // The destination of the code being typed (Settings, for a forgotten password) is put in the address bar, so a
+  // reload keeps it: the code typed after a reload, and a resend's new email, land where the request said.
+  useEffect(() => {
+    if (!inCode) return;
+    const destination = asked.next ?? next;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("next") === destination) return;
+    url.searchParams.set("next", destination);
+    window.history.replaceState(window.history.state, "", url);
+  }, [inCode, asked.next, next]);
   const codeError = last === "code" ? asked.error : undefined;
   const forgotError = last === "forgot" ? asked.error : undefined;
   const passwordError = last === "password" ? signIn.error : undefined;
   return (
     <>
       {inCode ? (
-        <CodeEntry verify={verifyCodeAction} resend={resendCodeAction} next={asked.next ?? next} email={email || undefined}
+        <CodeEntry verify={verifyCodeAction} resend={resendCodeAction} next={asked.next ?? next} email={email || kept || undefined}
           initialWait={asked.waitSeconds ?? waitSeconds}
           different={
-            <form action={async () => { await differentEmailAction(); setLast("code"); setDismissed(asked.at ?? -1); }}>
+            <form action={async () => {
+              await differentEmailAction();
+              tab.remove();
+              setLast("code");
+              setDismissed(asked.at ?? -1);
+            }}>
               <button type="submit" className={styles.linkButton}>{t("codeDifferentEmail")}</button>
             </form>
           } />

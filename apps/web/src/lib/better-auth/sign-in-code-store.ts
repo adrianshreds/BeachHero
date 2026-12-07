@@ -15,13 +15,14 @@ type Row = { id: string; code_hash: string; sealed: string; purpose: string; att
 const bind = (row: Row) => ({ id: row.id, purpose: row.purpose, expiresMs: Number(row.expires_ms) });
 
 /**
- * Remembers a freshly issued code, BEFORE the email is sent. `cookieKey` is the random value of the code
- * cookie, `linkIntent` the value of the cookie the emailed button is bound to. Expired rows are purged here.
- */
-/**
- * Stores this browser's code (replacing any earlier one) and returns an undo for when the email does not go: the
- * earlier code, if it was still live, comes back as it was (its attempts too), so a failed resend leaves the code and
- * button of the email already received working; with no earlier code the new row is simply removed.
+ * Remembers a freshly issued code, BEFORE the email is sent, replacing any earlier one from this browser.
+ * `cookieKey` is the random value of the code cookie, `linkIntent` the value of the cookie the emailed button is
+ * bound to. Expired rows are purged here.
+ *
+ * Returns an undo for when the email does not go. The earlier code, if it was still live, comes back, so a failed
+ * resend leaves the code and button of the email already received working; with no earlier code the new row is
+ * removed. The earlier row is read and replaced in ONE statement that locks it, so no wrong try can land between
+ * the two and be lost; a try made against the new code before the undo is added to the restored count.
  */
 export async function storeCode(store: CodeStore, parts: {
   cookieKey: string; linkIntent: string; purpose: string; code: string; token: string; email: string; ttlSeconds: number;
@@ -30,15 +31,19 @@ export async function storeCode(store: CodeStore, parts: {
   const intent = intentHash(store.secret, parts.cookieKey);
   const expiresMs = Math.floor(Date.now() + parts.ttlSeconds * 1000);
   const { rows: [earlier] } = await store.pool.query<Record<string, unknown>>(
-    `select id, link_hash, code_hash, sealed, purpose, attempts, expires_at, created_at from sign_in_code
-     where intent_hash = $1 and expires_at > now()`, [intent]);
-  await store.pool.query(
-    `with expired as (delete from sign_in_code where expires_at <= now())
-     insert into sign_in_code (id, intent_hash, link_hash, code_hash, sealed, purpose, attempts, expires_at, created_at)
-     values ($1, $2, $3, $4, $5, $6, 0, to_timestamp($7::bigint / 1000.0), now())
-     on conflict (intent_hash) do update set id = excluded.id, link_hash = excluded.link_hash, code_hash = excluded.code_hash,
-       sealed = excluded.sealed, purpose = excluded.purpose, attempts = 0, expires_at = excluded.expires_at,
-       created_at = excluded.created_at`,
+    `with earlier as (
+       select id, link_hash, code_hash, sealed, purpose, attempts, expires_at, created_at from sign_in_code
+        where intent_hash = $2 and expires_at > now() for update),
+     expired as (delete from sign_in_code where expires_at <= now()),
+     stored as (
+       insert into sign_in_code (id, intent_hash, link_hash, code_hash, sealed, purpose, attempts, expires_at, created_at)
+       values ($1, $2, $3, $4, $5, $6, 0, to_timestamp($7::bigint / 1000.0), now())
+       on conflict (intent_hash) do update set id = excluded.id, link_hash = excluded.link_hash, code_hash = excluded.code_hash,
+         sealed = excluded.sealed, purpose = excluded.purpose, attempts = 0, expires_at = excluded.expires_at,
+         created_at = excluded.created_at
+       returning id)
+     select earlier.id, earlier.link_hash, earlier.code_hash, earlier.sealed, earlier.purpose, earlier.attempts,
+       earlier.expires_at, earlier.created_at from earlier, stored`,
     [id, intent, linkHash(store.secret, parts.linkIntent),
       codeHash(store.secret, id, parts.purpose, parts.code),
       seal(store.secret, { id, purpose: parts.purpose, expiresMs }, { token: parts.token, email: parts.email }),
@@ -49,9 +54,10 @@ export async function storeCode(store: CodeStore, parts: {
       await store.pool.query("delete from sign_in_code where intent_hash = $1 and id = $2", [intent, id]);
       return;
     }
-    // Only if the row is still the one just written (nothing has replaced or used it since).
+    // Only if the row is still the one just written (nothing has replaced or used it since). Tries already made
+    // against it count toward the restored code too.
     await store.pool.query(
-      `update sign_in_code set id = $3, link_hash = $4, code_hash = $5, sealed = $6, purpose = $7, attempts = $8,
+      `update sign_in_code set id = $3, link_hash = $4, code_hash = $5, sealed = $6, purpose = $7, attempts = $8 + attempts,
          expires_at = $9, created_at = $10
        where intent_hash = $1 and id = $2`,
       [intent, id, earlier.id, earlier.link_hash, earlier.code_hash, earlier.sealed, earlier.purpose, earlier.attempts,

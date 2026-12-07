@@ -220,6 +220,24 @@ test("a code that cannot be sent is taken back, so a code is never left that nob
     }));
     assert.deepEqual(await store.tryCode(codeStore(), again.cookieKey, again.code, "sign-in"), { status: "ok", token: again.token, email },
       "and so does the earlier code");
+
+    // Wrong tries racing a failing resend are never lost: whether a try lands on the earlier row before it is
+    // replaced, or on the new one before it is given back, it counts toward the code that remains.
+    for (let round = 0; round < 5; round++) {
+      const live = await request(email, { cookieKey: first.cookieKey, browser: first.browser });
+      assert.deepEqual(await store.tryCode(codeStore(), live.cookieKey, wrongCode(live.code), "sign-in"), { status: "failed" });
+      const counted = { rows: 0 };
+      await Promise.all([
+        assert.rejects(broken.auth.api.signInMagicLink({
+          headers: new Headers(), body: { email, metadata: { browser: live.browser, locale: "en", cookieKey: live.cookieKey } },
+        })),
+        ...Array.from({ length: 3 }, () => store.tryCode(codeStore(counted), live.cookieKey, wrongCode(live.code), "sign-in")),
+      ]);
+      assert.equal(counted.rows, 3);
+      const { rows: [left] } = await stack.operator.query("select attempts from better_auth.sign_in_code where id = (select id from better_auth.sign_in_code order by created_at desc limit 1)");
+      assert.equal(left?.attempts, 4, `round ${round}: one try before and three during the failed resend are all counted`);
+      assert.equal((await store.tryCode(codeStore(), live.cookieKey, live.code, "sign-in")).status, "ok", "the code received still works");
+    }
   } finally {
     await broken.pool.end();
   }
