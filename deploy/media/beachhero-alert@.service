@@ -1,0 +1,27 @@
+# Started by OnFailure= of the other beachhero-*.service jobs (the instance is the failed unit's name).
+# Emails the operator that the job failed: its name and the time, nothing else. At most one mail per job
+# every six hours. Uses the app's SMTP settings, so it works only where app.env is installed.
+[Unit]
+Description=BeachHero alert for %I
+
+[Service]
+Type=oneshot
+User=beachhero
+Group=beachhero
+EnvironmentFile=/etc/beachhero/app.env
+# Where alerts go. Change it with a drop-in (systemctl edit beachhero-alert@.service) if needed.
+Environment=BEACHHERO_ALERT_EMAIL=hello@beachhero.app
+Environment=BEACHHERO_ALERT_STATE_DIR=/run/beachhero-alert
+RuntimeDirectory=beachhero-alert
+RuntimeDirectoryPreserve=yes
+RuntimeDirectoryMode=0700
+WorkingDirectory=/opt/beachhero/current/apps/web
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/alert-mail.mts %I
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077

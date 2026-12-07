@@ -1,7 +1,9 @@
 # Fails (and shows in `systemctl --failed` and the journal) when the media filesystem is below its free-space reserve.
-# Add `OnFailure=` to page someone once an alert channel exists; nothing here sends mail or messages.
+# A failure starts beachhero-alert@.service, which emails the operator (BEACHHERO_ALERT_EMAIL).
 [Unit]
 Description=BeachHero media disk space check
+
+OnFailure=beachhero-alert@%n.service
 
 [Service]
 Type=oneshot

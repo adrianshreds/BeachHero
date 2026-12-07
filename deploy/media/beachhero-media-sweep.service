@@ -3,6 +3,8 @@
 Description=BeachHero unreferenced media sweep
 After=postgresql.service
 
+OnFailure=beachhero-alert@%n.service
+
 [Service]
 Type=oneshot
 User=beachhero
