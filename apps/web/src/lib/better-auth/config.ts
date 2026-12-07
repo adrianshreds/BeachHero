@@ -40,12 +40,17 @@ export function validSignature(actual: string, expected: string) {
 
 const resetDelivery = new AsyncLocalStorage<{ email: string; token?: string }>();
 
-export function buildConfig() {
-  validateHostedConfig();
+/**
+ * `schemaOnly` is for the operator script that creates the sign-in tables (`npm run auth-schema`):
+ * it needs the identity database, the origin and the secret, and nothing about mail, media or
+ * the ingress key. The tables it creates come from this same configuration, so they cannot drift.
+ */
+export function buildConfig({ schemaOnly = false }: { schemaOnly?: boolean } = {}) {
+  if (!schemaOnly) validateHostedConfig();
   const origin = identityOrigin();
   const database = identityDatabaseOptions(requiredEnv("BEACHHERO_AUTH_DB_URL"));
-  const pool = new Pool({ ...database, options: "-c search_path=better_auth", max: 6, connectionTimeoutMillis: 5_000 });
-  const mailConfig = parseMailConfig(process.env);
+  const pool = new Pool({ ...database, options: "-c search_path=better_auth", max: schemaOnly ? 1 : 6, connectionTimeoutMillis: 5_000 });
+  const mailConfig = schemaOnly ? { mode: "fixture" as const, port: 1025 } : parseMailConfig(process.env);
   const mail = createMailer(mailConfig);
 
   const auth = betterAuth({
@@ -55,7 +60,10 @@ export function buildConfig() {
     database: pool,
     disabledPaths: ["/token", "/jwks", "/.well-known/openid-configuration", "/sign-up/email", "/change-password", "/request-password-reset",
       "/reset-password", "/reset-password/:token"],
-    advanced: { cookiePrefix: "bh-lifecycle" },
+    // Sessions do not keep the visitor's IP address (rate limits use the proxy's client address and
+    // keep only a keyed hash of it, with a counter, for one day: see throttle.ts and auth-budget.ts). The browser's
+    // user-agent text is still stored with the session, and /privacy says so.
+    advanced: { cookiePrefix: "bh-lifecycle", ipAddress: { disableIpTracking: true } },
     telemetry: { enabled: false },
     logger: { disabled: true },
     session: { freshAge: settingsGrantSeconds, cookieCache: { enabled: false } },

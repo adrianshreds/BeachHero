@@ -3,7 +3,6 @@ import { identityOrigin } from "@/lib/better-auth/config";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import { checkUpload, isUuid, uploadByteLimit } from "@/lib/media/rules";
 import { createClient, scopedAccountDb } from "@/lib/db/server";
-import { appPool } from "@/lib/db/pool";
 import { pacePolicy, startPace } from "@/lib/media/upload-pace";
 import { uploadSlotPool, withUploadSlot } from "@/lib/media/upload-slot";
 import { putAndRegister } from "@/lib/db/objects";
@@ -35,10 +34,12 @@ export async function PUT(request: Request, context: Context) {
 
   // Everything below runs before one byte of the body is read: a draft that already has its file, one
   // that would break a limit, a full disk or a busy server answers at once.
-  const slot = await withUploadSlot(uploadSlotPool(), account.id, id, async () => {
+  const receive = async () => {
     const { data: admission, error } = await db.rpc("upload_admission", { p_media_id: id, p_size: size });
     if (error) return new Response(null, { status: 502 });
     if (admission === "exists") return new Response(null, { status: 409 });
+    // A new account's first capture failed to publish and still counts: the page says what to do.
+    if (admission === "unproven_bytes") return new Response(null, { status: 507, headers: { "x-beachhero-reason": "first-capture" } });
     if (admission === "draft_bytes" || admission === "account_bytes") return new Response(null, { status: 507 });
     if (admission !== "ok") return new Response(null, { status: 404 });
     if (!(await mediaRoom(size)).ok) return new Response(null, { status: 507, headers: { "retry-after": "900" } });
@@ -65,7 +66,22 @@ export async function PUT(request: Request, context: Context) {
     if (stored.ok) return new Response(null, { status: 204 });
     if (pace.reason()) return new Response(null, { status: 408, headers: { connection: "close" } });
     return new Response(null, { status: stored.reason === "exists" ? 409 : stored.reason === "quota" ? 507 : stored.reason === "refused" ? 403 : 502 });
-  }).catch(() => null);
+  };
+
+  // A failure inside the upload itself is not "the server is busy": it is rethrown (the framework
+  // answers 500). Only a failure to get a lease at all is answered 503.
+  let uploadFailure: { error: unknown } | undefined;
+  const slot = await withUploadSlot(uploadSlotPool(), account.id, id, async () => {
+    try {
+      return await receive();
+    } catch (error) {
+      uploadFailure = { error };
+      throw error;
+    }
+  }).catch((error) => {
+    if (uploadFailure && uploadFailure.error === error) throw error;
+    return null;
+  });
   // No lease could be had at all (the small lease pool is exhausted or the database is away).
   if (!slot) return new Response(null, { status: 503, headers: { "retry-after": "30" } });
   if (!slot.ok) return new Response(null, { status: 429, headers: { "retry-after": "30" } });

@@ -296,3 +296,59 @@ test("an upload that stalls or crawls is cut off and gives its slot back", async
     await strict.stop();
   }
 });
+
+test("a new account whose first capture failed is told so, and can retry once it deletes the failed one", async () => {
+  await stack.operator.query("update beachhero_private.upload_limits set max_draft_bytes = 450000000, max_account_bytes = 3000000000, max_unproven_bytes = 150000000");
+  try {
+    const owner = await stack.signIn("first-capture");
+    // The first capture was stored (as a clip near the limit would be) and then failed to publish for good.
+    const failed = await draft(owner.id);
+    await stack.operator.query(
+      `insert into storage.objects (id, bucket_id, name, owner, metadata) values ($1, 'media', $2, $3, '{"size": 149000000, "mimetype": "image/jpeg"}')`,
+      [randomUUID(), `${owner.id}/${failed}.jpg`, owner.id]);
+    const retry = await draft(owner.id);
+    const refused = await fetch(`${app.origin}/api/upload/${retry}`, {
+      method: "PUT", redirect: "manual", body: new Uint8Array(Buffer.alloc(2_000_000, 0xff)),
+      headers: { cookie: owner.cookie, origin: app.origin, "content-type": "image/jpeg", "content-length": "2000000" },
+    });
+    assert.equal(refused.status, 507);
+    assert.equal(refused.headers.get("x-beachhero-reason"), "first-capture", "a distinct answer, so the page can say what to do");
+    assert.deepEqual(files("originals").filter((name) => name.startsWith(retry)), []);
+
+    // A different account's ordinary full-disk or quota answer carries no such header.
+    await stack.operator.query("update beachhero_private.upload_limits set max_draft_bytes = 150000000");
+    const draftBound = await fetch(`${app.origin}/api/upload/${retry}`, {
+      method: "PUT", redirect: "manual", body: new Uint8Array(Buffer.alloc(2_000_000, 0xff)),
+      headers: { cookie: owner.cookie, origin: app.origin, "content-type": "image/jpeg", "content-length": "2000000" },
+    });
+    assert.equal(draftBound.status, 507);
+    assert.equal(draftBound.headers.get("x-beachhero-reason"), null, "the draft-byte limit is a different answer");
+    await stack.operator.query("update beachhero_private.upload_limits set max_draft_bytes = 450000000");
+
+    // Deleting the failed capture frees the room: the retry goes through.
+    await stack.operator.query("delete from storage.objects where name = $1", [`${owner.id}/${failed}.jpg`]);
+    assert.equal((await put(owner.cookie, retry, photo)).status, 204);
+  } finally {
+    await stack.operator.query("update beachhero_private.upload_limits set max_draft_bytes = 450000000, max_unproven_bytes = 3000000000");
+  }
+});
+
+test("the app server runs with a request timeout that is not Node's 300 s default", async () => {
+  // The preload is loaded the way the production unit loads it. With a short test timeout, a request whose
+  // body trickles past it is cut by Node itself; without the preload this body would be held for 300 s.
+  const short = await startApp(stack, { extraEnv: {
+    BEACHHERO_HTTP_TIMEOUT_TEST: "1", BEACHHERO_REQUEST_TIMEOUT_SECONDS: "2", BEACHHERO_TIMEOUT_CHECK_SECONDS: "1",
+    BEACHHERO_UPLOAD_GRACE_MS: "600000",
+  } });
+  try {
+    const owner = await stack.signIn("node-timeout");
+    const stalled = stalledUpload(owner.cookie, await draft(owner.id), 5_000_000, short, 9_000);
+    const started = Date.now();
+    const status = await stalled.status;
+    stalled.stop();
+    assert.notEqual(status, "held", "Node cut the request: the preload's timeout is in force");
+    assert.ok(Date.now() - started < 8_000, `cut after ${Date.now() - started} ms`);
+  } finally {
+    await short.stop();
+  }
+});

@@ -33,7 +33,7 @@ gateway.
 | Sign-in | `apps/web/src/lib/better-auth` | Better Auth with magic links, in its own `better_auth` schema, through the `bh_better_auth_app` login. |
 | Files | `apps/web/src/lib/storage` | One immutable file per object id under `BEACHHERO_MEDIA_ROOT` (`originals/`, `renditions/`, `quarantine/`, `tmp/`), mode 0600/0700. Bytes are written first, then registered in `storage.objects` under the uploader's policies; a refused row removes the file; the sweep removes unregistered leftovers. |
 | Delivery | `apps/web/src/lib/db/media-delivery.ts`, `src/app/api/media/[id]` | Every request asks Postgres afresh. Published bytes come from the validated public rendition through the reader role, never the original. |
-| Abuse limits | `db/migrations/20261209010000_*`, `src/lib/media/upload-slot.ts`, `src/lib/storage/disk-guard.ts` | Per account: at most 5 unpublished drafts, 450 MB of draft bytes and 3 GB of originals (row `beachhero_private.upload_limits`, tune with SQL), one upload at a time (cut off after a deadline that scales with size, or when slower than 100 KB/s after 30 s), 12 publish attempts an hour and a 30-minute cooldown for media that failed for good; three uploads at a time overall. The upload route answers 409 (file exists), 507 (limit or disk) or 429 (busy) before reading a byte; new uploads stop while less than 20% of the media filesystem is free (`BEACHHERO_MEDIA_RESERVE_PERCENT`). Drafts older than 7 days are deleted daily (`deploy/media/beachhero-draft-expiry.timer`). |
+| Abuse limits | `db/migrations/20261209010000_*`, `src/lib/media/upload-slot.ts`, `src/lib/storage/disk-guard.ts` | Per account: at most 5 unpublished drafts, 450 MB of draft bytes and 3 GB of originals (row `beachhero_private.upload_limits`, tune with SQL), one upload at a time (cut off after a deadline that scales with size, or when slower than 100 KB/s after 30 s), 12 publish attempts an hour and a 30-minute cooldown for media that failed for good; three uploads at a time overall. An account that has never published may store one clip (150 MB) until its first publish. The upload route answers before reading a byte (statuses below); new uploads stop while less than 20% of the media filesystem is free (`BEACHHERO_MEDIA_RESERVE_PERCENT`). Drafts older than 7 days are deleted daily (`deploy/media/beachhero-draft-expiry.timer`). |
 | Hide and delete | `src/lib/media/hide.ts`, `delete.ts` | Hide blocks every NEW request at once; a transfer already open may finish within the transfer deadline (at most 15 minutes). After deletion, copies may remain in backups for the verified retention of those backups (the database repository keeps about four weekly fulls; the media tree is covered by Hostinger daily backups and snapshots, whose retention must be read from hPanel before any number is published). The public text is `/privacy` (`src/app/privacy`) and states no number until then. |
 
 Layout:
@@ -67,7 +67,9 @@ and `startApp` runs the production build against it. Use synthetic data only.
 | `BEACHHERO_ADMIN_DB_URL` | Operator only, for `npm run migrate` (never in the app's environment, never on a command line): the database owner over the local socket |
 | `BEACHHERO_SWEEP_DB_URL` | The `bh_sweep` login for the operator timers (orphan sweep, draft expiry): it may call only `media_object_registered` and the `expire_draft_*` / `stale_drafts` functions; it is NOT a read-only login |
 | `BEACHHERO_MEDIA_ROOT` | Absolute path, owned by the app user, e.g. `/var/lib/beachhero/media` |
-| `BEACHHERO_AUTH_CLIENT_DAY_LIMIT` | Optional: sign-in emails one client address may request per day (default 12, up to 100000; the browser test stack raises it) |
+| `BEACHHERO_AUTH_CLIENT_DAY_LIMIT` | Optional: sign-in emails one client address may request per day (default 30, 1 to 100000: shared mobile-carrier addresses carry many people; the browser test stack raises it) |
+| `BEACHHERO_AUTH_GLOBAL_DAY_LIMIT` | Optional: sign-in emails the whole site sends per day (default 1000, 10 to 100000). Match it to the mail provider's daily send allowance. The hourly limit follows (a fifth of it, at least 40). One mailbox receives at most 6 in 15 minutes and 12 a day |
+| `BEACHHERO_REQUEST_TIMEOUT_SECONDS` | Optional, read by `scripts/http-timeouts.cjs`: how long Node lets one request take to arrive (default 1920, 60 to 7200) |
 | `BEACHHERO_MEDIA_RESERVE_PERCENT`, `BEACHHERO_UPLOAD_SLOTS` | Optional: share of the media filesystem kept free (default 20, 5-90) and uploads at a time overall (default 3, 1-8) |
 | `BETTER_AUTH_SECRET`, `BEACHHERO_INGRESS_KEY` | Random secrets (the ingress key is 32 random bytes in hex, shared with the reverse proxy) |
 | `BEACHHERO_MAIL_MODE=smtp`, `BEACHHERO_SMTP_HOST/PORT/USER/PASS`, `BEACHHERO_MAIL_FROM` | Sign-in email |
@@ -80,9 +82,32 @@ and `startApp` runs the production build against it. Use synthetic data only.
 ```sh
 npm run delete-account -- <account-uuid>   # needs BEACHHERO_OPERATOR_DB_URL and BEACHHERO_MEDIA_ROOT
 BEACHHERO_ADMIN_DB_URL=... npm run migrate            # applies db/migrations in order; --status lists them (npm run migrate -- --status)
+npm run auth-schema                                    # creates the sign-in tables in the better_auth schema; run once after the migrations and the logins, safe to repeat (BEACHHERO_AUTH_DB_URL, APP_ORIGIN, BETTER_AUTH_SECRET)
 npm run sweep-media -- --apply                         # removes files no registry row names (older than one hour); BEACHHERO_SWEEP_DB_URL
 npm run expire-drafts -- --apply                       # deletes drafts older than 7 days (BEACHHERO_SWEEP_DB_URL)
 ```
+
+### Order for a new database
+
+1. `npm run migrate` (the database owner, `BEACHHERO_ADMIN_DB_URL`): schemas, policies and functions.
+2. `db/provision-roles.sql` (passwords in the environment): the three logins and an empty `better_auth` schema owned by `bh_better_auth_app`.
+3. `npm run auth-schema` (the app's environment: `BEACHHERO_AUTH_DB_URL` as `bh_better_auth_app`, `APP_ORIGIN`, `BETTER_AUTH_SECRET`): Better Auth's tables and BeachHero's three helper tables. Without this step no one can sign in. It sends no mail and needs no SMTP, media or ingress settings. `scripts/auth-schema.integration.mts` provisions a database exactly this way and sends a sign-in link through it.
+
+### Upload route answers (`PUT /api/upload/<id>`)
+
+| Status | Meaning | What the page tells the person |
+| --- | --- | --- |
+| 204 | stored | continues to publish |
+| 401 / 403 / 404 | no session, wrong origin or ingress, not their draft | sign in again |
+| 409 | the draft already has its file | continues to publish (a retry) |
+| 413 | over 150 MB (clip) or 50 MB (photo) | file too large |
+| 507 | a limit or the disk: the account's drafts or total storage, or the server's free space; with header `x-beachhero-reason: first-capture` the account has not published yet and its earlier unfinished capture still counts | storage message; for `first-capture`: publish or delete the unfinished capture in My uploads |
+| 429 | another upload is running for this account, this draft, or every upload slot is taken | busy, try in a minute |
+| 408 | the body stalled, or averaged under 100 KB/s after 30 s, or passed the deadline `min(30 min, 60 s + size / 100 KB/s)` (the slot is released at once) | connection too slow: use Wi-Fi; a clip needs about 1 Mbps |
+| 503 | no database connection could be had for the upload (the small lease pool or the database) | server busy, try in a minute |
+| 502 | storage or database error while storing | upload failed, check your connection |
+
+Minimum uplink: the app promises 100 KB/s (about 1 Mbps), so a 150 MB clip can take up to 26 minutes. Node itself cuts a request after 300 s unless told otherwise, so the app server runs with `--require apps/web/scripts/http-timeouts.cjs` (it raises `requestTimeout` to 32 minutes, `BEACHHERO_REQUEST_TIMEOUT_SECONDS`); the systemd unit sets `NODE_OPTIONS=--require=/opt/beachhero/current/apps/web/scripts/http-timeouts.cjs`. The reverse proxy must allow the same time (see the runbook: `proxy_request_buffering off`, `proxy_read_timeout` and `client_body_timeout` for the upload location).
 
 Deploying, DNS, HTTPS ingress, backups and the restore drill belong to the VPS runbook, not this file.
 

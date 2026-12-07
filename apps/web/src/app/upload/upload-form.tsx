@@ -69,14 +69,22 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
     pendingId.current = id;
 
     setPhase({ step: "working", label: "savingDetails" });
-    const draft = await createDraftAction({
-      id,
-      beachId: String(data.get("beach") ?? ""),
-      capturedOn: String(data.get("date") ?? ""),
-      contentType: file.type,
-      size: file.size,
-      caption: String(data.get("caption") ?? ""),
-    });
+    // Both server steps can reject when the server or the connection is gone (a refused connection, a
+    // 5xx). The page must come back from that: the file stays chosen and the button offers a retry.
+    let draft: Awaited<ReturnType<typeof createDraftAction>>;
+    try {
+      draft = await createDraftAction({
+        id,
+        beachId: String(data.get("beach") ?? ""),
+        capturedOn: String(data.get("date") ?? ""),
+        contentType: file.type,
+        size: file.size,
+        caption: String(data.get("caption") ?? ""),
+      });
+    } catch {
+      setPhase({ step: "error", message: "uploadUnreachable" });
+      return;
+    }
     if (!draft.ok) {
       setPhase({ step: "error", message: draft.error });
       return;
@@ -93,11 +101,21 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
           return;
         }
         if (response.status === 507) {
-          setPhase({ step: "error", message: "uploadNoRoom" });
+          // A new account's failed first capture still counts: say what to do, not "storage full".
+          const firstCapture = response.headers.get("x-beachhero-reason") === "first-capture";
+          setPhase({ step: "error", message: firstCapture ? "uploadFirstCapture" : "uploadNoRoom" });
           return;
         }
         if (response.status === 429) {
           setPhase({ step: "error", message: "uploadBusy" });
+          return;
+        }
+        if (response.status === 408) {
+          setPhase({ step: "error", message: "uploadTooSlow" });
+          return;
+        }
+        if (response.status === 503) {
+          setPhase({ step: "error", message: "uploadServerBusy" });
           return;
         }
         if (!response.ok && response.status !== 409) throw new Error("Upload failed");
@@ -108,7 +126,14 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
     }
 
     setPhase({ step: "working", label: "publishing" });
-    const published = await publishAction(id);
+    let published: Awaited<ReturnType<typeof publishAction>>;
+    try {
+      published = await publishAction(id);
+    } catch {
+      // The upload is saved as a draft: a retry resumes it with the same id.
+      setPhase({ step: "error", message: "uploadUnreachable" });
+      return;
+    }
     if (!published.ok) {
       setPhase({ step: "error", message: published.error });
       return;

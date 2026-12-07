@@ -148,6 +148,8 @@ export async function startApp(stack: Stack, { extraEnv = {} as Record<string, s
     BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET, BEACHHERO_TEST_SMTP_PORT: process.env.BEACHHERO_TEST_SMTP_PORT,
     ...extraEnv,
   };
+  // The production launch loads the HTTP timeout preload (the unit sets NODE_OPTIONS); so do the tests.
+  env.NODE_OPTIONS = [`--require=${join(web, "scripts/http-timeouts.cjs")}`, extraEnv.NODE_OPTIONS].filter(Boolean).join(" ");
   const next = join(web, "node_modules/next/dist/bin/next");
   const child: ChildProcess = spawn(process.execPath, [next, "start", "--hostname", "127.0.0.1", "--port", String(port)], {
     cwd: web, env, stdio: ["ignore", "pipe", "pipe"],

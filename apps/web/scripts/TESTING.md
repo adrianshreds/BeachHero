@@ -9,6 +9,8 @@ for media and the real application. Synthetic data only. Nothing here touches a 
 | SQL policies | `npm run test:db` | |
 | End-to-end (database, files, app routes) | `npm run test:integration` | `scripts/hostinger.integration.mts` is the model for a new suite: `startStack`, `startApp`, `stack.signIn`, `stack.db.*`, `stack.store`, `stack.operator` from `scripts/lib/stack.mts`. |
 | Browser (Playwright, 7 suites) | `npm run build && npm run test:browser` | `scripts/lib/browser-stack.mts` starts the stack, the app with a synthetic Maps key and a test-only fault preload (`db-fault.mjs`), and a local SMTP inbox (`plain-inbox.mts`). Google is always the stand-in in `fake-google-maps.mts`. |
+| New-server sign-in | `scripts/auth-schema.integration.mts` (part of `test:integration`) | Provisions a database the production way (`provision-roles.sql` only, no sign-in tables), shows sign-in fails, runs `npm run auth-schema` as the operator does, then sends a sign-in email through it and checks the session keeps no IP address. |
+| Upload timeout preload | `scripts/http-timeouts.test.mts` (unit) and the last test of `abuse-limits.integration.mts` | The app process is started with `scripts/http-timeouts.cjs`, as the unit does with `NODE_OPTIONS`. |
 | Legacy media backfill | `node --experimental-strip-types scripts/legacy-backfill.integration.mts` | Covers `scripts/backfill-public-media.mts`. |
 
 `node scripts/require-all-tests.mts <script>` runs one npm script and fails if any test was skipped. Use it for every

@@ -2,12 +2,27 @@ import type { Pool, PoolClient } from "pg";
 
 export type AuthAttempt = "mail" | "password";
 const minute = 60_000;
+// Sign-in emails. Three things are being protected, and each has its own limit:
+//  - the people on the site: one client address cannot lock others out, so the global limits are far
+//    above what any real day needs (a few hundred sign-ins) and no single address can use much of them;
+//  - one recipient: nobody can mail-bomb a person (recipient: 6 per 15 minutes, recipientDay: 12 a day);
+//  - the mail provider: `day` is the site's ceiling, and it is the number to match to the provider's
+//    daily send allowance (BEACHHERO_AUTH_GLOBAL_DAY_LIMIT; the hourly limit follows as a fifth of it).
+// clientDay is per client address and covers shared mobile-carrier addresses (many real people behind
+// one address) while still bounding how many new accounts one address can make: 30 a day.
+// Exhausting the site-wide ceiling takes about 34 addresses at the default, not the 8 that 12 a day
+// against a 90 ceiling needed. A site-wide ceiling can always be used up by enough addresses; the
+// operator alert and these env knobs are the response (see deploy/README.md).
 const limits = {
-  // clientDay bounds how many sign-in emails, and so how many new accounts, one client address
-  // can create in a day. The global day budget (90 emails) still bounds the whole site.
-  mail: { client: 24, clientDay: 12, recipient: 6, global: 40, day: 90 },
-  password: { client: 30, clientDay: 500, recipient: 6, global: 150, day: 500 },
+  mail: { client: 24, clientDay: 30, recipient: 6, recipientDay: 12, global: 200, day: 1_000 },
+  password: { client: 30, clientDay: 500, recipient: 6, recipientDay: 100, global: 150, day: 500 },
 };
+
+/** An operator knob read at call time (a dynamic name keeps Next from inlining it at build time). */
+function configured(name: string, min: number, max: number) {
+  const value = Number(process.env[name]);
+  return Number.isInteger(value) && value >= min && value <= max ? value : undefined;
+}
 
 async function takeBucket(db: PoolClient, now: Date, kind: AuthAttempt, key: string, minutes: number, limit: number) {
   const duration = minutes * minute;
@@ -22,20 +37,23 @@ async function takeBucket(db: PoolClient, now: Date, kind: AuthAttempt, key: str
 
 export async function takeDatabaseAuthBudget(
   pool: Pool, kind: AuthAttempt, recipientKey: string, clientKey: string, fixtureTime?: Date,
-  override: { clientDay?: number } = {},
+  override: { clientDay?: number; day?: number } = {},
 ): Promise<boolean> {
-  // The operator may tune the daily cap per client address (default 12 sign-in emails); the browser
-  // suites send far more mail than that from one loopback address and raise it for their own stack.
-  // A dynamic name keeps Next from inlining the value at build time (same trick as the Maps key).
-  const name = "BEACHHERO_AUTH_CLIENT_DAY_LIMIT";
-  const configured = Number(process.env[name]);
-  if (override.clientDay === undefined && kind === "mail" && Number.isInteger(configured) && configured >= 1 && configured <= 100_000) {
-    override = { clientDay: configured };
+  // The operator may tune the daily cap per client address and the site-wide daily ceiling for mail;
+  // the browser suites send far more mail than that from one loopback address and raise them for their
+  // own stack.
+  if (kind === "mail") {
+    override = {
+      clientDay: override.clientDay ?? configured("BEACHHERO_AUTH_CLIENT_DAY_LIMIT", 1, 100_000),
+      day: override.day ?? configured("BEACHHERO_AUTH_GLOBAL_DAY_LIMIT", 10, 100_000),
+    };
   }
+  const limit = limits[kind];
+  const day = override.day ?? limit.day;
+  const hour = override.day === undefined ? limit.global : Math.max(40, Math.ceil(day / 5));
   const db = await pool.connect();
   try {
     const now = fixtureTime ?? (await db.query<{ now: Date }>("select now()")).rows[0].now;
-    const limit = limits[kind];
     await db.query("delete from auth_budget where expires_at <= $1", [now]);
 
     // Charge the client even if a shared or recipient limit later refuses
@@ -44,9 +62,10 @@ export async function takeDatabaseAuthBudget(
     if (!await takeBucket(db, now, kind, `client-day:${clientKey}`, 1_440, override.clientDay ?? limit.clientDay)) return false;
 
     await db.query("begin");
-    const allowed = await takeBucket(db, now, kind, "global-day", 1_440, limit.day) &&
-      await takeBucket(db, now, kind, "global-hour", 60, limit.global) &&
-      await takeBucket(db, now, kind, recipientKey, 15, limit.recipient);
+    const allowed = await takeBucket(db, now, kind, "global-day", 1_440, day) &&
+      await takeBucket(db, now, kind, "global-hour", 60, hour) &&
+      await takeBucket(db, now, kind, recipientKey, 15, limit.recipient) &&
+      await takeBucket(db, now, kind, `recipient-day:${recipientKey}`, 1_440, limit.recipientDay);
     await db.query(allowed ? "commit" : "rollback");
     return allowed;
   } catch (error) {

@@ -837,7 +837,7 @@ test("HERO-1: client allowance precedes shared budgets and rolls over independen
     const start = new Date("2030-01-01T00:00:00Z");
     const at = (minute: number) => new Date(start.getTime() + minute * 60_000);
     const take = (client: string, recipient: string, minute = 0) =>
-      takeDatabaseAuthBudget(budget, "mail", recipient, client, at(minute), { clientDay: 1_000_000 });
+      takeDatabaseAuthBudget(budget, "mail", recipient, client, at(minute), { clientDay: 1_000_000, day: 90 });
     const count = async (key: string) => (await budget.query<{ count: number }>(
       "select count from auth_budget where starts_with(bucket, $1)", [`mail:${key}:`],
     )).rows[0]?.count ?? 0;
@@ -1026,15 +1026,49 @@ test("HERO-9: homepage clip requests retain public visibility for guests, owners
   await denied(deleting);
 });
 
-test("HERO-1: one client address makes at most 12 sign-in emails a day, however they are spread", async (t) => {
+test("HERO-1: sign-in email limits: per address a day, per mailbox, and a site ceiling that a few addresses cannot use up", async (t) => {
   const budget = new Pool({ connectionString: suite.stack.postgres.adminUrl, options: "-c search_path=pg_temp,better_auth", max: 1 });
   t.after(() => budget.end());
+  const fresh = () => budget.query("truncate auth_budget");
   await budget.query("create temporary table auth_budget (like better_auth.auth_budget including all)");
   const start = new Date("2031-01-01T00:00:00Z");
   const at = (minute: number) => new Date(start.getTime() + minute * 60_000);
-  // Twelve emails spread over the day, always within the 15-minute allowance.
-  for (let n = 0; n < 12; n++) assert.ok(await takeDatabaseAuthBudget(budget, "mail", `person-${n}`, "same-address", at(n * 100)));
-  assert.equal(await takeDatabaseAuthBudget(budget, "mail", "person-13", "same-address", at(1_300)), false, "the thirteenth is refused");
-  assert.ok(await takeDatabaseAuthBudget(budget, "mail", "person-13", "another-address", at(1_300)), "another address is unaffected");
-  assert.ok(await takeDatabaseAuthBudget(budget, "mail", "person-13", "same-address", at(1_440)), "the allowance returns the next day");
+  const mail = (client: string, recipient: string, minute: number, override?: { day?: number }) =>
+    takeDatabaseAuthBudget(budget, "mail", recipient, client, at(minute), override);
+
+  // One client address (a shared mobile-carrier address, say) may make 30 sign-in emails a day.
+  for (let n = 0; n < 30; n++) assert.ok(await mail("same-address", `person-${n}`, n * 40), `email ${n + 1} is allowed`);
+  assert.equal(await mail("same-address", "person-31", 1_250), false, "the 31st is refused");
+  assert.ok(await mail("another-address", "person-31", 1_250), "another address is unaffected");
+  assert.ok(await mail("same-address", "person-31", 1_440), "the allowance returns the next day");
+
+  // The decision: eight addresses at their full allowance (240 emails) leave the site open to everyone.
+  await fresh();
+  for (let attacker = 0; attacker < 8; attacker++) {
+    for (let n = 0; n < 30; n++) assert.ok(await mail(`attacker-${attacker}`, `target-${attacker}-${n}`, n * 45 + attacker), "an attacker's own allowance");
+  }
+  assert.ok(await mail("honest-client", "honest@example.test", 1_400), "a new, honest client can still sign in");
+
+  // One mailbox cannot be bombed: 6 per 15 minutes, 12 per day, whoever asks.
+  await fresh();
+  for (let n = 0; n < 12; n++) assert.ok(await mail(`asker-${n}`, "victim", n * 60), `mail ${n + 1} to one mailbox`);
+  assert.equal(await mail("asker-13", "victim", 13 * 60), false, "the 13th mail to one mailbox in a day is refused");
+  assert.ok(await mail("asker-13", "someone-else", 13 * 60), "other mailboxes are unaffected");
+
+  // The site ceiling is real: 1000 emails a day by default, and it follows BEACHHERO_AUTH_GLOBAL_DAY_LIMIT.
+  await fresh();
+  let allowed = 0;
+  for (let client = 0; client < 40; client++) {
+    for (let n = 0; n < 30; n++) if (await mail(`fleet-${client}`, `box-${client}-${n}`, n * 45 + (client % 40))) allowed++;
+  }
+  assert.equal(allowed, 1_000, "the day ceiling stops the 1001st email");
+  await fresh();
+  const before = process.env.BEACHHERO_AUTH_GLOBAL_DAY_LIMIT;
+  process.env.BEACHHERO_AUTH_GLOBAL_DAY_LIMIT = "100";
+  t.after(() => { if (before === undefined) delete process.env.BEACHHERO_AUTH_GLOBAL_DAY_LIMIT; else process.env.BEACHHERO_AUTH_GLOBAL_DAY_LIMIT = before; });
+  allowed = 0;
+  for (let client = 0; client < 6; client++) {
+    for (let n = 0; n < 25; n++) if (await mail(`small-${client}`, `box-${client}-${n}`, n * 50 + client)) allowed++;
+  }
+  assert.equal(allowed, 100, "the operator's ceiling applies");
 });
