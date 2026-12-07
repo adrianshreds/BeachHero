@@ -60,10 +60,34 @@ export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pin
     const covered = () => coverage.current?.(container.current?.clientWidth ?? 1000) ?? NO_INSET;
     const load = loadGoogleMaps(apiKey, scriptLocale, () => setState("failed"));
     // The script, the library and the first draw share one deadline. A stall shows the list, never a spinner.
-    const deadline = setTimeout(() => {
+    // The clock runs only while the page is visible: a hidden tab runs no animation frames, so the first
+    // draw cannot happen there, and a visitor who switches to the tab later has the full time.
+    let remaining = LOAD_TIMEOUT;
+    let startedAt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expire = () => {
       abandonGoogleMaps();
       if (!cancelled) setState((current) => current === "ready" ? current : "failed");
-    }, LOAD_TIMEOUT);
+    };
+    const run = () => {
+      if (document.visibilityState !== "visible" || timer !== undefined || remaining <= 0) return;
+      startedAt = Date.now();
+      timer = setTimeout(expire, remaining);
+    };
+    const pause = () => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      remaining -= Date.now() - startedAt;
+    };
+    const visibility = () => (document.visibilityState === "visible" ? run() : pause());
+    const stopDeadline = () => {
+      pause();
+      remaining = 0;
+      document.removeEventListener("visibilitychange", visibility);
+    };
+    document.addEventListener("visibilitychange", visibility);
+    run();
     load.libraries.then(({ Map: GoogleMap, OverlayView }) => {
       if (cancelled || !container.current || list.length === 0) return;
       const map = new GoogleMap(container.current, {
@@ -81,7 +105,7 @@ export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pin
         frame = 0;
         if (!latest) return;
         // The first projection means the map is drawn and the beaches can be placed.
-        clearTimeout(deadline);
+        stopDeadline();
         setState((current) => current === "failed" ? current : "ready");
         const next: Record<string, Point> = {};
         for (const { id, position } of list) {
@@ -135,7 +159,7 @@ export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pin
     });
     return () => {
       cancelled = true;
-      clearTimeout(deadline);
+      stopDeadline();
       load.release();
       controls.current = NO_CONTROLS;
       cancelAnimationFrame(frame);
