@@ -1,0 +1,286 @@
+// Local, immutable media files on the server's own disk. No other service holds them and no URL
+// to them is ever issued: every read is a fresh request the app has already authorized.
+//
+//   <root>/originals/<aa>/<id>     the uploaded clip or photo (private, never public)
+//   <root>/renditions/<aa>/<id>    the sanitized public copy
+//   <root>/quarantine/<kind>/<id>  a hidden item's files, out of the live tree
+//   <root>/tmp/<random>            uploads in progress, on the same filesystem so a rename is atomic
+//
+// <id> is a UUID the app generated; <aa> is its first two characters. Nothing a person typed is ever
+// joined into a path. Files are written once, flushed, then linked into place, so a crash leaves an
+// invisible temp file and never a half-written object. This module never touches the database: the
+// caller records the returned size and entity tag, and a sweeper removes files no row accepted.
+import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { mkdir, open, readdir, rename, stat, unlink, link, lstat } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { isUuid } from "../media/rules.ts";
+
+export type ObjectKind = "original" | "rendition";
+export type StoredFile = { id: string; size: number; /** Quoted strong SHA-256 entity tag. */ etag: string };
+export type Expected = { size: number; etag?: string; contentType?: string };
+export type ByteRange = { start: number; end: number };
+
+export class ObjectExists extends Error {
+  constructor() { super("The object already exists"); this.name = "ObjectExists"; }
+}
+export class ObjectTooLarge extends Error {
+  constructor() { super("The object is larger than allowed"); this.name = "ObjectTooLarge"; }
+}
+export class ObjectSizeMismatch extends Error {
+  constructor() { super("The object does not have the declared size"); this.name = "ObjectSizeMismatch"; }
+}
+
+export interface ObjectStore {
+  /** Streams to a temp file, enforces `maxBytes` and `expectedSize`, hashes, flushes and links it into
+   *  place. Refuses an id that exists (ObjectExists). Leaves nothing behind on any failure. */
+  put(kind: ObjectKind, id: string, body: ReadableStream<Uint8Array>,
+    options: { maxBytes: number; expectedSize?: number; signal?: AbortSignal }): Promise<StoredFile>;
+  /** The size on disk, or null when absent (or not a regular file). */
+  stat(kind: ObjectKind, id: string): Promise<{ size: number } | null>;
+  /** A 200 or 206 Response with content-length, content-range, etag and content-type, or 404 when the
+   *  file is absent, replaced or a different size from `expect.size`. Aborting `signal` closes the file. */
+  open(kind: ObjectKind, id: string, expect: Expected, range: ByteRange | null, signal: AbortSignal): Promise<Response>;
+  /** The whole file, only when its size is `expect.size` and it hashes to `expect.etag` when given. */
+  readAll(kind: ObjectKind, id: string, expect: Expected, signal: AbortSignal): Promise<Buffer | null>;
+  /** Idempotent. Also removes a quarantined copy. */
+  remove(kind: ObjectKind, id: string): Promise<"removed" | "absent">;
+  /** Idempotent move out of the live tree. New opens fail at once; a transfer that already holds the
+   *  file open may finish (the caller's transfer deadline bounds it). */
+  quarantine(kind: ObjectKind, id: string): Promise<"moved" | "absent">;
+  /** Removes stale temp files and files older than `olderThanMs` that `isKnown` does not accept. */
+  sweep(isKnown: (kind: ObjectKind, id: string) => Promise<boolean>, olderThanMs: number): Promise<number>;
+}
+
+const DIRECTORY: Record<ObjectKind, string> = { original: "originals", rendition: "renditions" };
+const KINDS = Object.keys(DIRECTORY) as ObjectKind[];
+const PRIVATE_DIR = 0o700;
+const PRIVATE_FILE = 0o600;
+
+function check(kind: ObjectKind, id: string) {
+  if (!(kind in DIRECTORY) || !isUuid(id)) throw new TypeError("Invalid object reference");
+}
+
+const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
+
+export function createObjectStore(root: string): ObjectStore {
+  if (!root.startsWith("/") || root.includes("\0")) throw new TypeError("The media root must be an absolute path");
+  const live = (kind: ObjectKind, id: string) => join(root, DIRECTORY[kind], id.slice(0, 2).toLowerCase(), id.toLowerCase());
+  const quarantined = (kind: ObjectKind, id: string) => join(root, "quarantine", kind, id.toLowerCase());
+  const temp = () => join(root, "tmp", randomUUID());
+  const dir = (path: string) => mkdir(path, { recursive: true, mode: PRIVATE_DIR });
+
+  async function openFile(path: string): Promise<FileHandle | null> {
+    try {
+      // Never follow a link, even though only this process writes here.
+      return await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    } catch (error) {
+      // A link where a file should be is refused as if nothing were there.
+      if (missing(error) || (error as NodeJS.ErrnoException).code === "ELOOP") return null;
+      throw error;
+    }
+  }
+
+  async function fileSize(path: string) {
+    try {
+      const info = await lstat(path);
+      return info.isFile() ? info.size : null;
+    } catch (error) {
+      if (missing(error)) return null;
+      throw error;
+    }
+  }
+
+  return {
+    async put(kind, id, body, { maxBytes, expectedSize, signal }) {
+      check(kind, id);
+      const target = live(kind, id);
+      await dir(join(root, "tmp"));
+      await dir(join(target, ".."));
+      const path = temp();
+      const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, PRIVATE_FILE);
+      const reader = body.getReader();
+      const hash = createHash("sha256");
+      let received = 0;
+      const onAbort = () => { void reader.cancel(signal?.reason).catch(() => undefined); };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
+          if (done) break;
+          received += value.byteLength;
+          if (received > maxBytes) throw new ObjectTooLarge();
+          if (expectedSize !== undefined && received > expectedSize) throw new ObjectSizeMismatch();
+          hash.update(value);
+          let written = 0;
+          while (written < value.byteLength) {
+            const { bytesWritten } = await file.write(value, written, value.byteLength - written);
+            written += bytesWritten;
+          }
+        }
+        if (expectedSize !== undefined && received !== expectedSize) throw new ObjectSizeMismatch();
+        await file.sync();
+        await file.close();
+        try {
+          // link() never replaces an existing name, so a second upload of the same id cannot overwrite.
+          await link(path, target);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new ObjectExists();
+          throw error;
+        }
+        await unlink(path);
+        const folder = await open(join(target, ".."), constants.O_RDONLY | constants.O_DIRECTORY);
+        try { await folder.sync(); } finally { await folder.close(); }
+        return { id: id.toLowerCase(), size: received, etag: `"${hash.digest("hex")}"` };
+      } catch (error) {
+        await reader.cancel().catch(() => undefined);
+        await file.close().catch(() => undefined);
+        await unlink(path).catch(() => undefined);
+        throw error;
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+        reader.releaseLock();
+      }
+    },
+
+    async stat(kind, id) {
+      check(kind, id);
+      const size = await fileSize(live(kind, id));
+      return size === null ? null : { size };
+    },
+
+    async open(kind, id, expect, range, signal) {
+      check(kind, id);
+      const gone = () => new Response(null, { status: 404 });
+      if (signal.aborted) throw signal.reason ?? new Error("Aborted");
+      const file = await openFile(live(kind, id));
+      if (!file) return gone();
+      try {
+        const info = await file.stat();
+        if (!info.isFile() || info.size !== expect.size) {
+          await file.close();
+          return gone();
+        }
+        const last = info.size - 1;
+        if (range && (range.start < 0 || range.end < range.start || range.end > last)) {
+          await file.close();
+          return new Response(null, { status: 416 });
+        }
+        if (info.size === 0) {
+          await file.close();
+          return new Response(new Uint8Array(0), { status: 200, headers: { "content-length": "0" } });
+        }
+        const start = range?.start ?? 0;
+        const end = range?.end ?? last;
+        const count = end - start + 1;
+        const headers = new Headers({ "content-length": String(count), "accept-ranges": "bytes" });
+        if (expect.contentType) headers.set("content-type", expect.contentType);
+        if (expect.etag) headers.set("etag", expect.etag);
+        if (range) headers.set("content-range", `bytes ${start}-${end}/${info.size}`);
+        const stream = file.createReadStream({ start, end, autoClose: true, highWaterMark: 256 * 1024 });
+        const close = () => stream.destroy(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
+        signal.addEventListener("abort", close, { once: true });
+        stream.once("close", () => signal.removeEventListener("abort", close));
+        return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>, { status: range ? 206 : 200, headers });
+      } catch (error) {
+        await file.close().catch(() => undefined);
+        throw error;
+      }
+    },
+
+    async readAll(kind, id, expect, signal) {
+      check(kind, id);
+      const file = await openFile(live(kind, id));
+      if (!file) return null;
+      try {
+        const info = await file.stat();
+        if (!info.isFile() || info.size !== expect.size) return null;
+        const bytes = Buffer.alloc(info.size);
+        let read = 0;
+        while (read < bytes.length) {
+          if (signal.aborted) throw signal.reason ?? new Error("Aborted");
+          const { bytesRead } = await file.read(bytes, read, bytes.length - read, read);
+          if (bytesRead === 0) return null;
+          read += bytesRead;
+        }
+        if (expect.etag && `"${createHash("sha256").update(bytes).digest("hex")}"` !== expect.etag) return null;
+        return bytes;
+      } finally {
+        await file.close().catch(() => undefined);
+      }
+    },
+
+    async remove(kind, id) {
+      check(kind, id);
+      let removed = false;
+      for (const path of [live(kind, id), quarantined(kind, id)]) {
+        try {
+          await unlink(path);
+          removed = true;
+        } catch (error) {
+          if (!missing(error)) throw error;
+        }
+      }
+      return removed ? "removed" : "absent";
+    },
+
+    async quarantine(kind, id) {
+      check(kind, id);
+      await dir(join(root, "quarantine", kind));
+      try {
+        await rename(live(kind, id), quarantined(kind, id));
+        return "moved";
+      } catch (error) {
+        if (!missing(error)) throw error;
+        // A repeat of an earlier, finished move is still a success.
+        return await fileSize(quarantined(kind, id)) !== null ? "moved" : "absent";
+      }
+    },
+
+    async sweep(isKnown, olderThanMs) {
+      const cutoff = Date.now() - olderThanMs;
+      let removed = 0;
+      const stale = async (path: string) => {
+        try {
+          const info = await lstat(path);
+          return info.isFile() && info.mtimeMs <= cutoff;
+        } catch (error) {
+          if (missing(error)) return false;
+          throw error;
+        }
+      };
+      const list = async (path: string) => {
+        try { return await readdir(path); } catch (error) { if (missing(error)) return []; throw error; }
+      };
+      for (const name of await list(join(root, "tmp"))) {
+        const path = join(root, "tmp", name);
+        if (await stale(path)) { await unlink(path).catch(() => undefined); removed += 1; }
+      }
+      for (const kind of KINDS) {
+        for (const prefix of await list(join(root, DIRECTORY[kind]))) {
+          for (const name of await list(join(root, DIRECTORY[kind], prefix))) {
+            const path = join(root, DIRECTORY[kind], prefix, name);
+            // Only a well-formed name in its own folder can be an object; anything else is left for a person to look at.
+            if (!isUuid(name) || name.slice(0, 2).toLowerCase() !== prefix || !await stale(path)) continue;
+            if (await isKnown(kind, name)) continue;
+            await unlink(path).catch(() => undefined);
+            removed += 1;
+          }
+        }
+      }
+      return removed;
+    },
+  };
+}
+
+/** Throws unless the media root is a directory only the service account can enter. */
+export async function assertPrivateRoot(root: string) {
+  const info = await stat(root);
+  if (!info.isDirectory()) throw new Error("The media root is not a directory");
+  if ((info.mode & 0o077) !== 0) throw new Error("The media root must not be accessible to other accounts (mode 0700)");
+  if (typeof process.getuid === "function" && info.uid !== process.getuid()) throw new Error("The media root must belong to the service account");
+}

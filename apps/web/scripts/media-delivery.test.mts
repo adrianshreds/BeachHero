@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { storageObject, strongEtag } from "../src/lib/media/storage-object.ts";
+import { fileObject, strongEtag } from "../src/lib/media/storage-object.ts";
+import { createObjectStore } from "../src/lib/storage/object-store.ts";
 import { deliverObject, readObjectBytes, transferDeadlineMs, type DeliveryObject, type Scheduler } from "../src/lib/media/stream-delivery.ts";
 import { renditionValidator } from "../src/lib/media/validator.ts";
 import { createTransferLimiter, type TransferLimiter } from "../src/lib/media/transfer-limiter.ts";
@@ -234,24 +237,31 @@ test("readObjectBytes holds a slot, refuses oversize objects before fetching, an
   assert.deepEqual(await readObjectBytes(small.object, { limiter: full, maxBytes: 50 * MB, signal: new AbortController().signal }), { ok: false, status: 503 });
 });
 
-test("the Storage adapter reads only through the authenticated endpoint with a Range and pinned revision", async () => {
-  const seen: { url: string; headers: Record<string, string> }[] = [];
-  const transport: typeof fetch = async (input, init) => {
-    seen.push({ url: String(input instanceof Request ? input.url : input), headers: init?.headers as Record<string, string> });
-    return new Response(null, { status: 206 });
-  };
-  const object = storageObject({
-    origin: "http://127.0.0.1:54321", apiKey: "public-key", token: async () => "jwt", path: "p/rendition-1.mp4",
-    contentType: "video/mp4", length: 10, revision: "rev-1", transport,
-  });
-  await object.open({ start: 2, end: 5 }, new AbortController().signal);
-  assert.equal(seen[0].url, "http://127.0.0.1:54321/storage/v1/object/authenticated/media/p/rendition-1.mp4?versionId=rev-1");
-  assert.equal(seen[0].headers.range, "bytes=2-5");
-  assert.equal(seen[0].headers.authorization, "Bearer jwt");
-  assert.equal(seen[0].headers["accept-encoding"], "identity");
-  assert.ok(!/sign|token=/i.test(seen[0].url), "no signed URL");
-  assert.equal(strongEtag("W/\"x\""), null);
-  assert.equal(strongEtag("abc"), '"abc"');
+test("the file adapter reads only the requested range of the stored file, with no URL", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bh-delivery-"));
+  try {
+    const store = createObjectStore(root);
+    const id = "61300000-0000-4000-8003-0000000000aa";
+    const bytes = Buffer.from("0123456789");
+    const stored = await store.put("rendition", id, new Response(bytes).body!, { maxBytes: 100, expectedSize: 10 });
+    const object = fileObject({ store, kind: "rendition", id, contentType: "video/mp4", length: 10, etag: stored.etag });
+    const part = await object.open({ start: 2, end: 5 }, new AbortController().signal);
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get("content-range"), "bytes 2-5/10");
+    assert.equal(part.headers.get("content-length"), "4");
+    assert.equal(Buffer.from(await part.arrayBuffer()).toString(), "2345");
+    // The same object delivers through the shared transfer path, validator and all.
+    const delivered = await deliverObject(req("bytes=0-3"), object, { limiter: limiter() });
+    assert.equal(delivered.status, 206);
+    assert.equal(Buffer.from(await delivered.arrayBuffer()).toString(), "0123");
+    // A length that disagrees with the file fails closed.
+    const wrong = fileObject({ store, kind: "rendition", id, contentType: "video/mp4", length: 11 });
+    assert.equal((await wrong.open(null, new AbortController().signal)).status, 404);
+    assert.equal(strongEtag("W/\"x\""), null);
+    assert.equal(strongEtag("abc"), '"abc"');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 
@@ -469,18 +479,6 @@ test("readObjectBytes ends its opening timer at headers and stops a stalled body
   assert.ok(fine.ok);
   assert.deepEqual([done.counts.releases, done.limiter.stats().active], [1, 0]);
 });
-
-test("a credential that never renews cannot outlive the caller", async () => {
-  const controller = new AbortController();
-  const object = storageObject({
-    origin: "http://127.0.0.1:54321", apiKey: "k", token: () => new Promise<string>(() => { /* never settles */ }),
-    path: "p/q.mp4", contentType: "video/mp4", length: 10, transport: async () => new Response(null, { status: 206 }),
-  });
-  const opening = assert.rejects(object.open(null, controller.signal), /stop/);
-  controller.abort(new Error("stop"));
-  await opening;
-});
-
 
 // ---- Resume: opaque validator, If-Range, idle cutoff and size-scaled deadlines ------------------
 

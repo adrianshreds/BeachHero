@@ -1,4 +1,4 @@
-import { supabaseFetch } from "../supabase/fetch.ts";
+import type { ObjectKind, ObjectStore } from "../storage/object-store.ts";
 import type { DeliveryObject } from "./stream-delivery.ts";
 
 /** A quoted strong validator, or null when the stored value cannot validate a revision. */
@@ -19,39 +19,26 @@ export function untilAborted<T>(signal: AbortSignal, promise: Promise<T>): Promi
 }
 
 /**
- * A Storage object read through the authenticated endpoint with the caller's
- * own credential. Every call is a fresh, policy-checked request: no signed or
- * public URL is ever created, so nothing outlives the policy decision.
+ * A file on the server's own disk, read for one already authorized request. There is no URL to it:
+ * every call opens the file afresh, so a hide or a delete stops the next request at once. A transfer
+ * that already holds the file open may finish; the transfer deadline in stream-delivery bounds it.
+ * Files are immutable and named by id, so the id is the revision and nothing needs pinning.
  */
-export function storageObject({ origin, apiKey, token, path, contentType, length, etag, revision, validator, transport = fetch }: {
-  origin: string;
-  apiKey: string;
-  token: () => Promise<string>;
-  path: string;
+export function fileObject({ store, kind, id, contentType, length, etag, validator }: {
+  store: ObjectStore;
+  kind: ObjectKind;
+  id: string;
   contentType: string;
   length: number;
+  /** Strong SHA-256 tag recorded when the file was stored, when the caller has it. */
   etag?: string;
-  /** Validated Storage object version; pins every read to that revision. */
-  revision?: string;
   /** Opaque client-facing validator; see renditionValidator. */
   validator?: string;
-  transport?: typeof fetch;
 }): DeliveryObject {
-  const get = supabaseFetch(origin, transport);
-  const url = new URL(`/storage/v1/object/authenticated/media/${path.split("/").map(encodeURIComponent).join("/")}`, origin);
-  if (revision) url.searchParams.set("versionId", revision);
   return {
     contentType, length, etag, validator,
-    async open(range, signal) {
-      // Renewing a credential must not outlive the caller or the transfer.
-      const credential = await untilAborted(signal, token());
-      const headers: Record<string, string> = {
-        apikey: apiKey, authorization: `Bearer ${credential}`, "accept-encoding": "identity",
-        "cache-control": "no-cache",
-      };
-      if (etag) headers["if-match"] = etag;
-      if (range) headers.range = `bytes=${range.start}-${range.end}`;
-      return get(url, { headers, signal });
+    open(range, signal) {
+      return store.open(kind, id, { size: length, etag, contentType }, range, signal);
     },
   };
 }
