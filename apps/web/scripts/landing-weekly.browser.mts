@@ -148,6 +148,12 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
   await assertCardClear(page, "on the narrowest phone");
   await page.setViewportSize(PHONE);
   await assertCardClear(page, "back on a phone");
+  if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/phone-clip-over-map.png` });
+  await page.setViewportSize(DESKTOP);
+  await assertCardClear(page, "on a desktop");
+  if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/desktop-clip-over-map.png` });
+  await page.setViewportSize(PHONE);
+  await assertCardClear(page, "on a phone again");
   await panel(page).getByText("En reproducción · Playa Dominical", { exact: true }).waitFor();
   const previous = await video(page).elementHandle();
   assert.ok(previous);
