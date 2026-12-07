@@ -384,6 +384,7 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
   try {
     await page.reload();
     await panel(page).getByRole("alert").waitFor();
+    await pin(page, "dominical").waitFor();
     assert.equal(await page.locator(".landing-map-pin").count(), 5);
     await pin(page, "dominical").click();
     assert.equal(await video(page).count(), 0);
