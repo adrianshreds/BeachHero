@@ -121,7 +121,12 @@ test("safe for email clients: tables, inline css, no script, no trackers, one lo
     assert.deepEqual([...html.matchAll(/<img\b[^>]*>/g)].map((match) => /src="([^"]*)"/.exec(match[0])?.[1]),
       ["https://beachhero.app/coastal/beachhero-logo.png"]);
     assert.ok(!/\?/.test(/<img\b[^>]*src="([^"]*)"/.exec(html)![1]), "logo URL has no query or identifier");
-    assert.ok(!/<(div|p|h1|section|ul)\b/.test(html.replace(/<div style="display:none[^>]*>[^<]*<\/div>/, "")), "layout is tables");
+    assert.ok(!/<(div|p|h[2-6]|section|ul)\b/.test(html.replace(/<div style="display:none[^>]*>[^<]*<\/div>/, "")), "layout is tables");
+    // One real heading for screen readers, the email's title; margins reset so it looks like the old cell text.
+    const headings = [...html.matchAll(/<h1\b([^>]*)>([^<]*)<\/h1>/g)];
+    assert.equal(headings.length, 1, "exactly one h1");
+    assert.equal(headings[0][2], locale === "en" ? "Your login code for BeachHero" : "Su código para ingresar a BeachHero");
+    assert.match(headings[0][1], /style="margin:0;padding:0;[^"]*font-size:28px;line-height:34px;font-weight:700;color:#1F323B;/);
     assert.ok((html.match(/<table\b[^>]*role="presentation"/g) ?? []).length >= 4);
     for (const tag of html.matchAll(/<table\b[^>]*>/g)) assert.match(tag[0], /role="presentation"/);
     assert.ok(!/font-face|fonts\.googleapis|woff/i.test(html), "no web fonts");
