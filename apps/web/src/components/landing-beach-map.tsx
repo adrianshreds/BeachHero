@@ -170,6 +170,11 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const locateButton = useRef<HTMLButtonElement>(null);
   const originPin = useRef<HTMLButtonElement>(null);
   const returningFocus = useRef(false);
+  // A control focused by a keyboard action that changes the layout (Allow, Not now, dismissing a location
+  // result): once the check and the map have settled, it is brought into view (WCAG 2.4.7).
+  const reveal = useRef<HTMLElement | null>(null);
+  // The beach a closed player gives focus back to: if re-layout drops that focus, it returns by beach ID.
+  const focusBack = useRef<{ id: string; until: number } | null>(null);
   const panel = useRef<HTMLDivElement>(null);
   // Room the phone's top card takes from the map. It does not change while a player is open, so
   // opening or closing a player never moves the map.
@@ -393,19 +398,23 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
         section.current?.querySelector<HTMLButtonElement>(`button[data-beach="${selectedId.current}"]`);
       (origin ?? title.current)?.focus({ preventScroll: true });
       returningFocus.current = false;
+      if (origin && selectedId.current) focusBack.current = { id: selectedId.current, until: performance.now() + 2000 };
     }
     clearSelection();
   }, [clearSelection]);
 
   // A location result is closed: the message goes and the map returns to the whole world. ×, Escape
   // and "Show all beaches" do this; only the focus target differs.
-  const dismissLocation = useCallback((focus: "button" | "cluster" | null) => {
+  const dismissLocation = useCallback((focus: "button" | "cluster" | null, keyboard = false) => {
     stopPendingPlay();
     cancelLocation();
     setLocated(null);
     if (current.current?.source === "location") clearSelection();
     frameTo("world", [], "jump");
-    if (focus === "button") locateButton.current?.focus({ preventScroll: true });
+    if (focus === "button") {
+      locateButton.current?.focus({ preventScroll: true });
+      if (keyboard) reveal.current = locateButton.current;
+    }
     if (focus === "cluster") focusAfterMove.current = "cluster";
   }, [cancelLocation, clearSelection, frameTo, stopPendingPlay]);
 
@@ -427,7 +436,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
         event.preventDefault();
         const inPanel = panel.current?.contains(document.activeElement) || side.current?.contains(document.activeElement)
           || top.current?.contains(document.activeElement);
-        dismissLocation(inPanel ? "button" : null);
+        dismissLocation(inPanel ? "button" : null, true);
       }
     }
     function visibilityChanged() {
@@ -723,6 +732,33 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     }
   }, [miniId, miniPlace]);
 
+  // After a layout change from the keyboard, the focused control is brought into view (once, instantly).
+  useEffect(() => {
+    const element = reveal.current;
+    if (!element) return;
+    if (document.activeElement !== element) { reveal.current = null; return; }
+    if (checking || map.moving) return;
+    reveal.current = null;
+    requestAnimationFrame(() => {
+      if (document.activeElement === element) element.scrollIntoView({ block: "nearest", behavior: "instant" });
+    });
+  });
+
+  // A closed player's beach keeps focus through the map's re-layout: if the button was replaced while the
+  // camera settled and focus fell to the page, it goes back to the beach's button (without reopening it).
+  useEffect(() => {
+    const wanted = focusBack.current;
+    if (!wanted) return;
+    const active = document.activeElement;
+    const button = section.current?.querySelector<HTMLButtonElement>(`button.landing-map-pin[data-beach="${wanted.id}"]`);
+    if (performance.now() > wanted.until || (active && active !== document.body && active !== button)) { focusBack.current = null; return; }
+    if (map.moving || !button || active === button) return;
+    focusBack.current = null;
+    returningFocus.current = true;
+    button.focus({ preventScroll: true });
+    returningFocus.current = false;
+  });
+
   // Focus moves once the map has arrived: the first beach after a keyboard expand, the Costa Rica
   // marker after "Show all beaches".
   useEffect(() => {
@@ -772,14 +808,16 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     if (button) { originPin.current = button; focusMini.current = true; activate(id, "pinned", true); return; }
     stopPendingPlay();
     clearSelection();
-    const timer = setTimeout(() => {
+    const entry = { id, key: target.key + 1, timer: undefined as unknown as ReturnType<typeof setTimeout> };
+    entry.timer = setTimeout(() => {
       // Never clear on the map (under the zoom buttons, say): the List view plays it, with focus in its player.
-      if (pendingPlay.current?.id !== id) return;
+      // Only this very request, if nothing replaced or cancelled it meanwhile.
+      if (pendingPlay.current !== entry) return;
       pendingPlay.current = null;
       setView("list");
       activate(id, "list", true);
     }, 2500);
-    pendingPlay.current = { id, key: target.key + 1, timer };
+    pendingPlay.current = entry;
     frameTo("area", matched.includes(id) ? matched : [id], "fly");
   }
   // ... and plays once its pin is on the map again (checked after every render while one waits).
@@ -813,6 +851,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
 
   function locate() {
     if (locationPending.current || document.visibilityState === "hidden") return;
+    // A new location check replaces a Play still waiting for its pin.
+    stopPendingPlay();
     stopHover();
     const requestId = ++locationRequest.current;
     function stillVisible() {
@@ -854,10 +894,12 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     { enableHighAccuracy: false, maximumAge: 0, timeout: 10_000 });
   }
 
-  function answer(allow: boolean) {
+  function answer(allow: boolean, keyboard: boolean) {
     writeAsked();
     setAnswered(true);
     locateButton.current?.focus({ preventScroll: true });
+    // From the keyboard, the focused button comes into view once the page has its new layout (below).
+    if (keyboard) reveal.current = locateButton.current;
     if (allow) locate();
   }
 
@@ -1109,13 +1151,13 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                   if (event.key !== "Escape") return;
                   event.preventDefault();
                   event.stopPropagation();
-                  answer(false);
+                  answer(false, true);
                 }}>
                 <h3 id="landing-ask-title">{t("landingLocQTitle")}</h3>
                 <p id="landing-ask-note">{t("landingLocQBody")}</p>
                 <div className="landing-ask-actions">
-                  <button type="button" className="landing-ask-allow" aria-label={t("landingLocQAllowName")} onClick={() => answer(true)}>{t("landingLocQAllow")}</button>
-                  <button type="button" className="secondary" onClick={() => answer(false)}>{t("landingLocQLater")}</button>
+                  <button type="button" className="landing-ask-allow" aria-label={t("landingLocQAllowName")} onClick={(event) => answer(true, event.detail === 0)}>{t("landingLocQAllow")}</button>
+                  <button type="button" className="secondary" onClick={(event) => answer(false, event.detail === 0)}>{t("landingLocQLater")}</button>
                 </div>
               </div>
             ) : null}
@@ -1123,7 +1165,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
             <div className="landing-bar" data-empty={!resultText} data-tone={tone} data-aside={(barMakesRoom && Boolean(miniId)) || undefined}>
               <p role="status" aria-atomic="true">{resultText ? <><span className="landing-bar-icon" aria-hidden="true">
                 {tone === "found" ? "✓" : tone === "failure" ? "!" : "ℹ\uFE0E"}</span>{resultText}</> : null}</p>
-              {located ? <button type="button" className="landing-bar-dismiss" aria-label={t("landingLocDismiss")} onClick={() => dismissLocation("button")}>
+              {located ? <button type="button" className="landing-bar-dismiss" aria-label={t("landingLocDismiss")} onClick={(event) => dismissLocation("button", event.detail === 0)}>
                 <span aria-hidden="true">×</span></button> : null}
               {located && framed && onMap ? <button type="button" className="secondary landing-show-all" onClick={() => dismissLocation("cluster")}>
                 {t("landingShowAll")}</button> : null}
@@ -1211,7 +1253,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                 aria-label={t("landingClipLabel", { beach: panelBeach?.name ?? "" })} tabIndex={0}
                 muted playsInline controls autoPlay={selection?.autoPlay} preload={selection?.autoPlay ? "auto" : "none"} {...videoEvents} />}
               {panelBeach && <button type="button" className="landing-preview-dismiss" aria-label={t("landingDismissPreview")}
-                onClick={() => (panelFromLocation ? dismissLocation("button") : dismissSelection(true))}><span aria-hidden="true">×</span></button>}
+                onClick={(event) => (panelFromLocation ? dismissLocation("button", event.detail === 0) : dismissSelection(true))}><span aria-hidden="true">×</span></button>}
               {panelBeach && <div className="landing-preview-links">
                 {clip && loadClip && <Link prefetch={false} href={`/media/${clip.id}`}>{t("landingOpenClip")}</Link>}
                 <Link prefetch={false} href={`/gallery?edit=1&beach=${panelBeach.id}`}>{t("landingFindBeachFootage")}</Link>

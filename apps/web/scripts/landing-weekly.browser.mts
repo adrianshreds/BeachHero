@@ -722,6 +722,71 @@ test("map-world: near Dominical on a narrow phone, in either language, each beac
   }
 });
 
+test("map-world: keyboard focus after Allow, dismiss and closing a player stays on screen and on its beach", { timeout: 240_000 }, async (t) => {
+  // WCAG 2.4.7 and 2.4.3, AC-11, AC-25, AC-33: the control the keyboard lands on is in view once the layout
+  // has changed, and closing a player gives focus back to its beach even when the map re-lays out.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic focus clip", 30);
+  const browser = await launchTestBrowser(t);
+  const inView = (page: Page) => page.evaluate(() => {
+    const element = document.activeElement as HTMLElement | null;
+    const box = element?.getBoundingClientRect();
+    // (Scrolled into view "nearest", its edge lands on the viewport's: a fractional pixel either way.)
+    return { name: element?.textContent?.trim() ?? "", visible: Boolean(box && box.top >= -1 && box.bottom <= innerHeight + 1 && box.height > 0),
+      box: box ? `${Math.round(box.top)}..${Math.round(box.bottom)} of ${innerHeight}` : "" };
+  });
+  for (const locale of ["en", "es-CR"] as const) for (const width of [320, 390]) for (const motion of ["reduce", "no-preference"] as const) {
+    const where = `${locale} ${width}px ${motion}`;
+    const words = locale === "en" ? { locate: "Use my location", allow: "Allow location check" }
+      : { locate: "Usar mi ubicación", allow: "Permitir la verificación de ubicación" };
+    for (const mode of ["near", "far"] as const) {
+      const context = await browser.newContext({ viewport: { width, height: width === 320 ? 640 : 844 }, locale: "en-US", isMobile: true, hasTouch: true, reducedMotion: motion });
+      if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await fakeGoogle(page);
+      const location = await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+      await page.goto(app, { waitUntil: "networkidle" });
+      await location.mode(mode);
+      await settled(page);
+      // Allow from the keyboard: focus lands on "Use my location" (AC-11), in view once the result is laid out.
+      await page.locator(".landing-ask").getByRole("button", { name: words.allow }).focus();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction((view) => document.querySelector(".landing-map")?.getAttribute("data-map-view") === view, mode === "near" ? "area" : "osa");
+      await settled(page);
+      await delay(300);
+      let focus = await inView(page);
+      assert.equal(focus.name, words.locate, `focus on Use my location after Allow, ${mode}, ${where}`);
+      assert.ok(focus.visible, `Use my location in view after Allow, ${mode}, ${where}: ${focus.box}`);
+      if (mode === "far") {
+        // Osa: Dominical's player from the keyboard, then Escape: focus back on Dominical, which stays closed.
+        await pin(page, "dominical").focus();
+        await page.keyboard.press("Enter");
+        await miniIs(page, "Playa Dominical", dominical);
+        await page.keyboard.press("Escape");
+        await mini(page).waitFor({ state: "detached" });
+        await settled(page);
+        await delay(800);
+        assert.ok(await pin(page, "dominical").evaluate((button) => document.activeElement === button), `focus back on Playa Dominical, ${where}`);
+        assert.equal(await mini(page).count(), 0, `the player does not reopen, ${where}`);
+      }
+      // Dismissing the location message from the keyboard: focus on "Use my location", in view.
+      await page.locator(".landing-bar-dismiss").focus();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "world");
+      await settled(page);
+      await delay(300);
+      focus = await inView(page);
+      assert.equal(focus.name, words.locate, `focus on Use my location after dismiss, ${mode}, ${where}`);
+      assert.ok(focus.visible, `Use my location in view after dismiss, ${mode}, ${where}: ${focus.box}`);
+      await context.close();
+    }
+    t.diagnostic(`focus ${where}: Allow (near, far), Osa close, dismiss`);
+  }
+});
+
 test("map-world: switching straight back to a beach whose player moved the map, it may move the map again", { timeout: 90_000 }, async (t) => {
   // Found by the evidence run on 139a6f6/2d0e5a8 (Playwright's default headless shell, 390 px with a scrollbar,
   // the map's top 186 px down): Dominical's player moved the map once, Uvita's needed no move, and back on
@@ -789,13 +854,13 @@ test("map-world: a card's Play after a pan or a zoom-out reframes the beaches fo
     const page = await context.newPage();
     page.setDefaultTimeout(8_000);
     await fakeGoogle(page);
-    await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+    const location = await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
     const clips = clipRequests(page);
     await page.goto(app, { waitUntil: "networkidle" });
     await settled(page);
     await question(page).getByRole("button", { name: "Allow location check" }).click();
     await nearView(page);
-    return { context, page, clips };
+    return { context, page, clips, location };
   };
   // At the near view's zoom, not still on the world view the flight starts from.
   async function nearView(page: Page) {
@@ -807,7 +872,7 @@ test("map-world: a card's Play after a pan or a zoom-out reframes the beaches fo
   const play = (page: Page, id: string) => page.locator(`[data-nearby='${id}']`).getByRole("button", { name: "Play clip", exact: true }).click();
 
   for (const [viewport, phone] of [[DESKTOP, false], [PHONE, true]] as const) {
-    const { context, page, clips } = await open(viewport, phone);
+    const { context, page, clips, location } = await open(viewport, phone);
     const where = `${viewport.width}px`;
     const pan = async () => {
       await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
@@ -826,6 +891,24 @@ test("map-world: a card's Play after a pan or a zoom-out reframes the beaches fo
     assert.deepEqual(clips, [], "a cancelled Play loads no clip");
     await page.getByRole("button", { name: "Use my location", exact: true }).click();
     await nearView(page);
+    // A new location check while a Play still waits for its pin (the reply held back) replaces that Play:
+    // past the 2.5 s fallback the check is still running, nothing plays and no clip is requested.
+    await pan();
+    await play(page, "dominical");
+    await location.mode("pending");
+    await page.getByRole("button", { name: "Use my location", exact: true }).click();
+    await delay(3_000);
+    assert.match(await bar(page).textContent() ?? "", /Locating/, `the newer location check is still running, ${where}`);
+    assert.equal(await page.locator(".landing-map-frame").getAttribute("data-view"), "map");
+    assert.equal(await mini(page).count(), 0);
+    assert.equal(await videos(page).count(), 0);
+    assert.deepEqual(clips, [], "the replaced Play loads no clip");
+    await location.mode("near");
+    await location.finish();
+    await delay(1_200);
+    await nearView(page);
+    assert.equal(await mini(page).count(), 0, "a location answer opens no player");
+    assert.deepEqual(clips, [], "nor loads a clip");
     // Panned until Dominical's pin leaves the map: its card's Play brings the beaches found back and opens it there.
     await pan();
     assert.equal(await pin(page, "dominical").count(), 0, `Dominical panned off the map, ${where}`);
