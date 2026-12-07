@@ -9,7 +9,7 @@ import { environmentOrigin, identityDatabaseOptions, validateHostedConfig } from
 import { renderLoginEmail } from "../email/login-email.ts";
 import { classifyMailFailure, createMailer, logMailFailure, mayReceive, parseMailConfig, senderFor } from "./mail.ts";
 import { CODE_TTL_SECONDS, generateCode } from "./sign-in-code-core.ts";
-import { forgetCode, storeCode } from "./sign-in-code-store.ts";
+import { storeCode } from "./sign-in-code-store.ts";
 
 export { isPreviewMailbox } from "./mail.ts";
 
@@ -101,10 +101,10 @@ export function buildConfig({ schemaOnly = false }: { schemaOnly?: boolean } = {
           }
 
           // The code is stored BEFORE the email goes, so it can never be mailed without being checkable,
-          // and it is taken back if the email fails.
+          // and it is taken back if the email fails (an earlier live code from this browser comes back).
           const store = { pool, secret: requiredEnv("BETTER_AUTH_SECRET") };
           const code = generateCode();
-          await storeCode(store, {
+          const takeBack = await storeCode(store, {
             cookieKey: metadata.cookieKey, linkIntent: metadata.browser, purpose, code, token, email, ttlSeconds: CODE_TTL_SECONDS,
           });
           const message = renderLoginEmail({
@@ -114,7 +114,7 @@ export function buildConfig({ schemaOnly = false }: { schemaOnly?: boolean } = {
             await mail.sendMail({ from: senderFor(mailConfig), to: email, subject: message.subject, text: message.text, html: message.html });
           } catch (error) {
             // The visitor sees the same notice either way. The operator sees a category.
-            await forgetCode(store, metadata.cookieKey).catch(() => undefined);
+            await takeBack().catch(() => undefined);
             logMailFailure(classifyMailFailure(error));
             throw new Error("Sign-in email was not sent");
           }

@@ -262,9 +262,15 @@ test("Engineer B's repro: ask, reload, wait out the pause, press 'Send a new cod
   await page.reload();
   await page.getByRole("heading", { name: "Check your email" }).waitFor();
   await page.getByRole("status").filter({ hasText: "You can ask for a new code now." }).waitFor({ timeout: 40_000 });
+  const intent = async () => (await page.context().cookies(`${app}/auth/callback`)).find((cookie) => cookie.name === "bh-link-intent")?.value;
+  const intentBefore = await intent();
+  assert.ok(intentBefore);
   await page.getByRole("button", { name: "Send a new code" }).click();
   const second = await mailLink(fx.inbox, app, email, first.id);
   await page.getByRole("status").filter({ hasText: "We sent you a new code." }).waitFor();
+  // The button's browser binding is the same after a resend, whatever happened to the mail: a resend that is
+  // refused or fails cannot break the button in an email already received.
+  assert.equal(await intent(), intentBefore);
   await submitCode(page, second.code);
   await page.waitForURL((url) => url.pathname === "/upload");
 });
@@ -396,6 +402,36 @@ test("a password stays available as the second way in: passwords from before the
   // Signed in by password, the mailbox is not confirmed yet: changing the password asks for a code first.
   await page.getByRole("button", { name: "Email me a code" }).waitFor();
   assert.equal(await page.getByRole("form", { name: "Set a password" }).count(), 0);
+});
+
+test("a right password for a sign-in with no active BeachHero account behind it leaves no session, in the database or the browser", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const email = `orphan-${randomUUID()}@example.test`;
+  const password = "orphan sign-in check 7";
+  const subject = randomUUID();
+  await fx.operator.query(`insert into better_auth."user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
+    values ($1, '', $2, true, now(), now())`, [subject, email]);
+  await fx.operator.query(`insert into better_auth.account (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+    values ($1, $2, 'credential', $2, $3, now(), now())`, [randomUUID(), subject, await hashPassword(password)]);
+  t.after(async () => {
+    await fx.operator.query(`delete from better_auth.session where "userId" = $1`, [subject]);
+    await fx.operator.query(`delete from better_auth.account where "userId" = $1`, [subject]);
+    await fx.operator.query(`delete from better_auth."user" where id = $1`, [subject]);
+  });
+  assert.equal(accountFor(email), "", "Better Auth knows the address, BeachHero has no account for it");
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, VIEWPORT);
+  await page.goto(`${app}/login?next=%2Fsettings`);
+  await page.getByText("Use a password", { exact: true }).tap();
+  const form = page.getByRole("form", { name: "Sign in with a password" });
+  await form.getByLabel("Email", { exact: true }).fill(email);
+  await form.getByLabel("Password", { exact: true }).fill(password);
+  await form.getByRole("button", { name: "Sign in", exact: true }).tap();
+  await form.getByRole("alert").filter({ hasText: "Could not sign in with that email and password. Use an email code to sign in." }).waitFor();
+  assert.equal((await fx.operator.query(`select count(*)::int n from better_auth.session where "userId" = $1`, [subject])).rows[0].n, 0,
+    "the session Better Auth made is gone");
+  assert.equal((await page.context().cookies()).some((cookie) => cookie.name.endsWith("session_token")), false, "and so is its cookie");
+  await assertGuest(page);
 });
 
 test("forgot your password: the same code, and it lands on Settings where the new password is set", { timeout: 60_000 }, async (t) => {

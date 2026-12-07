@@ -51,9 +51,9 @@ const verificationCount = async (token: string) => Number((await stack.operator.
   "select count(*) n from better_auth.verification where identifier = $1", [core.magicLinkIdentifier(token)])).rows[0].n);
 
 /** Asks for a code the way the sign-in page does, through the real configuration, and reads the email that comes. */
-async function request(email: string, { cookieKey = randomUUID(), purpose }: { cookieKey?: string; purpose?: string } = {}) {
+async function request(email: string, { cookieKey = randomUUID(), purpose, browser = Buffer.from(JSON.stringify([randomUUID(), email])).toString("base64url") }:
+  { cookieKey?: string; purpose?: string; browser?: string } = {}) {
   const before = inbox.to(email).length;
-  const browser = Buffer.from(JSON.stringify([randomUUID(), email])).toString("base64url");
   await config.auth.api.signInMagicLink({
     headers: new Headers(),
     body: { email, metadata: { browser, locale: "en", cookieKey, settingsSubject: purpose } },
@@ -198,6 +198,28 @@ test("a code that cannot be sent is taken back, so a code is never left that nob
       body: { email: `down-${randomUUID().slice(0, 8)}@example.test`, metadata: { browser: "synthetic", locale: "en", cookieKey: randomUUID() } },
     }));
     assert.equal(await rowCount(), before, "no row is left behind");
+
+    // A resend from the same browser that cannot be sent gives back the code already received: the code and its
+    // button (the browser sets the same link intent on a resend) still work, and its earlier miss still counts.
+    const email = `resend-down-${randomUUID().slice(0, 8)}@example.test`;
+    const first = await request(email);
+    assert.deepEqual(await store.tryCode(codeStore(), first.cookieKey, wrongCode(first.code), "sign-in"), { status: "failed" });
+    const { rows: [kept] } = await stack.operator.query("select id from better_auth.sign_in_code order by created_at desc limit 1");
+    const row = async () => (await stack.operator.query(
+      "select id, link_hash, code_hash, sealed, attempts, expires_at from better_auth.sign_in_code where id = $1", [kept.id])).rows[0];
+    const earlier = await row();
+    await assert.rejects(broken.auth.api.signInMagicLink({
+      headers: new Headers(), body: { email, metadata: { browser: first.browser, locale: "en", cookieKey: first.cookieKey } },
+    }));
+    assert.deepEqual(await row(), earlier, "the earlier row is back exactly as it was");
+    assert.equal(await rowCount(), before + 1);
+    assert.equal((await store.takeLink(codeStore(), first.browser, first.token, "sign-in"))?.email, email, "the earlier button works");
+    const again = await request(email, { cookieKey: first.cookieKey, browser: first.browser });
+    await assert.rejects(broken.auth.api.signInMagicLink({
+      headers: new Headers(), body: { email, metadata: { browser: again.browser, locale: "en", cookieKey: again.cookieKey } },
+    }));
+    assert.deepEqual(await store.tryCode(codeStore(), again.cookieKey, again.code, "sign-in"), { status: "ok", token: again.token, email },
+      "and so does the earlier code");
   } finally {
     await broken.pool.end();
   }
@@ -234,6 +256,22 @@ test("resends have 3 per 15 minutes of their own, and every email, resend or not
   assert.equal(await attempt(true, 40), false, "a resend does not get around the day either");
   // The next day starts fresh.
   assert.equal(await attempt(false, 24 * 60 + 1), true);
+});
+
+test("Reviewer's probe: one browser resending every 90 s from 40 rotating client addresses reaches one mailbox at most 12 times a day", async () => {
+  const pool = config.pool;
+  const recipient = `bombed-${randomUUID()}`;
+  const start = new Date("2032-01-01T00:00:00Z").getTime();
+  const clients = Array.from({ length: 40 }, () => randomUUID());
+  for (const override of [{}, { day: 100_000 }]) {
+    let sent = 0, live = false;
+    for (let second = 0, index = 0; second < 86_400; second += 90, index++) {
+      // After the first success the browser holds a live code, so every later try is a resend.
+      if (await budget.takeDatabaseAuthBudget(pool, "mail", `${recipient}-${JSON.stringify(override)}`, clients[index % clients.length],
+        new Date(start + second * 1000), { ...override, resend: live })) { sent += 1; live = true; }
+    }
+    assert.equal(sent, 12, `with ${JSON.stringify(override)}: ${sent} emails in a day`);
+  }
 });
 
 test("liveEmail gives the address sealed in this browser's live code, so a resend after a reload knows where to go", async () => {
