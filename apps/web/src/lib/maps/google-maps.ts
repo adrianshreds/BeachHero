@@ -10,6 +10,9 @@ export type GoogleMapInstance = {
   panTo(position: Position): void;
   setZoom(zoom: number): void;
   getZoom(): number | undefined;
+  setCenter(position: Position): void;
+  moveCamera?(camera: { center?: Position; zoom?: number }): void;
+  setOptions(options: Record<string, unknown>): void;
 };
 
 export type MapProjection = {
@@ -56,7 +59,7 @@ function loadScript(apiKey: string, locale: Locale) {
     element.dataset.beachheroMaps = "";
     element.src = `https://maps.googleapis.com/maps/api/js?${new URLSearchParams({
       key: apiKey, v: "weekly", loading: "async", callback: "beachheroMapsReady",
-      language: locale === "es-CR" ? "es" : "en", region: "CR",
+      language: locale === "es-CR" ? "es-419" : "en", region: "CR",
     })}`;
     element.addEventListener("error", () => {
       element.remove();

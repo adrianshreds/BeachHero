@@ -37,7 +37,8 @@ export const SURF_MAP_STYLE: MapStyle[] = [
 export const SURF_MAP_BOUNDS = { north: 11.0, south: 7.6, east: -82.4, west: -86.6 };
 
 // Room on the map that something drawn over it (the beach preview) takes up, in pixels.
-export type Inset = { right: number; bottom: number };
+// `top` is room along the top (the home map's question card or result bar on a phone).
+export type Inset = { right: number; bottom: number; top?: number };
 export const NO_INSET: Inset = { right: 0, bottom: 0 };
 
 // Room kept around the five beaches when the map fits them: a little at the sides (labels hang
@@ -47,7 +48,7 @@ export function fitPadding(width: number, inset: Inset = NO_INSET, zoomSide: "le
   const control = width < 340 ? 24 : 52;
   const other = width < 340 ? 24 : 28;
   return {
-    top: 36, bottom: 36 + inset.bottom,
+    top: 36 + (inset.top ?? 0), bottom: 36 + inset.bottom,
     left: zoomSide === "left" ? control : other,
     right: (zoomSide === "right" ? control : other) + inset.right,
   };

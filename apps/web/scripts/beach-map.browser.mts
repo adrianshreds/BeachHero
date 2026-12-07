@@ -757,7 +757,7 @@ test("HERO-7: a language switch preserves the live map, location lookup and chec
 
   await page.reload();
   await page.getByRole("region", { name: "Mapa de playas" }).getByRole("button", { name: "Tamarindo", exact: true }).waitFor();
-  assert.equal(requests.at(-1)?.searchParams.get("language"), "es");
+  assert.equal(requests.at(-1)?.searchParams.get("language"), "es-419");
   assert.equal(requests.at(-1)?.searchParams.get("region"), "CR");
 });
 
