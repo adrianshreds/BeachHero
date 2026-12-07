@@ -43,12 +43,26 @@ async function pinsStill(page: Page) {
 async function sawStatus(page: Page, text: string) {
   await page.evaluate((expected) => {
     const root = document.querySelector("#landing-beach-preview");
-    const now = () => root?.querySelector("[role=status]")?.textContent === expected;
+    const status = () => root?.querySelector("[role=status]")?.textContent;
+    const now = () => status() === expected;
+    const started = performance.now();
+    const at = () => Math.round(performance.now() - started);
+    // What happened since the watch began, so a failure says whether the key reached the player.
+    const trail: string[] = [];
+    const note = (what: string) => trail.push(`${at()}ms ${what}`);
+    for (const type of ["keydown", "keyup", "pointerdown", "click"]) document.addEventListener(type, (event) => note(`${type} ${(event as KeyboardEvent).key ?? ""} on ${(event.target as Element)?.tagName}`), true);
+    for (const type of ["play", "playing", "pause", "ended", "waiting", "canplay", "loadedmetadata", "stalled", "error", "emptied"]) document.addEventListener(type, () => note(type), true);
     (window as unknown as { __statusSeen: Promise<void> }).__statusSeen = new Promise<void>((resolve, reject) => {
       if (!root) return reject(new Error("The beach preview is missing"));
       if (now()) return resolve();
-      const watcher = new MutationObserver(() => { if (now()) { watcher.disconnect(); clearTimeout(giveUp); resolve(); } });
-      const giveUp = setTimeout(() => { watcher.disconnect(); reject(new Error(`The preview never said "${expected}"`)); }, 8_000);
+      const watcher = new MutationObserver(() => { note(`status "${status()}"`); if (now()) { watcher.disconnect(); clearTimeout(giveUp); resolve(); } });
+      const giveUp = setTimeout(() => {
+        watcher.disconnect();
+        const player = root.querySelector("video");
+        reject(new Error(`The preview never said "${expected}": status "${status()}", player ${player
+          ? JSON.stringify({ paused: player.paused, ready: player.readyState, network: player.networkState, time: player.currentTime, error: player.error?.code ?? null, connected: player.isConnected })
+          : "missing"}, active ${document.activeElement?.tagName}; ${trail.join("; ")}`));
+      }, 8_000);
       watcher.observe(root, { childList: true, characterData: true, subtree: true });
     });
     // A rejection nobody has awaited yet is not an error.
