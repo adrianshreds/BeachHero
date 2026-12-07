@@ -18,7 +18,7 @@ type Locale = "en" | "es-CR";
 type Mode = "grid" | "line" | "row";
 type Layout = {
   mode: Mode; height: number; content: number; brandTop: number; navTop: number;
-  items: { text: string; top: number; left: number; height: number }[]; problems: string[];
+  items: { text: string; top: number; left: number; height: number }[]; problems: string[]; scrollbar?: number;
 };
 
 const WIDTHS = [
@@ -60,20 +60,20 @@ function readLayout(page: Page): Promise<Layout> {
   });
 }
 
-async function sweep(browser: Browser, account: Account | null, path: string, locale: Locale) {
+async function sweep(browser: Browser, account: Account | null, path: string, locale: Locale, widths = WIDTHS, height = 800) {
   const context = account ? await fx.signedInContext(browser, account) : await browser.newContext();
   await context.addCookies([{ name: "bh-locale", value: locale, url: fx.origin }]);
   const page = await context.newPage();
   await fakeGoogle(page);
-  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.setViewportSize({ width: 1280, height });
   await page.goto(fx.origin + path);
   assert.equal(await page.evaluate(() => document.documentElement.lang), locale);
   await page.evaluate(() => document.fonts.ready);
   assert.ok(await page.evaluate(() => document.fonts.check("650 14px Geist")), "Geist must be loaded before measuring");
   const layouts = new Map<number, Layout>();
-  for (const width of WIDTHS) {
-    await page.setViewportSize({ width, height: 800 });
-    layouts.set(width, await readLayout(page));
+  for (const width of widths) {
+    await page.setViewportSize({ width, height });
+    layouts.set(width, { ...await readLayout(page), scrollbar: await page.evaluate(() => window.innerWidth - document.documentElement.clientWidth) });
   }
   await context.close();
   return layouts;
@@ -125,24 +125,21 @@ test("HERO-7: the shared header places English and Spanish alike at every width"
   }
 });
 
-test("HERO-7: a classic scrollbar does not move the header links off their row", { timeout: 120_000 }, async (t) => {
+// The page is 15 px narrower than the viewport that a media query reads. Around each member threshold (848 and
+// 1222 px of header) the layout must follow the header's own width, in both languages alike.
+test("HERO-7: with a classic scrollbar the rows follow the header's own width", { timeout: 120_000 }, async (t) => {
   const browser = await launchTestBrowser(t, { scrollbars: true });
   const member = await fx.account("header-scrollbar");
-  for (const locale of ["en", "es-CR"] as const) {
-    const context = await fx.signedInContext(browser, member);
-    await context.addCookies([{ name: "bh-locale", value: locale, url: fx.origin }]);
-    const page = await context.newPage();
-    await fakeGoogle(page);
-    await page.setViewportSize({ width: 1290, height: 500 });
-    await page.goto(fx.origin + "/settings");
-    await page.evaluate(() => document.fonts.ready);
-    assert.ok(await page.evaluate(() => window.innerWidth - document.documentElement.clientWidth) >= 10, "the page shows a classic scrollbar");
-    for (const width of [912, 930, 1240, 1286, 1300, 1320]) {
-      await page.setViewportSize({ width, height: 500 });
-      const layout = await readLayout(page);
-      assert.deepEqual(layout.problems, [], `${locale} at ${width}px with a scrollbar`);
-      assert.equal(new Set(layout.items.map(({ top }) => top)).size, layout.mode === "grid" ? 2 : 1, `${locale} at ${width}px with a scrollbar`);
-    }
-    await context.close();
+  const widths = Array.from({ length: (1400 - 860) / 2 + 1 }, (_, index) => 860 + index * 2);
+  const [english, spanish] = [await sweep(browser, member, "/settings", "en", widths, 400),
+    await sweep(browser, member, "/settings", "es-CR", widths, 400)];
+  for (const width of widths) {
+    const en = english.get(width)!, es = spanish.get(width)!;
+    const where = `member settings at ${width}px with a scrollbar`;
+    assert.ok(en.scrollbar! >= 10 && es.scrollbar! >= 10, `${where}: the page shows a classic scrollbar`);
+    assert.deepEqual([...en.problems, ...es.problems], [], where);
+    assert.equal(en.mode, en.content >= 1222 ? "row" : en.content >= 848 ? "line" : "grid", `${where}: ${en.content}px of header`);
+    assert.equal(es.mode, en.mode, `${where}: layout`);
+    assert.deepEqual(es.items.map(({ top }) => top), en.items.map(({ top }) => top), `${where}: link rows`);
   }
 });
