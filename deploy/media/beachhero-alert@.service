@@ -2,7 +2,7 @@
 # Emails the operator that the job failed: its name and the time, nothing else. At most one mail per job
 # every six hours. Uses the app's SMTP settings, so it works only where app.env is installed.
 [Unit]
-Description=BeachHero alert for %I
+Description=BeachHero alert for %i
 
 [Service]
 Type=oneshot
@@ -16,7 +16,7 @@ RuntimeDirectory=beachhero-alert
 RuntimeDirectoryPreserve=yes
 RuntimeDirectoryMode=0700
 WorkingDirectory=/opt/beachhero/current/apps/web
-ExecStart=/usr/local/bin/node --experimental-strip-types scripts/alert-mail.mts %I
+ExecStart=/usr/local/bin/node --experimental-strip-types scripts/alert-mail.mts %i
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

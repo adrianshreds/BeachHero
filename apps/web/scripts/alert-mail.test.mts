@@ -72,8 +72,24 @@ test("the failing jobs start the alert, and the alert unit is hardened and never
   }
   const alert = unit("beachhero-alert@.service");
   assert.match(alert, /^Environment=BEACHHERO_ALERT_EMAIL=hello@beachhero\.app$/m);
-  assert.match(alert, /^ExecStart=\/usr\/local\/bin\/node --experimental-strip-types scripts\/alert-mail\.mts %I$/m);
+  assert.match(alert, /^ExecStart=\/usr\/local\/bin\/node --experimental-strip-types scripts\/alert-mail\.mts %i$/m);
+  // %i is the instance name as written; %I would unescape every "-" to "/" and the name would be refused.
+  assert.doesNotMatch(alert, /%I/, "the instance must be passed as %i, not unescaped");
   assert.match(alert, /^User=beachhero$/m);
   assert.match(alert, /^NoNewPrivileges=yes$/m);
   assert.doesNotMatch(alert, /^OnFailure=/m, "a failing alert must not start itself again");
+});
+
+test("the name systemd passes (%n of the failed job, as the instance) is accepted, and its unescaped form is not", async () => {
+  const jobs = ["beachhero-media-space.service", "beachhero-media-sweep.service", "beachhero-draft-expiry.service", "deploy", "test-alert"];
+  for (const job of jobs) {
+    // OnFailure=beachhero-alert@%n.service starts beachhero-alert@<job>.service; %i is <job>.
+    assert.equal(await sendAlert(`${job}-unit`, { env: env(), stateDir: dir, now: new Date("2032-01-01T00:00:00Z") }), "sent");
+    assert.equal(await sendAlert(job, { env: env(), stateDir: dir, now: new Date("2032-01-02T00:00:00Z") }), "sent", `${job} is a valid instance name`);
+    // What %I would have produced: "-" turned into "/".
+    const unescaped = spawnSync("systemd-escape", ["--unescape", job], { encoding: "utf8" });
+    if (unescaped.status === 0 && unescaped.stdout.trim().includes("/")) {
+      await assert.rejects(sendAlert(unescaped.stdout.trim(), { env: env(), stateDir: dir }), /not valid/);
+    }
+  }
 });
