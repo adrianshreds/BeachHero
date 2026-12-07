@@ -54,7 +54,7 @@ export async function startStack({ authSchema = true }: { authSchema?: boolean }
   process.env.APP_ORIGIN ??= "http://127.0.0.1:38400";
 
   const sql = createFixtureSql(postgres.adminUrl);
-  const operator = new pg.Pool({ connectionString: postgres.adminUrl, max: 2 });
+  const operator = new pg.Pool({ connectionString: postgres.adminUrl, max: 8 });
   const { createDb } = await import("../../src/lib/db/client.ts");
   const { appPool, closeAppPool } = await import("../../src/lib/db/pool.ts");
   const { createObjectStore } = await import("../../src/lib/storage/object-store.ts");

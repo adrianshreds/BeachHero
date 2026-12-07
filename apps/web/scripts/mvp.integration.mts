@@ -1,82 +1,60 @@
-// End-to-end lifecycle against a real (local) Supabase: Auth, Postgres/RLS and
-// Storage, plus the app's HTTP routes when APP_URL is set.
-// Synthetic users and synthetic media only (a 3 s test-pattern H.264 clip and a
-// test-pattern JPEG, generated with ffmpeg); everything created here is deleted
-// at the end through the same account cleanup operators use.
+// End-to-end lifecycle on a disposable plain PostgreSQL with local files and the real app: Better Auth sessions,
+// Postgres policies, the file store, and the app's HTTP routes.
+// Synthetic users and synthetic media only (a 3 s test-pattern H.264 clip and a test-pattern JPEG);
+// everything created here is deleted at the end through the same account cleanup operators use.
 //
-// Env: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
-//      SUPABASE_SERVICE_ROLE_KEY (test setup/cleanup only),
-//      SUPABASE_DB_URL (local psql fixture setup), APP_URL (optional),
-//      SUPABASE_MEDIA_READER_EMAIL, SUPABASE_MEDIA_READER_PASSWORD,
-//      REQUIRE_FFPROBE=1 to fail instead of skip when ffprobe/ffmpeg are missing.
-// The Supabase and app URLs must be HTTP loopback origins.
+// Needs Docker (postgres:17), psql, a production build (`npm run build`), and ffmpeg/ffprobe
+// (REQUIRE_FFPROBE=1 to fail instead of skip when they are missing).
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { Pool } from "pg";
-import { betterAuthDatabaseUrl } from "../src/lib/loopback-policy.ts";
 import { takeDatabaseAuthBudget } from "../src/lib/better-auth/auth-budget.ts";
-import { createServerClient } from "@supabase/ssr";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { deleteMediaFlow } from "../src/lib/media/delete.ts";
 import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
-import { signInFixtureByEmail } from "./lib/email-auth.mts";
-import { createOriginFetch, loopbackOrigin, pinnedFetch, resolveOnOrigin } from "./lib/integration-url-policy.mts";
-import { readClipRevision, type StoredClip } from "../src/lib/media/clip-storage-revision.ts";
-import { fixtureUpload, publishRenditionFixture } from "./lib/published-rendition-fixture.mts";
-import { verifyClipFixture } from "./lib/verified-clip-fixture.mts";
-import { createFixtureSql } from "./lib/lifecycle-fixture-sql.mts";
-import { createBetterAuthSessionFixture } from "./lib/better-auth-session-fixture.mts";
+import { createFixtures } from "./lib/fixtures.mts";
+import { createOriginFetch, resolveOnOrigin } from "./lib/integration-url-policy.mts";
+import { openSuite } from "./lib/suite.mts";
 
-const url = loopbackOrigin(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "", "NEXT_PUBLIC_SUPABASE_URL");
-const configuredApp = process.env.APP_URL;
-const appUrl = configuredApp ? loopbackOrigin(configuredApp, "APP_URL") : "";
-const fixtureSql = createFixtureSql(process.env.SUPABASE_DB_URL ?? "");
-const betterAuthFixtures = appUrl && process.env.BEACHHERO_AUTH_DB_URL
-  ? await createBetterAuthSessionFixture(appUrl, fixtureSql)
-  : null;
-const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
-const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-if (!anonKey || !serviceKey) throw new Error("Supabase keys are required for the integration test");
-
-const backendFetch = pinnedFetch(url);
-const opts = {
-  auth: { persistSession: false, autoRefreshToken: false },
-  global: { fetch: backendFetch },
-};
-const admin = createClient(url, serviceKey, opts);
-const anon = createClient(url, anonKey, opts);
-const mediaReader = createClient(url, anonKey, opts);
+let suite: Awaited<ReturnType<typeof openSuite>>;
+let appUrl = "";
+let fixtureSql: (sql: string, values: Record<string, string>) => string;
+let anon: Client;
+let admin: Client;
+let mediaReader: Client;
+let fixtures: ReturnType<typeof createFixtures>;
 const run = randomUUID().slice(0, 8);
 const BEACH = "pavones";
 const DATE = "2026-11-21";
 
-type Actor = { id: string; client: SupabaseClient };
+type Client = ReturnType<typeof import("./lib/stack.mts").startStack> extends Promise<infer S> ? S["client"] extends { anon: () => infer C } ? C : never : never;
+type Actor = { id: string; subject: string; client: Client; cookie: string };
 const actors: Record<string, Actor> = {};
+const cookies = new WeakMap<object, string>();
 
 async function makeUser(name: string): Promise<Actor> {
-  const email = `${name}-${run}@example.test`;
-  const { data, error } = await admin.auth.admin.createUser({ email, email_confirm: true });
-  if (error || !data.user) throw error ?? new Error("createUser failed");
-  const client = createClient(url, anonKey, opts);
-  const actor = { id: data.user.id, client };
+  const made = await suite.account(name, { moderator: name === "moderator" });
+  const actor = { id: made.id, subject: made.subject, client: made.client, cookie: made.cookie };
+  cookies.set(actor.client, actor.cookie);
   actors[name] = actor;
-  await signInFixtureByEmail(admin, client, email);
   return actor;
 }
+/** The delete and hide flows for one client: its role for the database calls, the shared file store. */
+const flowsOf = (client: Client) => ({ rpc: (fn: string, args: Record<string, unknown>) => client.rpc(fn, args), store: suite.stack.store });
+const sessionCookie = async (client: Client) => cookies.get(client) as string;
+const fixtureUpload = (owner: string, path: string, bytes: Buffer, type: string) => fixtures.fixtureUpload(owner, path, bytes, type);
+const verifyClipFixture = (sql: unknown, publisher: unknown, owner: string, media: string) => fixtures.verifyClipFixture(sql, publisher, owner, media);
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
 const photo = { id: randomUUID(), bytes: fixture("synthetic-photo.jpg"), type: "image/jpeg", ext: "jpg" };
 const clip = { id: randomUUID(), bytes: fixture("synthetic-clip.mp4"), type: "video/mp4", ext: "mp4" };
-type PreparedFixture = NonNullable<Awaited<ReturnType<typeof publishRenditionFixture>>>;
+type PreparedFixture = NonNullable<Awaited<ReturnType<ReturnType<typeof createFixtures>["publishRenditionFixture"]>>>;
 const publicCopies = new Map<string, PreparedFixture>();
 async function prepare(actor: Actor, media: string) {
-  const result = await publishRenditionFixture(actor.client, actor.id, media);
+  const result = await fixtures.publishRenditionFixture(actor.client, actor.id, media);
   assert.ok(result);
   publicCopies.set(media, result);
   return result;
@@ -115,53 +93,27 @@ const path = (m: { id: string; ext: string }) => `${actors.photographer.id}/${m.
 // Where a completed moderator hide moves the bytes.
 const hiddenPath = (m: { id: string; ext: string }) => `${actors.photographer.id}/${m.id}.hidden.${m.ext}`;
 
-async function sessionCookie(client: SupabaseClient) {
-  const session = (await client.auth.getSession()).data.session;
-  assert.ok(session);
-  if (betterAuthFixtures) {
-    assert.ok(session.user.email);
-    return betterAuthFixtures.cookie(session.user.id, session.user.email);
-  }
-  const cookies = new Map<string, string>();
-  const ssr = createServerClient(url, anonKey, {
-    global: { fetch: backendFetch },
-    cookies: {
-      getAll: () => [...cookies].map(([name, value]) => ({ name, value })),
-      setAll: (updates) => { for (const { name, value } of updates) cookies.set(name, value); },
-    },
-  });
-  const installed = await ssr.auth.setSession(session);
-  assert.equal(installed.error, null, installed.error?.message);
-  return [...cookies].map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join("; ");
-}
-
 before(async () => {
-  const email = process.env.SUPABASE_MEDIA_READER_EMAIL;
-  const password = process.env.SUPABASE_MEDIA_READER_PASSWORD;
-  assert.ok(email && password, "Provision the local media reader fixture before running lifecycle tests");
-  const reader = await mediaReader.auth.signInWithPassword({ email, password });
-  assert.ifError(reader.error);
-  assert.equal(reader.data.user?.role, "beachhero_media_reader");
+  suite = await openSuite();
+  appUrl = suite.app;
+  fixtureSql = suite.fixtureSql;
+  fixtures = createFixtures(suite.stack);
+  anon = suite.guest;
+  admin = suite.admin;
+  mediaReader = suite.stack.client.reader();
   for (const name of ["photographer", "other", "viewer", "moderator"]) await makeUser(name);
-  const id = actors.moderator.id;
-  const updated = fixtureSql("update public.profiles set is_moderator = true where id = :'id' returning id;", { id });
-  assert.equal(updated, id, "the fixture database must match the local Supabase API");
 });
 
 after(async () => {
   const failures: string[] = [];
-  try {
-    await betterAuthFixtures?.close();
-  } catch {
-    failures.push("Better Auth fixture cleanup failed");
-  }
   for (const [name, actor] of Object.entries(actors)) {
     try {
-      await deleteAccountAndMedia(admin, actor.id);
+      await deleteAccountAndMedia(suite.stack.operator, suite.stack.store, actor.id);
     } catch (e) {
       failures.push(`${name}: ${(e as Error).message}`);
     }
   }
+  await suite?.close();
   if (failures.length) throw new Error(`cleanup failed: ${failures.join("; ")}`);
 });
 
@@ -235,45 +187,21 @@ test("TES-1: publish happens once even with concurrent retries", async () => {
   assert.equal(row.data?.byte_size, clip.bytes.length);
 });
 
-test("HERO-1: a same-size ordinary replacement needs a new exact-revision measurement", { skip: !mediaTools }, async (t) => {
+test("HERO-1: stored originals are immutable, so a same-path replacement is refused and measured evidence cannot go stale", async () => {
   const photographer = actors.photographer;
   const id = randomUUID();
   const relative = `${photographer.id}/${id}.mp4`;
-  const dir = mkdtempSync(join(tmpdir(), "beachhero-clip-revision-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const source = new URL("./fixtures/synthetic-clip.mp4", import.meta.url);
-  const [original, replacement] = ["old", "new"].map((label) => {
-    const output = join(dir, `${label}.mp4`);
-    const result = spawnSync("ffmpeg", ["-v", "error", "-i", source.pathname, "-map", "0", "-c", "copy",
-      "-metadata", `comment=synthetic ${label} version`, output], { timeout: 10_000, env: mediaToolEnv });
-    assert.equal(result.status, 0);
-    return readFileSync(output);
-  });
-  assert.equal(original.length, replacement.length);
-  assert.notDeepEqual(original, replacement);
   assert.ifError((await photographer.client.from("media").insert({
     id, kind: "clip", content_type: clip.type, storage_path: relative, beach_id: BEACH, captured_on: "2000-01-01",
   })).error);
-  assert.ifError((await fixtureUpload(photographer.id, relative, original, clip.type)).error);
-  const revision = () => JSON.parse(fixtureSql(
-    "select row_to_json(o) from beachhero_private.clip_object_for_verification(:'owner', :'media') o;",
-    { owner: photographer.id, media: id },
-  )) as StoredClip;
-  const before = revision();
-  const { data: { session } } = await photographer.client.auth.getSession();
-  assert.ok(session);
-  const read = (object: StoredClip) => readClipRevision(url, anonKey, session.access_token, object, AbortSignal.timeout(10_000));
-  assert.deepEqual(await read(before), original);
+  assert.ifError((await fixtureUpload(photographer.id, relative, clip.bytes, clip.type)).error);
+  // The same path cannot be written again, with or without upsert, by the owner or by the operator.
+  assert.notEqual((await fixtureUpload(photographer.id, relative, randomBytes(clip.bytes.length), clip.type)).error, null);
+  assert.notEqual((await admin.storage.from("media").upload(relative, randomBytes(clip.bytes.length), { contentType: clip.type })).error, null);
+  assert.notEqual((await admin.storage.from("media").upload(relative, randomBytes(10), { contentType: clip.type, upsert: true })).error, null);
   await verifyClipFixture(fixtureSql, photographer.client, photographer.id, id);
-
-  assert.ifError((await admin.storage.from("media").update(relative, replacement, { contentType: clip.type })).error);
-  const after = revision();
-  assert.equal(after.object_size, before.object_size);
-  assert.notEqual(after.object_version, before.object_version);
-  assert.notEqual(after.object_etag, before.object_etag);
-  const previousBytes = await read(before);
-  assert.ok(previousBytes === null || previousBytes.equals(original), "An old-version read may never return replacement bytes");
-  assert.deepEqual(await read(after), replacement);
+  const stored = await admin.storage.from("media").download(relative);
+  assert.deepEqual(Buffer.from(await stored.data!.arrayBuffer()), clip.bytes);
   assert.equal((await photographer.client.rpc("publish_media", { p_media_id: id })).error?.code, "BH001");
   await prepare(photographer, id);
 });
@@ -332,7 +260,7 @@ test("HERO-3: only the scoped reader can download published bytes directly", asy
   assert.deepEqual(Buffer.from(await allowed.data!.arrayBuffer()), copy.bytes);
 });
 
-test("TES-2: app gallery, wrong date/beach, detail and clip playback/seek over HTTP", { skip: !appUrl && "APP_URL not set" }, async () => {
+test("TES-2: app gallery, wrong date/beach, detail and clip playback/seek over HTTP", async () => {
   const gallery = await fetch(`${appUrl}/gallery?beach=${BEACH}&date=${DATE}`);
   assert.equal(gallery.status, 200);
   const html = await gallery.text();
@@ -390,7 +318,7 @@ test("TES-2: app gallery, wrong date/beach, detail and clip playback/seek over H
 
 test(
   "TES-2: real playback and seek through the app's media route (ffprobe/ffmpeg)",
-  { skip: (!appUrl && "APP_URL not set") || (!mediaTools && !requireTools && "ffprobe/ffmpeg not installed") },
+  { skip: !mediaTools && !requireTools && "ffprobe/ffmpeg not installed" },
   async () => {
     const clipInfo = ffprobe(`${appUrl}/api/media/${clip.id}`);
     const video = clipInfo.streams.find((st) => st.codec_type === "video");
@@ -457,7 +385,7 @@ test("TES-3: reports need a signed-in viewer and are one per viewer", async () =
 test("TES-3: only moderators hide, with a reason, idempotently, and the original Storage path is cleared", async () => {
   const notMod = await actors.viewer.client.rpc("hide_media", { p_media_id: photo.id, p_reason: "Synthetic" });
   assert.equal(notMod.error?.code, "42501");
-  assert.deepEqual(await hideMediaFlow(actors.viewer.client, photo.id, "Synthetic"), {
+  assert.deepEqual(await hideMediaFlow(flowsOf(actors.viewer.client), photo.id, "Synthetic"), {
     ok: false,
     stage: "hide",
     code: "forbidden",
@@ -466,8 +394,8 @@ test("TES-3: only moderators hide, with a reason, idempotently, and the original
   const noReason = await m.rpc("hide_media", { p_media_id: photo.id, p_reason: " " });
   assert.equal(noReason.error?.code, "22023");
 
-  assert.deepEqual(await hideMediaFlow(m, photo.id, "Synthetic: not a surf photo"), { ok: true, result: "hidden" });
-  assert.deepEqual(await hideMediaFlow(m, photo.id, "Synthetic: not a surf photo"), {
+  assert.deepEqual(await hideMediaFlow(flowsOf(m), photo.id, "Synthetic: not a surf photo"), { ok: true, result: "hidden" });
+  assert.deepEqual(await hideMediaFlow(flowsOf(m), photo.id, "Synthetic: not a surf photo"), {
     ok: true,
     result: "already_hidden",
   });
@@ -572,7 +500,7 @@ test("Owner deletes their hidden photo; a failed Storage step is recoverable and
   assert.equal((await p.rpc("finish_media_deletion", { p_media_id: photo.id })).error?.code, "55000");
 
   // The owner's retry runs the full flow and only then reports success.
-  assert.deepEqual(await deleteMediaFlow(p, photo.id), { ok: true, result: "deleted" });
+  assert.deepEqual(await deleteMediaFlow(flowsOf(p), photo.id), { ok: true, result: "deleted" });
   for (const target of [path(photo), hiddenPath(photo)]) {
     const bytes = await admin.storage.from("media").download(target);
     assert.notEqual(bytes.error, null, "stored file must be gone");
@@ -580,7 +508,7 @@ test("Owner deletes their hidden photo; a failed Storage step is recoverable and
   const deletedRow = await p.from("media").select("id").eq("id", photo.id);
   assert.equal(deletedRow.error, null, deletedRow.error?.message);
   assert.deepEqual(deletedRow.data, []);
-  assert.deepEqual(await deleteMediaFlow(p, photo.id), { ok: true, result: "already_deleted" });
+  assert.deepEqual(await deleteMediaFlow(flowsOf(p), photo.id), { ok: true, result: "already_deleted" });
 
   // The moderation audit outlives the media.
   const log = await m.from("moderation_actions").select("action, media_owner_id").eq("media_id", photo.id);
@@ -590,7 +518,7 @@ test("Owner deletes their hidden photo; a failed Storage step is recoverable and
 
 test("Owner deletes their published clip through the full flow", async () => {
   const p = actors.photographer.client;
-  assert.deepEqual(await deleteMediaFlow(p, clip.id), { ok: true, result: "deleted" });
+  assert.deepEqual(await deleteMediaFlow(flowsOf(p), clip.id), { ok: true, result: "deleted" });
   const bytes = await admin.storage.from("media").download(path(clip));
   assert.notEqual(bytes.error, null);
   assert.deepEqual((await anon.from("media").select("id").eq("id", clip.id)).data, []);
@@ -621,45 +549,35 @@ test("Account cleanup removes an owner with hidden media, keeps the audit", asyn
   assert.equal(hide.data, "hidden");
 
   // Deleting the account directly is refused while it owns media, so bytes can't be orphaned.
-  const direct = await admin.auth.admin.deleteUser(leaver.id);
-  assert.notEqual(direct.error, null, "account with media must not be deletable directly");
+  const direct = await suite.stack.operator.query("delete from beachhero_private.accounts where id = $1", [leaver.id]).then(() => null, (error: Error) => error);
+  assert.notEqual(direct, null, "account with media must not be deletable directly");
   const fields = await admin.from("media").select("storage_path").eq("owner_id", leaver.id);
   assert.equal(fields.error, null, fields.error?.message);
   assert.deepEqual(fields.data, [{ storage_path: itemPath }]);
 
   const unmarked = await admin.rpc("finish_account_media_deletion", { p_user_id: leaver.id });
   assert.equal(unmarked.error?.code, "55000");
-  const startedSetup = await leaver.client.rpc("begin_password_setup");
-  assert.ifError(startedSetup.error);
-  assert.equal(startedSetup.data, true);
-
   const marked = await admin.rpc("begin_account_deletion", { p_user_id: leaver.id });
   assert.equal(marked.data, 1, marked.error?.message);
   for (const rpc of ["begin_media_deletion", "finish_media_deletion"]) {
     assert.equal((await leaver.client.rpc(rpc, { p_media_id: item.id })).error?.code, "42501");
   }
-  for (const rpc of ["begin_password_setup", "finish_password_setup"]) {
-    const setup = await leaver.client.rpc(rpc);
-    assert.ifError(setup.error);
-    assert.equal(setup.data, false);
-  }
-
   const hasFile = await admin.rpc("finish_account_media_deletion", { p_user_id: leaver.id });
   assert.equal(hasFile.error?.code, "55000");
   assert.match(hasFile.error?.message ?? "", /files remain/);
 
-  const report = await deleteAccountAndMedia(admin, leaver.id);
+  const report = await deleteAccountAndMedia(suite.stack.operator, suite.stack.store, leaver.id);
   assert.equal(report.mediaRows, 1);
-  assert.equal(report.userDeleted, true);
+  assert.equal(report.accountDeleted, true);
   assert.deepEqual((await admin.from("media").select("storage_path").eq("owner_id", leaver.id)).data, []);
   assert.deepEqual((await admin.storage.from("media").list(leaver.id)).data ?? [], []);
-  const gone = await admin.auth.admin.getUserById(leaver.id);
-  assert.notEqual(gone.error, null, "auth user must be gone");
+  const gone = await suite.stack.operator.query('select 1 from better_auth."user" where id = $1', [leaver.subject]);
+  assert.equal(gone.rowCount, 0, "the sign-in user must be gone");
   const log = await actors.moderator.client.from("moderation_actions").select("media_owner_id").eq("media_id", item.id);
   assert.deepEqual(log.data, [{ media_owner_id: leaver.id }]);
 
   // Re-running the cleanup is harmless.
-  const again = await deleteAccountAndMedia(admin, leaver.id);
+  const again = await deleteAccountAndMedia(suite.stack.operator, suite.stack.store, leaver.id);
   assert.equal(again.mediaRows, 0);
   delete actors.leaver;
 });
@@ -726,7 +644,7 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
     cleanupStarted = true;
     let cleanupError: string | null = null;
     try {
-      await deleteAccountAndMedia(admin, racer.id);
+      await deleteAccountAndMedia(suite.stack.operator, suite.stack.store, racer.id);
     } catch (e) {
       cleanupError = (e as Error).message;
     } finally {
@@ -738,10 +656,12 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
     // Settled state for the deleted owner.
     const rows = (await admin.from("media").select("storage_path").eq("owner_id", racer.id)).data?.length ?? -1;
     const files = (await admin.storage.from("media").list(racer.id, { limit: 1000 })).data?.length ?? -1;
-    // Gone means Auth answers exactly 404 user_not_found, not any error.
-    const lookup = await admin.auth.admin.getUserById(racer.id);
-    const auth = lookup.error ? `${lookup.error.status}/${lookup.error.code}` : lookup.data.user ? "present" : "no_user_no_error";
-    const userGone = auth === "404/user_not_found";
+    // Gone means the sign-in user and the canonical account are both removed.
+    const lookup = await suite.stack.operator.query(
+      'select (select count(*) from better_auth."user" where id = $1)::int as users, (select count(*) from beachhero_private.accounts where id = $2)::int as accounts',
+      [racer.subject, racer.id]);
+    const auth = JSON.stringify(lookup.rows[0]);
+    const userGone = lookup.rows[0].users === 0 && lookup.rows[0].accounts === 0;
     const summary = { round, delay, cleanupError, rows, files, auth, overlapped, outcomes: tally(outcomes) };
     t.diagnostic(JSON.stringify(summary));
     if (overlapped === 0 || cleanupError || rows !== 0 || files !== 0 || !userGone || outcomes.some((o) => o === "after:published")) {
@@ -769,7 +689,7 @@ test("TES-3: account cleanup racing the owner's own uploads settles to zero; ano
   assert.deepEqual(problems, [], "every round must overlap uploads and settle to zero rows, zero files and no auth user, with one cleanup call");
 });
 
-test("HERO-3: the moderator can find and finish hides across the live queue", { skip: !appUrl }, async () => {
+test("HERO-3: the moderator can find and finish hides across the live queue", async () => {
   const owner = actors.photographer;
   const moderator = actors.moderator.client;
   const batchTime = "2026-11-21T10:00:00.123456Z";
@@ -842,7 +762,7 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
   for (const path of ["/mod", `/media/${tied[49]}`]) {
     const pending = await moderatorFetch(new URL(`${path}?mod=revoke_pending`, appUrl));
     assert.equal(pending.status, 200);
-    assert.match(await pending.text(), /Earlier Storage links may still work while the file is at its original path\./);
+    assert.match(await pending.text(), /Its files have not all moved to quarantine yet\./);
   }
 
   let page = new URL("/mod", appUrl);
@@ -878,7 +798,7 @@ test("HERO-3: the moderator can find and finish hides across the live queue", { 
     assert.equal(target.searchParams.get("mod"), "revoked");
     assert.equal(target.searchParams.get("before"), page.searchParams.get("before"));
     const after = await (await moderatorFetch(target)).text();
-    assert.match(after, /Original storage path cleared\. Earlier Storage links may still work from cache\./);
+    assert.match(after, /Files moved to quarantine\. A transfer that was already running may finish within 15 minutes\./);
     assert.ok(!after.includes(`name="media_id" value="${id}"`), "finished hide still has a retry form");
     const row = { data: storedPaths(id) };
     const destination = hiddenPath({ id, ext: "jpg" });
@@ -909,9 +829,8 @@ function tally(xs: string[]): Record<string, number> {
 }
 
 test("HERO-1: client allowance precedes shared budgets and rolls over independently",
-  { skip: !betterAuthFixtures }, async (t) => {
-    const url = betterAuthDatabaseUrl(process.env.BEACHHERO_AUTH_DB_URL ?? "");
-    const budget = new Pool({ connectionString: url.href, options: "-c search_path=pg_temp,better_auth", max: 1 });
+  async (t) => {
+    const budget = new Pool({ connectionString: suite.stack.authUrl, options: "-c search_path=pg_temp,better_auth", max: 1 });
     t.after(() => budget.end());
     await budget.query("create temporary table auth_budget (like better_auth.auth_budget including all)");
     const start = new Date("2030-01-01T00:00:00Z");
@@ -959,7 +878,7 @@ test("HERO-1: client allowance precedes shared budgets and rolls over independen
     assert.ok(await takeDatabaseAuthBudget(budget, "password", "unused", "a", at(1_455)));
   });
 
-test("HERO-2: restricted captures cannot be downloaded as attachments", { skip: !appUrl }, async (t) => {
+test("HERO-2: restricted captures cannot be downloaded as attachments", async (t) => {
   const appFetch = createOriginFetch(appUrl);
   const owner = actors.photographer.client;
   const moderator = actors.moderator.client;
@@ -1003,7 +922,7 @@ test("HERO-2: restricted captures cannot be downloaded as attachments", { skip: 
   await t.test("a moderator can review a hidden capture inline but cannot download it", async () => {
     const id = await uploadDraft();
     await publish(id);
-    assert.deepEqual(await hideMediaFlow(moderator, id, "Synthetic attachment denial"), { ok: true, result: "hidden" });
+    assert.deepEqual(await hideMediaFlow(flowsOf(moderator), id, "Synthetic attachment denial"), { ok: true, result: "hidden" });
     await assertInlinePhoto(id, moderatorHeaders);
     await assertDownloadDenied(id, moderatorHeaders);
   });
@@ -1044,13 +963,13 @@ test("HERO-6: concurrent desired-state retries remain one Shaka and cleanup revo
   }
   await Promise.all(Array.from({ length: 4 }, () => set(reactor, true, 1)));
   await set(other, true, 2);
-  assert.equal((await anon.rpc("set_capture_shaka", { p_media_id: id, p_active: false })).status, 401);
+  assert.ok((await anon.rpc("set_capture_shaka", { p_media_id: id, p_active: false })).error, "a guest cannot react");
   assert.deepEqual((await anon.rpc("capture_shakas", { p_media_id: id })).data, [
     { shaka_count: 2, viewer_has_shaka: false },
   ]);
   await Promise.all(Array.from({ length: 4 }, () => set(reactor, false, 1)));
   await set(reactor, true, 2);
-  await deleteAccountAndMedia(admin, reactor.id);
+  await deleteAccountAndMedia(suite.stack.operator, suite.stack.store, reactor.id);
   delete actors["shaka-reactor"];
   const stale = await reactor.client.rpc("set_capture_shaka", { p_media_id: id, p_active: true });
   assert.ok(stale.error);
@@ -1063,9 +982,7 @@ test("HERO-6: concurrent desired-state retries remain one Shaka and cleanup revo
   assert.deepEqual((await other.client.rpc("set_capture_shaka", { p_media_id: id, p_active: false })).data, []);
 });
 
-test("HERO-9: homepage clip requests retain public visibility for guests, owners, and moderators", {
-  skip: !appUrl && "Requires the disposable app preview",
-}, async () => {
+test("HERO-9: homepage clip requests retain public visibility for guests, owners, and moderators", async () => {
   const owner = actors.photographer;
   const moderator = actors.moderator;
   const fetchApp = createOriginFetch(appUrl);

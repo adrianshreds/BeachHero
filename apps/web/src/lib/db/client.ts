@@ -125,7 +125,9 @@ export function createDb(pool: Pool, actor: Actor): Db {
       abortSignal: (signal) => rpc<T>(fn, args, { ...state, signal }),
       order: (column, { ascending = true } = {}) => {
         if (!IDENTIFIER.test(column)) throw new Error("Invalid column name");
-        return rpc<T>(fn, args, { ...state, order: `"${column}" ${ascending ? "asc" : "desc"}` });
+        // Repeated calls add tie-breakers, as in `.order("a").order("b")`.
+        const term = `"${column}" ${ascending ? "asc" : "desc"}`;
+        return rpc<T>(fn, args, { ...state, order: state.order ? `${state.order}, ${term}` : term });
       },
       maybeSingle: <R = T>() => execute<R>("maybe"),
       single: <R = T>() => execute<R>("single"),
