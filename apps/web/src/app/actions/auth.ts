@@ -9,7 +9,7 @@ import { getLocale } from "@/lib/i18n/server";
 import { betterAuthRuntime, proofSignature, replacePassword, settingsGrantSeconds } from "@/lib/better-auth/config";
 import { logMailFailure, mayReceive } from "@/lib/better-auth/mail";
 import { parseSetCookieHeader, toCookieOptions } from "better-auth/cookies";
-import { CODE_TTL_SECONDS, RESEND_COOLDOWN_SECONDS, normalizeCode, withinResendPause } from "@/lib/better-auth/sign-in-code-core";
+import { LINK_BINDING_SECONDS, RESEND_COOLDOWN_SECONDS, normalizeCode, withinResendPause } from "@/lib/better-auth/sign-in-code-core";
 import { forgetCode, liveEmail, liveFor, tryCode } from "@/lib/better-auth/sign-in-code-store";
 import { clearCode, codeStore, discardSession, readCode, redeemSignIn, writeCode, type CodeKind } from "@/lib/better-auth/sign-in-code";
 import { authSession, currentAccount } from "@/lib/better-auth/viewer";
@@ -51,8 +51,11 @@ async function sendCode(kind: CodeKind, email: string | null, next: string, sett
   // resend sets the value it already had and cannot break the button in an email already received.
   const browser = proofSignature("link-intent", cookieKey);
   const store = await cookies();
+  // These two outlive the code (LINK_BINDING_SECONDS): a button pressed late in this same browser then reaches the
+  // code check and is told the code expired, with its destination kept, instead of being told it is the wrong
+  // browser. They grant nothing once the code is gone: the link still needs this browser's live code row.
   const cookieOptions = { httpOnly: true, secure: appOrigin().startsWith("https:"),
-    sameSite: "lax" as const, path: "/auth/callback", maxAge: CODE_TTL_SECONDS };
+    sameSite: "lax" as const, path: "/auth/callback", maxAge: LINK_BINDING_SECONDS };
   store.set("bh-link-intent", browser, cookieOptions);
   store.set(AUTH_RETURN_COOKIE, next, cookieOptions);
   // A resend with no live code behind it (none was ever stored, or it was used up) has no address to go to.

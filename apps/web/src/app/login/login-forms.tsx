@@ -6,6 +6,7 @@ import {
   differentEmailAction, emailCodeAction, passwordSignInAction, resendCodeAction, verifyCodeAction, type AuthState,
 } from "@/app/actions/auth";
 import { CodeEntry } from "../code-entry";
+import { LoadAlert } from "./load-alert";
 import styles from "../auth-forms.module.css";
 
 const ADDRESS_KEY = "bh-code-address";
@@ -34,7 +35,11 @@ const keptEmail = (raw: string) => (raw ? (JSON.parse(raw) as { email: string })
  * it comes from the code cookie alone (never from the address or from whether a code exists), so the page looks
  * the same for every address and a reload brings the person back to typing the code.
  */
-export function LoginForms({ next, awaitingCode, waitSeconds }: { next: string; awaitingCode: boolean; waitSeconds: number }) {
+export function LoginForms({ next, awaitingCode, waitSeconds, refused }: {
+  next: string; awaitingCode: boolean; waitSeconds: number;
+  /** Why an emailed button sent the person here: opened in another browser (or too late), or a used or expired code. */
+  refused?: "browser" | "link";
+}) {
   const t = useTranslations();
   const [asked, ask, asking] = useActionState<AuthState, FormData>(emailCodeAction, {});
   const [signIn, signInWithPassword, signingIn] = useActionState<AuthState, FormData>(passwordSignInAction, {});
@@ -77,21 +82,44 @@ export function LoginForms({ next, awaitingCode, waitSeconds }: { next: string; 
   }, [inCode, asked, email, keptEntry]);
   // The destination of the code being typed (Settings, for a forgotten password) is put in the address bar, so a
   // reload keeps it: the code typed after a reload, and a resend's new email, land where the request said.
+  // A refused button's message stays in the address bar (through a reload, and back on the address form) until a
+  // request made on this page has moved on to typing a code; a code this browser was already waiting for does not
+  // end it.
+  const requested = asked.step === "code" && asked.at !== dismissed;
   useEffect(() => {
     if (!inCode) return;
     const destination = asked.next ?? next;
     const url = new URL(window.location.href);
-    if (url.searchParams.get("next") === destination) return;
+    if (url.searchParams.get("next") === destination && !(requested && url.searchParams.has("error"))) return;
     url.searchParams.set("next", destination);
+    if (requested) url.searchParams.delete("error");
     window.history.replaceState(window.history.state, "", url);
-  }, [inCode, asked.next, next]);
+  }, [inCode, requested, asked.next, next]);
   const codeError = last === "code" ? asked.error : undefined;
   const forgotError = last === "forgot" ? asked.error : undefined;
   const passwordError = last === "password" ? signIn.error : undefined;
   return (
     <>
+      {/* The button was refused before anything was looked up or used: say how to go on, with no address and no
+          email sent, for the step this browser is on. On the address form, the form sends a new code for this
+          browser when the person asks (the usual limits). If this browser is waiting for a code of its own, that
+          code stays: type it, or start over with "Use a different email" (which drops it, by choice). The message
+          goes once a request made here has moved on to typing a code. One alert element throughout, so it is
+          focused once, when the page loads. */}
+      {refused && asked.step !== "code" ? (
+        refused === "browser" ? (
+          <LoadAlert>
+            <p><strong>{t("linkOtherBrowser")}</strong></p>
+            <ul className={styles.recovery}>
+              <li>{t("linkOtherBrowserBack")}</li>
+              <li>{t(inCode ? "linkOtherBrowserPending" : "linkOtherBrowserFresh")}</li>
+            </ul>
+          </LoadAlert>
+        ) : <LoadAlert><p>{t("expiredLink")}</p></LoadAlert>
+      ) : null}
       {inCode ? (
         <CodeEntry verify={verifyCodeAction} resend={resendCodeAction} next={asked.next ?? next} email={email || kept || undefined}
+          focusOnOpen={!(refused && asked.step !== "code")}
           initialWait={asked.waitSeconds ?? waitSeconds}
           different={
             <form action={async () => {

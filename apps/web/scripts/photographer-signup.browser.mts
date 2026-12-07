@@ -289,7 +289,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   const first = await mailLink(mail, app, email);
   // The link opened elsewhere (a mail app, another device): no intent cookie, so the person is told where to open it.
   await redeem(guest, first.link, "/login?next=%2Fupload&error=browser");
-  await guest.getByRole("alert").filter({ hasText: "Open the page where you asked for the code and type the code there, or request a new one." }).waitFor();
+  await guest.getByRole("alert").filter({ hasText: "This button works only in the browser where you asked for the code, for 5 minutes." }).waitFor();
   const logged = fx.app.logTail();
   assert.match(logged, /\[auth\] sign-in link refused: no-cookie ua=\S+/, "the refusal is logged with a reason and a browser family");
   assert.equal(logged.includes(first.link.searchParams.get("token")!), false, "the log never holds the token");

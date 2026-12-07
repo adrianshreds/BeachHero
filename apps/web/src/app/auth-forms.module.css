@@ -36,3 +36,7 @@
   text-decoration: underline;
   cursor: pointer;
 }
+
+/* A refused button's message on the sign-in page: one line on what happened, then the two ways on. */
+.loadAlert { display: grid; gap: 6px; }
+.recovery { display: grid; gap: 4px; margin: 0; padding-inline-start: 1.25em; }
