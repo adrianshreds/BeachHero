@@ -59,11 +59,13 @@ export function clearedCodeCookies() {
 const SESSION_COOKIES = ["bh-lifecycle.session_token", "__Secure-bh-lifecycle.session_token"];
 
 /**
- * Ends a session Better Auth has just made but that must not be used. Its Next.js hook queued the session cookie
- * on this response the moment the session was made; that cookie is expired here first, which needs no database,
- * so the browser never receives a usable one even if deleting the row then fails.
+ * Ends a provisional session: one Better Auth has just made but that must not be used. Its Next.js hook queued the
+ * session cookie on this response the moment the session was made; that cookie is expired here first, which needs
+ * no database, so the browser never receives a usable one even if deleting the row then fails. With no provisional
+ * session (a refusal before one was made) nothing is touched, so a session the browser already had is kept.
  */
-export async function discardSession(token: string | undefined) {
+export async function discardSession(token: string | undefined, provisional = token !== undefined) {
+  if (!provisional) return;
   try {
     const store = await cookies();
     for (const name of SESSION_COOKIES) {
@@ -91,6 +93,9 @@ export async function redeemSignIn(input: {
   token: string; email: string; subject?: string; headers: Headers;
 }): Promise<Redeemed | null> {
   const { auth, pool } = betterAuthRuntime();
+  // Whether Better Auth has made a session (and queued its cookie) yet, and its token once known. A refusal before
+  // that (a link for someone other than the signed-in person) leaves the browser's own session alone.
+  let provisional = false;
   let made: string | undefined;
   let outcome: Redeemed | null;
   try {
@@ -101,6 +106,7 @@ export async function redeemSignIn(input: {
       }
       const verified = await auth.api.magicLinkVerify({ query: { token: input.token }, headers: input.headers, asResponse: true });
       if (!verified.ok) return null;
+      provisional = true;
       const result = await verified.json();
       if (typeof result.token !== "string") return null;
       made = result.token;
@@ -116,11 +122,11 @@ export async function redeemSignIn(input: {
     });
   } catch (error) {
     // A fault after the session was made (an account check, the settings proof) must not leave it usable.
-    await discardSession(made);
+    await discardSession(made, provisional);
     throw error;
   }
   if (!outcome) {
-    await discardSession(made);
+    await discardSession(made, provisional);
     await pool.query("delete from verification where identifier = $1", [magicLinkIdentifier(input.token)]);
     return null;
   }

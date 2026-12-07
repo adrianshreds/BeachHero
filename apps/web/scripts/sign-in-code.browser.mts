@@ -459,8 +459,18 @@ test("a sign-in code is no use as a settings code, and a second tab signed in as
   await tab.goto(`${app}/settings`);
   await tab.getByRole("heading", { name: "Settings", exact: true }).waitFor();
   assert.equal(await tab.getByRole("form", { name: "Set a password" }).count(), 0, "the settings proof was not granted");
-  // The emailed button behaves the same way for the wrong person.
+  // The emailed button behaves the same way for the wrong person, and the browser's own session is kept: the
+  // refusal comes before any session is made, so the other account is still signed in afterwards.
+  const own = async () => (await context.cookies()).find((cookie) => cookie.name.endsWith("session_token"))?.value;
+  const ownBefore = await own();
+  assert.ok(ownBefore);
   await redeem(tab, settingsMail.link, "/login?next=%2Fsettings&error=link");
+  assert.equal(await own(), ownBefore, "the session cookie is untouched");
+  assert.equal(await sessionsOfOwner(), before, "and no session was made for the owner");
+  await tab.goto(`${app}/settings`);
+  await tab.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+  assert.equal(new URL(tab.url()).pathname, "/settings", "still signed in as the other account");
+  assert.equal((await fx.operator.query(`select count(*)::int n from better_auth.session where "userId" = $1`, [other.subject])).rows[0].n, 1);
 });
 
 test("a password stays available as the second way in: passwords from before the new rule keep working", { timeout: 60_000 }, async (t) => {
@@ -579,6 +589,11 @@ test("the first email was lost (no code row), the page was reloaded: 'Send a new
   await page.goto(`${app}/login?next=%2Fupload`);
   await requestLink(page, email);
   const first = await mailLink(fx.inbox, app, email);
+  // What the tab keeps: the address typed, for as long as the code (five minutes from the request), nothing else.
+  const kept = JSON.parse(await page.evaluate(() => sessionStorage.getItem("bh-code-address") ?? "null"));
+  assert.deepEqual(Object.keys(kept).sort(), ["email", "until"]);
+  assert.equal(kept.email, email);
+  assert.ok(kept.until - Date.now() <= 300_000 && kept.until - Date.now() > 240_000, `kept for ${kept.until - Date.now()} ms`);
   // As if the email had failed: the send is taken back and no row is left for this browser.
   await fx.operator.query("delete from better_auth.sign_in_code where id = (select id from better_auth.sign_in_code order by created_at desc limit 1)");
   await page.reload();
@@ -589,6 +604,19 @@ test("the first email was lost (no code row), the page was reloaded: 'Send a new
   await submitCode(page, second.code);
   await page.waitForURL((url) => url.pathname === "/upload");
   assert.equal(await page.evaluate(() => sessionStorage.length), 0, "nothing is left in the tab once no code is awaited");
+
+  // A kept address that has run out is not used, and is removed.
+  const late = await newMobilePage(browser, VIEWPORT);
+  await late.goto(`${app}/login?next=%2Fupload`);
+  await requestLink(late, `late-${randomUUID()}@example.test`);
+  await late.evaluate(() => {
+    const entry = JSON.parse(sessionStorage.getItem("bh-code-address")!);
+    sessionStorage.setItem("bh-code-address", JSON.stringify({ ...entry, until: Date.now() - 1 }));
+  });
+  await late.reload();
+  await late.getByRole("heading", { name: "Check your email" }).waitFor();
+  assert.equal(await late.locator("input[type=hidden][name=email]").count(), 0, "no address on the page");
+  assert.equal(await late.evaluate(() => sessionStorage.getItem("bh-code-address")), null);
 });
 
 test("Spanish: the code step, its labels and its answers are in es-CR", { timeout: 60_000 }, async (t) => {

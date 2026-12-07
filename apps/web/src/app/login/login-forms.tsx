@@ -11,11 +11,23 @@ import styles from "../auth-forms.module.css";
 const ADDRESS_KEY = "bh-code-address";
 const noSubscription = () => () => {};
 /** This tab's session storage, which a browser may refuse (storage turned off): then nothing is kept. */
+// As long as the code it is for: five minutes (CODE_TTL_SECONDS), counted from the request.
+const KEPT_MS = 5 * 60_000;
 const tab = {
-  get: () => { try { return sessionStorage.getItem(ADDRESS_KEY) ?? ""; } catch { return ""; } },
+  /** The kept entry as stored (a stable string while it is valid), or "" when there is none or it has run out. */
+  get: () => {
+    try {
+      const raw = sessionStorage.getItem(ADDRESS_KEY) ?? "";
+      const entry = raw ? JSON.parse(raw) as { email?: unknown; until?: unknown } : null;
+      if (entry && typeof entry.email === "string" && typeof entry.until === "number" && entry.until > Date.now()) return raw;
+      if (raw) sessionStorage.removeItem(ADDRESS_KEY);
+    } catch { /* storage off, or not an entry of ours */ }
+    return "";
+  },
   set: (value: string) => { try { sessionStorage.setItem(ADDRESS_KEY, value); } catch { /* not kept */ } },
   remove: () => { try { sessionStorage.removeItem(ADDRESS_KEY); } catch { /* nothing kept */ } },
 };
+const keptEmail = (raw: string) => (raw ? (JSON.parse(raw) as { email: string }).email : "");
 
 /**
  * Email code first, a password second. `awaitingCode` is true when this browser asked for a code a moment ago:
@@ -49,19 +61,20 @@ export function LoginForms({ next, awaitingCode, waitSeconds }: { next: string; 
   useEffect(() => { if (dismissed !== null) emailField.current?.focus(); }, [dismissed]);
   // Kept in this tab's session storage (sent nowhere until the person presses "Send a new code"), so that after a
   // reload a resend still has an address when no code row holds one, as when the first email could not be sent.
-  // It is removed when the tab closes, when the person goes back to the address form, and when this page is left
-  // (signed in).
+  // It runs out with the code (five minutes after the request) and is removed when the tab closes, when the
+  // person goes back to the address form, and when this page is left (signed in).
   // Read after hydration only: the server has no tab storage, so the first render matches the server's.
-  const kept = useSyncExternalStore(noSubscription, tab.get, () => "");
+  const keptEntry = useSyncExternalStore(noSubscription, tab.get, () => "");
+  const kept = keptEntry ? keptEmail(keptEntry) : "";
   useEffect(() => {
     if (!inCode) {
       tab.remove();
       return;
     }
-    const address = (asked.step === "code" && email) || kept;
-    if (address) tab.set(address);
+    if (asked.step === "code" && email) tab.set(JSON.stringify({ email, until: (asked.at ?? 0) + KEPT_MS }));
+    else if (keptEntry) tab.set(keptEntry);
     return tab.remove;
-  }, [inCode, asked, email, kept]);
+  }, [inCode, asked, email, keptEntry]);
   // The destination of the code being typed (Settings, for a forgotten password) is put in the address bar, so a
   // reload keeps it: the code typed after a reload, and a resend's new email, land where the request said.
   useEffect(() => {
