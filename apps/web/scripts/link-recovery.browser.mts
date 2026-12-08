@@ -32,9 +32,9 @@ after(async () => { mailSite?.close(); await fx?.stop(); });
 beforeEach(async () => { await fx.operator.query("delete from better_auth.auth_budget where starts_with(bucket, 'mail:client:')"); });
 
 const VIEWPORT = { width: 390, height: 844 };
-const TITLE = "This button works only in the browser where you asked for the code, for 5 minutes.";
-const BACK = "Asked on another device or browser? Go back to that page and type the 8-character code from the email there.";
-const FRESH = "Or enter your email below to get a new code for this browser.";
+const TITLE = "This sign-in link needs the original browser.";
+const BACK = "Enter the code from the email on the page where you requested it.";
+const FRESH = "To sign in here, enter your email below for a new code.";
 const PENDING = "This browser is waiting for a different code: type that one below, or choose “Use a different email” to start over and get a new code here.";
 
 const accountFor = (email: string) => fx.sql(`select i.account_id from beachhero_private.better_auth_identities i
@@ -174,10 +174,10 @@ test("Spanish: the refused button's page says the same in es-CR", { timeout: 60_
   await page.context().addCookies([{ name: "bh-locale", value: "es-CR", url: app }]);
   await page.goto(`${app}/login?next=%2Fupload&error=browser`);
   const alert = page.locator("main").getByRole("alert");
-  await alert.filter({ hasText: "Este botón solo funciona en el navegador donde solicitó el código, durante 5 minutos." }).waitFor();
+  await alert.filter({ hasText: "Este enlace requiere el navegador donde solicitó el código." }).waitFor();
   assert.deepEqual(await alert.getByRole("listitem").allTextContents(), [
-    "¿Lo solicitó en otro dispositivo o navegador? Vuelva a esa página y escriba ahí el código de 8 caracteres del correo.",
-    "O ingrese su correo aquí abajo para recibir un código nuevo para este navegador.",
+    "Escriba el código del correo en la página donde lo solicitó.",
+    "Para iniciar sesión aquí, ingrese su correo abajo y solicite un código nuevo.",
   ]);
   await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "alert");
   // A browser waiting for a code of its own is told to type that one or start over.
