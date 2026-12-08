@@ -201,7 +201,16 @@ rollback() {
       echo "WARNING: $PREV predates HERO-16 (no restore proof): $BH_PROOF and the hooks stay those of $SHA, and restore-guard.sh on refuses (before stopping anything) until the pair is repaired:"
       echo "  deploy a HERO-16 release with 60-deploy.sh, or ./rollback.sh $(basename "$REL") once that release is usable"
     fi
-    systemctl restart beachhero || true; echo "rolled back to $PREV"
+    systemctl restart beachhero || true
+    # a fallback is reported only once the release it switched to answers 200 (same check as the deploy's own health check)
+    if app_healthy; then echo "rolled back to $PREV and healthy"
+    else
+      journalctl -u beachhero -n 30 --no-pager || true
+      echo "ROLLBACK NOT HEALTHY: switched to $PREV but it did not answer 200 (last code $HEALTH_LAST); the site is DOWN. Nothing else was changed."
+      echo "  Next: ./rollback.sh <name of a release that carries $BH_PROOF> (it health-checks and returns if unhealthy), or rerun 60-deploy.sh with a known-good paired release"
+      [ -e /etc/systemd/system/beachhero-alert@.service ] && systemctl start beachhero-alert@deploy.service 2>&1 | tail -2 || true
+      exit 2
+    fi
   else systemctl stop beachhero || true; rm -f $BH_HOME/current; echo "no previous release; app stopped, current link removed"; fi
   journalctl -u beachhero -n 30 --no-pager || true
   # best effort mail to the alert contact through the release's own alert unit (instance "deploy"); never affects the rollback result

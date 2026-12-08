@@ -12,6 +12,16 @@ BH_PORT=${BH_PORT:-3000}
 BH_DB=${BH_DB:-beachhero}
 need_root() { [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }; }
 log() { printf '\n== %s\n' "$*"; }
+# App health as the proxy would ask (proxy.ts answers 403 without a valid ingress key and client IP): 200 within BH_HEALTH_TRIES x 2 s (default 30).
+# Returns 0 when healthy; otherwise 1 with the last HTTP code in HEALTH_LAST. Used by every rollback before it reports success.
+app_healthy() {
+  local key i; key=$(sed -n 's/^BEACHHERO_INGRESS_KEY=//p' $BH_ETC/ingress.env 2>/dev/null); HEALTH_LAST=none
+  for i in $(seq 1 "${BH_HEALTH_TRIES:-30}"); do
+    HEALTH_LAST=$(curl -s -o /dev/null -w '%{http_code}' -H "X-BeachHero-Ingress-Key: $key" -H 'X-BeachHero-Client-IP: 127.0.0.1' -H "Host: $BH_DOMAIN" http://127.0.0.1:$BH_PORT/ || true)
+    [ "$HEALTH_LAST" = 200 ] && return 0; [ "$i" = "${BH_HEALTH_TRIES:-30}" ] || sleep 2
+  done
+  return 1
+}
 
 # HERO-16 recovery interlock. Fixed paths, never taken from the environment (the HERO-16 rehearsal replaces only this block).
 # >>> recovery interlock constants (BEGIN)

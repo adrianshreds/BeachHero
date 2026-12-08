@@ -85,7 +85,7 @@ TAG=bhrb$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 PASS=0; FAIL=0
 cleanup() {
   if [ -n "${KEEP_REHEARSAL:-}" ]; then echo "kept $W (containers $TAG-*)"; return 0; fi
-  for c in FRESH UPG ABORT MATRIX MATRIXL; do docker rm -f "$TAG-$c" >/dev/null 2>&1 || true; done
+  for c in FRESH UPG ABORT MATRIX MATRIXL RH; do docker rm -f "$TAG-$c" >/dev/null 2>&1 || true; done
   rm -rf "$W"
 }
 trap cleanup EXIT
@@ -290,6 +290,8 @@ key=""; for a; do case $a in "X-BeachHero-Ingress-Key: "*) key=${a#*: };; esac; 
 exp=$(sed -n 's/^BEACHHERO_INGRESS_KEY=//p' /etc/beachhero/ingress.env)
 [ -e /var/lib/fakesd/beachhero.service.active ] || { printf 000; exit 7; }
 [ ! -e /var/lib/fakesd/fail-health ] || { printf 500; exit 0; }
+# a broken release: health 500 while that release is current (rollback-health scope)
+[ ! -e /var/lib/fakesd/fail-health-at ] || [ "$(readlink -f /opt/beachhero/current)" != "$(cat /var/lib/fakesd/fail-health-at)" ] || { printf 500; exit 0; }
 if [ -n "$key" ] && [ "$key" = "$exp" ]; then printf 200; else printf 403; fi
 CU
 cat >"$S/sudo" <<'SU'
@@ -793,10 +795,84 @@ finish() {
   if [ -n "$EVIDENCE" ]; then mkdir -p "$EVIDENCE"; echo "${RB_SCOPE:+scope $RB_SCOPE: }$PASS passed, $FAIL failed" >"$EVIDENCE/runbook-rehearsal-summary${RB_SCOPE:+-$RB_SCOPE}.txt"; fi
   [ "$FAIL" = 0 ]
 }
+# ==== SCOPED ROLLBACK HEALTH (RB_SCOPE=rollback-health deploy/recovery/runbook.rehearsal.sh [evidence-dir]) ====
+# A paired fallback F (synthetic, this tree's proof) installed first; then: 60-deploy rollback() reports success only when healthy, and exits 2
+# when the fallback does not answer; rollback.sh <name> returns to the previously current release when the target is unhealthy, and exits 2
+# when neither answers; a migrate failure after the guard install leaves F serving and paired, and the same deploy rerun completes.
+# BH_HEALTH_TRIES=2 only shortens the wait for the unhealthy cases (default 30 x 2 s).
+expect_rc() {   # label, exit code, expected ERE, command...
+  local l=$1 want=$2 e=$3 out r=0; shift 3
+  out=$("$@" 2>&1) || r=$?
+  if [ "$r" = "$want" ] && grep -qE -- "$e" <<<"$out"; then ok "$l: exit $r: $(grep -m1 -oE -- "$e.*" <<<"$out" | cut -c1-170)"
+  else bad "$l: exit $r (want $want): $(tail -8 <<<"$out" | tr '\n' ' ' | cut -c1-700)"; fi
+  LAST_OUT=$out
+}
+rollback_health() {
+  local F=fallbackf000001 RELF RELH dep
+  mkart $F
+  dep() { docker exec -i -e BH_DEPLOY_APPROVED=yes-adrian-approved -e BH_MEDIA_EXPIRY_APPLY_APPROVED=yes-adrian-approved -e BH_HEALTH_TRIES=2 "$C" /root/runbook/60-deploy.sh "/root/art/$1.tar.gz" "$(cat "$W/$1.sum")" "$1"; }
+  rbh() { docker exec -i -e BH_HEALTH_TRIES=2 "$C" /root/runbook/rollback.sh "$@"; }
+  cur() { hsh 'readlink -f /opt/beachhero/current'; }
+  paired() {   # label, release dir: current, proof == release proof, check-candidate paired, pin
+    check "$1" bash -c "[ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $2 ] && docker exec $C cmp -s /usr/local/sbin/beachhero-restore-proof $2/deploy/recovery/restore-proof.sh \
+      && docker exec $C /usr/local/sbin/beachhero-restore-proof check-candidate | grep -q 'candidate paired' && docker exec $C test -e /etc/beachhero/recovery-pin"
+  }
+  mkhost RH; docker cp "$W/$F.tar.gz" "$C:/root/art/$F.tar.gz"
+  expect_ok "rh: LIVE 50-backup.sh layout" "status: ok" on_host /root/live/50-backup.sh
+  old_release
+  expect_ok "rh: first install of the paired fallback F" "deployed and healthy: $F" deploy $F
+  RELF=$(hsh "ls -1d /opt/beachhero/releases/$F-* | tail -1")
+  paired "rh: F current and paired" "$RELF"
+
+  echo "== rh 1: 60-deploy automatic fallback, healthy"
+  fault restart beachhero.service
+  expect_rc "rh 1: candidate restart fails: rollback() to F reports healthy only after the health check" 1 "rolled back to $RELF and healthy" dep $H1
+  check "rh 1: ... app active on F" bash -c "docker exec $C systemctl is-active --quiet beachhero"
+  paired "rh 1: ... F current and paired" "$RELF"
+
+  echo "== rh 2: 60-deploy automatic fallback, F does not come back"
+  hsh 'touch /var/lib/fakesd/fail-health'
+  expect_rc "rh 2: candidate unhealthy (health 500) and F unhealthy after the fallback: ROLLBACK NOT HEALTHY, exit 2, no success line" 2 "ROLLBACK NOT HEALTHY: switched to $RELF .*the site is DOWN" dep $H1
+  grep -q "rolled back to $RELF and healthy" <<<"$LAST_OUT" && bad "rh 2: success line printed" || ok "rh 2: ... no 'healthy' success line"
+  hsh 'rm -f /var/lib/fakesd/fail-health'
+  expect_ok "rh 2: REPAIR as printed: rollback.sh F by name" "rolled back and healthy" rbh "$(basename "$RELF")"
+  paired "rh 2: ... F current and paired" "$RELF"
+
+  echo "== rh 3: explicit rollback.sh to an unhealthy target returns to the previously current release"
+  expect_ok "rh 3: deploy the candidate (fault cleared)" "deployed and healthy: $H1" deploy $H1
+  RELH=$(cur)
+  check "rh 3: named fallback F still available after the candidate deploy (prune keeps current + 2)" bash -c "docker exec $C test -d $RELF"
+  hsh "echo $RELF >/var/lib/fakesd/fail-health-at"
+  expect_rc "rh 3: rollback.sh F while F is broken (health 500 only on F): returns to the candidate and verifies it, exit 1" 1 "RETURNED: $RELH is current again and healthy" rbh "$(basename "$RELF")"
+  grep -q "ROLLBACK TARGET NOT HEALTHY: $RELF" <<<"$LAST_OUT" && ok "rh 3: ... names the unhealthy target" || bad "rh 3: target not named"
+  paired "rh 3: ... candidate current, app paired" "$RELH"
+  check "rh 3: ... app active" bash -c "docker exec $C systemctl is-active --quiet beachhero"
+  hsh 'rm -f /var/lib/fakesd/fail-health-at'
+
+  echo "== rh 4: explicit rollback.sh, target and return both unhealthy"
+  hsh 'touch /var/lib/fakesd/fail-health'
+  expect_rc "rh 4: rollback.sh F with health 500 everywhere: ROLLBACK FAILED, exit 2" 2 "ROLLBACK FAILED: neither $RELF nor the previously current $RELH answered 200 .*current is $RELH" rbh "$(basename "$RELF")"
+  check "rh 4: ... current is the previously current release (not left on the failed target)" bash -c "[ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $RELH ]"
+  hsh 'rm -f /var/lib/fakesd/fail-health'
+  expect_ok "rh 4: REPAIR: rollback.sh F by name" "rolled back and healthy" rbh "$(basename "$RELF")"
+  paired "rh 4: ... F current and paired (installed proof kept)" "$RELF"
+  expect_refused "rh 4: rollback.sh to the pre-HERO-16 release stays refused" "does not carry the installed restore proof" rbh 4070f4f-20261101T000000
+
+  echo "== rh 5: migrate failure after the guard install while F serves"
+  hsh 'cp /root/runbook/migrate.sh /root/migrate.ok; printf "#!/usr/bin/env bash\n. \"\$(dirname \"\$0\")/lib.sh\"; need_root; maint_lock\necho \"migrate \$1 (lab fault: failing)\" >>/var/log/rehearsal-seq.log\necho \"migration 20261212110000 failed (lab fault)\" >&2; exit 1\n" >/root/runbook/migrate.sh; chmod 0755 /root/runbook/migrate.sh'
+  expect_refused "rh 5: deploy the candidate with a failing migrate" "FAILED: migrate \(nothing switched\)" deploy $H2
+  paired "rh 5: ... F still current, and paired with the candidate's installed proof (same proof)" "$RELF"
+  check "rh 5: ... app active, gate open" bash -c "docker exec $C systemctl is-active --quiet beachhero && docker exec $C /usr/local/sbin/beachhero-restore-proof gate-check"
+  hsh 'cp /root/migrate.ok /root/runbook/migrate.sh'
+  expect_ok "rh 5: supported recovery: rerun the same deploy" "deployed and healthy: $H2" deploy $H2
+  paired "rh 5: ... candidate current and paired" "$(cur)"
+  docker rm -f "$C" >/dev/null
+}
 case "${RB_SCOPE:-}" in
   "") ;;
   pause-matrix) pause_matrix; finish; exit $?;;
-  *) echo "unknown RB_SCOPE '$RB_SCOPE' (only: pause-matrix)" >&2; exit 2;;
+  rollback-health) rollback_health; finish; exit $?;;
+  *) echo "unknown RB_SCOPE '$RB_SCOPE' (only: pause-matrix, rollback-health)" >&2; exit 2;;
 esac
 
 echo "== fresh host: candidate 50-backup.sh first install, first deploy, first expiry activation"
