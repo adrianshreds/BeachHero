@@ -90,7 +90,7 @@ async function submitCode(page: Page, code: string, { form = "Check your email",
   return (await answered).status();
 }
 
-test("a typed code during a passing fault: told to try again, nothing used, the try given back; the same code then signs in", { timeout: 90_000 }, async (t) => {
+test("a typed code during a passing fault: told to try again with focus on the message, nothing used, no try counted; the same code then signs in", { timeout: 90_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const email = `retry-code-${randomUUID()}@example.test`;
   forget(t, email);
@@ -108,6 +108,7 @@ test("a typed code during a passing fault: told to try again, nothing used, the 
     assert.equal(await submitCode(page, wrongFor(mail.code)), 200);
     await alert.filter({ hasText: WRONG }).waitFor();
     assert.equal(await field.getAttribute("aria-invalid"), "true");
+    await page.waitForFunction(() => document.activeElement?.getAttribute("name") === "code");
   }
 
   // The right code while the mailbox is locked elsewhere: an ordinary answer (not a server error) that says try again.
@@ -118,7 +119,10 @@ test("a typed code during a passing fault: told to try again, nothing used, the 
   await alert.filter({ hasText: BUSY }).waitFor();
   assert.ok(Date.now() - started >= 3_500, "the app waited for the lock before giving up");
   assert.equal(await field.getAttribute("aria-invalid"), null, "the code typed is not marked wrong");
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("name")), "code", "focus is back in the field");
+  // Focus goes to the message (it is not about what was typed); the field is right before it and still usable.
+  await page.waitForFunction(() => document.activeElement?.id === "code-error" && document.activeElement.getAttribute("role") === "alert");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("name")), "code", "Shift+Tab is back in the field");
   const box = await alert.boundingBox();
   assert.ok(box && box.x >= 0 && box.x + box.width <= VIEWPORT.width && box.y + box.height <= VIEWPORT.height, `the message is on screen: ${JSON.stringify(box)}`);
   assert.equal(where(page), "/login?next=%2Fupload", "still on the code step");
@@ -197,13 +201,13 @@ test("the button during a passing fault, then the typed code from the same email
  * Tab A asks for a code on its way to /upload; tab B of the same browser, on its way to /settings, asks for a new
  * code after the pause. `fail` makes B's email fail (or not), and the test returns A's original email and what B got.
  */
-async function twoTabs(t: TestContext, label: string, fail: "lock" | "mail" | null) {
+async function twoTabs(t: TestContext, label: string, fail: "lock" | "mail" | null, next = "/upload") {
   const app = localUrl("APP_URL");
   const email = `two-tabs-${label}-${randomUUID()}@example.test`;
   forget(t, email);
   const browser = await launchTestBrowser(t);
   const a = await newBrowser(browser);
-  await a.goto(`${app}/login?next=%2Fupload`);
+  await a.goto(`${app}/login?${new URLSearchParams({ next })}`);
   await requestLink(a, email);
   const first = await mailLink(fx.inbox, app, email);
   const b = await a.context().newPage();
@@ -251,6 +255,78 @@ test("a new code asked in another tab that is sent: its button goes to that tab'
   assert.equal(await sessions(email), 1);
 });
 
+test("a long destination the sign-in page accepts stays with the first email after another tab's resend is refused", { timeout: 120_000 }, async (t) => {
+  // Review finding: an accepted 2,091-character internal destination was dropped from the code and the shared
+  // cookie (now /settings from the other tab) decided where the first email led.
+  const accepted = `/gallery?beach=uvita&note=${"x".repeat(2065)}`;
+  assert.equal(accepted.length, 2091);
+  const { email, a, first, sent } = await twoTabs(t, "long", "mail", accepted);
+  assert.equal(fx.inbox.to(email).length, sent, "no new email arrived");
+  const landed = await pressButton(a, first.link);
+  assert.equal(where(landed), accepted, "the first request's own destination, whole");
+  assert.ok(await signedIn(landed));
+  assert.equal(await sessions(email), 1);
+});
+
+/** Waits until a request of the app is queued behind the mailbox lock that `holdMailbox` holds. */
+async function waitingOnLock() {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const { rows: [{ n }] } = await fx.operator.query("select count(*)::int n from pg_locks where locktype = 'advisory' and not granted");
+    if (n > 0) return;
+    await sleep(100);
+  }
+  throw new Error("No sign-in is waiting on the mailbox lock");
+}
+
+for (const misses of [3, 4] as const) {
+  test(`${misses} misses, the right code waiting on the lock, one more miss from another tab: ${misses === 3 ? "the code and its button still work" : "the fifth miss still ends the code"}`, { timeout: 90_000 }, async (t) => {
+    const app = localUrl("APP_URL");
+    const email = `inflight-${misses}-${randomUUID()}@example.test`;
+    forget(t, email);
+    const browser = await launchTestBrowser(t);
+    const a = await newBrowser(browser);
+    await a.goto(`${app}/login?next=%2Fupload`);
+    await requestLink(a, email);
+    const mail = await mailLink(fx.inbox, app, email);
+    const stepA = a.getByRole("form", { name: "Check your email" });
+    for (let miss = 0; miss < misses; miss++) {
+      await submitCode(a, wrongFor(mail.code));
+      await stepA.getByRole("alert").filter({ hasText: WRONG }).waitFor();
+    }
+    // Tab B of the same browser is on the same code step.
+    const b = await a.context().newPage();
+    b.setDefaultTimeout(12_000);
+    await b.goto(`${app}/login?next=%2Fupload`);
+    await b.getByRole("heading", { name: "Check your email" }).waitFor();
+
+    const release = await holdMailbox(t, email);
+    const answerA = submitCode(a, mail.code);
+    await waitingOnLock();
+    assert.equal(await submitCode(b, wrongFor(mail.code)), 200);
+    await b.getByRole("form", { name: "Check your email" }).getByRole("alert").filter({ hasText: WRONG }).waitFor();
+    assert.equal(await answerA, 200);
+    await stepA.getByRole("alert").filter({ hasText: BUSY }).waitFor();
+    await release();
+    assert.equal(await sessions(email), 0);
+
+    if (misses === 3) {
+      // Four actual misses: the code and its button are alive. The button signs in, once.
+      const landed = await pressButton(a, mail.link);
+      assert.equal(where(landed), "/upload");
+      assert.ok(await signedIn(landed));
+      assert.equal(await sessions(email), 1);
+    } else {
+      // Five actual misses end the code and its button, as before.
+      await submitCode(a, mail.code);
+      await stepA.getByRole("alert").filter({ hasText: WRONG }).waitFor();
+      const refused = await pressButton(a, mail.link);
+      assert.equal(new URL(refused.url()).searchParams.get("error"), "link");
+      assert.equal(await signedIn(refused), false);
+      assert.equal(await sessions(email), 0);
+    }
+  });
+}
+
 test("Spanish: the retry message in es-CR, on the button's page and on the code step after switching language", { timeout: 90_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
@@ -276,6 +352,7 @@ test("Spanish: the retry message in es-CR, on the button's page and on the code 
   const spanish = { form: "Revise su correo", label: "Código para ingresar", button: "Ingresar" };
   assert.equal(await submitCode(page, mail.code, spanish), 200);
   await page.getByRole("form", { name: "Revise su correo" }).getByRole("alert").filter({ hasText: BUSY_ES }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.id === "code-error");
   assert.equal(await page.evaluate(() => document.documentElement.lang), "es-CR");
   await release();
   await submitCode(page, mail.code, spanish);

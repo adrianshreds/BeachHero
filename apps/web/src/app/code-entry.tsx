@@ -53,6 +53,7 @@ export function CodeEntry({ verify, resend, next, email, initialWait, different,
   const [typed, check, checking] = useActionState<AuthState, FormData>(verify, {});
   const [again, ask, asking] = useActionState<AuthState, FormData>(resend, {});
   const input = useRef<HTMLInputElement>(null);
+  const alert = useRef<HTMLParagraphElement>(null);
   const [resendFocused, setResendFocused] = useState(false);
   const Heading = level === 2 ? "h2" : "h3";
   // A wrong-code message belongs to the code it was about: a new code clears it.
@@ -62,7 +63,12 @@ export function CodeEntry({ verify, resend, next, email, initialWait, different,
   // Focus lands on the field when the step opens and again after a wrong code, so a keyboard or screen-reader
   // person is back where they type, with the error read out as an alert.
   // (Not when the page opens with a message above the step, which takes focus itself; after an answer, always.)
-  useEffect(() => { if (focusOnOpen || typed.at !== undefined) input.current?.focus(); }, [typed, focusOnOpen]);
+  // "Try again in a moment" is the one answer that is not about what was typed: focus goes to the message itself
+  // (the same pattern as a message the page opens with). The field stays as it was, one step back with Shift+Tab.
+  useEffect(() => {
+    if (typed.at !== undefined && typed.error === "signInBusy") alert.current?.focus();
+    else if (focusOnOpen || typed.at !== undefined) input.current?.focus();
+  }, [typed, focusOnOpen]);
   // The emailed button may have been used in another tab (webmail opens it in a new one). Coming back to this
   // tab asks the server again, which moves a person who is now signed in (or confirmed) on.
   useEffect(() => {
@@ -85,7 +91,8 @@ export function CodeEntry({ verify, resend, next, email, initialWait, different,
         </label>
         <p className={`muted ${styles.hint}`} id="code-hint">{t("codeHint")}</p>
         {/* A new element for every answer, so the same message twice is announced twice. */}
-        {error ? <p key={typed.at} className="error" id="code-error" role="alert">{t(error)}</p> : null}
+        {error ? <p key={typed.at} ref={alert} className="error" id="code-error" role="alert"
+          tabIndex={error === "signInBusy" ? -1 : undefined}>{t(error)}</p> : null}
         <button type="submit" disabled={checking}>{checking ? t("signingIn") : t("codeSubmit")}</button>
       </form>
       <form className={`stack ${styles.form}`} action={ask}

@@ -109,7 +109,7 @@ export async function resendCodeAction(_prev: AuthState, formData: FormData): Pr
 /**
  * Types a code on the page that asked for it. Every way to fail says the same thing. The one other answer, "try
  * again in a moment", comes only after the right code for this browser's live row, when a passing fault stopped
- * the sign-in before the code was used: the code still works, and that try does not count as a miss.
+ * the sign-in before the code was used: the code still works, and a right code never counts as a miss.
  */
 async function checkCode(kind: CodeKind, formData: FormData, subject?: string): Promise<AuthState | "ok"> {
   const failed: AuthState = { step: "code", error: "codeWrong", at: Date.now() };
@@ -120,10 +120,8 @@ async function checkCode(kind: CodeKind, formData: FormData, subject?: string): 
   const taken = await matchCode(codeStore(), cookie.cookieKey, code, subject ?? "sign-in");
   if (taken.status !== "ok") return failed;
   const redeemed = await redeemSignIn({ token: taken.token, email: taken.email, subject, headers: await headers(), spend: taken.spend });
-  if (redeemed.status === "busy") {
-    await taken.uncount().catch(() => undefined);
-    return { step: "code", error: "signInBusy", at: Date.now() };
-  }
+  // A right code is never counted as a try (see matchCode), so this answer leaves every miss the person had.
+  if (redeemed.status === "busy") return { step: "code", error: "signInBusy", at: Date.now() };
   if (redeemed.status !== "ok") return failed;
 
   const store = await cookies();

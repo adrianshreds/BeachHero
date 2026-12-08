@@ -1,6 +1,7 @@
 // The sign-in code's pure parts: alphabet, typing rules, keys, sealing and the code cookie.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { authReturnPath, loginPath, MAX_RETURN_PATH_LENGTH } from "../src/lib/auth-links.ts";
 import {
   CODE_ALPHABET, CODE_LENGTH, codeHash, generateCode, intentHash, issueCodeCookie, linkHash, magicLinkIdentifier,
   normalizeCode, open, readCodeCookie, seal, withinResendPause,
@@ -79,6 +80,21 @@ test("the sealed value carries its request's destination, hidden and bound like 
   // Something that is not a string is never handed on as a destination.
   const odd = open(SECRET, bind, seal(SECRET, bind, { ...value, next: 42 } as unknown as typeof value));
   assert.deepEqual(odd, { token: value.token, email: value.email });
+});
+
+test("one destination rule for every step of a sign-in: long accepted paths are kept whole, over the limit or unsafe ones are the default", () => {
+  const accepted = `/gallery?beach=uvita&q=${"x".repeat(2068)}`;
+  assert.equal(authReturnPath(accepted), accepted, "2,091 characters, accepted and kept");
+  const limit = `/me?${"y".repeat(MAX_RETURN_PATH_LENGTH - 4)}`;
+  assert.equal(limit.length, MAX_RETURN_PATH_LENGTH);
+  assert.equal(authReturnPath(limit), limit);
+  assert.equal(authReturnPath(`${limit}y`), "/upload");
+  for (const unsafe of ["https://example.test/me", "//example.test/me", "/a\\b", "me", "/login", "/auth/callback", "/", undefined, 7]) {
+    assert.equal(authReturnPath(unsafe), "/upload", String(unsafe));
+  }
+  // Applying the rule again changes nothing, so the form, the sealed value and the redemption agree.
+  for (const value of [accepted, limit, `${limit}y`, "/settings", "//x"]) assert.equal(authReturnPath(authReturnPath(value)), authReturnPath(value));
+  assert.equal(new URLSearchParams(loginPath(accepted, "busy").split("?")[1]).get("next"), accepted);
 });
 
 test("the magic-link identifier matches how Better Auth files a hashed token", () => {

@@ -16,8 +16,7 @@ export type CodeTry = ({ status: "ok" } & Sealed) | { status: "failed" };
  * busy for a moment leaves the code and its button working (see redeemSignIn).
  */
 export type Matched = Sealed & { spend: () => Promise<boolean> };
-/** `uncount` gives back the try that found the right code, when a passing fault stopped it before `spend`. */
-export type CodeMatch = ({ status: "ok" } & Matched & { uncount: () => Promise<void> }) | { status: "failed" };
+export type CodeMatch = ({ status: "ok" } & Matched) | { status: "failed" };
 
 type Row = { id: string; code_hash: string; sealed: string; purpose: string; attempts: number; expires_ms: string };
 const bind = (row: Row) => ({ id: row.id, purpose: row.purpose, expiresMs: Number(row.expires_ms) });
@@ -102,39 +101,46 @@ export async function liveFor(store: CodeStore, cookieKey: string, email: string
   return await liveEmail(store, cookieKey, purpose) === email;
 }
 
-/** Deletes the row: true only for the one caller that deleted it, and only while the code is still in time. */
+/**
+ * Deletes the row: true only for the one caller that deleted it, and only while the code is still in time and not
+ * ended by wrong tries (the fifth miss sets the count to the limit in the same statement that compares it).
+ */
 const spendRow = (store: CodeStore, row: Row) => async () =>
-  (await store.pool.query("delete from sign_in_code where id = $1 and expires_at > now() returning id", [row.id])).rowCount === 1;
+  (await store.pool.query("delete from sign_in_code where id = $1 and expires_at > now() and attempts < $2 returning id",
+    [row.id, MAX_CODE_ATTEMPTS])).rowCount === 1;
 
 /**
- * One typed code against this browser's row, for one purpose. The try is counted FIRST, in the one statement
- * that finds the row, so parallel tries cannot share an attempt; the fifth miss ends the code and its link. A
- * right code is not used up here: `spend` does that (once, for one caller). Every way to fail looks the same
- * ("failed"), including having no row, which still does one comparison's work.
+ * One typed code against this browser's row, for one purpose. The row is found first (its id is part of the code
+ * hash); then ONE statement compares the code and counts a miss, and only while the row is still live with fewer
+ * than five misses. The row lock that statement takes puts parallel tries in line, so each is compared against
+ * the current count: at most five misses are ever compared, and the fifth ends the code and its link. A right code
+ * is not counted at all, so a right code still waiting to be used (behind the mailbox lock, see redeemSignIn)
+ * never takes one of the misses another tab may still make. It is not used up here either: `spend` does that, once,
+ * for one caller. Every way to fail looks the same ("failed"), including having no row, which still does one
+ * comparison's work. (The database compares two keyed hashes; the result is checked again in constant time here.)
  */
 export async function matchCode(store: CodeStore, cookieKey: string, code: string, purpose: string): Promise<CodeMatch> {
-  const { rows } = await store.pool.query<Row>(
-    `update sign_in_code set attempts = attempts + 1
-      where intent_hash = $1 and expires_at > now() and attempts < $2
-      returning id, code_hash, sealed, purpose, attempts, floor(extract(epoch from expires_at) * 1000)::bigint::text as expires_ms`, [intentHash(store.secret, cookieKey), MAX_CODE_ATTEMPTS]);
-  const row = rows[0];
+  const { rows: [found] } = await store.pool.query<{ id: string }>(
+    "select id from sign_in_code where intent_hash = $1 and expires_at > now() and attempts < $2",
+    [intentHash(store.secret, cookieKey), MAX_CODE_ATTEMPTS]);
+  const candidate = codeHash(store.secret, found?.id ?? "00000000-0000-0000-0000-000000000000", purpose, code);
+  const { rows: [row] } = found ? await store.pool.query<Row & { matched: boolean }>(
+    `update sign_in_code set attempts = attempts + case when code_hash = $3 then 0 else 1 end
+      where id = $1 and expires_at > now() and attempts < $2
+      returning id, code_hash, sealed, purpose, attempts, floor(extract(epoch from expires_at) * 1000)::bigint::text as expires_ms,
+        code_hash = $3 as matched`, [found.id, MAX_CODE_ATTEMPTS, candidate]) : { rows: [] };
   if (!row) {
-    sameHash(codeHash(store.secret, "00000000-0000-0000-0000-000000000000", purpose, code), DUMMY);
+    // No live row, or it was replaced, used or ended between the two statements: nothing was compared or counted.
+    sameHash(candidate, DUMMY);
     return { status: "failed" };
   }
-  if (!sameHash(codeHash(store.secret, row.id, purpose, code), row.code_hash)) {
+  if (!row.matched || !sameHash(candidate, row.code_hash)) {
     if (row.attempts >= MAX_CODE_ATTEMPTS) await kill(store, row);
     return { status: "failed" };
   }
   const sealed = open(store.secret, bind(row), row.sealed);
   if (!sealed) return { status: "failed" };
-  return {
-    status: "ok", ...sealed, spend: spendRow(store, row),
-    // Only the right code reaches this, and only for the row it counted against (a resend's row has another id).
-    uncount: async () => {
-      await store.pool.query("update sign_in_code set attempts = attempts - 1 where id = $1 and attempts > 0", [row.id]);
-    },
-  };
+  return { status: "ok", ...sealed, spend: spendRow(store, row) };
 }
 
 /** A typed code checked and used up in one step, for callers that need no lock in between. */

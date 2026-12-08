@@ -4,6 +4,7 @@ import { betterAuth } from "better-auth";
 import { nextCookies } from "better-auth/next-js";
 import { magicLink } from "better-auth/plugins";
 import { Pool } from "pg";
+import { authReturnPath } from "../auth-links.ts";
 import { parseLocale } from "../i18n/locale.ts";
 import { environmentOrigin, identityDatabaseOptions, validateHostedConfig } from "../runtime-policy.ts";
 import { renderLoginEmail } from "../email/login-email.ts";
@@ -104,9 +105,10 @@ export function buildConfig({ schemaOnly = false }: { schemaOnly?: boolean } = {
           // and it is taken back if the email fails (an earlier live code from this browser comes back).
           const store = { pool, secret: requiredEnv("BETTER_AUTH_SECRET") };
           const code = generateCode();
-          // The destination the sign-in page validated for this request goes into the row with the token, so the
-          // button lands there even if a later request from this browser (another tab) asks for somewhere else.
-          const next = typeof metadata.next === "string" && metadata.next.length <= 2048 ? metadata.next : undefined;
+          // The destination validated for this request goes into the row with the token, so the button lands there
+          // even if a later request from this browser (another tab) asks for somewhere else. It passes the same rule
+          // as at every other step (authReturnPath), so whatever the request accepted is sealed whole.
+          const next = typeof metadata.next === "string" ? authReturnPath(metadata.next) : undefined;
           const takeBack = await storeCode(store, {
             cookieKey: metadata.cookieKey, linkIntent: metadata.browser, purpose, code, token, email, ttlSeconds: CODE_TTL_SECONDS, next,
           });

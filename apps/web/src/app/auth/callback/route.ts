@@ -47,8 +47,8 @@ export async function GET(request: Request) {
     // The checks above need no database and say nothing about the token, so a scanner or a mail app's own
     // browser (which has no cookie) is turned away before anything is used up. Only now is the code row looked up:
     // the link works for the token this browser's live row holds, for its purpose, and once (it is used up inside
-    // the sign-in, under the mailbox lock). The address and the destination are the ones sealed in that row; a row
-    // from before destinations were sealed falls back to the return cookie.
+    // the sign-in, under the mailbox lock). The address and the destination are the ones sealed in that row. Every
+    // row issued since destinations were sealed carries one; only a row from before that falls back to the cookie.
     const taken = await matchLink(codeStore(), browser, token, purpose);
     if (!taken) return refuse("not-accepted");
     const destination = subject ? "/settings" : authReturnPath(taken.next ?? next);

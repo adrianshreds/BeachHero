@@ -1,8 +1,16 @@
-import { safeNextPath } from "./media/rules";
+import { safeNextPath } from "./media/rules.ts";
 
 export const AUTH_RETURN_COOKIE = "beachhero-auth-return";
+/** The longest destination a sign-in keeps; a longer one falls back to the default like any refused value. */
+export const MAX_RETURN_PATH_LENGTH = 4096;
 
+/**
+ * The one rule for where a sign-in leads: the sign-in page, the request (and its return cookie), the code row the
+ * destination is sealed into and the redemption all pass it through here, so a destination that is accepted once
+ * is accepted, and kept whole, at every step.
+ */
 export function authReturnPath(input: unknown): string {
+  if (typeof input === "string" && input.length > MAX_RETURN_PATH_LENGTH) return "/upload";
   const path = safeNextPath(input);
   const { pathname } = new URL(path, "https://beachhero.invalid");
   if (pathname === "/" || pathname === "/login" || pathname.startsWith("/auth/") || pathname.startsWith("//")) {

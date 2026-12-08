@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
+import { authReturnPath, MAX_RETURN_PATH_LENGTH } from "../src/lib/auth-links.ts";
 import { startPlainInbox, type Inbox } from "./lib/plain-inbox.mts";
 import { startStack, type Stack } from "./lib/stack.mts";
 
@@ -42,7 +43,8 @@ const codeStore = (counted?: { rows: number }) => ({
   secret,
   pool: counted ? { query: async (text: string, values?: unknown[]) => {
     const result = await config.pool.query(text, values);
-    if (/^\s*update sign_in_code/i.test(text)) counted.rows += result.rowCount ?? 0;
+    // Misses that reached the comparison (a right code is compared in the same statement, but is no miss).
+    if (/^\s*update sign_in_code/i.test(text)) counted.rows += result.rows.filter((row) => row.matched !== true).length;
     return result;
   } } as typeof config.pool : config.pool,
 });
@@ -110,12 +112,12 @@ test("twenty parallel submissions of the right code give exactly one success", a
   assert.equal(mixed.filter((result) => result !== null && (("status" in result) ? result.status === "ok" : true)).length, 1, "the code and the link together still give one");
 });
 
-test("fifty parallel guesses are counted before they are compared: at most five reach the comparison, and the code and its link die", async () => {
+test("fifty parallel guesses are put in line with the count: at most five misses reach the comparison, and the code and its link die", async () => {
   const sent = await request(`guess-${randomUUID().slice(0, 8)}@example.test`);
   const counted = { rows: 0 };
   const guesses = Array.from({ length: 50 }, (_, index) => index === 49 ? sent.code : core.generateCode());
   const results = await Promise.all(guesses.map((guess) => store.tryCode(codeStore(counted), sent.cookieKey, guess, "sign-in")));
-  assert.ok(counted.rows <= core.MAX_CODE_ATTEMPTS, `${counted.rows} guesses were compared`);
+  assert.ok(counted.rows <= core.MAX_CODE_ATTEMPTS, `${counted.rows} wrong guesses were compared`);
   assert.ok(results.filter((result) => result.status === "ok").length <= 1);
   // The row is gone either way: used by the one right guess or killed by the fifth miss.
   const after = await store.tryCode(codeStore(), sent.cookieKey, sent.code, "sign-in");
@@ -324,34 +326,66 @@ test("passwords: an account is tried six times in 15 minutes and 25 times a day"
 // HERO-22. The sign-in uses a code or button up only once it holds the mailbox lock (redeemSignIn calls `spend`
 // inside it), so a lock that stays busy past its timeout leaves both working. The lock itself, the pages and the
 // session are covered by sign-in-retry.browser.mts; here, the store's half of the bargain.
-test("HERO-22: a matched code is used up only by spend, once; a passing fault gives its try back, so four misses still leave the right code", async () => {
+test("HERO-22: a right code is matched without being counted, and is used up only by spend, once", async () => {
   const sent = await request(`retry-${randomUUID().slice(0, 8)}@example.test`);
   for (let miss = 0; miss < 4; miss++) {
     assert.deepEqual(await store.tryCode(codeStore(), sent.cookieKey, wrongCode(sent.code), "sign-in"), { status: "failed" });
   }
   const { rows: [{ id }] } = await stack.operator.query("select id from better_auth.sign_in_code order by created_at desc limit 1");
   const attempts = async () => (await stack.operator.query("select attempts from better_auth.sign_in_code where id = $1", [id])).rows[0]?.attempts;
+  assert.equal(await attempts(), 4);
   const matched = await store.matchCode(codeStore(), sent.cookieKey, sent.code, "sign-in");
   assert.equal(matched.status, "ok");
   if (matched.status !== "ok") return;
   assert.deepEqual({ token: matched.token, email: matched.email }, { token: sent.token, email: sent.email });
-  assert.equal(await attempts(), 5, "the right try was counted like any other");
-  // The sign-in stopped before `spend` (the lock was busy): nothing is used and the try is given back.
-  await matched.uncount();
-  assert.equal(await attempts(), 4, "the retry is not a miss");
+  assert.equal(await attempts(), 4, "the right code is not a miss");
+  // The sign-in stopped before `spend` (the lock was busy): nothing is used, and nothing has to be given back.
   assert.equal(await verificationCount(sent.token), 1, "Better Auth's own link is untouched");
   assert.ok(await store.matchLink(codeStore(), sent.browser, sent.token, "sign-in"), "the button still matches");
-  // The same code again: one more right try, and this time it is used up.
+  // The same code again matches again, and this time it is used up, once.
   const again = await store.matchCode(codeStore(), sent.cookieKey, sent.code, "sign-in");
   assert.equal(again.status, "ok");
   if (again.status !== "ok") return;
+  assert.equal(await attempts(), 4);
   assert.equal(await again.spend(), true);
   assert.equal(await again.spend(), false, "once");
   assert.equal(await matched.spend(), false, "an earlier match cannot use it again");
-  await again.uncount();
-  assert.equal(await attempts(), undefined, "giving a try back cannot bring a used code back");
   assert.equal(await store.takeLink(codeStore(), sent.browser, sent.token, "sign-in"), null, "its button is spent with it");
   assert.deepEqual(await store.tryCode(codeStore(), sent.cookieKey, sent.code, "sign-in"), { status: "failed" }, "and the code");
+});
+
+test("HERO-22: a right code still waiting to be used takes none of the misses another tab makes meanwhile; the fifth miss still ends it", async () => {
+  // Review finding: three misses, the right code waiting (on the mailbox lock), one more miss from another tab.
+  const sent = await request(`inflight-${randomUUID().slice(0, 8)}@example.test`);
+  for (let miss = 0; miss < 3; miss++) await store.tryCode(codeStore(), sent.cookieKey, wrongCode(sent.code), "sign-in");
+  const waiting = await store.matchCode(codeStore(), sent.cookieKey, sent.code, "sign-in");
+  assert.equal(waiting.status, "ok");
+  assert.deepEqual(await store.tryCode(codeStore(), sent.cookieKey, wrongCode(sent.code), "sign-in"), { status: "failed" });
+  assert.equal(await verificationCount(sent.token), 1, "four misses leave the code and its link");
+  assert.ok(await store.matchLink(codeStore(), sent.browser, sent.token, "sign-in"), "the button still matches");
+  assert.equal(waiting.status === "ok" && await waiting.spend(), true, "the waiting right code is used once the lock is free");
+
+  // Four misses, the right code waiting, then a fifth miss: the code, its link and the waiting match all end.
+  const dead = await request(`inflight-dead-${randomUUID().slice(0, 8)}@example.test`);
+  for (let miss = 0; miss < 4; miss++) await store.tryCode(codeStore(), dead.cookieKey, wrongCode(dead.code), "sign-in");
+  const late = await store.matchCode(codeStore(), dead.cookieKey, dead.code, "sign-in");
+  assert.equal(late.status, "ok");
+  await store.tryCode(codeStore(), dead.cookieKey, wrongCode(dead.code), "sign-in");
+  assert.equal(await verificationCount(dead.token), 0, "the fifth miss ends Better Auth's pending sign-in");
+  assert.equal(late.status === "ok" && await late.spend(), false, "the waiting match cannot be used after the fifth miss");
+  assert.deepEqual(await store.tryCode(codeStore(), dead.cookieKey, dead.code, "sign-in"), { status: "failed" });
+
+  // Four misses and the right code, all at once: whatever the order, the right code matches and is used once.
+  for (let round = 0; round < 5; round++) {
+    const raced = await request(`inflight-race-${randomUUID().slice(0, 8)}@example.test`);
+    const counted = { rows: 0 };
+    const guesses = Array.from({ length: 5 }, (_, index) => index === round ? raced.code : wrongCode(raced.code));
+    const results = await Promise.all(guesses.map((guess) => store.matchCode(codeStore(counted), raced.cookieKey, guess, "sign-in")));
+    assert.equal(counted.rows, 4, `round ${round}: four misses compared`);
+    const hits = results.filter((result) => result.status === "ok");
+    assert.equal(hits.length, 1, `round ${round}`);
+    assert.equal(hits[0].status === "ok" && await hits[0].spend(), true, `round ${round}: used once`);
+  }
 });
 
 test("HERO-22: one code and its button, matched in parallel by several submissions: exactly one spend wins", async () => {
@@ -392,23 +426,40 @@ test("HERO-22: each request seals its own destination; a failed resend gives bac
     const first = await request(email, { next: "/upload" });
     assert.equal((await store.matchLink(codeStore(), first.browser, first.token, "sign-in"))?.next, "/upload");
     // Another tab of the same browser asks for Settings and that email fails: the first email keeps its destination,
-    // for the button and for the code (whose try is given back here, as the sign-in does after a passing fault).
+    // for the button and for the code.
     await assert.rejects(broken.auth.api.signInMagicLink({
       headers: new Headers(), body: { email, metadata: { browser: first.browser, locale: "en", cookieKey: first.cookieKey, next: "/settings" } },
     }));
     assert.equal((await store.matchLink(codeStore(), first.browser, first.token, "sign-in"))?.next, "/upload", "the button");
     const code = await store.matchCode(codeStore(), first.cookieKey, first.code, "sign-in");
     assert.equal(code.status === "ok" ? code.next : null, "/upload", "the code");
-    if (code.status === "ok") await code.uncount();
     // A resend that is sent replaces the code, its button and its destination.
     const second = await request(email, { cookieKey: first.cookieKey, browser: first.browser, next: "/settings" });
     assert.equal(await store.matchLink(codeStore(), first.browser, first.token, "sign-in"), null, "the first button is gone");
     assert.equal((await store.matchLink(codeStore(), second.browser, second.token, "sign-in"))?.next, "/settings");
-    // No destination in the request (or one too long to keep): none is sealed, and the callback uses the return cookie.
+    // No destination in the request: none is sealed (a request always sends one; only older rows lack it).
     const plain = await request(`dest-none-${randomUUID().slice(0, 8)}@example.test`);
     assert.equal(Object.hasOwn((await store.matchLink(codeStore(), plain.browser, plain.token, "sign-in"))!, "next"), false);
-    const long = await request(`dest-long-${randomUUID().slice(0, 8)}@example.test`, { next: `/upload?${"x".repeat(2100)}` });
-    assert.equal(Object.hasOwn((await store.matchLink(codeStore(), long.browser, long.token, "sign-in"))!, "next"), false);
+    // A long destination the sign-in page accepts is sealed whole, and stays with the first email after a failed
+    // resend (review finding: 2,091 characters were dropped before). One over the limit, or an unsafe one, is sealed
+    // as the default, the same as every other step reads it (authReturnPath).
+    const accepted = `/gallery?beach=uvita&q=${"x".repeat(2068)}`;
+    assert.equal(accepted.length, 2091);
+    assert.equal(authReturnPath(accepted), accepted);
+    const longEmail = `dest-long-${randomUUID().slice(0, 8)}@example.test`;
+    const long = await request(longEmail, { next: accepted });
+    await assert.rejects(broken.auth.api.signInMagicLink({
+      headers: new Headers(), body: { email: longEmail, metadata: { browser: long.browser, locale: "en", cookieKey: long.cookieKey, next: "/settings" } },
+    }));
+    assert.equal((await store.matchLink(codeStore(), long.browser, long.token, "sign-in"))?.next, accepted, "kept whole after the failed resend");
+    const limit = `/gallery?q=${"x".repeat(MAX_RETURN_PATH_LENGTH - 11)}`;
+    assert.equal(limit.length, MAX_RETURN_PATH_LENGTH);
+    const atLimit = await request(`dest-limit-${randomUUID().slice(0, 8)}@example.test`, { next: limit });
+    assert.equal((await store.matchLink(codeStore(), atLimit.browser, atLimit.token, "sign-in"))?.next, limit);
+    for (const refused of [`${limit}x`, "https://example.test/upload", "//example.test", "/a\\b"]) {
+      const over = await request(`dest-over-${randomUUID().slice(0, 8)}@example.test`, { next: refused });
+      assert.equal((await store.matchLink(codeStore(), over.browser, over.token, "sign-in"))?.next, "/upload", refused.slice(0, 30));
+    }
     // The row still holds nothing readable: the destination is sealed with the token.
     const { rows } = await stack.operator.query("select * from better_auth.sign_in_code");
     assert.equal(JSON.stringify(rows).includes("/settings"), false);
