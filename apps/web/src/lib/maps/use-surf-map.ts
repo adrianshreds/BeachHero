@@ -37,13 +37,11 @@ const FLIGHT_MS = 1_000;
 // The whole world, for the home map. Not strict: a narrow phone shows the world once with sea above and below.
 const WORLD_BOUNDS = { north: 85, south: -85, west: -180, east: 180 };
 
-// A phone or tablet (no hover, coarse pointer) keeps Google's cooperative gestures: one finger scrolls the
-// page and two move the map. A mouse gets no wheel zoom at all, so the wheel always scrolls the page and
-// Google never darkens the map with its "use ctrl + scroll" message; drag, double-click, keys and the
-// zoom buttons still move it.
+// On touchscreens, one finger scrolls the page and two move the map.
+// With a mouse, the wheel zooms when the pointer is over the map.
 function gestures() {
   const touch = window.matchMedia("(pointer: coarse)").matches || !window.matchMedia("(hover: hover)").matches;
-  return touch ? { gestureHandling: "cooperative" } : { gestureHandling: "greedy", scrollwheel: false };
+  return { gestureHandling: touch ? "cooperative" : "greedy" };
 }
 
 // A Google map restricted to the Costa Rica Pacific coast, with the surf beaches as the

@@ -11,6 +11,22 @@ let fx: BrowserStack;
 before(async () => { fx = await startBrowserStack(); });
 after(async () => { await fx?.stop(); });
 
+test("map discovery: enables desktop wheel zoom and cooperative touch gestures", { timeout: 60_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  for (const [viewport, gestureHandling] of [[DESKTOP, "greedy"], [PHONE, "cooperative"]] as const) {
+    const { page, app, context } = await openDiscovery(browser, viewport);
+    try {
+      await page.goto(app);
+      await mapFrame(page).locator("button[data-cluster], button[data-beach]").first().waitFor();
+      const options = (await mapsState(page)).options.at(-1);
+      assert.equal(options?.gestureHandling, gestureHandling);
+      if (viewport === DESKTOP) assert.notEqual(options?.scrollwheel, false);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 test("map discovery: the coast and list are visible together, and a group zooms in without loading a clip", { timeout: 60_000 }, async (t) => {
   const browser = await launchTestBrowser(t);
   const { page, app, clips } = await openDiscovery(browser);
