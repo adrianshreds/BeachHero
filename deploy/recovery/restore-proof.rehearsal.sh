@@ -27,6 +27,7 @@
 #   production       the unchanged file: non-root refused; as root with a hostile environment (PATH, BASH_ENV, exported
 #                    functions, PG*, fixture variables) it uses only its fixed paths, cluster, repository identity and checks.
 # Usage (repository root, Docker running, systemd user manager): deploy/recovery/restore-proof.rehearsal.sh [evidence-dir]
+#        needs apps/web dependencies (npm ci in apps/web) for the real migrations; TMPDIR=<disk dir> when /tmp is a small tmpfs
 set -Eeuo pipefail
 trap 'echo "ERROR: line $LINENO: $BASH_COMMAND" >&2' ERR
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -35,7 +36,7 @@ LIB=$ROOT/deploy/recovery/runbook/lib.sh
 IMAGE=postgres:17
 EVIDENCE=${1:-}
 export PATH=/home/adrian/.local/share/mise/installs/node/22/bin:$PATH
-W=$(mktemp -d /tmp/bh-rp2.XXXXXX); chmod 0755 "$W"
+W=$(mktemp -d "${TMPDIR:-/tmp}/bh-rp2.XXXXXX"); chmod 0755 "$W"   # TMPDIR on disk when /tmp is a small tmpfs
 H=$W/host; SH=$W/shared
 TAG=bhrp$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 UNITDIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/user
