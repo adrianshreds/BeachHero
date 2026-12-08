@@ -69,6 +69,8 @@ C=""   # current host container
 on_host() { docker exec -i "$C" "$@"; }
 hsh() { docker exec -i "$C" bash -c "$1"; }
 rb() { local s=$1; shift; docker exec -i "${ENVS[@]}" "$C" "/root/runbook/$s" "$@"; }
+# The guard check of restore-drill.sh (runbook or live copy) on its own: the drill itself restores into a throwaway cluster.
+drillguard() { hsh "cd /root/$1 && . ./lib.sh && rc=0 && eval \"\$(sed -n '/^# guard check/,/^rm -rf \\\$W/p' restore-drill.sh | sed '\$d')\" && exit \$rc"; }
 ENVS=(-e BH_PLACEHOLDER=1)
 approved() { ENVS=(-e BH_DEPLOY_APPROVED=yes-adrian-approved -e BH_MEDIA_EXPIRY_APPLY_APPROVED=yes-adrian-approved); "$@"; local r=$?; ENVS=(-e BH_PLACEHOLDER=1); return $r; }
 fault() { hsh "echo ${3:-once} >/var/lib/fakesd/fail-$1-$2"; }
@@ -285,9 +287,9 @@ mkhost() {   # name
   docker run -d --name "$C" --network none "$IMAGE" sleep infinity >/dev/null
   for f in systemctl journalctl timedatectl curl sudo systemd-run pgbackrest; do docker cp "$S/$f" "$C:/usr/bin/$f"; done
   docker exec "$C" mkdir -p /root/runbook /root/live /root/art
-  for f in lib.sh 50-backup.sh 60-deploy.sh restore-guard.sh media-expiry-mode.sh rollback.sh; do docker cp "$RB/$f" "$C:/root/runbook/$f"; done
+  for f in lib.sh 50-backup.sh 60-deploy.sh restore-guard.sh media-expiry-mode.sh rollback.sh restore-drill.sh; do docker cp "$RB/$f" "$C:/root/runbook/$f"; done
   docker cp "$S/migrate.sh" "$C:/root/runbook/migrate.sh"
-  for f in lib.sh 50-backup.sh restore-guard.sh; do docker cp "$LIVE/$f" "$C:/root/live/$f"; done
+  for f in lib.sh 50-backup.sh restore-guard.sh restore-drill.sh; do docker cp "$LIVE/$f" "$C:/root/live/$f"; done
   for a in $H1 $H2; do docker cp "$W/$a.tar.gz" "$C:/root/art/$a.tar.gz"; done
   hsh 'set -e; chown -R root:root /root/runbook /root/live /usr/bin/systemctl /usr/bin/journalctl /usr/bin/timedatectl /usr/bin/curl /usr/bin/sudo /usr/bin/systemd-run /usr/bin/pgbackrest
     chmod 0755 /root/runbook/*.sh /root/live/*.sh /usr/bin/systemctl /usr/bin/journalctl /usr/bin/timedatectl /usr/bin/curl /usr/bin/sudo /usr/bin/systemd-run /usr/bin/pgbackrest
@@ -423,6 +425,7 @@ fault disable beachhero-media-expiry.timer always
 expect_refused "upgrade: on with a failing timer disable stops short" "restore guard is ON \(marker written\) but not complete" rb restore-guard.sh on
 grep -q "expiry mode was apply: forced to dry-run" <<<"$LAST_OUT" && ok "upgrade: ... the mode was forced from apply to dry-run first" || bad "upgrade: mode not forced"
 expect_refused "upgrade: capture while on is incomplete" "is enabled|not quiesced" rb restore-guard.sh capture
+expect_refused "upgrade: restore-drill.sh guard check reports the incomplete guard" "media expiry is not quiesced" drillguard runbook
 fenced && bad "upgrade: capture fenced the database although on was incomplete" || ok "upgrade: ... nothing fenced"
 expect_refused "upgrade: off while on is incomplete (no capture yet, timer still enabled)" "guard stays ON" rb restore-guard.sh off
 hsh 'test -e /var/lib/beachhero/RESTORE-IN-PROGRESS' && ok "upgrade: ... the marker stays" || bad "upgrade: marker gone"
@@ -433,6 +436,8 @@ fenced && bad "upgrade: fenced with mode apply" || ok "upgrade: ... nothing fenc
 expect_ok "upgrade: on again completes the guard" "restore guard ON: app stopped" rb restore-guard.sh on
 check "upgrade: ... app and timers stopped, expiry timer disabled, mode dry-run" bash -c "! docker exec $C systemctl is-active --quiet beachhero && [ \"\$(docker exec $C systemctl is-enabled beachhero-media-expiry.timer || true)\" = disabled ] \
   && for t in beachhero-media-expiry beachhero-media-sweep beachhero-draft-expiry; do ! docker exec $C systemctl is-active --quiet \$t.timer || exit 1; done && docker exec $C grep -qx 'BEACHHERO_MEDIA_EXPIRY=dry-run' /etc/beachhero/media-sweep.env"
+expect_ok "upgrade: restore-drill.sh guard check passes on the completed guard" "expiry quiesced: beachhero-media-expiry timer and service stopped, timer not enabled, mode dry-run" drillguard runbook
+expect_refused "upgrade: LIVE FINDING: the live restore-drill.sh guard check reports a correct (disabled) guard as failed" "is not masked" drillguard live
 expect_refused "upgrade: the app cannot be started by hand under the marker (skipped, not active)" "x" bash -c "docker exec $C systemctl start beachhero; docker exec $C systemctl is-active --quiet beachhero || { echo x; exit 1; }"
 expect_refused "upgrade: rollback.sh under the marker" "restore guard is on" rb rollback.sh "$REL1N"
 expect_ok "upgrade: capture" "CAPTURED: session [0-9a-f]{32}" rb restore-guard.sh capture

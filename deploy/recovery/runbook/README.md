@@ -14,6 +14,7 @@ Launch adopts these after the independent rechecks. `runbook.patch` in the evide
 | `media-expiry-mode.sh` | `apply` takes the lock with the gate and needs an expiry dry run logged after the last restore release. |
 | `media-expiry-mode.sh` (zero records) | The first approved activation works with no restore release recorded (no record directory or an empty one); every other check still applies. |
 | `restore-guard.sh` | `on`, `capture`, `restore`, `off`, `status`, all driving `beachhero-restore-proof` under the same lock. `on` checks the release pair first (`check-candidate`), disables and verifies instead of masking, and is completed by running it again; `off` keeps "reopen pending" until every timer is verified back. |
+| `restore-drill.sh` (guard check) | While a restore marker exists it asks the installed proof (`quiesced`) instead of expecting `masked`, so a correct guard passes and an incomplete one fails. |
 
 ## The flow
 
@@ -56,8 +57,8 @@ restore-guard.sh off       release: proof again, installed proof and hooks = thi
   timer is not enabled and the mode file (root, closed to group and others) says dry-run, off or nothing. systemd cannot mask
   units whose files are in `/etc/systemd/system` (`File ... already exists`), which is where `60-deploy.sh` installs them, so
   the guard disables and verifies. **The live `restore-guard.sh on` masks and therefore stops after the marker and the stop on
-  the VPS (an interrupted Guard On every time); the live `restore-drill.sh` checks for `masked`.** The runbook rehearsal
-  reproduces it.
+  the VPS (an interrupted Guard On every time); the live `restore-drill.sh` checks for `masked`, so it reports even a correct guard as failed.** The candidate drill asks
+  the proof instead. The runbook rehearsal reproduces both live failures.
 - **Release pairing.** A recovery can only be released when the installed proof is the copy of the release in place and every
   hook is installed. `restore-guard.sh on` checks that first. After an automatic rollback to a pre-HERO-16 release it refuses
   with nothing stopped and lists the supported repair: `./rollback.sh <release>` to a retained release that carries the
