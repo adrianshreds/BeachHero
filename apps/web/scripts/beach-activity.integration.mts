@@ -292,7 +292,8 @@ test("HERO-5 durations: the migration keeps check-ins made before it, and both c
     await as(people[1], "select public.check_in_to_beach('pavones', 'filming')");
     const old = (await client.query("select account_id, expires_at from beachhero_private.beach_check_ins order by account_id")).rows;
 
-    assert.deepEqual(await migrate(db.adminUrl), ["20261211090000"], "only the new migration is applied");
+    assert.deepEqual(await migrate(db.adminUrl), all.slice(target).map((name) => name.slice(0, 14)),
+      "only this migration and later ones are applied");
     const kept = (await client.query("select account_id, expires_at, hours from beachhero_private.beach_check_ins order by account_id")).rows;
     assert.deepEqual(kept, old.map((row) => ({ ...row, hours: null })), "existing check-ins keep their expiry");
     const totals = (await client.query("select surfing, filming from public.beach_activity() where beach_id = 'pavones'")).rows[0];
