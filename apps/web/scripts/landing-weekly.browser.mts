@@ -1448,6 +1448,91 @@ test("map-world: keyboard navigation during the page's own scroll for a Play win
   }
 });
 
+test("map-world: a Play waiting past the List fallback gives way to keyboard navigation; alone it still falls back", { timeout: 150_000 }, async (t) => {
+  // Review of 1a68200: Dominical panned away, Enter on its card's Play, the map's next drawing held back past
+  // the 2.5 s fallback, End during the flight: the page reached its end, then the fallback still switched to
+  // the List, requested a clip and focused its video 638 px above the screen.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  await fixtures.publish("dominical", "Synthetic delayed projection clip", 2);
+  const browser = await launchTestBrowser(t);
+  const allow = { en: "Allow location check", "es-CR": "Permitir la verificación de ubicación" } as const;
+  const playName = { en: "Play clip", "es-CR": "Reproducir video" } as const;
+  const viewport = { width: 320, height: 640 };
+  const view = (page: Page) => page.locator(".landing-map-frame").getAttribute("data-view");
+  const focused = (page: Page) => page.evaluate(() => {
+    const element = document.activeElement as HTMLElement | null;
+    const box = element?.getBoundingClientRect();
+    return { what: element?.outerHTML.slice(0, 70), tag: element?.tagName, top: Math.round(box?.top ?? 0), bottom: Math.round(box?.bottom ?? 0) };
+  });
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const scenario of ["End", "Tab", "no key"] as const) {
+      const where = `${locale} 320px ${scenario}`;
+      const context = await browser.newContext({ viewport, locale: "en-US", reducedMotion: "no-preference" });
+      try {
+        if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+        const page = await context.newPage();
+        page.setDefaultTimeout(8_000);
+        await fakeGoogle(page);
+        await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+        const clips = clipRequests(page);
+        await page.goto(app, { waitUntil: "networkidle" });
+        await settled(page);
+        await page.getByRole("button", { name: allow[locale], exact: true }).click();
+        await page.waitForFunction(() => Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+        await settled(page);
+        await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+        await settled(page);
+        const play = page.locator("[data-nearby='dominical']").getByRole("button", { name: playName[locale], exact: true });
+        await mapFrame(page).evaluate((frame) => window.scrollBy({ top: frame.getBoundingClientRect().bottom - 110, behavior: "instant" }));
+        await play.scrollIntoViewIfNeeded();
+        await settled(page);
+        await play.focus();
+        // The map's next drawings are held back, as a slow device or network might, past the fallback time.
+        await page.evaluate(() => { (window as unknown as { __mapsNoDraw: boolean }).__mapsNoDraw = true; });
+        await page.keyboard.press("Enter");
+        assert.equal(await page.locator(".landing-map").getAttribute("data-moving"), "true", `the camera is in flight, ${where}`);
+        if (scenario === "no key") {
+          // Uninterrupted: after 2.5 s the List view plays it, with focus in its player.
+          await page.waitForFunction(() => document.querySelector(".landing-map-frame")?.getAttribute("data-view") === "list", undefined, { timeout: 5_000 });
+          await page.waitForFunction(() => document.activeElement?.tagName === "VIDEO");
+          assert.ok(clips.length >= 1, `the List's player requested its clip, ${where}`);
+          t.diagnostic(`delayed projection ${where}: the fallback opened the List with focus in its player`);
+          continue;
+        }
+        await page.keyboard.press(scenario);
+        const bottom = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+        const after = await focused(page);
+        // The same element keeps focus; after Tab it also keeps its place on screen (End's own scroll moves it).
+        const kept = async () => { const now = await focused(page); return scenario === "End" ? { ...now, top: 0, bottom: 0 } : now; };
+        const expected = scenario === "End" ? { ...after, top: 0, bottom: 0 } : after;
+        await delay(3_000);
+        assert.equal(await view(page), "map", `no List view after the fallback time, ${where}`);
+        assert.deepEqual(await kept(), expected, `focus stayed where the visitor took it, ${where}`);
+        if (scenario === "Tab") assert.ok(after.top >= 0 && after.bottom <= viewport.height, `the control Tab reached is on screen, ${where}: ${JSON.stringify(after)}`);
+        else assert.ok(await page.evaluate((end) => scrollY >= end - 1, bottom), `End reached the end of the page and stayed, ${where}`);
+        assert.deepEqual(clips, [], `no clip requested, ${where}`);
+        // The map draws again and the camera arrives: still nothing comes back for the Play.
+        await page.evaluate(() => {
+          (window as unknown as { __mapsNoDraw: boolean }).__mapsNoDraw = false;
+          (window as unknown as { __fakeMap: { redraw(): void } }).__fakeMap.redraw();
+        });
+        await page.waitForFunction(() => !document.querySelector(".landing-map")?.hasAttribute("data-moving"));
+        await delay(700);
+        assert.equal(await view(page), "map", `still the map, ${where}`);
+        assert.deepEqual(await kept(), expected, `focus still there, ${where}`);
+        assert.equal(await mini(page).isVisible().catch(() => false), false, `no player for the dropped Play, ${where}`);
+        assert.deepEqual(clips, [], `and still no clip, ${where}`);
+        if (scenario === "End") assert.ok(await page.evaluate((end) => scrollY >= end - 1, bottom), `the page is still at its end, ${where}`);
+        t.diagnostic(`delayed projection ${where}: ${scenario} during the flight won past the fallback and after the map drew; map view, focus kept, no clip`);
+      } finally {
+        await context.close();
+      }
+    }
+  }
+});
+
 test("map-world: Enter on a focused pin whose preview had no room opens it; focus that moved on stays", { timeout: 120_000 }, async (t) => {
   // Accessibility review of f8c6f69 (AC-32): at 320 × 640 with reduced motion and the pin near the bottom of the
   // screen, the focus rest opened a preview with no room; Enter then did nothing. And a player arriving after

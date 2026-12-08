@@ -122,7 +122,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // cancels it, as do the List view, another choice, a press or a wheel anywhere (a new input, before any clip
   // is requested), and leaving the page.
   // `moved`: the visitor has navigated by keyboard since (see `navigate`): the player still opens with its pin,
-  // but it may no longer scroll the page or move the map to find room.
+  // but it may no longer scroll the page or move the map to find room, and it no longer falls back to the List.
   const pendingPlay = useRef<{ id: string; key: number; from: Element | null; moved: boolean; timer: ReturnType<typeof setTimeout> } | null>(null);
   const stopPendingPlay = useCallback(() => {
     if (pendingPlay.current) clearTimeout(pendingPlay.current.timer);
@@ -905,6 +905,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       // Only this very request, if nothing replaced or cancelled it meanwhile.
       if (pendingPlay.current !== entry) return;
       pendingPlay.current = null;
+      // The visitor has navigated on by keyboard meanwhile: the request gives way, as it would to a press. No
+      // List, no clip, and focus stays where they took it.
+      if (entry.moved) return;
       setView("list");
       activate(id, "list", true);
       focusPlayer.current = focusStayed(entry.from);
