@@ -16,6 +16,10 @@
   padding: clamp(18px, 4vw, 28px);
 }
 
+.card :is(input, button, summary, a, [tabindex]) {
+  scroll-margin-block: 16px;
+}
+
 .heading {
   justify-items: center;
   gap: 8px;

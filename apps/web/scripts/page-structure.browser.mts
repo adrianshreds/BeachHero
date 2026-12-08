@@ -2,7 +2,7 @@
 // title, a skip link past the header, an idle beach preview that is not named like its section, a file field that
 // says what is wrong with the file, and a sign-in confirmation that keyboard focus lands on.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +13,7 @@ import type { Page } from "playwright";
 import sharp from "sharp";
 import { mailLink, requestLink } from "./lib/browser-email-auth.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
+import { startApp } from "./lib/stack.mts";
 import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
 import { launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { fakeGoogle } from "./lib/fake-google-maps.mts";
@@ -39,6 +40,58 @@ const TITLES = {
 async function inLocale(page: Page, app: string, locale: "en" | "es-CR") {
   await page.context().addCookies([{ name: "bh-locale", value: locale, url: app }]);
 }
+
+test("the hosted sign-in form keeps keyboard outlines in view on short phones", { timeout: 45_000 }, async (t) => {
+  const browser = await launchTestBrowser(t, { scrollbars: true });
+  const ingress = randomBytes(32).toString("hex");
+  const hosted = await startApp(fx.stack, { extraEnv: {
+    BEACHHERO_DEPLOYMENT: "hosted", APP_ORIGIN: "https://beachhero-qa.invalid",
+    BEACHHERO_INGRESS_KEY: ingress, BEACHHERO_TEST_SMTP_PORT: "",
+    BEACHHERO_MAIL_MODE: "smtp", BEACHHERO_SMTP_HOST: "127.0.0.1", BEACHHERO_SMTP_PORT: "1",
+    BEACHHERO_SMTP_USER: "unused-fixture", BEACHHERO_SMTP_PASS: randomUUID(),
+    BEACHHERO_MAIL_FROM: "fixture@beachhero-qa.invalid",
+  } });
+  t.after(() => hosted.stop());
+
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const largeText of [false, true]) {
+      const page = await newMobilePage(browser, { width: 390, height: 500 });
+      try {
+        await inLocale(page, hosted.origin, locale);
+        await page.route("**/*", (route) => {
+          const request = route.request();
+          if (new URL(request.url()).origin !== hosted.origin) return route.abort();
+          return route.continue({ headers: { ...request.headers(),
+            "x-beachhero-ingress-key": ingress, "x-beachhero-client-ip": "127.0.0.1" } });
+        });
+        assert.equal((await page.goto(`${hosted.origin}/login`, { waitUntil: "networkidle" }))?.status(), 200);
+        if (largeText) await page.addStyleTag({ content: "html { font-size: 32px !important; }" });
+
+        const tr = translations(locale);
+        const form = page.getByRole("form", { name: tr("emailSignIn") });
+        const email = form.getByLabel(tr("email"), { exact: true });
+        for (let step = 0; step < 24 && !(await email.evaluate((el) => el === document.activeElement)); step++) {
+          await page.keyboard.press("Tab");
+        }
+        assert.ok(await email.evaluate((el) => el === document.activeElement), `${locale}: Tab reaches Email`);
+        for (const control of [form.getByRole("button", { name: tr("continueWithEmail") }),
+          page.locator("main details > summary")]) {
+          await page.keyboard.press("Tab");
+          const clearance = await control.evaluate(async (el) => {
+            await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+            if (el !== document.activeElement || !el.matches(":focus-visible")) return null;
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            const outset = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+            const viewport = window.visualViewport!;
+            return Math.min(rect.top - viewport.offsetTop, viewport.offsetTop + viewport.height - rect.bottom) - outset;
+          });
+          assert.ok(clearance !== null && clearance >= 0, `${locale}, doubled text ${largeText}: outline clearance ${clearance}px`);
+        }
+      } finally { await page.context().close(); }
+    }
+  }
+});
 
 // The first Tab from a fresh page reaches a visible skip link, and Enter moves focus into the page's content.
 async function assertSkipLink(page: Page, label: string) {
