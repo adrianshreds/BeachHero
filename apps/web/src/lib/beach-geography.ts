@@ -40,7 +40,15 @@ export const BEACH_PLACES: Record<string, BeachPlace> = {
       [10.30503, -85.8399], [10.30156, -85.84131], [10.29754, -85.84417], [10.2951, -85.84793], [10.29452, -85.85074]],
   },
   uvita: {
-    // No mapped feature is named Playa Uvita; this pin is the village.
-    position: { lat: 9.1731, lng: -83.73640 }, source: "OpenStreetMap node 377777907 (Uvita village)",
+    // Shown as Playa Chamon; the id stays "uvita" for links, captures and check-ins. The pin is the surf beach
+    // south of Uvita, not the village: SINAC's Parque Nacional Marino Ballena map (2015) names this beach
+    // "Playa Colonia o Chamán" and puts its surf symbol on the shore just west of the Colonia sector entrance
+    // (OSM node 10542035746). The point is the OSM coastline there, about 250 m west of that entrance. It is a
+    // beach break whose peaks move with the sand, so read it as the stretch (about ±500 m), not a surveyed peak.
+    // OSM's only sand outline here, relation 13511257 "Playa Colonia", runs from north of Bahía round the tombolo
+    // (about 9.144 to 9.165 N), so it also covers the separate Playa Uvita shore. Too wide for this surf beach,
+    // so the beach stays manual-only for location suggestions, as before.
+    position: { lat: 9.15132, lng: -83.73958 },
+    source: "OpenStreetMap coastline way 1009167810; SINAC Marino Ballena public-use map (surf, sector Colonia)",
   },
 };

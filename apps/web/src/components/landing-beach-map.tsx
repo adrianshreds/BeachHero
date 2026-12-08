@@ -45,6 +45,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const previewTitle = useRef<HTMLHeadingElement>(null);
   const originPin = useRef<HTMLButtonElement>(null);
   const returningFocus = useRef(false);
+  // The beach a keyboard close gave focus back to: brought into view once the preview has closed.
+  const reveal = useRef<HTMLElement | null>(null);
   const panel = useRef<HTMLDivElement>(null);
   const selected = beaches.find(({ id }) => id === selection?.id);
   const clip = !failed && selected?.clip ? selected.clip : null;
@@ -115,12 +117,16 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     setBrokenClip(null);
   }, [stopHover, stopVideo]);
 
-  const dismissSelection = useCallback((restoreFocus: boolean) => {
+  const dismissSelection = useCallback((restoreFocus: boolean, keyboard = false) => {
     if (restoreFocus) {
       returningFocus.current = true;
       const origin = originPin.current?.isConnected ? originPin.current :
         section.current?.querySelector<HTMLButtonElement>(`button[data-beach="${selectedId.current}"]`);
-      (origin ?? title.current)?.focus({ preventScroll: true });
+      const back = origin ?? title.current;
+      // No scrolling while the open preview is still in the layout: on a phone it can leave the beach above
+      // the screen once it closes. From the keyboard, the beach is brought into view after that (below).
+      back?.focus({ preventScroll: true });
+      if (keyboard) reveal.current = back;
       returningFocus.current = false;
     }
     cancelLocation();
@@ -132,7 +138,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     function escape(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.defaultPrevented || (!selectedId.current && !locationPending.current)) return;
       event.preventDefault();
-      dismissSelection(Boolean(panel.current?.contains(document.activeElement)));
+      dismissSelection(Boolean(panel.current?.contains(document.activeElement)), true);
     }
     function visibilityChanged() {
       if (document.visibilityState === "hidden") cancelLocation();
@@ -149,7 +155,19 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     };
   }, [cancelLocation, dismissSelection, invalidateLocation, stopHover]);
 
+  // Once the closed preview has left the layout, the focused beach is scrolled into view (only if it is off
+  // screen, at once, and only while it still has focus: it never takes focus back or reopens).
+  useEffect(() => {
+    const element = reveal.current;
+    if (!element || selection) return;
+    reveal.current = null;
+    requestAnimationFrame(() => {
+      if (document.activeElement === element) element.scrollIntoView({ block: "nearest", behavior: "instant" });
+    });
+  });
+
   function activate(id: string, explicitPlay = false) {
+    reveal.current = null;
     stopHover();
     cancelLocation();
     setLocationMessage(null);
@@ -315,7 +333,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                 setBrokenClip(clip.id);
               }} />}
             {selected && <button type="button" className="landing-preview-dismiss" aria-label={t("landingDismissPreview")}
-              onClick={() => dismissSelection(true)}><span aria-hidden="true">×</span></button>}
+              onClick={(event) => dismissSelection(true, event.detail === 0)}><span aria-hidden="true">×</span></button>}
             {selected && <div className="landing-preview-links">
               {clip && loadClip && <Link prefetch={false} href={`/media/${clip.id}`}>{t("landingOpenClip")}</Link>}
               <Link prefetch={false} href={`/gallery?edit=1&beach=${selected.id}`}>{t("landingFindBeachFootage")}</Link>
