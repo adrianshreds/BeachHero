@@ -5,6 +5,11 @@ import catalogue from "../../data/surf-spots/cr-pacific.json" with { type: "json
 
 export type SurfSpot = { id: string; name: string; area: string; province: string; position: { lat: number; lng: number } };
 
+// Where the page offers the catalogue file itself (ODbL 1.0 section 4.6), and its exact text: the bundled
+// file is written with one-space indents and no final newline, so this gives back the same bytes.
+export const SURF_SPOT_CATALOGUE_URL = "/data/surf-spots/cr-pacific.json";
+export const surfSpotCatalogueText = () => JSON.stringify(catalogue, null, 1);
+
 export const SURF_SPOTS: SurfSpot[] = catalogue.spots.map(({ id, name, area, province, lat, lng }) => ({ id, name, area, province, position: { lat, lng } }));
 
 // From this zoom on (the coast, where clip beaches get their own labels) the spots appear.

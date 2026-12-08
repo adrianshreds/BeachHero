@@ -169,7 +169,7 @@ test("map-world: after the marker opens, all five beaches have a clear button at
     assert.deepEqual(clips, []);
     await assertNoOverflow(page);
     await page.getByRole("button", { name: "List", exact: true }).click();
-    assert.deepEqual(await page.locator(".landing-map-list button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach"))), [...LANDING_BEACH_IDS]);
+    assert.deepEqual(await page.locator(".landing-map-list button[data-beach]").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach"))), [...LANDING_BEACH_IDS]);
     await page.getByRole("button", { name: "Map", exact: true }).click();
     await page.close();
   }
@@ -677,7 +677,15 @@ test("map-world: surf beaches without clips show from the coast zoom, open an ho
     const shown = await spots(page).evaluateAll((elements) => elements.flatMap((element) => (element.getAttribute("data-spots") ?? element.getAttribute("data-spot") ?? "").split(" ")));
     assert.equal(new Set(shown).size, shown.length, `${where}: no spot twice`);
     assert.ok(shown.every((id) => SURF_SPOTS.some((spot) => spot.id === id)));
-    const group = page.locator(".landing-spot-cluster").first();
+    // A BeachHero beach's pin and label stay on top of the surf beach groups; the one tapped is one no pin covers.
+    const open = await page.locator(".landing-spot-cluster").evaluateAll((groups) => groups.findIndex((group) => {
+      const box = group.getBoundingClientRect();
+      group.scrollIntoView({ block: "nearest" });
+      const at = group.getBoundingClientRect();
+      return box.width > 0 && document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)?.closest(".landing-spot-cluster") === group;
+    }));
+    assert.ok(open >= 0, `${where}: a surf beach group no beach pin covers`);
+    const group = page.locator(".landing-spot-cluster").nth(open);
     const count = Number(await group.textContent());
     assert.match(await group.getAttribute("aria-label") ?? "", new RegExp(`^${count} surf beaches with no BeachHero clips yet: zoom in$`));
     if (phone) await group.tap(); else await group.click();
@@ -685,7 +693,8 @@ test("map-world: surf beaches without clips show from the coast zoom, open an ho
 
     // The list names every one, with its canton and province; the five beach buttons are unchanged.
     await page.getByRole("button", { name: "List", exact: true }).click();
-    assert.equal(await page.locator(".landing-map-list button").count(), 5);
+    assert.equal(await page.locator(".landing-map-list button[data-beach]").count(), 5);
+    assert.equal(await page.locator(".landing-spot-list button.landing-spot-show").count(), SURF_SPOTS.length, "each surf beach opens from the List");
     assert.deepEqual(await page.locator(".landing-spot-list li[data-spot]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-spot"))), SURF_SPOTS.map(({ id }) => id));
     assert.match(await page.locator(".landing-spot-list").textContent() ?? "", /Playa Esterillos Oeste Parrita, Puntarenas/);
     assert.equal(await page.locator(".landing-map-credit a[href='https://opendatacommons.org/licenses/odbl/1-0/']").textContent(), "Open Database License");

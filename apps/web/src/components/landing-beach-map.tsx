@@ -12,7 +12,7 @@ import { placePopover, type Box, type PopoverPlacement } from "@/lib/maps/popove
 import { ATTRIBUTION_BAND, columnWidth, homeInset, zoomBox } from "@/lib/maps/preview-inset";
 import { useSurfMap, type MapArea, type Motion } from "@/lib/maps/use-surf-map";
 import { worldStage } from "@/lib/maps/camera";
-import { clusterSpots, SPOT_ZOOM, SURF_SPOTS } from "@/lib/maps/surf-spots";
+import { clusterSpots, SPOT_ZOOM, SURF_SPOT_CATALOGUE_URL, SURF_SPOTS, type SurfSpot } from "@/lib/maps/surf-spots";
 import { PinSlot, SurfMapFrame, pinClass, useRescueFocus } from "./surf-map";
 
 // Hover intent (HERO-9); how long the pointer may be off both pin and player before a hovered player
@@ -29,6 +29,13 @@ const EDGE = 8;
 const DOT_HALF = 9;
 const MINI_MAX = 320;
 const COMPACT_MAP = 480;
+// A surf beach chosen in the List is shown at this zoom, where it has its own marker.
+const SPOT_FOCUS_ZOOM = 12;
+// A surf beach card on the map sits 48 px up (clear of Google's attribution) and keeps this gap above it.
+const SPOT_CARD_GAP = 8;
+// The band the map must keep for the beach's own marker (44 px) between the cards at its top and the card at
+// its foot; with less, the card goes below the map instead.
+const SPOT_MARKER_ROOM = 96;
 // How far a pointer may move and still be a tap (not the start of a pan).
 const TAP_SLOP = 10;
 // The narrower player a phone falls back to when the usual one has no room.
@@ -92,6 +99,17 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const [view, setView] = useState<"map" | "list">(apiKey ? "map" : "list");
   // The surf beach (no clips) whose card is open on the map.
   const [openSpot, setOpenSpot] = useState<string | null>(null);
+  // What opened it (a marker, or a row in the List), for focus on close; whether its heading takes focus
+  // once it shows; a spot from the List the map still has to go to; and whether the card is too tall for
+  // the map and sits below it, in the page (enlarged text, a short phone).
+  const spotOrigin = useRef<{ element: HTMLElement; from: "map" | "list" } | null>(null);
+  const spotFocus = useRef(false);
+  const [spotGoal, setSpotGoal] = useState<string | null>(null);
+  const [spotBelow, setSpotBelow] = useState(false);
+  const spotCardBox = useRef<HTMLDivElement>(null);
+  const spotHeading = useRef<HTMLHeadingElement>(null);
+  const mapSwitch = useRef<HTMLButtonElement>(null);
+  const listSwitch = useRef<HTMLButtonElement>(null);
   const [playback, setPlayback] = useState<Playback>("landingClipManual");
   const [muted, setMuted] = useState(true);
   const [checking, setChecking] = useState(false);
@@ -258,7 +276,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const unavailable = map.status === "off" || map.status === "failed";
   const shownView = unavailable ? "list" : view;
   const onMap = shownView === "map";
-  const { status: mapStatus, show, refresh, nudge } = map;
+  const { status: mapStatus, show, refresh, nudge, zoomAt } = map;
 
   const matched = located?.outcome === "match" ? located.ids : [];
   // At world and regional zooms the beaches merge into one marker; from the coast on, each has a label.
@@ -386,11 +404,44 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     refresh();
   }, [topHeight, miniId, refresh]);
 
-  // The map goes where the page last asked, once it can (a location answer may come before the map is drawn).
+  // The map goes where the page last asked, once it can (a location answer may come before the map is drawn)
+  // and once it is shown: with the List open, a nearby result stays on the page and Google gets no camera
+  // from it until the visitor opens the Map, which then starts there (no flight from where it was).
+  // How much of the map's foot a surf beach card on it covers (its own height, the space below it and a gap),
+  // and whether that leaves its marker a band between that and the cards at the map's top, as laid out now.
+  const spotCardFoot = (card: HTMLElement) =>
+    card.offsetHeight + (parseFloat(getComputedStyle(card).bottom) || 0) + SPOT_CARD_GAP;
+  const spotCardFits = (card: HTMLElement, foot: number) => {
+    const frame = card.closest<HTMLElement>("[data-surf-map]");
+    if (!frame) return true;
+    return frame.clientHeight - (homeInset(frame.clientWidth, top.current?.offsetHeight ?? 0).top ?? 0) - foot >= SPOT_MARKER_ROOM;
+  };
+  const spotCardCover = useCallback(() => {
+    const card = spotCardBox.current;
+    if (!card || card.hasAttribute("data-below")) return 0;
+    const foot = spotCardFoot(card);
+    return spotCardFits(card, foot) ? foot : 0;
+  }, []);
   const applied = useRef(-1);
+  const deferred = useRef(false);
+  // A surf beach chosen in the List: once the map shows, it centres on that beach close enough for its own
+  // marker. The visitor's choice replaces any view still waiting (applied before the effect below runs).
+  useEffect(() => {
+    if (!spotGoal || mapStatus !== "ready" || !onMap) return;
+    const spot = SURF_SPOTS.find(({ id }) => id === spotGoal);
+    setSpotGoal(null);
+    if (!spot) return;
+    applied.current = target.key;
+    deferred.current = false;
+    // Its card, while it stays on the map (the effect below moves one without room under it), covers the foot.
+    zoomAt(spot.position, SPOT_FOCUS_ZOOM, { bottom: spotCardCover });
+  }, [spotGoal, mapStatus, onMap, target.key, zoomAt, spotCardCover]);
   useEffect(() => {
     if (mapStatus !== "ready" || applied.current === target.key) return;
+    if (!onMap) { deferred.current = true; return; }
     applied.current = target.key;
+    const motion = deferred.current ? "jump" : target.motion;
+    deferred.current = false;
     const present = (ids: readonly string[]) => ids.filter((id) => beaches.some((beach) => beach.id === id));
     let area: MapArea = { kind: "world" };
     if (target.expanded) area = { kind: "beaches", ids: present(target.expanded), maxZoom: 12 };
@@ -402,8 +453,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       const ids = present(target.ids);
       if (ids.length) area = { kind: "beaches", ids, maxZoom: 11 };
     }
-    show(area, target.motion);
-  }, [mapStatus, target, beaches, show]);
+    show(area, motion);
+  }, [mapStatus, onMap, target, beaches, show]);
 
   const frameTo = useCallback((next: MapView, ids: string[], motion: Motion, expanded: string[] | null = null) => {
     setTarget((previous) => ({ view: next, ids, motion, expanded, key: previous.key + 1 }));
@@ -486,16 +537,74 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     if (focus === "cluster") focusAfterMove.current = "cluster";
   }, [cancelLocation, clearSelection, frameTo, stopPendingPlay]);
 
+  // Opening a surf beach's card: from its marker, or from its row in the List (the keyboard's way to every
+  // one of them, so the 36 markers stay out of the Tab order). Its heading takes focus once it shows.
+  const openSpotCard = useCallback((id: string, element: HTMLElement, from: "map" | "list") => {
+    spotOrigin.current = { element, from };
+    spotFocus.current = true;
+    setSpotBelow(false);
+    setOpenSpot(id);
+  }, []);
+  const showSpotFromList = (spot: SurfSpot, button: HTMLButtonElement) => {
+    if (current.current?.source !== "location") clearSelection();
+    openSpotCard(spot.id, button, "list");
+    setSpotGoal(spot.id);
+    setView("map");
+  };
+  // Closing it: focus goes back to what opened it if that is still on the page, else to the visible Map or
+  // List switch (a List row is gone while the map shows). From the keyboard it is brought into view; a
+  // pointer's scroll position is left as it was.
+  const closeSpot = useCallback((keyboard: boolean) => {
+    const origin = spotOrigin.current;
+    spotOrigin.current = null;
+    spotFocus.current = false;
+    setOpenSpot(null);
+    setSpotBelow(false);
+    const element = origin?.element;
+    const back = element?.isConnected && element.getClientRects().length > 0 ? element
+      : origin?.from === "list" ? listSwitch.current : mapSwitch.current;
+    if (!back) return;
+    back.focus({ preventScroll: true });
+    if (keyboard) reveal.current = back;
+  }, []);
+
   useEffect(() => {
     if (!spotCard) return;
     const close = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
-      setOpenSpot(null);
+      closeSpot(true);
     };
     document.addEventListener("keydown", close, true);
     return () => document.removeEventListener("keydown", close, true);
-  }, [spotCard]);
+  }, [spotCard, closeSpot]);
+
+  // A card that would leave its marker no room on the map moves below the map, into the page, where its
+  // heading, text and Close can all be reached (enlarged text, a short phone, the question card along the
+  // top). Then its heading takes focus.
+  useLayoutEffect(() => {
+    const card = spotCardBox.current;
+    if (!spotCard || !card) return;
+    if (!spotBelow && !spotCardFits(card, spotCardFoot(card))) {
+      // Moving it remounts it: a heading that already had focus gets it back there.
+      if (document.activeElement === spotHeading.current) spotFocus.current = true;
+      setSpotBelow(true);
+      return;
+    }
+    if (!spotFocus.current) return;
+    spotFocus.current = false;
+    // Below the map the browser brings the heading into view. On the map it is beside its marker, unless the
+    // List row that opened it switched the view: then the whole map comes into view (its marker and the card)
+    // when it fits the window, else the heading does.
+    const heading = spotHeading.current;
+    heading?.focus({ preventScroll: !spotBelow });
+    const shown = card.closest<HTMLElement>(".landing-map");
+    if (spotBelow || spotOrigin.current?.from !== "list" || !heading) return;
+    if (!shown || shown.offsetHeight > window.innerHeight) { reveal.current = heading; return; }
+    requestAnimationFrame(() => {
+      if (document.activeElement === heading) shown.scrollIntoView({ block: "nearest", behavior: "instant" });
+    });
+  }, [spotCard, spotBelow, topHeight]);
 
   useEffect(() => {
     function escape(event: KeyboardEvent) {
@@ -1251,6 +1360,20 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     return { label: t("landingClusterLabelN", { count }), name: t("landingClusterNameN", { count, names: formatList(locale, members.map(({ name }) => name)) }) };
   };
 
+  const spotCardView = spotCard ? (
+    <div className="landing-spot-card" role="group" aria-labelledby="landing-spot-title" data-spot={spotCard.id}
+      data-below={spotBelow || undefined} ref={spotCardBox}>
+      <h3 id="landing-spot-title" ref={spotHeading} tabIndex={-1}>{spotCard.name}</h3>
+      <p>{spotCard.area}, {spotCard.province}</p>
+      <p>{t("spotNoClips")}</p>
+      <p className="landing-spot-source">{messageParts(t("spotSource"), {
+        source: <a key="source" href="https://www.openstreetmap.org/copyright">{t("mapCreditLink")}</a>,
+      })}</p>
+      <button type="button" className="landing-spot-close" aria-label={t("spotClose", { name: spotCard.name })}
+        onClick={(event) => closeSpot(event.detail === 0)}><span aria-hidden="true">×</span></button>
+    </div>
+  ) : null;
+
   return (
     <section className="landing-beaches" ref={section} aria-labelledby="landing-beaches-heading">
       <div className="landing-map-heading">
@@ -1260,10 +1383,10 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       <p className="landing-pin-hint" id="landing-pin-hint">{t("landingPinKeyboard")}{onMap ? <> {t("landingMapHint")}</> : null}</p>
       {unavailable ? <p className="landing-map-unavailable panel" role="status">{t("mapUnavailable")}</p> : (
         <div className="landing-map-switcher" role="group" aria-label={t("landingBeachView")}>
-          <button className="secondary" type="button" aria-pressed={view === "map"} onClick={() => {
+          <button className="secondary" type="button" ref={mapSwitch} aria-pressed={view === "map"} onClick={() => {
             if (view !== "map") { if (current.current?.source !== "location") clearSelection(); setView("map"); }
           }}>{t("landingBeachMap")}</button>
-          <button className="secondary" type="button" aria-pressed={view === "list"} onClick={() => {
+          <button className="secondary" type="button" ref={listSwitch} aria-pressed={view === "list"} onClick={() => {
             if (view !== "list") { if (current.current?.source !== "location") clearSelection(); setView("list"); }
           }}>{t("landingBeachList")}</button>
         </div>
@@ -1284,7 +1407,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                 <h3 id="landing-ask-title">{t("landingLocQTitle")}</h3>
                 <p id="landing-ask-note">{t("landingLocQBody")}</p>
                 <div className="landing-ask-actions">
-                  <button type="button" className="landing-ask-allow" aria-label={t("landingLocQAllowName")} onClick={(event) => answer(true, event.detail === 0)}>{t("landingLocQAllow")}</button>
+                  <button type="button" className="landing-ask-allow" aria-label={t("landingLocQAllowName")} aria-describedby="landing-ask-note" onClick={(event) => answer(true, event.detail === 0)}>{t("landingLocQAllow")}</button>
                   <button type="button" className="secondary" onClick={(event) => answer(false, event.detail === 0)}>{t("landingLocQLater")}</button>
                 </div>
               </div>
@@ -1313,7 +1436,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                   return (
                     <div key={marker.id} className="landing-spot-slot" style={{ left: marker.x, top: marker.y }}>
                       <button type="button" className="landing-spot" tabIndex={-1} data-spot={marker.id} data-selected={openSpot === marker.id || undefined}
-                        aria-label={t("spotName", { name: spot.name })} onClick={() => setOpenSpot(marker.id)}><span aria-hidden="true" /></button>
+                        aria-label={t("spotName", { name: spot.name })} onClick={(event) => openSpotCard(marker.id, event.currentTarget, "map")}><span aria-hidden="true" /></button>
                     </div>
                   );
                 }
@@ -1361,18 +1484,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                   {miniId === beach.id && !miniDeferred ? renderMini(beach) : null}
                 </PinSlot>
               ))}
-              {spotCard ? (
-                <div className="landing-spot-card" role="group" aria-labelledby="landing-spot-title" data-spot={spotCard.id}>
-                  <h3 id="landing-spot-title">{spotCard.name}</h3>
-                  <p>{spotCard.area}, {spotCard.province}</p>
-                  <p>{t("spotNoClips")}</p>
-                  <p className="landing-spot-source">{messageParts(t("spotSource"), {
-                    source: <a key="source" href="https://www.openstreetmap.org/copyright">{t("mapCreditLink")}</a>,
-                  })}</p>
-                  <button type="button" className="landing-spot-close" aria-label={t("spotClose", { name: spotCard.name })}
-                    onClick={() => setOpenSpot(null)}><span aria-hidden="true">×</span></button>
-                </div>
-              ) : null}
+              {spotCard && !spotBelow ? spotCardView : null}
               {/* The player's own polite status: "Preview of …" once per opening. */}
               <p className="visually-hidden" role="status">{onMap ? announcement : ""}</p>
             </SurfMapFrame>
@@ -1391,7 +1503,12 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
               <h3 id="landing-spot-list-title">{t("spotListTitle")}</h3>
               <p>{t("spotListNote")}</p>
               <ul aria-labelledby="landing-spot-list-title">{SURF_SPOTS.map((spot) => (
-                <li key={spot.id} data-spot={spot.id}><span>{spot.name}</span> <span>{spot.area}, {spot.province}</span></li>
+                <li key={spot.id} data-spot={spot.id}>{apiKey && !unavailable ? (
+                  <button type="button" className="landing-spot-show" data-spot={spot.id} onClick={(event) => showSpotFromList(spot, event.currentTarget)}
+                    aria-label={`${spot.name}, ${spot.area}, ${spot.province}. ${t("spotShowOnMap")}`}>
+                    <span>{spot.name}</span> <span>{spot.area}, {spot.province}</span>
+                  </button>
+                ) : <><span>{spot.name}</span> <span>{spot.area}, {spot.province}</span></>}</li>
               ))}</ul>
             </li>
           </ul> : null}
@@ -1432,12 +1549,13 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
             </div>
           </div>
         </div>
+        {spotCard && spotBelow ? spotCardView : null}
         <p className="landing-map-credit">{messageParts(t("mapCredit"), {
           source: <a key="source" href="https://www.openstreetmap.org/copyright">{t("mapCreditLink")}</a>,
         })} {messageParts(t("spotCredit"), {
           source: <a key="source" href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>,
           licence: <a key="licence" href="https://opendatacommons.org/licenses/odbl/1-0/">{t("spotLicence")}</a>,
-        })}</p>
+        })} <a href={SURF_SPOT_CATALOGUE_URL} download="cr-pacific.json" type="application/json">{t("spotDownload")}</a></p>
       </div>
       <div className="landing-map-options">
         <div className="landing-location">

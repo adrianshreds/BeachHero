@@ -442,6 +442,9 @@ export const messages = {
   spotListNote: ["No BeachHero clips here yet. Beaches the ICT/UNA Atlas de Playas marks for surfing; not every surf spot is listed.", "Aún no hay videos de BeachHero aquí. Son playas que el Atlas de Playas del ICT y la UNA marca para surf; no están todos los lugares de surf."],
   spotCredit: ["Surf beaches with no clips: data from {source}, under the {licence}.", "Playas de surf sin videos: datos de {source}, bajo la {licence}."],
   spotLicence: ["Open Database License", "Open Database License"],
+  // Accessibility review and independent review of 500b9fd: each surf beach opens from the List; the catalogue file is offered (ODbL 4.6).
+  spotShowOnMap: ["Show on the map", "Ver en el mapa"],
+  spotDownload: ["Download the surf beach data (JSON)", "Descargar los datos de las playas de surf (JSON)"],
   surfing: ["Surfing", "Surfeando"],
   filming: ["Behind a camera", "Con cámara"],
   recentCheckInsFailed: ["Could not load recent check-ins.", "No se pudieron cargar los registros recientes."],
@@ -504,7 +507,8 @@ export const messages = {
   // Home map v2: world view, location question and mini player (UI-SPEC rev 3; every es-CR string flagged for native review)
   landingMapHint: ["Drag to move the map. Use + and − to zoom. Resting on a beach or tapping it plays its clip.", "Arrastre para mover el mapa. Use + y − para acercar o alejar. Al detenerse sobre una playa o tocarla, se reproduce su video."],
   landingLocQTitle: ["Show clips near you?", "¿Mostrar videos cerca de usted?"],
-  landingLocQBody: ["BeachHero checks on your device. Your location is never sent or saved.", "BeachHero lo verifica en su dispositivo. Su ubicación nunca se envía ni se guarda."],
+  // Security review of 500b9fd: the consent says what stays on the device and what Google receives.
+  landingLocQBody: ["BeachHero checks on your device. Your exact location is never sent or saved; Google Maps receives the public beach area the map then shows.", "BeachHero lo verifica en su dispositivo. Su ubicación exacta nunca se envía ni se guarda; Google Maps recibe la zona de playas públicas que luego muestra el mapa."],
   landingLocQAllow: ["Allow", "Permitir"],
   landingLocQAllowName: ["Allow location check", "Permitir la verificación de ubicación"],
   landingLocQLater: ["Not now", "Ahora no"],

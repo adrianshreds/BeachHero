@@ -157,6 +157,8 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .landing-map-switcher { display: flex; gap: 8px; margin-bottom: 12px; }
 .landing-pin-hint { margin: 0 0 7px; color: var(--landing-slate); font-size: .875rem; }
 .landing-map-switcher button, .landing-map-list button { min-height: 44px; }
+/* Focus brought back here from a closed card is shown with its ring, not flush with the window edge. */
+.landing-map-switcher button { scroll-margin: 16px; }
 .landing-map-switcher button[aria-pressed="true"], .landing-map-list button[aria-pressed="true"],
 .landing-map-switcher button[aria-pressed="true"]:hover:not(:disabled),
 .landing-map-list button[aria-pressed="true"]:hover:not(:disabled) {
@@ -521,7 +523,19 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   box-shadow: 0 8px 24px rgb(31 50 59 / 24%);
   pointer-events: auto;
 }
-.landing-spot-card h3 { margin: 0; font-size: 1rem; }
+/* Too tall for the map (enlarged text, a short phone): the card sits below the map, in the page. */
+.landing-spot-card[data-below] {
+  position: relative;
+  z-index: auto;
+  left: auto;
+  bottom: auto;
+  width: auto;
+  margin: 12px;
+  box-shadow: none;
+}
+.landing-spot-card h3 { margin: 0; font-size: 1rem; scroll-margin: 16px; }
+.landing-spot-card h3:focus { outline: none; }
+.landing-spot-card h3:focus-visible { outline: 3px solid var(--coastal-focus); outline-offset: 3px; border-radius: 4px; }
 .landing-spot-card p { margin: 0; font-size: .875rem; }
 .landing-spot-card .landing-spot-source { font-size: .8125rem; }
 .landing-spot-card .landing-spot-source a { text-underline-offset: 2px; }
@@ -545,7 +559,26 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .landing-spot-list p { margin: 0; font-size: .875rem; }
 .landing-spot-list ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .landing-spot-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; padding: 6px 0; border-bottom: 1px solid var(--landing-line); }
-.landing-spot-list li span:last-child { font-size: .875rem; color: var(--landing-slate); }
+.landing-spot-list li > span:last-child, .landing-spot-show > span:last-child { font-size: .875rem; color: var(--landing-slate); }
+/* With the map available, each row opens that beach's card on the map: a row, not a boxed button. */
+.landing-spot-list li:has(.landing-spot-show) { padding: 0; }
+.landing-map-list .landing-spot-show {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 450;
+  text-align: left;
+}
+.landing-map-list .landing-spot-show:hover:not(:disabled) { background: none; }
+.landing-spot-show:hover > span:first-child { text-decoration: underline; text-underline-offset: 3px; }
+.landing-spot-show:focus-visible { outline: 3px solid var(--coastal-focus); outline-offset: 2px; border-radius: 4px; }
 
 /* The mini player on a beach: placed by src/lib/maps/popover-place.ts, inside the beach's slot. */
 .landing-mini {
@@ -635,7 +668,9 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   /* A phone keeps room under the thumb to scroll the page past the map. */
   /* Under the map the cards sit on the frame's paper band, not on the water, so they read as below the map. */
   .landing-map-frame[data-view="map"] .landing-map-body { min-height: 0; background: color-mix(in srgb, var(--landing-paper) 80%, var(--landing-water)); }
-  .landing-map-frame[data-view="map"] .landing-map { position: relative; height: clamp(420px, 56svh, 480px); min-height: 0; }
+  /* Under the top card (12 px from the edge) the map keeps Google's smallest whole world (256 px) clear of it
+     and of the attribution band (40 px), however long the card's text is in either language. */
+  .landing-map-frame[data-view="map"] .landing-map { position: relative; height: max(clamp(420px, 56svh, 480px), calc(var(--top-height, 0px) + 308px)); min-height: 0; }
   .landing-map-frame[data-view="map"] .landing-top { top: 12px; left: 12px; right: 12px; width: auto; }
   .landing-map-frame[data-view="map"] .landing-side { position: static; width: auto; max-height: none; overflow: visible; margin: 12px; }
   .landing-map-frame[data-view="map"] .landing-side:has(.landing-preview[hidden]):not(:has(.landing-nearby)) { display: none; }

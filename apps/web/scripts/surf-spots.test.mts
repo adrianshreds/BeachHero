@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
-import { clusterSpots, SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
+import { clusterSpots, SURF_SPOT_CATALOGUE_URL, SURF_SPOTS, surfSpotCatalogueText } from "../src/lib/maps/surf-spots.ts";
 
 const catalogue = JSON.parse(readFileSync(new URL("../src/data/surf-spots/cr-pacific.json", import.meta.url), "utf8"));
 const metres = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) =>
@@ -69,4 +69,13 @@ test("spot markers: each spot in exactly one marker, near ones merged, the same 
   assert.deepEqual(clusterSpots([], 48), []);
   // Far apart, nothing merges.
   assert.ok(clusterSpots(points, 1).every((marker) => marker.kind === "spot"));
+});
+
+test("the catalogue download is the bundled file, byte for byte, with its licence and sources", () => {
+  const file = readFileSync(new URL("../src/data/surf-spots/cr-pacific.json", import.meta.url), "utf8");
+  assert.equal(surfSpotCatalogueText(), file);
+  assert.equal(SURF_SPOT_CATALOGUE_URL, "/data/surf-spots/cr-pacific.json");
+  const route = readFileSync(new URL("../src/app/data/surf-spots/cr-pacific.json/route.ts", import.meta.url), "utf8");
+  assert.match(route, /surfSpotCatalogueText\(\)/);
+  assert.match(route, /force-static/);
 });

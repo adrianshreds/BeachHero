@@ -29,7 +29,9 @@ export type MapArea = { kind: "world" } | { kind: "beaches"; ids: string[]; maxZ
 // "fly" animates (unless the visitor asked for less motion); "jump" goes straight there.
 export type Motion = "fly" | "jump";
 
-type Controls = { panTo(id: string): void; zoomTo(id: string): void; reset(): void; show(area: MapArea, motion: Motion): void; refresh(): void; nudge(dx: number, dy: number): void; zoomAt(position: Position, zoom: number): void };
+// `bottom`: how much of the map's foot the page covers now, asked again whenever the map is re-measured.
+type Clear = { bottom?: () => number };
+type Controls = { panTo(id: string): void; zoomTo(id: string): void; reset(): void; show(area: MapArea, motion: Motion): void; refresh(): void; nudge(dx: number, dy: number): void; zoomAt(position: Position, zoom: number, clear?: Clear): void };
 const NO_CONTROLS: Controls = { panTo: () => undefined, zoomTo: () => undefined, reset: () => undefined, show: () => undefined, refresh: () => undefined, nudge: () => undefined, zoomAt: () => undefined };
 const FLIGHT_MS = 1_000;
 // The whole world, for the home map. Not strict: a narrow phone shows the world once with sea above and below.
@@ -144,6 +146,9 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
       const fractional = !world || !opening || Number.isInteger(opening.zoom) || !Number.isInteger(map.getZoom() ?? 0);
       const fitAll = () => map.fitBounds(boundsOf(list), fitPadding(container.current?.clientWidth ?? 1000, covered(), zoomLeft ? "left" : "right"));
       let zoomed = false;
+      // A place the page centred clear of its cards (`zoomAt(…, clear)`): kept there while the cards settle
+      // (a phone's top card is measured after the map shows), until the visitor or the page moves the map.
+      let held: { position: Position; zoom: number; clear: Clear } | null = null;
 
       // The home map's own camera (see camera.ts): what it frames now, and how it gets there.
       let area: MapArea = { kind: "world" };
@@ -168,6 +173,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
         return z === undefined || !c ? null : { zoom: z, center: { lat: c.lat(), lng: c.lng() } };
       };
       const show = (target: MapArea, motion: Motion) => {
+        held = null;
         area = target;
         zoomed = false;
         cancelAnimationFrame(flight);
@@ -192,6 +198,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
       // A press or a wheel on the map during a flight stops it where it is: the visitor's own pan or zoom wins,
       // and no later frame of the flight moves the map from under their finger.
       const interrupt = () => {
+        held = null;
         if (!flight) return;
         cancelAnimationFrame(flight);
         flight = 0;
@@ -241,24 +248,37 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
       if (!world) fitAll();
 
       const at = (id: string) => list.find((pin) => pin.id === id)?.position;
+      // The center that puts `position` in the middle of the part of the map the cards leave uncovered.
+      const clearOf = (position: Position, level: number, clear: Clear) => {
+        const { top = 0, right } = covered();
+        const bottom = Math.max(covered().bottom, clear.bottom?.() ?? 0);
+        const scale = 2 ** level;
+        const point = project(position);
+        return unproject({ x: point.x + right / 2 / scale, y: point.y - (top - bottom) / 2 / scale });
+      };
       controls.current = {
         panTo: (id) => { const position = at(id); if (position) map.panTo(position); },
         zoomTo: (id) => {
           const position = at(id);
           if (!position) return;
           zoomed = true;
+          held = null;
           const zoom = Math.max(map.getZoom() ?? 0, NEAR_ZOOM);
           map.setZoom(zoom);
           map.panTo(centerFor(position, zoom, covered()));
         },
-        reset: () => { zoomed = false; if (world) show(area, "jump"); else fitAll(); },
+        reset: () => { zoomed = false; held = null; if (world) show(area, "jump"); else fitAll(); },
         // Closer in on a place that is not a pin (a group of spots), as the visitor's own zoom would be.
-        zoomAt: (position, zoom) => {
+        // `clear`: the place goes in the middle of the part of the map the page's cards leave uncovered (and
+        // above `bottom` px, a card the page shows over the map's foot), and stays there while they change.
+        zoomAt: (position, zoom, clear) => {
           cancelAnimationFrame(flight);
           flight = 0;
           setMoving(false);
           zoomed = true;
-          place({ center: position, zoom: Math.min(13, zoom) });
+          const level = Math.min(13, zoom);
+          held = clear ? { position, zoom: level, clear } : null;
+          place({ center: clear ? clearOf(position, level, clear) : position, zoom: level });
         },
         show,
         refresh: () => undefined,
@@ -271,6 +291,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
           const middle = project(from.center);
           cancelAnimationFrame(flight);
           flight = 0;
+          held = null;
           place({ zoom: from.zoom, center: unproject({ x: middle.x - dx / scale, y: middle.y - dy / scale }) });
         },
       };
@@ -283,7 +304,17 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
             && current.bottom === bottom && current.top === top
             ? current : { w: element.clientWidth, h: element.clientHeight, right, bottom, top });
         }
-        if (zoomed) return;
+        if (zoomed) {
+          // Still where the page put it: centred again in the room the cards now leave.
+          if (held && element?.clientWidth && element.clientHeight) {
+            const center = clearOf(held.position, held.zoom, held.clear);
+            const now = current();
+            if (!now || Math.abs(now.center.lat - center.lat) > 1e-9 || Math.abs(now.center.lng - center.lng) > 1e-9) place({ center, zoom: held.zoom });
+          }
+          return;
+        }
+        // A hidden map (the List view) is not moved: it is placed again when it is shown and has a size.
+        if (!element?.clientWidth || !element.clientHeight) return;
         if (!world) fitAll();
         else {
           const camera = cameraFor(area);
@@ -325,7 +356,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
   const refresh = useCallback(() => controls.current.refresh(), []);
   const nudge = useCallback((dx: number, dy: number) => controls.current.nudge(dx, dy), []);
   const status: MapStatus = !apiKey ? "off" : state;
-  const zoomAt = useCallback((position: Position, zoom: number) => controls.current.zoomAt(position, zoom), []);
+  const zoomAt = useCallback((position: Position, zoom: number, clear?: Clear) => controls.current.zoomAt(position, zoom, clear), []);
   return {
     container, status, positions, spotPositions, size, zoom, moving,
     zoomAt,
