@@ -18,7 +18,18 @@ case "${1:-status}" in
     [ "${BH_MEDIA_EXPIRY_APPLY_APPROVED:-}" = yes-adrian-approved ] || { echo "REFUSED: turning deletion on needs BH_MEDIA_EXPIRY_APPLY_APPROVED=yes-adrian-approved (only after the Lead confirms Adrian's go, and after the dry-run journal below was reviewed)"; exit 1; }
     maint_lock
     [ -x "$BH_PROOF" ] || { echo "REFUSED: $BH_PROOF missing (run 60-deploy.sh)"; exit 1; }
-    LASTREL=$(sed -n 's/^released_at=//p' /var/lib/beachhero-recovery/released.* 2>/dev/null | sort | tail -1)
+    # The restore release records (restore-proof.sh, root 0700). None is the normal first activation (no recovery ever released): no
+    # post-release dry run is required then, and every other check below still applies. A record that cannot be read refuses.
+    RECS=()
+    if [ -e "$BH_STATE" ]; then
+      [ -d "$BH_STATE" ] && [ -r "$BH_STATE" ] && [ -x "$BH_STATE" ] || { echo "REFUSED: cannot read $BH_STATE (restore release records)"; exit 1; }
+      shopt -s nullglob; RECS=("$BH_STATE"/released.*); shopt -u nullglob
+    fi
+    LASTREL=""
+    if [ ${#RECS[@]} -gt 0 ]; then
+      LASTREL=$(sed -n 's/^released_at=//p' "${RECS[@]}" | sort | tail -1) || { echo "REFUSED: cannot read the restore release records in $BH_STATE"; exit 1; }
+      [[ $LASTREL =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { echo "REFUSED: the restore release records in $BH_STATE have no readable released_at"; exit 1; }
+    else echo "no restore release recorded: first activation (no post-release dry run needed; the 7-day dry-run review below still is)"; fi
     if [ -n "$LASTREL" ]; then
       SINCE=$(sed 's/T/ /; s/Z$/ UTC/' <<<"$LASTREL")
       journalctl -u $U --since "$SINCE" --no-pager 2>/dev/null | grep -qi 'dry run' \

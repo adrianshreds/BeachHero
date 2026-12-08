@@ -3,8 +3,10 @@
 # Artifact layout (repo-relative): apps/web/{.next,node_modules,package.json,scripts,src/...}, db/{migrations,provision-roles.sql}, deploy/media/*, MANIFEST.
 # DRY RUN: set BH_DRY_RUN=1: verifies the artifact and prints the plan; changes nothing and starts nothing.
 # GATE: a real deploy needs BH_DEPLOY_APPROVED=yes-adrian-approved (Adrian has not approved starting the app yet).
-# HERO-16: refused while the restore marker exists (also on a first install), takes the one maintenance lock, installs the release's restore
-#   proof and unit hooks, pins the database on first install and needs an open startup gate before migrating (deploy/recovery/runbook/README.md).
+# HERO-16: refused while the restore marker exists (also on a first install), takes the one maintenance lock; BEFORE it stops a timer or installs
+#   anything it makes the pgBackRest configuration root-managed (adopting the 50-backup.sh layout), pins the database on first install and runs the
+#   release's own preflight; then it installs the release's restore proof and unit hooks and needs an open startup gate before migrating
+#   (deploy/recovery/runbook/README.md).
 # Media expiry (beachhero-media-expiry): the deploy NEVER deletes published media. Its timer is stopped for the deploy, the first run is forced to dry-run, and this script never writes BEACHHERO_MEDIA_EXPIRY.
 #   Turning deletion on is a separate step: media-expiry-mode.sh apply (own approval flag).
 # Keeps 3 releases. Any failure after the switch (app health, any media unit) rolls back to the previous release and exits non-zero.
@@ -24,7 +26,7 @@ if [ "${BH_DRY_RUN:-0}" = 1 ]; then
   grep -q "$SHA" $T/MANIFEST || { echo "DRY-RUN FAIL: MANIFEST does not name $SHA"; exit 1; }
   miss=0; for f in apps/web/package.json apps/web/scripts/db-migrate.mts apps/web/scripts/auth-schema.mts apps/web/scripts/http-timeouts.cjs apps/web/scripts/media-root-check.mts apps/web/node_modules/next/dist/bin/next apps/web/.next db/provision-roles.sql db/migrations deploy/media deploy/recovery/restore-proof.sh; do [ -e $T/$f ] || { echo "DRY-RUN FAIL: artifact lacks $f"; miss=1; }; done
   [ $miss = 0 ] || exit 1
-  echo "DRY-RUN OK: artifact $SHA is complete. A real run would: install the restore proof + unit hooks -> pin (first install) -> gate-check -> migrate ($(ls $T/db/migrations | wc -l) files) -> provision-roles -> auth-schema -> switch symlink -> restart beachhero -> health + 403-without-key -> run each deploy/media unit once -> enable timers; rollback on any failure"
+  echo "DRY-RUN OK: artifact $SHA is complete. A real run would: adopt the pgBackRest configuration as root:postgres 0640 -> pin (first install) -> release proof preflight -> stop the expiry timer -> install the restore proof + unit hooks -> gate-check -> migrate ($(ls $T/db/migrations | wc -l) files) -> provision-roles -> auth-schema -> switch symlink -> restart beachhero -> health + 403-without-key -> run each deploy/media unit once -> enable timers; rollback on any failure"
   exit 0
 fi
 [ "${BH_DEPLOY_APPROVED:-}" = yes-adrian-approved ] || { echo "REFUSED: starting the app on the VPS is not approved yet (set BH_DEPLOY_APPROVED=yes-adrian-approved only after the Lead confirms Adrian's approval)"; exit 1; }
@@ -33,6 +35,19 @@ fi
 DBNOW=$(sudo -u postgres psql -d "$BH_DB" -Atc "select extract(epoch from now())::bigint" 2>/dev/null || true)
 if [ -n "$DBNOW" ]; then d=$(( $(date -u +%s) - DBNOW )); [ "${d#-}" -le 60 ] || { echo "REFUSED: OS clock and database clock differ by ${d}s"; exit 1; }; fi
 echo "preflight: NTP synchronised, DB clock agrees"
+REL=$BH_HOME/releases/$SHA-$(date -u +%Y%m%dT%H%M%S)   # always a fresh directory; never reuse a release dir
+install -d -m 0755 $REL; tar -xzf "$ART" -C $REL
+grep -q "$SHA" $REL/MANIFEST || { echo "MANIFEST does not name $SHA"; exit 1; }
+chown -R root:root $REL; chmod -R go-w $REL
+# HERO-16, before any timer is stopped or any hook installed (a refusal here leaves the host exactly as it was): the pgBackRest configuration
+# root-managed and readable by postgres, the pin on first install (trust the running primary: system identifier, timeline, data directory, port,
+# stanza and repository; needs 50-backup.sh done; only restore-proof.sh release moves it afterwards), then THIS release's proof checks every gate
+# condition except the hooks it is about to install.
+REL_PROOF=$REL/deploy/recovery/restore-proof.sh
+[ -f "$REL_PROOF" ] || { echo "FAILED: release has no deploy/recovery/restore-proof.sh (nothing stopped or switched)"; exit 1; }
+pgbr_config_adopt || { echo "FAILED: the pgBackRest configuration is not root-managed and could not be adopted (nothing stopped or switched)"; exit 1; }
+if [ ! -e "$BH_PIN" ]; then /bin/bash -p "$REL_PROOF" pin || { echo "FAILED: could not pin the database (nothing stopped or switched)"; exit 1; }; fi
+/bin/bash -p "$REL_PROOF" preflight || { echo "FAILED: the release's restore-proof preflight refused (nothing stopped or switched)"; exit 1; }
 # the expiry timer must not fire mid-deploy with the production mode; the deploy re-enables it only after the forced dry run passed
 EXP=beachhero-media-expiry
 EXP_WAS_ENABLED=$(systemctl is-enabled $EXP.timer 2>/dev/null || true)
@@ -47,10 +62,6 @@ expiry_timer_back() {
   systemctl is-active --quiet $EXP.timer || { systemctl enable --now $EXP.timer >/dev/null 2>&1 && echo "note: $EXP.timer re-enabled" || echo "WARNING: could not re-enable $EXP.timer: do it by hand"; }
 }
 trap expiry_timer_back EXIT
-REL=$BH_HOME/releases/$SHA-$(date -u +%Y%m%dT%H%M%S)   # always a fresh directory; never reuse a release dir
-install -d -m 0755 $REL; tar -xzf "$ART" -C $REL
-grep -q "$SHA" $REL/MANIFEST || { echo "MANIFEST does not name $SHA"; exit 1; }
-chown -R root:root $REL; chmod -R go-w $REL
 PREV=$(readlink -f $BH_HOME/current 2>/dev/null || true); [ -d "$PREV" ] && [ "$PREV" != "$BH_HOME/current" ] || PREV=""   # first deploy: no previous release (a dangling link must never become a rollback target)
 
 rollback() {
@@ -59,7 +70,12 @@ rollback() {
     ln -sfn "$PREV" $BH_HOME/current
     # keep the installed guard paired with the release in place (restore-proof.sh release requires them byte-identical)
     if [ -f "$PREV/deploy/recovery/restore-proof.sh" ]; then install -m0755 -o root -g root "$PREV/deploy/recovery/restore-proof.sh" $BH_PROOF
-    else echo "WARNING: $PREV has no restore proof; $BH_PROOF stays the one of $SHA and a recovery release refuses until a HERO-16 release is deployed again"; fi
+    else
+      # A pre-HERO-16 release has no proof to pair with: the site comes back on it, but no recovery can be released on it. restore-guard.sh on
+      # checks the pair first and refuses before it opens a session or stops anything, naming this repair.
+      echo "WARNING: $PREV predates HERO-16 (no restore proof): $BH_PROOF and the hooks stay those of $SHA, and restore-guard.sh on refuses (before stopping anything) until the pair is repaired:"
+      echo "  deploy a HERO-16 release with 60-deploy.sh, or ./rollback.sh $(basename "$REL") once that release is usable"
+    fi
     systemctl restart beachhero || true; echo "rolled back to $PREV"
   else systemctl stop beachhero || true; rm -f $BH_HOME/current; echo "no previous release; app stopped, current link removed"; fi
   journalctl -u beachhero -n 30 --no-pager || true
@@ -71,16 +87,11 @@ rollback() {
 # HERO-16 restore guard, from THIS release, before anything writes the database: the proof tool (byte-identical, root-only) and the hooks of the
 # app, the sweep, draft expiry and media expiry: skipped while the marker exists, refused (ExecStartPre=+, as root) unless the startup gate
 # is open, so removing the marker by hand or starting a unit by hand does not reopen an unproven recovery.
-REL_PROOF=$REL/deploy/recovery/restore-proof.sh
-[ -f "$REL_PROOF" ] || { echo "FAILED: release has no deploy/recovery/restore-proof.sh (nothing switched)"; exit 1; }
 install -m0755 -o root -g root "$REL_PROOF" $BH_PROOF
 for u in beachhero beachhero-media-sweep beachhero-draft-expiry beachhero-media-expiry; do
   install -d /etc/systemd/system/$u.service.d
   printf '[Unit]\nConditionPathExists=!%s\n[Service]\nExecStartPre=+%s gate-check\n' "$BH_MARKER" "$BH_PROOF" >/etc/systemd/system/$u.service.d/restore-guard.conf
 done
-# first install only: trust the running primary and pin it (system identifier, timeline, data directory, port, pgBackRest stanza and repository;
-# needs 50-backup.sh done). Only restore-proof.sh release moves the pin afterwards.
-if [ ! -e "$BH_PIN" ]; then $BH_PROOF pin || { echo "FAILED: could not pin the database (nothing switched)"; exit 1; }; fi
 $BH_PROOF gate-check || { echo "FAILED: startup gate closed (unproven or unsupported recovery state): nothing switched"; exit 1; }
 "$HERE/migrate.sh" $REL || { echo "FAILED: migrate (nothing switched)"; exit 1; }
 install -m0644 $REL/deploy/media/*.service $REL/deploy/media/*.timer /etc/systemd/system/
@@ -157,6 +168,7 @@ echo "media-expiry mode in $BH_ETC/media-sweep.env: $(sed -n 's/^BEACHHERO_MEDIA
 systemctl is-active beachhero >/dev/null || rollback "beachhero.service not active at the end"
 # keep the current release plus the 2 newest others as rollback targets
 CUR=$(readlink -f $BH_HOME/current)
-ls -1dt $BH_HOME/releases/* | grep -vxF "$CUR" | tail -n +3 | xargs -r rm -rf
+# (grep finds nothing on a first deploy; under pipefail that must not fail a deploy that is already healthy)
+{ ls -1dt $BH_HOME/releases/* | grep -vxF "$CUR" || true; } | tail -n +3 | xargs -r rm -rf
 [ -z "${DEPLOY_WARNINGS:-}" ] || echo "WARNINGS: $DEPLOY_WARNINGS"
 echo "deployed and healthy: $SHA"

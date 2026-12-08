@@ -25,8 +25,19 @@
 #   gate-check       ExecStartPre=+ of the app, sweep, draft and media expiry units and every runbook entry: refuses while
 #                    the marker exists, the pin is missing, the database is unreachable, fenced, on another system,
 #                    data directory, port or timeline than the pin, or behind the backup repository entry of its system,
-#                    or the unit hooks are not installed. Startup is allowed only when all of that holds.
+#                    the pgBackRest configuration is not root-managed, or the unit hooks are not installed. Startup is
+#                    allowed only when all of that holds.
+#   preflight        60-deploy.sh, run from the NEW release before it stops a timer or installs anything: every gate condition
+#                    except the unit hooks (which the deploy installs next).
+#   check-candidate  restore-guard.sh on, before it opens a session or stops anything: the installed proof is byte-identical to
+#                    the release in place and the hooks are installed (what release will require). Read-only.
+#   quiesced         restore-guard.sh on, after stopping: the media expiry timer and service are stopped, the timer is not
+#                    enabled, and the expiry mode is dry-run, off or unset. capture, restore and release require the same.
 #   status
+#
+# Release leaves $STATE/reopen-pending until restore-guard.sh off has brought every timer back and verified it; while it exists
+# every runbook entry except restore-guard.sh refuses (lib.sh maint_lock), so a failed timer restart stays visible and off is
+# simply run again.
 #
 # Accepted proof, all of it checked against the saved record and the pin, never typed in by the operator:
 #   * same cluster: system identifier equal to the record and the pin, pinned data directory and port;
@@ -66,13 +77,17 @@ INSTALLED=/usr/local/sbin/beachhero-restore-proof
 RELEASE_COPY=/opt/beachhero/current/deploy/recovery/restore-proof.sh
 UNIT_DIR=/etc/systemd/system
 GUARDED_UNITS="beachhero beachhero-media-sweep beachhero-draft-expiry beachhero-media-expiry"
+EXPIRY_UNIT=beachhero-media-expiry
+EXPIRY_ENV=/etc/beachhero/media-sweep.env
 ARCHIVE_WAIT=120
 GATE_WAIT=30
 RESTORE_WAIT=3600
 OWNER_UID=0
 need_owner() { [ "$(id -u)" = 0 ] || die "run as root (the pin, the marker and the records are root-only)"; }
 sql() { runuser -u postgres -- env -i PATH="$PATH" LC_ALL=C.UTF-8 psql -X -q -At -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p "$PG_PORT" -U postgres -d postgres "$@"; }
-pgbr() { runuser -u postgres -- env -i PATH="$PATH" LC_ALL=C.UTF-8 pgbackrest --config="$PGBR_CONF" --stanza="$PGBR_STANZA" --repo1-path="$PGBR_REPO" "$@"; }
+pgbr() { runuser -u postgres -- env -i PATH="$PATH" LC_ALL=C.UTF-8 pgbackrest --config="$PGBR_CONF" --stanza="$PGBR_STANZA" --repo1-path="$PGBR_REPO" --repo=1 "$@"; }
+pg_can_read() { runuser -u postgres -- test -r "$1"; }
+unit_query() { systemctl "$1" "$2" 2>/dev/null || true; }
 cluster_stop() { systemctl stop "$PG_UNIT"; }
 cluster_start() { systemctl start "$PG_UNIT"; }
 cluster_restore() { pgbr --pg1-path="$PG_DATA" --type=default --target-timeline="$1" --delta restore; }
@@ -133,12 +148,19 @@ write_pin() {   # system identifier, timeline, reason
     echo "port=$PG_PORT"; echo "stanza=$PGBR_STANZA"; echo "repo_path=$PGBR_REPO"; echo "pinned_at=$(date -u +%FT%TZ)"; echo "reason=$3"; } >"$t"
   chmod 0600 "$t"; mv -f "$t" "$PIN"
 }
-# The repository configuration may not point anywhere else: owned by OWNER_UID, not writable by others, no remote
-# repository host, the pinned repository and data paths. (Repository path and stanza are also forced on every command.)
+# The repository configuration may not point anywhere else and is root-managed: a regular file owned by OWNER_UID in a
+# directory owned by OWNER_UID, neither writable by group or others, no include directory (conf.d) beside it, readable by
+# postgres (archive-push and every pgBackRest call run as postgres: root:postgres 0640, lib.sh pgbr_config_adopt), no remote
+# repository host, the pinned repository and data paths. (Repository path, stanza and repo 1 are also forced on every command.)
 repo_config_check() {
+  local d; d=$(dirname "$PGBR_CONF")
   [ -f "$PGBR_CONF" ] && [ ! -L "$PGBR_CONF" ] && [ "$(stat -c %u "$PGBR_CONF")" = "$OWNER_UID" ] \
-    || die "$PGBR_CONF must exist and belong to uid $OWNER_UID"
+    || die "$PGBR_CONF must exist and belong to uid $OWNER_UID (root-managed; 60-deploy.sh adopts the 50-backup.sh layout)"
   case "$(stat -c %A "$PGBR_CONF")" in ?????w????|????????w?) die "$PGBR_CONF is writable by group or others";; esac
+  [ -d "$d" ] && [ ! -L "$d" ] && [ "$(stat -c %u "$d")" = "$OWNER_UID" ] || die "$d must be a directory of uid $OWNER_UID"
+  case "$(stat -c %A "$d")" in ?????w????|????????w?) die "$d is writable by group or others";; esac
+  [ ! -e "$d/conf.d" ] && [ ! -L "$d/conf.d" ] || die "$d/conf.d exists: pgBackRest would merge files from it; not the verified layout"
+  pg_can_read "$PGBR_CONF" || die "postgres cannot read $PGBR_CONF (WAL archiving would stop): expected root:postgres 0640"
   ! grep -qE '^[[:space:]]*repo[0-9]+-host[[:space:]]*=' "$PGBR_CONF" || die "$PGBR_CONF names a remote repository host; the pinned repository is $PGBR_REPO"
   grep -qxE "[[:space:]]*repo1-path[[:space:]]*=[[:space:]]*$PGBR_REPO[[:space:]]*" "$PGBR_CONF" \
     && grep -qxE "[[:space:]]*pg1-path[[:space:]]*=[[:space:]]*$PG_DATA[[:space:]]*" "$PGBR_CONF" \
@@ -216,8 +238,32 @@ hooks_installed() {   # appends to the array named by $1
 }
 candidate_installed() {   # appends to the array named by $1
   local -n ci_out=$1
-  cmp -s "$INSTALLED" "$RELEASE_COPY" || ci_out+=("$INSTALLED is not byte-identical to the release's $RELEASE_COPY (install it with 60-deploy.sh)")
+  if [ ! -f "$RELEASE_COPY" ]; then ci_out+=("the release in place has no $RELEASE_COPY: it predates HERO-16 (for example after an automatic rollback), so a recovery could not be released")
+  elif ! cmp -s "$INSTALLED" "$RELEASE_COPY"; then ci_out+=("$INSTALLED is not byte-identical to the release's $RELEASE_COPY (install it with 60-deploy.sh)"); fi
   hooks_installed "$1"
+}
+# The media expiry is quiesced for a recovery: its timer and service stopped, the timer not enabled (it would come back at
+# boot), and the mode file a regular file of OWNER_UID closed to group and others saying dry-run, off or nothing (= dry-run).
+# restore-guard.sh on does this after begin; a Guard On interrupted before it finished leaves it incomplete, and capture,
+# restore and release refuse until on runs again. (The units live in $UNIT_DIR, where systemctl mask cannot work.)
+expiry_mode() {   # prints the mode (empty = unset); non-zero when the file is unsafe or unreadable
+  [ -e "$EXPIRY_ENV" ] || [ -L "$EXPIRY_ENV" ] || return 0
+  [ -f "$EXPIRY_ENV" ] && [ ! -L "$EXPIRY_ENV" ] && [ "$(stat -c %u "$EXPIRY_ENV")" = "$OWNER_UID" ] || return 1
+  case "$(stat -c %A "$EXPIRY_ENV")" in ?????w????|????????w?) return 1;; esac
+  sed -n 's/^[[:space:]]*BEACHHERO_MEDIA_EXPIRY[[:space:]]*=[[:space:]]*//p' "$EXPIRY_ENV" | tail -1
+}
+expiry_quiesced() {   # appends to the array named by $1
+  local -n eq_out=$1
+  local u s m
+  for u in "$EXPIRY_UNIT.timer" "$EXPIRY_UNIT.service"; do
+    s=$(unit_query is-active "$u")
+    case $s in inactive|failed) ;; *) eq_out+=("$u is ${s:-in an unknown state}, not stopped: Guard On did not finish (run restore-guard.sh on again)");; esac
+  done
+  s=$(unit_query is-enabled "$EXPIRY_UNIT.timer")
+  case $s in disabled|masked|not-found) ;; *) eq_out+=("$EXPIRY_UNIT.timer is ${s:-in an unknown state}: it would start again at boot; Guard On did not finish (run restore-guard.sh on again)");; esac
+  if ! m=$(expiry_mode); then eq_out+=("$EXPIRY_ENV is not a regular file of uid $OWNER_UID closed to group and others, or it cannot be read")
+  else case $m in ""|dry-run|off) ;; *) eq_out+=("the media expiry mode is '$m', not dry-run, off or unset: Guard On did not finish (run restore-guard.sh on again)");; esac; fi
+  return 0
 }
 refuse_all() {   # header, reasons...
   local h=$1; shift
@@ -277,10 +323,10 @@ verify() {
   echo "PROVEN (verified final position): system $O_SYSID, final position $REC_LSN on timeline $REC_TLI reached $sw, fence of session $REC_SESSION in effect"
 }
 
-gate() {   # every startup condition except the marker; appends to the array named by $1
+gate() {   # every startup condition except the marker ("nohooks": also except the hooks); appends to the array named by $1
   local -n gt_out=$1
-  read_pin
-  hooks_installed "$1"
+  read_pin; repo_config_check
+  [ "${2:-}" = nohooks ] || hooks_installed "$1"
   observe_wait "$GATE_WAIT" || { gt_out+=("the database is unreachable at $PG_SOCKET:$PG_PORT after ${GATE_WAIT}s"); return 0; }
   [ "$O_REC" = f ] || gt_out+=("the database is in recovery")
   [ "$O_SYSID" = "$PIN_SYSID" ] || gt_out+=("system identifier $O_SYSID is not the pinned $PIN_SYSID")
@@ -338,7 +384,8 @@ case "${1:-status}" in
     if [ "$O_ALLOW" != true ] && [[ $O_COMMENT != "$FENCE_PREFIX:$s:"* ]]; then r+=("the application database is closed by something other than this session ($O_ALLOW)"); fi
     [ "$O_PREPARED" = 0 ] || r+=("$O_PREPARED prepared transaction(s) pending: commit or roll them back first")
     if [ "$O_REC" = f ] && [ "$O_SYSID" = "$PIN_SYSID" ]; then repo_not_ahead r; fi
-    [ ${#r[@]} = 0 ] || refuse_all "capture refused: the source is not bound to the pin (nothing was fenced or recorded)" "${r[@]}"
+    expiry_quiesced r
+    [ ${#r[@]} = 0 ] || refuse_all "capture refused: the source is not bound to the pin or the expiry is not quiesced (nothing was fenced or recorded)" "${r[@]}"
     repo_before=$RMAX
     nonce=$(hex 32)
     # The fence: from the maintenance database, close the application database to every new connection (all roles,
@@ -397,6 +444,8 @@ SQL
     need_owner; take_lock
     load_record; read_pin; repo_config_check
     [ -e "$STATE/fenced.$REC_SESSION" ] || die "session $REC_SESSION never fenced the source"
+    r=(); expiry_quiesced r
+    [ ${#r[@]} = 0 ] || refuse_all "the expiry is not quiesced; nothing was stopped or restored" "${r[@]}"
     if observe; then
       [ "$O_SYSID" = "$REC_SYSID" ] && [ "$O_TLI" = "$REC_TLI" ] && [ "$O_ALLOW" = false ] && [ "$O_COMMENT" = "$FENCE" ] \
         || die "the running cluster is not the fenced source of session $REC_SESSION (system $O_SYSID, timeline $O_TLI, connections $O_ALLOW): nothing was stopped or restored (if it is a failed restore of this session, stop it by hand with systemctl stop $PG_UNIT, then run restore again)"
@@ -418,9 +467,9 @@ SQL
 
   release)
     need_owner; take_lock
-    load_record; read_pin
-    r=(); candidate_installed r
-    [ ${#r[@]} = 0 ] || refuse_all "the installed guard is not the release candidate; nothing was reopened" "${r[@]}"
+    load_record; read_pin; repo_config_check
+    r=(); candidate_installed r; expiry_quiesced r
+    [ ${#r[@]} = 0 ] || refuse_all "the installed guard is not the release candidate or the expiry is not quiesced; nothing was reopened" "${r[@]}"
     REL=$STATE/released.$REC_SESSION
     if [ -e "$REL" ]; then   # resuming an interrupted release: the proof was taken and kept before anything reopened
       private_file "$REL" || die "unreadable $REL"
@@ -443,8 +492,32 @@ alter database $DB allow_connections true;
 SQL
     r=(); gate r
     [ ${#r[@]} = 0 ] || refuse_all "released the proof but the startup gate is still closed; the marker stays" "${r[@]}"
+    # The timers are not back yet: restore-guard.sh off brings them back and removes this file only once each is verified.
+    t="$STATE/.reopen-pending.tmp.$$"
+    { echo "format=beachhero-reopen-pending-v1"; echo "session=$REC_SESSION"; echo "released_at=$(date -u +%FT%TZ)"; } >"$t"
+    chmod 0600 "$t"; mv -f "$t" "$STATE/reopen-pending"
     rm -f "$MARKER"
-    echo "RELEASED: session $REC_SESSION proven and closed; database $DB reopened; pin moved to timeline $OBS_TLI; marker removed";;
+    echo "RELEASED: session $REC_SESSION proven and closed; database $DB reopened; pin moved to timeline $OBS_TLI; marker removed; timers pending (restore-guard.sh off)";;
+
+  preflight)
+    need_owner; take_lock
+    if read_marker; then die "restore guard is on (session $M_SESSION): nothing is deployed into a recovery"; fi
+    r=(); gate r nohooks
+    [ ${#r[@]} = 0 ] || refuse_all "deploy preflight failed: nothing was installed or stopped" "${r[@]}"
+    echo "preflight ok: pinned system $PIN_SYSID on timeline $PIN_TLI, database open, repository max $RMAX not ahead, pgBackRest configuration root-managed";;
+
+  check-candidate)
+    need_owner
+    r=(); candidate_installed r
+    [ ${#r[@]} = 0 ] || refuse_all "the installed guard is not paired with the release in place: a recovery could not be released" "${r[@]}"
+    echo "candidate paired: $INSTALLED is the release copy and every unit hook is installed";;
+
+  quiesced)
+    need_owner
+    read_marker || die "no restore marker: no recovery session is open"
+    r=(); expiry_quiesced r
+    [ ${#r[@]} = 0 ] || refuse_all "the expiry is not quiesced for session $M_SESSION" "${r[@]}"
+    m=$(expiry_mode); echo "expiry quiesced: $EXPIRY_UNIT timer and service stopped, timer not enabled, mode ${m:-unset}";;
 
   gate-check)
     need_owner
@@ -461,7 +534,10 @@ SQL
       if [ -e "$STATE/final-position.$M_SESSION" ]; then sed 's/^nonce=.*/nonce=(hidden)/' "$STATE/final-position.$M_SESSION"; else echo "no capture yet"; fi
     else echo "no restore marker"; fi
     if [ -e "$PIN" ]; then read_pin; echo "pin: system $PIN_SYSID, timeline $PIN_TLI"; else echo "no recovery pin"; fi
+    if [ -e "$STATE/reopen-pending" ]; then echo "reopen pending: session $(field session "$STATE/reopen-pending") released, timers not verified yet (restore-guard.sh off)"; fi
+    if m=$(expiry_mode); then m=${m:-unset}; else m="unknown ($EXPIRY_ENV unsafe or unreadable)"; fi
+    echo "expiry: timer $(unit_query is-active "$EXPIRY_UNIT.timer")/$(unit_query is-enabled "$EXPIRY_UNIT.timer"), mode $m"
     if observe; then echo "cluster: system $O_SYSID, timeline $O_TLI, in recovery $O_REC, $DB connections $O_ALLOW"; else echo "cluster unreachable"; fi;;
 
-  *) echo "usage: $0 pin|begin [expiry-mode]|capture|restore|verify|release|gate-check|status" >&2; exit 2;;
+  *) echo "usage: $0 pin|begin [expiry-mode]|capture|restore|verify|release|preflight|check-candidate|quiesced|gate-check|status" >&2; exit 2;;
 esac

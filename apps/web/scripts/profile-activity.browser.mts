@@ -2,7 +2,7 @@
 // Pinned clips (owner pin and unpin, stale pins gone on read), and the compact 30-day clip activity (both window
 // edges, the default day, dots by keyboard and touch, links only to clips that can be opened, a busy day paged so
 // every playable clip is reachable, and the empty states). Guests, another signed-in account and the owner; English and Costa Rican Spanish; no sideways
-// scrolling at 320, 390, 768 and 1280 px. Set PROFILE_EVIDENCE_DIR to also save labelled screenshots.
+// scrolling at 320, 390, 768 and 1280 px, standard and doubled root text, with a 3:1 boundary on every calendar dot. Set PROFILE_EVIDENCE_DIR to also save labelled screenshots.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -50,6 +50,43 @@ async function screenshot(page: Page, name: string) {
     document.body.append(label);
   });
   await page.screenshot({ path: join(dir, `${name}.png`), fullPage: true });
+}
+
+// Every enabled date's dot has a boundary of at least 3:1 against the panel behind it (WCAG 2.2 non-text contrast), the five
+// levels have five different fills, and the selected ring and the focus outline differ from that boundary and from each other.
+async function assertDotBoundaries(page: Page, label: string) {
+  const report = await page.locator(".clip-activity").evaluate((section) => {
+    const rgb = (value: string) => (value.match(/rgba?\(([^)]+)\)/)?.[1] ?? "").split(/[ ,/]+/).filter(Boolean).map(Number);
+    const lum = ([r, g, b]: number[]) => {
+      const c = [r, g, b].map((v) => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    };
+    const ratio = (a: number[], b: number[]) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => p - q); return (y + 0.05) / (x + 0.05); };
+    const panel = rgb(getComputedStyle(section).backgroundColor);
+    const ring = (shadow: string) => ({ color: rgb(shadow), width: Number(shadow.match(/(\d+(?:\.\d+)?)px\s+inset/)?.[1] ?? 0) });
+    const days = [...section.querySelectorAll<HTMLButtonElement>("button.clip-activity-day")];
+    const dots = days.map((day) => {
+      const style = getComputedStyle(day.querySelector(".clip-activity-dot")!);
+      const edge = ring(style.boxShadow);
+      return { day: day.dataset.day, enabled: !day.disabled, width: edge.width, ratio: ratio(edge.color, panel), edge: edge.color.join(",") };
+    });
+    const fills = new Set([...section.querySelectorAll(".clip-activity-legend .clip-activity-dot")].map((dot) => getComputedStyle(dot).backgroundColor));
+    const selected = days.find((day) => day.getAttribute("aria-pressed") === "true")!;
+    const selectedRing = ring(getComputedStyle(selected).boxShadow).color.join(",");
+    const hex = getComputedStyle(section).getPropertyValue("--coastal-focus").trim().replace("#", "");   // the :focus-visible outline colour
+    const focus = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(",");
+    return { panel: panel.join(","), dots, fills: fills.size, selectedRing, focus };
+  });
+  assert.equal(report.panel, "251,252,250", `${label}: the calendar panel is the Coastal paper #FBFCFA`);
+  assert.equal(report.dots.length, 30, `${label}: 30 dots`);
+  for (const dot of report.dots) {
+    assert.ok(dot.enabled, `${label}: ${dot.day} is an enabled date`);
+    assert.ok(dot.width >= 1 && dot.ratio >= 3, `${label}: ${dot.day} dot boundary ${dot.ratio.toFixed(2)}:1, ${dot.width}px (needs 3:1)`);
+  }
+  assert.equal(report.fills, 5, `${label}: five levels, five fills`);
+  const edge = report.dots[0].edge;
+  assert.ok(report.selectedRing !== edge && report.focus !== edge && report.selectedRing !== report.focus,
+    `${label}: selected ring ${report.selectedRing}, focus ${report.focus} and dot boundary ${edge} are distinct`);
 }
 
 test("HERO-16: Lifetime Shakas, Edit profile, Pinned clips and 30-day clip activity", { timeout: 300_000 }, async (t) => {
@@ -121,7 +158,12 @@ test("HERO-16: Lifetime Shakas, Edit profile, Pinned clips and 30-day clip activ
         `${longDay(costaRicaDay(0), locale)} · ${tr("profileActivityClipOne", { count: 1 })}`, `${label}: the date as plain text`);
       assert.equal(await page.locator(".clip-activity select, .clip-activity [role=combobox]").count(), 0, `${label}: no date dropdown`);
       await assertNoOverflow(page);
+      await assertDotBoundaries(page, label);
       if (locale === "en" && [390, 768, 1280].includes(width)) await screenshot(page, `after-guest-${width}`);
+      // doubled root text: the dots keep their boundary and nothing scrolls sideways
+      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      await assertNoOverflow(page);
+      await assertDotBoundaries(page, `${label} 200% text`);
       await page.context().close();
     }
   }

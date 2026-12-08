@@ -102,13 +102,17 @@ INSTALLED=$H/sbin/beachhero-restore-proof
 RELEASE_COPY=$H/current/deploy/recovery/restore-proof.sh
 UNIT_DIR=$UNITDIR
 GUARDED_UNITS="$TAG-app $TAG-expiry"
+EXPIRY_UNIT=$TAG-expiry
+EXPIRY_ENV=$H/etc/media-sweep.env
 ARCHIVE_WAIT=\$(cat $H/archive-wait)
 GATE_WAIT=3
 RESTORE_WAIT=300
 OWNER_UID=$(id -u)
 need_owner() { :; }
 sql() { docker exec -i -u postgres "\$(cat $H/target)" env -i PATH=/usr/lib/postgresql/17/bin:/usr/bin:/bin LC_ALL=C.UTF-8 psql -X -q -At -v ON_ERROR_STOP=1 -h "\$PG_SOCKET" -p "\$PG_PORT" -U postgres -d postgres "\$@"; }
-pgbr() { $H/fake-pgbackrest --config="\$PGBR_CONF" --stanza="\$PGBR_STANZA" --repo1-path="\$PGBR_REPO" "\$@"; }
+pgbr() { $H/fake-pgbackrest --config="\$PGBR_CONF" --stanza="\$PGBR_STANZA" --repo1-path="\$PGBR_REPO" --repo=1 "\$@"; }
+pg_can_read() { test -r "\$1"; }
+unit_query() { systemctl --user "\$1" "\$2" 2>/dev/null || true; }
 cluster_stop() { docker exec -u postgres "\$(cat $H/target)" pg_ctl -D "\$PG_DATA" -m fast -w stop >/dev/null; }
 cluster_start() { docker exec -u postgres "\$(cat $H/target)" pg_ctl -D "\$PG_DATA" -l /work/pg.log -W start >/dev/null; }
 cluster_restore() { pgbr --pg1-path="\$PG_DATA" --type=default --target-timeline="\$1" --delta restore; }
@@ -124,7 +128,8 @@ check "outside the constants block the rehearsal copy is byte-identical to the p
   cmp -s <(strip "$PROOF") <(strip "$H/sbin/beachhero-restore-proof")
 awk '
   /^# >>> recovery interlock constants \(BEGIN\)/ { print; print "BH_PROOF='"$H"'/sbin/beachhero-restore-proof"; print "BH_MARKER='"$H"'/data/RESTORE-IN-PROGRESS"
-    print "BH_LOCK='"$H"'/run/maintenance.lock"; print "BH_PIN='"$H"'/etc/recovery-pin"; skip = 1; next }
+    print "BH_LOCK='"$H"'/run/maintenance.lock"; print "BH_PIN='"$H"'/etc/recovery-pin"; print "BH_REOPEN='"$H"'/state/reopen-pending"
+    print "BH_STATE='"$H"'/state"; print "BH_PGBR_CONF='"$H"'/pgbackrest.conf"; skip = 1; next }
   /^# <<< recovery interlock constants \(END\)/ { skip = 0 }
   !skip { print }' "$LIB" >"$W/lib-test.sh"
 check "runbook lib.sh rehearsal copy differs only in its interlock constants" \
@@ -141,7 +146,7 @@ cat >"$H/fake-pgbackrest" <<FAKE
 set -euo pipefail
 echo "\$*" >>$H/pgbr-args.log
 cfg= st= repo=; for a; do case \$a in --config=*) cfg=\${a#*=};; --stanza=*) st=\${a#*=};; --repo1-path=*) repo=\${a#*=};; esac; done
-[ "\$cfg" = $H/pgbackrest.conf ] && [ "\$st" = main ] && [ "\$repo" = /shared/repo ] || { echo "stand-in: unpinned config, stanza or repository" >&2; exit 9; }
+[ "\$cfg" = $H/pgbackrest.conf ] && [ "\$st" = main ] && [ "\$repo" = /shared/repo ] && [[ " \$* " == *" --repo=1 "* ]] || { echo "stand-in: unpinned config, stanza, repository or repo selection" >&2; exit 9; }
 case "\${@: -1}" in
   info)
     [[ " \$* " == *" --output=json "* ]] || exit 2
@@ -272,6 +277,16 @@ mv "$W/marker.aside" "$H/data/RESTORE-IN-PROGRESS"; mv "$W/proof.aside" "$H/sbin
 expect_refused "gate-check under the marker" "restore guard is on \(session $SID" proof gate-check
 units_down "marker present"
 
+echo "== Guard On incomplete: the expiry must be quiesced before capture"
+printf 'BEACHHERO_SWEEP_DB_URL=synthetic\nBEACHHERO_MEDIA_EXPIRY=apply\n' >"$H/etc/media-sweep.env"; chmod 0600 "$H/etc/media-sweep.env"
+expect_refused "quiesced: expiry mode still apply (Guard On interrupted before the dry-run switch)" "media expiry mode is 'apply'" proof quiesced
+expect_refused "capture while the expiry mode is still apply" "media expiry mode is 'apply'.*run restore-guard.sh on again" proof capture
+[ "$(fenced_state)" = t ] && [ ! -e "$H/state/final-position.$SID" ] && ok "nothing fenced or recorded by that refusal" || bad "fenced or recorded while the expiry was not quiesced"
+sed -i 's/^BEACHHERO_MEDIA_EXPIRY=.*/BEACHHERO_MEDIA_EXPIRY=dry-run/' "$H/etc/media-sweep.env"; chmod 0666 "$H/etc/media-sweep.env"
+expect_refused "capture while the expiry mode file is writable by others" "media-sweep.env is not a regular file of uid" proof capture
+chmod 0600 "$H/etc/media-sweep.env"
+expect_ok "quiesced after Guard On completes (mode dry-run, expiry stopped)" "expiry quiesced" proof quiesced
+
 echo "== unbound or unavailable sources: capture refused, nothing fenced or recorded"
 host Q
 pgx Q sh -c "initdb -D /work/pgdata -U postgres -A trust >/dev/null && echo \"unix_socket_directories = '/var/run/postgresql'\" >>/work/pgdata/postgresql.conf"
@@ -379,7 +394,12 @@ check "released.<session> 0400 with what verify saw and the installed guard's ha
 expect_ok "application login works again" "^1$" docker exec -e PGPASSWORD=rehearsal-only "$TAG-P" psql -At -h 127.0.0.1 -U bh_app -d beachhero -c "select 1"
 expect_ok "gate open after release" "gate open: pinned system $SYSID on timeline $NEWTLI" proof gate-check
 units_up "released"
-expect_ok "runbook entry after release" "LOCK-TAKEN" maint ""
+check "release leaves reopen pending (owner-only) until restore-guard.sh off verified the timers" bash -c "[ \"\$(stat -c %a '$H/state/reopen-pending')\" = 600 ] && grep -qx 'session=$SID' '$H/state/reopen-pending'"
+expect_refused "runbook entry while the timers are not verified back (reopen pending)" "restore release has not finished" maint ""
+expect_refused "deploy while reopen pending" "restore release has not finished" maint nogate
+expect_ok "restore-guard.sh (lock only) can still run to retry the timers" "LOCK-TAKEN" maint open
+rm -f "$H/state/reopen-pending"
+expect_ok "runbook entry after release and verified timers" "LOCK-TAKEN" maint ""
 
 echo "== unsupported startups after the release"
 mv "$H/etc/recovery-pin" "$W/pin.aside"
@@ -437,7 +457,15 @@ prod() { docker exec "$TAG-PROD" "${HOSTILE[@]}" "$@"; }
 prodsh() { docker exec "$TAG-PROD" sh -c "$1"; }
 expect_refused "production: non-root in the container" "run as root" docker exec -u postgres "$TAG-PROD" "${HOSTILE[@]}" gate-check
 expect_refused "production: pgBackRest configuration missing (the repository check is mandatory)" "/etc/pgbackrest/pgbackrest.conf must exist" prod pin
-prodsh 'install -d /etc/pgbackrest && printf "[global]\nrepo1-path=/tmp/evil/repo\n[main]\npg1-path=/var/lib/postgresql/17/main\n" >/etc/pgbackrest/pgbackrest.conf && chmod 0640 /etc/pgbackrest/pgbackrest.conf'
+prodsh 'install -d -m 0755 /etc/pgbackrest && printf "[global]\nrepo1-path=/var/backups/beachhero/pgbackrest\n[main]\npg1-path=/var/lib/postgresql/17/main\n" >/etc/pgbackrest/pgbackrest.conf && chown postgres:postgres /etc/pgbackrest/pgbackrest.conf && chmod 0640 /etc/pgbackrest/pgbackrest.conf'
+expect_refused "production: the live 50-backup.sh layout (postgres:postgres 0640) is not root-managed" "pgbackrest.conf must exist and belong to uid 0" prod pin
+prodsh 'chown root:root /etc/pgbackrest/pgbackrest.conf'
+expect_refused "production: root:root 0640 configuration that postgres cannot read" "postgres cannot read /etc/pgbackrest/pgbackrest.conf" prod pin
+prodsh 'chown root:postgres /etc/pgbackrest/pgbackrest.conf && chmod 0777 /etc/pgbackrest'
+expect_refused "production: configuration directory writable by others" "/etc/pgbackrest is writable by group or others" prod pin
+prodsh 'chmod 0755 /etc/pgbackrest && install -d /etc/pgbackrest/conf.d'
+expect_refused "production: an include directory beside the configuration" "conf.d exists" prod pin
+prodsh 'rmdir /etc/pgbackrest/conf.d && printf "[global]\nrepo1-path=/tmp/evil/repo\n[main]\npg1-path=/var/lib/postgresql/17/main\n" >/etc/pgbackrest/pgbackrest.conf'
 expect_refused "production: configuration naming another repository" "does not name the pinned repository \(/var/backups/beachhero/pgbackrest\)" prod pin
 prodsh 'printf "[global]\nrepo1-path=/var/backups/beachhero/pgbackrest\nrepo2-host=backup.invalid\n[main]\npg1-path=/var/lib/postgresql/17/main\n" >/etc/pgbackrest/pgbackrest.conf'
 expect_refused "production: configuration with a remote repository host" "names a remote repository host" prod pin
@@ -458,7 +486,7 @@ expect_ok "production: pin with a hostile environment" "PINNED: system $PSYS, ti
 check "production: pin at /etc/beachhero/recovery-pin, root 0600; fixed pgBackRest options; no hostile file used" bash -c "
   [ \"\$(docker exec $TAG-PROD stat -c '%u %a' /etc/beachhero/recovery-pin)\" = '0 600' ] \
   && docker exec $TAG-PROD grep -qx 'data_directory=/var/lib/postgresql/17/main' /etc/beachhero/recovery-pin \
-  && docker exec $TAG-PROD grep -q -- '--config=/etc/pgbackrest/pgbackrest.conf --stanza=main --repo1-path=/var/backups/beachhero/pgbackrest --output=json info' /tmp/pgbr-args \
+  && docker exec $TAG-PROD grep -q -- '--config=/etc/pgbackrest/pgbackrest.conf --stanza=main --repo1-path=/var/backups/beachhero/pgbackrest --repo=1 --output=json info' /tmp/pgbr-args \
   && [ -z \"\$(docker exec $TAG-PROD sh -c 'ls /tmp/evil | grep -v -e ^bin\$ -e ^env.sh\$')\" ]"
 expect_refused "production: gate-check without the unit hooks" "restore-guard hook of beachhero is missing" prod gate-check
 prodsh 'for u in beachhero beachhero-media-sweep beachhero-draft-expiry beachhero-media-expiry; do install -d /etc/systemd/system/$u.service.d; printf "[Unit]\nConditionPathExists=!/var/lib/beachhero/RESTORE-IN-PROGRESS\n[Service]\nExecStartPre=+/usr/local/sbin/beachhero-restore-proof gate-check\n" >/etc/systemd/system/$u.service.d/restore-guard.conf; done'
@@ -470,32 +498,44 @@ prodsh 'chmod 0755 /etc/beachhero'
 expect_ok "production: begin writes the marker at its fixed path" "recovery session [0-9a-f]{32} opened" prod begin dry-run
 check "production: marker /var/lib/beachhero/RESTORE-IN-PROGRESS root 0600, nothing under /tmp/evil" bash -c "[ \"\$(docker exec $TAG-PROD stat -c '%u %a' /var/lib/beachhero/RESTORE-IN-PROGRESS)\" = '0 600' ] && [ -z \"\$(docker exec $TAG-PROD sh -c 'ls /tmp/evil | grep -v -e ^bin\$ -e ^env.sh\$')\" ]"
 expect_refused "production: gate-check under the marker" "restore guard is on" prod gate-check
+expect_refused "production: capture before the expiry is quiesced (no systemd answer: fail closed)" "is in an unknown state, not stopped" prod capture
+cat >"$W/prod-systemctl" <<'SC'
+#!/bin/sh
+case "$1" in is-active) echo inactive; exit 3;; is-enabled) echo disabled; exit 1;; *) exit 0;; esac
+SC
+docker cp "$W/prod-systemctl" "$TAG-PROD:/usr/bin/systemctl"; prodsh 'chmod 0755 /usr/bin/systemctl'
 expect_ok "production: capture fences the pinned cluster" "CAPTURED: session [0-9a-f]{32}, pinned system $PSYS" prod capture
 expect_refused "production: new superuser connection after the fence" "not currently accepting connections" docker exec -u postgres "$TAG-PROD" psql -h /var/run/postgresql -d beachhero -c "select 1"
 [ "$(docker exec -u postgres "$TAG-PROD" psql -At -h /tmp -p 5433 -d postgres -c "select datallowconn from pg_database where datname = 'beachhero'")" = t ] && ok "production: the cluster PGHOST/PGPORT named was not touched" || bad "the 5433 cluster was fenced"
 expect_ok "production: verify on the untouched source" "PROVEN" prod verify
-expect_refused "production: release without the release copy of the guard" "is not byte-identical to the release's /opt/beachhero/current/deploy/recovery/restore-proof.sh" prod release
-prodsh 'install -d /opt/beachhero/current/deploy/recovery && cp /usr/local/sbin/beachhero-restore-proof /opt/beachhero/current/deploy/recovery/restore-proof.sh'
+expect_refused "production: release without the release copy of the guard (pre-HERO-16 release)" "release in place has no /opt/beachhero/current/deploy/recovery/restore-proof.sh: it predates HERO-16" prod release
+prodsh 'install -d /opt/beachhero/current/deploy/recovery && { cat /usr/local/sbin/beachhero-restore-proof; echo "# other release"; } > /opt/beachhero/current/deploy/recovery/restore-proof.sh'
+expect_refused "production: release with a different release copy of the guard" "is not byte-identical to the release's /opt/beachhero/current/deploy/recovery/restore-proof.sh" prod release
+prodsh 'cp /usr/local/sbin/beachhero-restore-proof /opt/beachhero/current/deploy/recovery/restore-proof.sh'
 expect_ok "production: release" "RELEASED: session [0-9a-f]{32} proven and closed" prod release
 check "production: no BASH_ENV file ran, no imported function or hostile binary was used" bash -c "[ -z \"\$(docker exec $TAG-PROD sh -c 'ls /tmp/evil | grep -v -e ^bin\$ -e ^env.sh\$')\" ]"
 
 echo "== runbook candidates: order of the interlock"
 D=$ROOT/deploy/recovery/runbook/60-deploy.sh
 ln_of() { grep -nF -- "$1" "$D" | head -1 | cut -d: -f1; }
-a=$(ln_of 'if [ -e "$BH_MARKER" ]'); b=$(ln_of 'maint_lock nogate'); c=$(ln_of 'install -m0755 -o root -g root "$REL_PROOF"'); d=$(ln_of '$BH_PROOF gate-check ||'); e=$(ln_of '"$HERE/migrate.sh"'); f=$(ln_of 'cmp -s "$REL_PROOF"'); g=$(ln_of 'systemctl restart beachhero || rollback')
-[ -n "$a$g" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$d" ] && [ "$d" -lt "$e" ] && [ "$e" -lt "$f" ] && [ "$f" -lt "$g" ] \
-  && ok "60-deploy.sh: marker refusal (also without the tool) -> lock -> install this release's guard and hooks -> gate -> migrate -> candidate check -> restart" || bad "60-deploy.sh order: $a $b $c $d $e $f $g"
+a=$(ln_of 'if [ -e "$BH_MARKER" ]'); b=$(ln_of 'maint_lock nogate'); p1=$(ln_of 'pgbr_config_adopt ||'); p2=$(ln_of '"$REL_PROOF" pin ||'); p3=$(ln_of '"$REL_PROOF" preflight ||'); p4=$(ln_of 'systemctl stop $EXP.timer')
+c=$(ln_of 'install -m0755 -o root -g root "$REL_PROOF"'); d=$(ln_of '$BH_PROOF gate-check ||'); e=$(ln_of '"$HERE/migrate.sh"'); f=$(ln_of 'cmp -s "$REL_PROOF"'); g=$(ln_of 'systemctl restart beachhero || rollback')
+[ -n "$a$g$p1$p2$p3$p4" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$p1" ] && [ "$p1" -lt "$p2" ] && [ "$p2" -lt "$p3" ] && [ "$p3" -lt "$p4" ] && [ "$p4" -lt "$c" ] && [ "$c" -lt "$d" ] && [ "$d" -lt "$e" ] && [ "$e" -lt "$f" ] && [ "$f" -lt "$g" ] \
+  && ok "60-deploy.sh: marker refusal (also without the tool) -> lock -> pgBackRest config adopted -> pin -> release preflight -> expiry timer stopped -> install guard and hooks -> gate -> migrate -> candidate check -> restart" || bad "60-deploy.sh order: $a $b $p1 $p2 $p3 $p4 $c $d $e $f $g"
 for s in migrate.sh rollback.sh delete-account.sh; do grep -q 'need_root; maint_lock$' "$ROOT/deploy/recovery/runbook/$s" && ok "$s takes the lock with the gate" || bad "$s has no maint_lock"; done
 grep -q 'maint_lock$' <(sed -n '/apply)/,/;;/p' "$ROOT/deploy/recovery/runbook/media-expiry-mode.sh") && grep -q 'released_at' "$ROOT/deploy/recovery/runbook/media-expiry-mode.sh" \
   && ok "media-expiry-mode.sh apply: lock + gate, and a dry run logged after the last release" || bad "media-expiry-mode.sh apply"
 RG=$ROOT/deploy/recovery/runbook/restore-guard.sh
 OFF=$(sed -n '/^  off)/,/;;/p' "$RG"); ON=$(sed -n '/^  on)/,/;;/p' "$RG")
 lo() { grep -nF -- "$2" <<<"$1" | head -1 | cut -d: -f1; }
-a=$(lo "$ON" 'maint_lock open'); b=$(lo "$ON" '$BH_PROOF begin'); c=$(lo "$ON" 'force_dry_run')
-[ -n "$a" ] && [ -n "$c" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && ok "restore-guard.sh on: lock -> recovery session (marker) -> expiry forced to dry-run" || bad "restore-guard.sh on order: $a $b $c"
-a=$(lo "$OFF" '$BH_PROOF release'); b=$(lo "$OFF" '$BH_PROOF gate-check ||'); c=$(lo "$OFF" '!= apply ]'); d=$(lo "$OFF" 'systemctl unmask'); e=$(lo "$OFF" 'enable --now')
-[ -n "$a" ] && [ -n "$e" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$d" ] && [ "$d" -lt "$e" ] \
-  && ok "restore-guard.sh off: release (proof) -> gate -> refuse apply mode -> unmask -> timers, so the first expiry after a restore is a dry run" || bad "restore-guard.sh off order: $a $b $c $d $e"
+a=$(lo "$ON" 'maint_lock open'); a2=$(lo "$ON" '$BH_PROOF check-candidate'); b=$(lo "$ON" '$BH_PROOF begin'); c=$(lo "$ON" 'force_dry_run'); c2=$(lo "$ON" 'systemctl stop'); c3=$(lo "$ON" '$BH_PROOF quiesced')
+[ -n "$a$a2$b$c$c2$c3" ] && [ "$a" -lt "$a2" ] && [ "$a2" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$c2" ] && [ "$c2" -lt "$c3" ] \
+  && ok "restore-guard.sh on: lock -> candidate pairing (before anything stops) -> recovery session (marker) -> expiry forced to dry-run -> stop -> quiesced verified" || bad "restore-guard.sh on order: $a $a2 $b $c $c2 $c3"
+TB=$(sed -n '/^timers_back() {/,/^}/p' "$RG")
+a=$(lo "$OFF" '!= apply ]'); b=$(lo "$OFF" '$BH_PROOF release'); c=$(lo "$OFF" 'timers_back')
+d=$(lo "$TB" '$BH_PROOF gate-check ||'); e=$(lo "$TB" '!= apply ]'); f=$(lo "$TB" 'enable --now'); g=$(lo "$TB" 'is-enabled'); h=$(lo "$TB" 'rm -f "$BH_REOPEN"')
+[ -n "$a$b$c$d$e$f$g$h" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$d" -lt "$e" ] && [ "$e" -lt "$f" ] && [ "$f" -lt "$g" ] && [ "$g" -lt "$h" ] \
+  && ok "restore-guard.sh off: refuse apply mode -> release (proof) -> timers_back: gate -> apply refused -> enable -> each timer verified -> reopen pending cleared" || bad "restore-guard.sh off order: $a $b $c / $d $e $f $g $h"
 for s in "$ROOT"/deploy/recovery/runbook/*.sh; do bash -n "$s" || bad "syntax $s"; done
 
 echo; echo "restore-proof rehearsal: $PASS passed, $FAIL failed, $LIMITS documented limits"

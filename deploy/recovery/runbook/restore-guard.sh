@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
 # usage: restore-guard.sh on|capture|restore|off|status   (HERO-16; the supported recovery path for a DATABASE restore on this VPS)
 # Every step holds the one maintenance lock ($BH_LOCK): a deploy, migration, rollback, account deletion or another restore step cannot run
-# alongside, and if one is running the step refuses (wait for it, then run the step again).
-#  on       opens a recovery session ($BH_PROOF begin writes the restore marker, root-only, holding the session id; it is the single
-#           interlock): the app (beachhero.service), the sweep, draft expiry and media expiry are stopped; the expiry timer+service are
-#           masked; an expiry mode of apply is forced to dry-run. While the marker exists the units are skipped (ConditionPathExists=!) and
-#           refused (ExecStartPre=+ gate-check), and 60-deploy.sh, migrate.sh, rollback.sh, delete-account.sh and media-expiry-mode.sh apply
-#           refuse.
+# alongside, and if one is running the step refuses (wait for it, then run the step again). Every step can be run again after an interruption.
+#  on       first checks that a recovery could be released on this host ($BH_PROOF check-candidate: the installed proof is the release copy
+#           and the unit hooks are installed); if not it refuses BEFORE opening a session or stopping anything and names the repair. Then it
+#           opens a recovery session ($BH_PROOF begin writes the restore marker, root-only, holding the session id; it is the single
+#           interlock), forces an expiry mode of apply to dry-run, stops the app (beachhero.service), the sweep, draft expiry and media expiry,
+#           disables the media expiry timer (so it cannot come back at boot) and verifies all of that ($BH_PROOF quiesced). An interrupted on
+#           is completed by running on again; capture, restore and off refuse until it is complete. While the marker exists the units are
+#           skipped (ConditionPathExists=!) and refused (ExecStartPre=+ gate-check), and 60-deploy.sh, migrate.sh, rollback.sh,
+#           delete-account.sh and media-expiry-mode.sh apply refuse. (The units live in /etc/systemd/system, where systemctl mask fails
+#           with "File ... already exists", so the guard disables and verifies instead of masking.)
 #  capture  on the OLD primary, still running, BEFORE anything is restored: binds it to the recovery pin (same system identifier, data
 #           directory, port and timeline; not behind its pgBackRest repository entry), FENCES the beachhero database (no new connection for any
 #           role, the postgres superuser included; every session in it ended), and records the final WAL position once it is archived.
-#           Refused (nothing fenced or recorded) for a source that is not the pinned primary or is unreachable.
+#           Refused (nothing fenced or recorded) for a source that is not the pinned primary or is unreachable, or while on is incomplete.
 #  restore  stops the fenced source, runs the pgBackRest restore (default target, captured timeline, --delta), starts and verifies.
-#  off      $BH_PROOF release: proves the restore again, checks the installed guard and hooks are this release's, moves the pin, reopens the
-#           database, removes the marker. Then the timers come back with the expiry mode still dry-run (or off): the next normal expiry run is
-#           a dry run. Review it, then media-expiry-mode.sh apply (own approval; refused without a dry run logged after this release).
+#  off      refuses an expiry mode of apply first, then $BH_PROOF release: proves the restore again, checks the installed guard and hooks are
+#           this release's and the expiry is quiesced, moves the pin, reopens the database, removes the marker and leaves "reopen pending"
+#           ($BH_REOPEN). Then the three timers come back with the expiry mode still dry-run (or off) and each is verified enabled and active;
+#           only then is reopen pending removed. If a timer does not come back, off fails, reopen pending stays (every runbook entry except
+#           this script refuses and status shows it) and off is simply run again. The next normal expiry run is a dry run: review it, then
+#           media-expiry-mode.sh apply (own approval).
 # Aborted incident (nothing restored): capture, then off on the untouched old primary: it proves itself (same timeline, past the final
 #    position, fence in effect). Without a capture, off refuses by design.
 # Whole-host restores (a Hostinger backup or snapshot of the VPS) are NOT supported: see deploy/recovery/runbook/README.md.
@@ -22,8 +29,10 @@
 . "$(dirname "$0")/lib.sh"; need_root
 EXP=beachhero-media-expiry; ENVF=$BH_ETC/media-sweep.env
 UNITS="beachhero beachhero-media-sweep beachhero-draft-expiry $EXP"
+TIMERS="$EXP.timer beachhero-media-sweep.timer beachhero-draft-expiry.timer"
 mode_now() { sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' $ENVF 2>/dev/null | tail -1; }
 force_dry_run() { if [ "$(mode_now)" = apply ]; then sed -i 's/^BEACHHERO_MEDIA_EXPIRY=.*/BEACHHERO_MEDIA_EXPIRY=dry-run/' $ENVF; echo "expiry mode was apply: forced to dry-run"; fi; }
+unit_state() { systemctl "$1" "$2" 2>/dev/null || true; }
 if [ ! -x $BH_PROOF ]; then
   [ ! -e "$BH_PIN" ] || { echo "FAIL: $BH_PIN exists but $BH_PROOF is missing (HERO-16 was installed here): reinstall it (60-deploy.sh); nothing changed"; exit 1; }
   maint_lock open
@@ -34,42 +43,65 @@ if [ ! -x $BH_PROOF ]; then
       [ -e "$BH_MARKER" ] || { install -m 0600 /dev/null "$BH_MARKER"; echo "expiry-mode-before=${prev:-unset}" >"$BH_MARKER"; }
       force_dry_run
       systemctl stop $EXP.timer $EXP.service 2>/dev/null || true
-      systemctl mask $EXP.timer $EXP.service
-      echo "restore guard ON: sweep, draft-expiry and media-expiry disabled ($EXP timer+service stopped and masked)"; echo "$NOTE";;
+      systemctl disable $EXP.timer
+      [ "$(unit_state is-active $EXP.timer)" != active ] && [ "$(unit_state is-active $EXP.service)" != active ] && [ "$(unit_state is-enabled $EXP.timer)" != enabled ] \
+        && [ "$(mode_now)" != apply ] || { echo "FAIL: restore guard ON but $EXP is not stopped and disabled, or the mode is apply: run on again"; exit 1; }
+      echo "restore guard ON: sweep, draft-expiry and media-expiry disabled ($EXP timer+service stopped, timer disabled)"; echo "$NOTE";;
     off)
-      rm -f "$BH_MARKER"
-      [ ! -e "$BH_MARKER" ] || { echo "FAIL: marker still present; expiry stays masked"; exit 1; }
+      [ "$(mode_now)" != apply ] || { echo "FAIL: expiry mode is apply right after a restore; set it back with media-expiry-mode.sh dry-run; guard stays ON"; exit 1; }
       for u in beachhero-media-sweep beachhero-draft-expiry; do
-        [ -e /etc/systemd/system/$u.service.d/restore-guard.conf ] || { echo "FAIL: $u has no restore-guard drop-in (run 60-deploy.sh); expiry stays masked"; exit 1; }
+        [ -e /etc/systemd/system/$u.service.d/restore-guard.conf ] || { echo "FAIL: $u has no restore-guard drop-in (run 60-deploy.sh); guard stays ON"; exit 1; }
       done
-      systemctl unmask $EXP.timer $EXP.service
-      systemctl is-enabled $EXP.timer 2>&1 | grep -qx masked && { echo "FAIL: $EXP.timer still masked"; exit 1; }
-      [ "$(mode_now)" != apply ] || { echo "FAIL: expiry mode is apply right after a restore; set it back with media-expiry-mode.sh dry-run"; systemctl mask $EXP.timer $EXP.service; exit 1; }
+      rm -f "$BH_MARKER"
+      [ ! -e "$BH_MARKER" ] || { echo "FAIL: marker still present; expiry stays disabled"; exit 1; }
       systemctl enable --now $EXP.timer
+      [ "$(unit_state is-enabled $EXP.timer)" = enabled ] && [ "$(unit_state is-active $EXP.timer)" = active ] || { echo "FAIL: $EXP.timer is not enabled and active; run off again"; exit 1; }
       echo "restore guard OFF: guard check passed; $EXP.timer re-enabled in mode $(mode_now | grep . || echo 'unset (dry-run)')"; echo "$NOTE";;
     capture|restore) echo "FAIL: $NOTE"; exit 1;;
     status) if [ -e "$BH_MARKER" ]; then echo "ON ($(cat "$BH_MARKER"))"; else echo off; fi; echo "$NOTE"
-      echo "$EXP.timer: $(systemctl is-enabled $EXP.timer 2>&1 || true) / $(systemctl is-active $EXP.timer 2>&1 || true)";;
+      echo "$EXP.timer: $(unit_state is-enabled $EXP.timer) / $(unit_state is-active $EXP.timer)";;
     *) echo "usage: $0 on|capture|restore|off|status" >&2; exit 2;;
   esac
   exit 0
 fi
 units_stopped() {
-  local u; for u in $UNITS; do ! systemctl is-active --quiet $u.service || { echo "FAIL: $u.service is still running; stop it first"; exit 1; }; done
+  local u; for u in $UNITS; do ! systemctl is-active --quiet $u.service || { echo "FAIL: $u.service is still running: run ./restore-guard.sh on again"; exit 1; }; done
+}
+# Bring the three timers back and verify each (reopen pending exists, the marker is gone). Idempotent: off runs it again after a failure.
+timers_back() {
+  local t bad=""
+  $BH_PROOF gate-check || { echo "FAIL: gate closed; timers not started; reopen still pending ($BH_REOPEN): fix the cause, then ./restore-guard.sh off again"; exit 1; }
+  [ "$(mode_now)" != apply ] || { echo "FAIL: expiry mode is apply right after a restore; set it back with media-expiry-mode.sh dry-run, then ./restore-guard.sh off again; timers not started, reopen still pending"; exit 1; }
+  systemctl enable --now $TIMERS || echo "WARNING: systemctl enable --now did not succeed for every timer; checking each"
+  for t in $TIMERS; do
+    [ "$(unit_state is-enabled $t)" = enabled ] && [ "$(unit_state is-active $t)" = active ] || bad="$bad $t($(unit_state is-enabled $t)/$(unit_state is-active $t))"
+  done
+  [ -z "$bad" ] || { echo "FAIL: timers not back:$bad. Reopen still pending ($BH_REOPEN): deploys, migrations, rollbacks, account deletion and expiry apply stay refused. Fix the cause, then ./restore-guard.sh off again"; exit 1; }
+  rm -f "$BH_REOPEN"
 }
 case "${1:-status}" in
   on)
     maint_lock open
     for u in $UNITS; do
-      grep -qs "gate-check" /etc/systemd/system/$u.service.d/restore-guard.conf || { echo "FAIL: $u has no restore-guard hook with gate-check (run 60-deploy.sh)"; exit 1; }
+      grep -qs "gate-check" /etc/systemd/system/$u.service.d/restore-guard.conf || { echo "FAIL: $u has no restore-guard hook with gate-check (run 60-deploy.sh); nothing was stopped"; exit 1; }
     done
+    if [ ! -e "$BH_MARKER" ] && ! $BH_PROOF check-candidate; then
+      echo "FAIL: restore guard NOT turned on: a recovery could not be released with the release in place (above). Nothing was stopped or changed."
+      echo "REPAIR (the database must be up, as capture needs it anyway), then run on again:"
+      echo "  - ./rollback.sh <release> to a retained release whose deploy/recovery/restore-proof.sh is byte-identical to $BH_PROOF:"
+      for r in "$BH_HOME"/releases/*; do cmp -s "$r/deploy/recovery/restore-proof.sh" "$BH_PROOF" 2>/dev/null && echo "      $(basename "$r")"; done
+      echo "  - or deploy a HERO-16 release with 60-deploy.sh (it installs the proof and hooks of that release)."
+      exit 1
+    fi
     prev=$(mode_now)
     $BH_PROOF begin "${prev:-unset}"
     force_dry_run
     systemctl stop beachhero.service beachhero-media-sweep.timer beachhero-draft-expiry.timer $EXP.timer \
       beachhero-media-sweep.service beachhero-draft-expiry.service $EXP.service 2>/dev/null || true
-    systemctl mask $EXP.timer $EXP.service
-    echo "restore guard ON: app stopped; sweep, draft-expiry and media-expiry disabled ($EXP timer+service stopped and masked)."
+    systemctl disable $EXP.timer || true
+    units_stopped
+    $BH_PROOF quiesced || { echo "FAIL: restore guard is ON (marker written) but not complete: run ./restore-guard.sh on again; capture, restore and off refuse until it completes"; exit 1; }
+    echo "restore guard ON: app stopped; sweep, draft-expiry and media-expiry stopped ($EXP timer disabled, mode $(mode_now | grep . || echo 'unset (dry-run)'))."
     echo "NEXT, before anything is restored: ./restore-guard.sh capture (needs the old primary running; if it cannot run, there is no proof and the guard stays on)";;
   capture)
     maint_lock open; units_stopped
@@ -79,19 +111,21 @@ case "${1:-status}" in
     $BH_PROOF restore || { echo "FAIL: restore not proven complete; guard stays ON, app and expiry stay stopped (./restore-guard.sh status)"; exit 1; };;
   off)
     maint_lock open
-    if [ ! -e "$BH_MARKER" ]; then echo "restore guard is not on"; $BH_PROOF gate-check; exit $?; fi
-    $BH_PROOF release || { echo "FAIL: restore not proven or the installed guard is not this release's; guard stays ON, app and expiry stay stopped"; exit 1; }
-    [ ! -e "$BH_MARKER" ] || { echo "FAIL: marker still present; expiry stays masked"; exit 1; }
-    $BH_PROOF gate-check || { echo "FAIL: gate still closed; expiry stays masked"; exit 1; }
-    [ "$(mode_now)" != apply ] || { echo "FAIL: expiry mode is apply right after a restore; set it back with media-expiry-mode.sh dry-run; expiry stays masked"; exit 1; }
-    systemctl unmask $EXP.timer $EXP.service
-    systemctl is-enabled $EXP.timer 2>&1 | grep -qx masked && { echo "FAIL: $EXP.timer still masked"; exit 1; }
-    systemctl enable --now $EXP.timer beachhero-media-sweep.timer beachhero-draft-expiry.timer
-    echo "restore guard OFF: restore proven, guard check passed; timers re-enabled ($EXP in mode $(mode_now | grep . || echo 'unset (dry-run)')). Start the app: systemctl start beachhero"
+    if [ -e "$BH_MARKER" ] || [ -L "$BH_MARKER" ]; then
+      [ "$(mode_now)" != apply ] || { echo "FAIL: expiry mode is apply; set it back with media-expiry-mode.sh dry-run, then off again; guard stays ON"; exit 1; }
+      $BH_PROOF release || { echo "FAIL: restore not proven, the installed guard is not this release's, or the expiry is not quiesced; guard stays ON, app and expiry stay stopped"; exit 1; }
+      [ ! -e "$BH_MARKER" ] || { echo "FAIL: marker still present; timers stay stopped"; exit 1; }
+    elif [ ! -e "$BH_REOPEN" ] && [ ! -L "$BH_REOPEN" ]; then
+      echo "restore guard is not on and no release is pending"; $BH_PROOF gate-check
+      [ "$(unit_state is-enabled $EXP.timer)" = enabled ] || { echo "FAIL: $EXP.timer is $(unit_state is-enabled $EXP.timer), not enabled (enable it after review: systemctl enable --now $EXP.timer)"; exit 1; }
+      exit 0
+    else echo "resuming: reopen pending ($BH_REOPEN): bringing the timers back"; fi
+    timers_back
+    echo "restore guard OFF: restore proven, guard check passed; timers enabled and active ($EXP in mode $(mode_now | grep . || echo 'unset (dry-run)')). Start the app: systemctl start beachhero"
     echo "NEXT: the next expiry run (timer, or systemctl start $EXP.service) is a DRY RUN. Review its journal, then media-expiry-mode.sh apply if wanted";;
   status)
-    if [ -e "$BH_MARKER" ]; then echo ON; else echo off; fi
+    if [ -e "$BH_MARKER" ]; then echo ON; elif [ -e "$BH_REOPEN" ]; then echo "OFF PENDING: timers not verified back; run ./restore-guard.sh off again"; else echo off; fi
     $BH_PROOF status
-    echo "$EXP.timer: $(systemctl is-enabled $EXP.timer 2>&1 || true) / $(systemctl is-active $EXP.timer 2>&1 || true)";;
+    for t in $TIMERS; do echo "$t: $(unit_state is-enabled $t) / $(unit_state is-active $t)"; done;;
   *) echo "usage: $0 on|capture|restore|off|status" >&2; exit 2;;
 esac
