@@ -4,11 +4,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, utimesSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import pg from "pg";
+import { putAndRegister } from "../src/lib/db/objects.ts";
+import type { Db } from "../src/lib/db/types.ts";
 import { prepareStoredMedia } from "../src/lib/media/publication-worker.ts";
 import { withUploadSlot } from "../src/lib/media/upload-slot.ts";
 import { startApp, startStack, type Stack } from "./lib/stack.mts";
@@ -79,6 +81,76 @@ test("a second PUT to a finished draft is refused before its body is read", asyn
   assert.equal(await second.status, 409);
   second.stop();
   assert.deepEqual({ originals: files("originals").length, temp: temp().length }, before);
+});
+
+// HERO-18: the registry row commits on the real database, then the answer is lost on the way back (a
+// synthetic stand-in for a dropped connection after COMMIT, or PostgreSQL's 40003 "completion unknown"). The bytes stay for that row, a retry is told
+// the file is already saved (409, which the upload form treats as done), the hourly sweep keeps the file
+// once it is old, and the draft publishes from it. A definite refusal still leaves no file.
+test("HERO-18: a lost acknowledgement after the upload commits keeps the saved file until it is reconciled", async () => {
+  const owner = await stack.signIn("ack-loss");
+  // A dropped connection after COMMIT, and PostgreSQL's own "outcome unknown" (40003, statement_completion_unknown).
+  let id = "";
+  for (const lost of [{ message: "Connection terminated unexpectedly" }, { code: "40003", message: "statement completion unknown" }]) {
+    id = await draft(owner.id);
+    const label = lost.code ?? lost.message;
+    const path = `${owner.id}/${id}.jpg`;
+    const real = stack.db.account(owner.id, { upload_path: path });
+    const lostAck: Db = {
+      rpc: (fn, args) => real.rpc(fn, args),
+      query: async (text, params, options) => {
+        const committed = await real.query(text, params, options);
+        assert.equal(committed.error, null, committed.error?.message);
+        return { data: null, error: lost };
+      },
+    };
+    const before = files("originals").length;
+    const stored = await putAndRegister({
+      store: stack.store, db: lostAck, kind: "original", path, owner: owner.id, contentType: "image/jpeg",
+      body: new Blob([new Uint8Array(photo)]).stream(), maxBytes: 150_000_000, expectedSize: photo.length,
+    });
+    assert.equal(!stored.ok && stored.reason, "failed", `${label}: answered as a temporary failure (502), not a refusal`);
+    const { rows: [row] } = await stack.operator.query<{ id: string }>("select id::text from storage.objects where name = $1", [path]);
+    assert.ok(row, `${label}: the registry row committed`);
+    assert.equal(files("originals").length, before + 1, label);
+    assert.deepEqual(await stack.store.stat("original", row.id), { size: photo.length }, `${label}: the saved bytes are still on disk`);
+
+    // The person's retry: the route answers before reading the body that the file is already there.
+    assert.equal((await put(owner.cookie, id, photo)).status, 409, label);
+
+    // Reconciliation: the hourly sweep (bh_sweep login) keeps a file whose row exists, also once it is old.
+    const old = new Date(Date.now() - 3 * 3_600_000);
+    utimesSync(join(stack.mediaRoot, "originals", row.id.slice(0, 2), row.id), old, old);
+    const sweep = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/media-sweep.mts", "--apply"], {
+      cwd: new URL("..", import.meta.url).pathname, encoding: "utf8",
+      env: { PATH: process.env.PATH, BEACHHERO_MEDIA_ROOT: stack.mediaRoot, BEACHHERO_SWEEP_DB_URL: stack.sweepUrl },
+    });
+    assert.equal(sweep.status, 0, sweep.stderr);
+    assert.deepEqual(await stack.store.stat("original", row.id), { size: photo.length }, `${label}: kept by the sweep`);
+  }
+
+  // The draft publishes from the kept bytes.
+  assert.equal((await stack.db.account(owner.id).rpc("publish_media", { p_media_id: id })).error?.code, "BH001");
+  let result = "temporary";
+  for (let attempt = 0; attempt < 100 && result === "temporary"; attempt++) {
+    result = await prepareStoredMedia(stack.operatorAuthPool, owner.id, id, false, {
+      store: stack.store, scoped: (account, scope) => stack.db.account(account, scope),
+    });
+    if (result === "temporary") await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(result, "published");
+
+  // A definite refusal (another account's path: the storage policy says no) still leaves no file.
+  const intruder = await stack.signIn("ack-loss-intruder");
+  const otherPath = `${owner.id}/${await draft(owner.id)}.jpg`;
+  const count = files("originals").length;
+  const refused = await putAndRegister({
+    store: stack.store, db: stack.db.account(intruder.id, { upload_path: otherPath }), kind: "original", path: otherPath,
+    owner: intruder.id, contentType: "image/jpeg", body: new Blob([new Uint8Array(photo)]).stream(), maxBytes: 150_000_000, expectedSize: photo.length,
+  });
+  assert.equal(refused.ok, false);
+  assert.notEqual(!refused.ok && refused.reason, "failed", "a refusal is definite");
+  assert.equal(files("originals").length, count, "a refused row leaves no bytes");
 });
 
 test("draft count and byte limits answer before any byte is written", async () => {
