@@ -38,10 +38,11 @@ export async function assertVisibleFocus(element: Locator) {
 
 export async function stubLocation(page: Page) {
   await page.addInitScript(() => {
-    const test = { calls: 0, resolve: null as null | PositionCallback, reject: null as null | PositionErrorCallback };
+    const test = { calls: 0, options: null as null | PositionOptions, resolve: null as null | PositionCallback, reject: null as null | PositionErrorCallback };
     Object.defineProperty(window, "mapLocationTest", { value: test });
-    Object.defineProperty(navigator, "geolocation", { value: { getCurrentPosition(ok: PositionCallback, fail: PositionErrorCallback) {
+    Object.defineProperty(navigator, "geolocation", { value: { getCurrentPosition(ok: PositionCallback, fail: PositionErrorCallback, options: PositionOptions) {
       test.calls++;
+      test.options = options;
       test.resolve = ok;
       test.reject = fail;
     } } });

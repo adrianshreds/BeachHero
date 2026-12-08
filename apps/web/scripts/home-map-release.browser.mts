@@ -16,10 +16,10 @@ after(async () => { await fx?.stop(); });
 
 const NEAR = { latitude: 9.251234567, longitude: -83.864321987, accuracy: 25 };
 const locationCalls = (page: Page) => page.evaluate(() => (window as unknown as { mapLocationTest: { calls: number } }).mapLocationTest.calls);
-const resolveLocation = (page: Page) => page.evaluate((coords) => {
+const resolveLocation = (page: Page, reading = NEAR) => page.evaluate((coords) => {
   const test = (window as unknown as { mapLocationTest: { resolve: PositionCallback } }).mapLocationTest;
   test.resolve({ coords, timestamp: Date.now() } as GeolocationPosition);
-}, NEAR);
+}, reading);
 
 test("map discovery: location requires permission, never loads footage, and waits to move the map in List", { timeout: 75_000 }, async (t) => {
   const browser = await launchTestBrowser(t);
@@ -79,6 +79,39 @@ test("map discovery: a pending location answer cannot undo a deliberate beach se
   assert.equal(await scope.getByText(/near you|Locating/).count(), 0);
   assert.equal(await scope.locator("nav button").count(), 5);
   assert.deepEqual(clips, []);
+});
+
+test("map discovery: a rough location returns to the coast and keeps every beach selectable", { timeout: 60_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  for (const locale of ["en", "es-CR"] as const) {
+    const tr = translations(locale);
+    const { page, context, app, clips } = await openDiscovery(browser, PHONE, locale);
+    try {
+      await stubLocation(page);
+      await page.goto(app);
+      const map = mapFrame(page);
+      const scope = discovery(page);
+      await map.locator("button[data-beach], button[data-cluster]").first().waitFor();
+      await listBeach(page, "tamarindo").click();
+      await page.waitForFunction(() => Number(document.querySelector("[data-map-zoom]")?.getAttribute("data-map-zoom")) >= 9);
+      assert.equal(await locationCalls(page), 0);
+      await scope.getByRole("button", { name: tr("landingUseLocation") }).click();
+      await scope.getByRole("button", { name: tr("landingLocQAllowName") }).click();
+      assert.equal(await locationCalls(page), 1);
+      assert.equal(await page.evaluate(() =>
+        (window as unknown as { mapLocationTest: { options: PositionOptions } }).mapLocationTest.options.enableHighAccuracy), true);
+      await resolveLocation(page, { ...NEAR, accuracy: 30_000 });
+      await scope.getByRole("status").filter({ hasText: tr("landingLocationImprecise") }).waitFor();
+      await page.waitForFunction(() => {
+        const zoom = Number(document.querySelector("[data-map-zoom]")?.getAttribute("data-map-zoom"));
+        return zoom >= 6 && zoom <= 8;
+      });
+      assert.equal(await scope.locator("nav button").count(), 5);
+      await listBeach(page, "pavones").click();
+      await preview(page).getByRole("heading", { name: "Pavones" }).waitFor();
+      assert.deepEqual(clips, []);
+    } finally { await context.close(); }
+  }
 });
 
 test("map discovery: Escape and leaving the page cancel a pending location answer", { timeout: 60_000 }, async (t) => {

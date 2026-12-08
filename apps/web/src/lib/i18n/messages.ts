@@ -82,7 +82,7 @@ export const messages = {
   landingLocationUnavailable: ["Your location is unavailable right now. The map and the beach list still work.", "Su ubicación no está disponible por ahora. El mapa y la lista de playas siguen funcionando."],
   landingLocationDenied: ["Location access is blocked for this site. The map and the beach list still work. To try again, allow location in your browser settings.", "El acceso a la ubicación está bloqueado para este sitio. El mapa y la lista de playas siguen funcionando. Para intentarlo de nuevo, permita la ubicación en la configuración de su navegador."],
   landingLocationTimeout: ["Finding your location took too long. You can try again.", "Buscar su ubicación tardó demasiado. Puede intentarlo de nuevo."],
-  landingLocationImprecise: ["Your location is too imprecise to find a beach. The map and the list still work.", "Su ubicación no es lo bastante precisa para encontrar una playa. El mapa y la lista siguen funcionando."],
+  landingLocationImprecise: ["Your device shared an approximate location. Choose a beach from the map or list.", "Su dispositivo compartió una ubicación aproximada. Elija una playa en el mapa o en la lista."],
   heroAction: ["Find my footage", "Encuentre sus fotos y videos"],
   guestBrowse: ["Browse without signing in.", "Explore sin iniciar sesión."],
   latestCaptures: ["Latest captures", "Capturas recientes"],

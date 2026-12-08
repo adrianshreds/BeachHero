@@ -206,7 +206,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       else if (result.outcome === "none") {
         const osa = OSA_BEACH_IDS.filter((id) => beaches.some((item) => item.id === id));
         fitBeaches(osa.length ? osa : beaches.map(({ id }) => id));
-      }
+      } else if (result.outcome === "imprecise") fitBeaches(beaches.map(({ id }) => id));
     };
     if (!navigator.geolocation) { finish({ outcome: "unavailable", ids: [] }); return; }
     locationTimer.current = setTimeout(() => finish({ outcome: "timeout", ids: [] }), 60_000);
@@ -214,7 +214,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       const result = nearbyLandingBeaches(coords, beaches);
       finish({ outcome: result.kind, ids: result.kind === "match" ? result.beachIds : [] });
     }, ({ code }) => finish({ outcome: code === 1 ? "denied" : code === 3 ? "timeout" : "unavailable", ids: [] }),
-    { enableHighAccuracy: false, timeout: 12_000, maximumAge: 0 });
+    { enableHighAccuracy: true, timeout: 12_000, maximumAge: 0 });
   }
 
   const nearby = location?.ids ?? [];
