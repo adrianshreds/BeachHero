@@ -6,7 +6,8 @@ import { useLocale, useTranslations } from "@/lib/i18n/client";
 import { intlLocale, type Locale } from "@/lib/i18n/locale";
 import { plural } from "@/lib/i18n/messages";
 import {
-  ACTIVITY_LEVELS, activityDays, activityTotal, activityWeeks, defaultActivityDay, moveActivityDay, type Activity,
+  ACTIVITY_LEVELS, activityDayHref, activityDays, activityTotal, activityWeeks, defaultActivityDay, moveActivityDay,
+  type Activity,
 } from "@/lib/profile/activity";
 
 function formatDay(day: string, locale: Locale, style: "long" | "weekday" | "month") {
@@ -18,10 +19,16 @@ function formatDay(day: string, locale: Locale, style: "long" | "weekday" | "mon
   return new Date(`${day}T00:00:00Z`).toLocaleDateString(intlLocale(locale), options);
 }
 
-export function ClipActivity({ activity }: { activity: Activity }) {
+/**
+ * selectedDay comes from the profile URL when a day's later clips were opened; basePath is the profile URL
+ * those "more" and "newest" links start from.
+ */
+export function ClipActivity({ activity, selectedDay, basePath }: { activity: Activity; selectedDay?: string; basePath: string }) {
   const t = useTranslations();
   const locale = useLocale();
-  const initial = defaultActivityDay(activity);
+  const initial = selectedDay && selectedDay >= activity.first && selectedDay <= activity.today
+    ? selectedDay
+    : defaultActivityDay(activity);
   const [selected, setSelected] = useState(initial ?? activity.today);
   const cells = useRef(new Map<string, HTMLButtonElement>());
   const weeks = activityWeeks(activity);
@@ -110,9 +117,21 @@ export function ClipActivity({ activity }: { activity: Activity }) {
               ))}
             </ul>
           ) : null}
-          {current.clips > current.available.length ? (
+          {current.more || current.after ? (
+            <p className="clip-activity-pages">
+              {current.after ? (
+                <Link href={activityDayHref(basePath, current.day)} prefetch={false}>{t("profileActivityNewestClips")}</Link>
+              ) : null}
+              {current.more ? (
+                <Link href={activityDayHref(basePath, current.day, current.available.at(-1))} prefetch={false}>
+                  {t("profileActivityMoreClips")}
+                </Link>
+              ) : null}
+            </p>
+          ) : null}
+          {current.clips > current.playable ? (
             <p className="muted">
-              {plural(locale, current.clips - current.available.length, "profileActivityUnavailableOne", "profileActivityUnavailableOther")}
+              {plural(locale, current.clips - current.playable, "profileActivityUnavailableOne", "profileActivityUnavailableOther")}
             </p>
           ) : null}
           {current.clips ? null : <p className="muted">{t("profileActivityDayEmpty")}</p>}

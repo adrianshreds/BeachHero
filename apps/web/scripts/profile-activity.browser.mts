@@ -1,7 +1,7 @@
 // HERO-16 public profile in a browser: Lifetime Shakas with the owner's Edit profile button directly under it,
 // Pinned clips (owner pin and unpin, stale pins gone on read), and the compact 30-day clip activity (both window
-// edges, the default day, dots by keyboard, touch and the date picker, links only to clips that can be opened, and
-// the empty states). Guests, another signed-in account and the owner; English and Costa Rican Spanish; no sideways
+// edges, the default day, dots by keyboard and touch, links only to clips that can be opened, a busy day paged so
+// every playable clip is reachable, and the empty states). Guests, another signed-in account and the owner; English and Costa Rican Spanish; no sideways
 // scrolling at 320, 390, 768 and 1280 px. Set PROFILE_EVIDENCE_DIR to also save labelled screenshots.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
@@ -223,6 +223,73 @@ test("HERO-16: Lifetime Shakas, Edit profile, Pinned clips and 30-day clip activ
     assert.equal(await page.locator(".clip-activity-selected").count(), 0, "no day details when the window is empty");
     await assertNoOverflow(page);
     await screenshot(page, `after-empty-${width}`);
+    await page.context().close();
+  }
+
+  // ---- a busy day: 21 playable clips and one damaged clip; every playable one is reachable, 20 per page
+  const busy = await fx.account("hero16-busy");
+  const busyName = `busy${Date.now().toString(36)}`;
+  assert.equal((await fx.as(busy).rpc("save_public_profile", { p_username: busyName, p_bio: "" })).data, "saved");
+  // One real publication, then 21 synthetic siblings on the same Costa Rica day (the publication limit allows
+  // 12 attempts an hour, so they are written as the database owner): 20 with a ready public copy, and the
+  // newest one with its public copy's file gone (counted, not playable). Links are all a guest needs here.
+  const seed = await fx.published(busy, { kind: "clip", beach: "uvita", capturedOn: "2026-11-20", caption: "Sample busy clip 1" });
+  const { rows: siblings } = await fx.operator.query<{ id: string }>(
+    `insert into public.media (id, owner_id, beach_id, captured_on, kind, content_type, storage_path, status, published_at, caption)
+     select n.id, m.owner_id, m.beach_id, m.captured_on, 'clip', 'video/mp4', m.owner_id || '/' || n.id || '.mp4', 'published',
+            now(), 'Sample busy clip ' || n.i
+       from public.media m cross join (select gen_random_uuid() as id, i from generate_series(2, 22) i) n
+      where m.id = $1
+     returning id`, [seed.id]);
+  assert.equal(siblings.length, 21);
+  await fx.operator.query(`insert into storage.objects (bucket_id, name, owner, version, metadata)
+    select 'media', name, m.owner_id, 'v-' || m.id, jsonb_build_object('size', 100, 'mimetype', 'video/mp4', 'eTag', 'r-' || m.id)
+      from public.media m cross join lateral (values (m.storage_path), (m.owner_id || '/rendition-' || m.id || '.mp4')) f(name)
+     where m.id = any($1::uuid[])`, [siblings.map((row) => row.id)]);
+  await fx.operator.query(`insert into beachhero_private.media_renditions (media_id, storage_path, content_type, object_id, revision, byte_size)
+    select m.id, o.name, 'video/mp4', o.id, 'v-' || m.id, 100
+      from public.media m join storage.objects o on o.bucket_id = 'media' and o.name = m.owner_id || '/rendition-' || m.id || '.mp4'
+     where m.id = any($1::uuid[])`, [siblings.map((row) => row.id)]);
+  const { rows: ordered } = await fx.operator.query<{ id: string; n: number }>(
+    `update public.media set published_at =
+       (((now() at time zone 'America/Costa_Rica')::date - 3)::timestamp at time zone 'America/Costa_Rica')
+       + split_part(caption, ' ', 4)::int * interval '1 minute'
+     where owner_id = $1 returning id, split_part(caption, ' ', 4)::int as n`, [busy.id]);
+  const byNumber = new Map(ordered.map((row) => [row.n, row.id]));
+  const damaged = byNumber.get(22)!;
+  await fx.operator.query(`delete from storage.objects o using beachhero_private.media_renditions r
+    where r.media_id = $1 and o.id = r.object_id`, [damaged]);
+  const busyIds = Array.from({ length: 21 }, (_, index) => byNumber.get(index + 1)!);
+  for (const [locale, width] of [["en", 390], ["es-CR", 1280]] as const) {
+    const tr = translations(locale);
+    const label = `busy day ${width}px ${locale}`;
+    const page = await open(browser, app, width, locale);
+    await page.goto(`${app}/u/${busyName}`, { waitUntil: "networkidle" });
+    const selected = page.locator(".clip-activity-selected");
+    const clipLinks = () => selected.locator(".clip-activity-clips a")
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href")!.replace("/media/", "")));
+    assert.equal(await page.locator(`[data-day="${costaRicaDay(-3)}"]`).getAttribute("aria-pressed"), "true", label);
+    await selected.locator(".clip-activity-date").filter({ hasText: tr("profileActivityClipOther", { count: 22 }) }).waitFor();
+    const firstPage = await clipLinks();
+    assert.equal(firstPage.length, 20, `${label}: 20 per page`);
+    assert.equal(firstPage[0], busyIds[20], `${label}: newest playable first`);
+    await selected.getByText(tr("profileActivityUnavailableOne", { count: 1 })).waitFor();
+    assert.equal(await selected.getByRole("link", { name: tr("profileActivityNewestClips") }).count(), 0, label);
+    if (width === 390) await screenshot(page, "busy-day-page1-390");
+    await selected.getByRole("link", { name: tr("profileActivityMoreClips") }).click();
+    await page.waitForURL((url) => url.searchParams.get("day") === costaRicaDay(-3) && url.searchParams.has("clips"));
+    await selected.getByRole("link", { name: tr("profileActivityNewestClips") }).waitFor();
+    assert.equal(await page.locator(`[data-day="${costaRicaDay(-3)}"]`).getAttribute("aria-pressed"), "true", `${label}: day kept`);
+    const secondPage = await clipLinks();
+    assert.deepEqual(secondPage, [busyIds[0]], `${label}: the rest of the day`);
+    assert.deepEqual([...firstPage, ...secondPage].sort(), [...busyIds].sort(), `${label}: every playable clip exactly once`);
+    assert.equal(await selected.getByRole("link", { name: tr("profileActivityMoreClips") }).count(), 0, `${label}: last page`);
+    await selected.getByText(tr("profileActivityUnavailableOne", { count: 1 })).waitFor();
+    await assertNoOverflow(page);
+    if (width === 390) await screenshot(page, "busy-day-page2-390");
+    await selected.getByRole("link", { name: tr("profileActivityNewestClips") }).click();
+    await page.waitForURL((url) => !url.searchParams.has("clips"));
+    await page.waitForFunction(() => document.querySelectorAll(".clip-activity-clips a").length === 20);
     await page.context().close();
   }
 });

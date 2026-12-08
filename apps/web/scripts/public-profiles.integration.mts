@@ -119,8 +119,10 @@ test("HERO-8: competing claims and private, replaceable avatar bytes follow cano
 
   const publicResult = await guest.rpc("public_profile", { p_username: handle }).single();
   assert.ifError(publicResult.error);
-  assert.deepEqual(Object.keys(publicResult.data).sort(), ["activity", "activity_today", "avatar_version", "bio", "captures", "instagram", "lifetime_shakas", "username"]);
+  assert.deepEqual(Object.keys(publicResult.data).sort(), ["activity", "activity_today", "avatar_version", "bio", "captures", "instagram", "lifetime_shakas", "owner_pins", "pins", "username", "viewer_owns"]);
   assert.equal(publicResult.data.instagram, null);
+  // A guest owns nothing and sees no owner pin ids.
+  assert.deepEqual([publicResult.data.viewer_owns, publicResult.data.owner_pins, publicResult.data.pins], [false, null, []]);
   const page = await http(`${app}/u/${handle}`);
   assert.equal(page.status, 200);
   const payload = await page.text();
@@ -438,7 +440,7 @@ test("HERO-8 follow-up: out-of-date forms, overlapping saves, the five innocent 
   assert.deepEqual([(await own()).bio, (await own()).instagram], ["Last bio", null]);
   page = await publicPage(renamed);
   assert.equal(page.status, 200);
-  assert.ok(!page.html.includes("instagram.com"), "Guests see no handle after the overlapping removal");
+  assert.ok(!withoutFooter(page.html).includes("instagram.com"), "Guests see no handle after the overlapping removal");
 
   // Overlapping saves of the username: the owner row is locked before the saved name is
   // read, so a save that follows another judges the name it finds, never the one just given up.

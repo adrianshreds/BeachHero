@@ -1,7 +1,9 @@
 // HERO-16 shared site footer: the approved logo at its own proportions, the localized Privacy link and
 // BeachHero's Instagram (@beachheroapp) with a translated accessible name. The same footer on a public profile,
 // the landing page, the gallery and the privacy page, at 390, 768 and 1280 px in English and Costa Rican Spanish,
-// with no sideways scrolling and every link at least 44 px. Set PROFILE_EVIDENCE_DIR to also save screenshots.
+// with no sideways scrolling and every link at least 44 px. On short phone screens, at normal and double text, a
+// footer link that Tab scrolls into view shows its whole focus ring, clear of the screen edge and the fixed bar.
+// Set PROFILE_EVIDENCE_DIR to also save screenshots.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -100,3 +102,71 @@ test("HERO-16: one shared footer with the logo, Privacy and Instagram on every p
     }
   }
 });
+
+test("HERO-16: Tab into the footer on short screens keeps the whole focus ring visible", { timeout: 300_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const owner = await fx.account("hero16-footer-focus");
+  const username = `focus${Date.now().toString(36)}`;
+  assert.equal((await fx.as(owner).rpc("save_public_profile", { p_username: username, p_bio: "Sample data: synthetic surfer" })).data, "saved");
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const [width, height] of [[320, 568], [390, 500]]) {
+      // Touch (overlay scrollbar) and a classic scrollbar, at normal and double text.
+      for (const touch of [true, false]) for (const scale of [100, 200]) {
+        const context = await browser.newContext({ viewport: { width, height }, locale: "en-US", isMobile: touch, hasTouch: touch });
+        await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+        const page = await context.newPage();
+        page.setDefaultTimeout(8_000);
+        for (const path of ["/", "/map", `/u/${username}`, "/privacy"]) {
+          const label = `${path} ${width}x${height} ${touch ? "touch" : "classic"} ${scale}% (${locale})`;
+          await page.goto(app + path);
+          await page.locator("footer.site-footer").waitFor();
+          if (scale !== 100) await page.addStyleTag({ content: `html { font-size: ${scale}% !important; }` });
+          await page.evaluate(() => document.fonts.ready);
+          for (const [index, href] of (["/privacy", INSTAGRAM_URL] as const).entries()) {
+            // Focus what comes just before the link and leave the link a few pixels short of fully in view, as when
+            // Tab walks down a page: Chromium then scrolls only as far as it must, which is where the ring clipped.
+            await page.evaluate((index) => {
+              const footer = document.querySelector<HTMLElement>("footer.site-footer")!;
+              const links = [...footer.querySelectorAll<HTMLElement>("a[href]")];
+              const previous = index === 0 ? footer : links[index - 1];
+              if (index === 0) footer.tabIndex = -1;
+              previous.focus({ preventScroll: true });
+              if (index === 0) footer.removeAttribute("tabindex");
+              const bar = document.querySelector(".coastal-navigation");
+              const barBox = bar && getComputedStyle(bar).position === "fixed" ? bar.getBoundingClientRect() : null;
+              const floor = barBox && barBox.height > 0 && barBox.top > window.innerHeight / 2 ? barBox.top : document.documentElement.clientHeight;
+              window.scrollBy({ top: links[index].getBoundingClientRect().bottom - floor - 2, behavior: "instant" });
+            }, index);
+            await page.keyboard.press("Tab");
+            const ring = await page.evaluate(() => {
+              const link = document.activeElement as HTMLElement;
+              const box = link.getBoundingClientRect();
+              const style = getComputedStyle(link);
+              const spread = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+              // The fixed phone bar, when it sits at the bottom, is the lowest place a ring may reach.
+              const bar = document.querySelector(".coastal-navigation");
+              const barBox = bar && getComputedStyle(bar).position === "fixed" ? bar.getBoundingClientRect() : null;
+              const floor = barBox && barBox.height > 0 && barBox.top > window.innerHeight / 2 ? barBox.top : document.documentElement.clientHeight;
+              return { href: link.getAttribute("href"), footer: Boolean(link.closest("footer.site-footer")),
+                spread, top: box.top - spread, bottom: box.bottom + spread, floor };
+            });
+            assert.ok(ring.footer && ring.href === href, `${label}: focus on ${href} (${ring.href})`);
+            assert.ok(ring.spread >= 6, `${label}: focus ring drawn (${ring.spread}px)`);
+            assert.ok(ring.top >= 0 && ring.bottom <= ring.floor,
+              `${label}: ${href} ring ${ring.top.toFixed(2)}..${ring.bottom.toFixed(2)} must fit in 0..${ring.floor.toFixed(2)}`);
+          }
+          if (path === "/" && touch && scale === 200 && locale === "en") await screenshotViewport(page, `footer-focus-${width}x${height}-200-home`);
+        }
+        await context.close();
+      }
+    }
+  }
+});
+
+async function screenshotViewport(page: Page, name: string) {
+  const dir = process.env.PROFILE_EVIDENCE_DIR;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  await page.screenshot({ path: join(dir, `${name}.png`) });
+}

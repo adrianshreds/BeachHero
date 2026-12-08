@@ -1,5 +1,6 @@
 import type { Db } from "@/lib/db/types";
 import { isUuid } from "@/lib/media/rules";
+import type { parseActivityCursor } from "./activity";
 import { parseUsername } from "./rules";
 
 export type ProfileCredit = { username: string; avatar_version: string | null };
@@ -24,6 +25,12 @@ type PublicProfile = ProfileCredit & {
   lifetime_shakas: number | string | null;
   activity_today: string | null;
   activity: unknown;
+  /** Up to 3 publicly playable pins, from the same snapshot as the profile. */
+  pins?: unknown;
+  /** The signed-in viewer is this profile's account (same snapshot). */
+  viewer_owns?: boolean | null;
+  /** Every pin id of the profile, stale ones included, only for its owner. */
+  owner_pins?: unknown;
 };
 export type ProfilePin = { id: string; beach: string; caption: string | null; captured_on: string };
 
@@ -55,8 +62,13 @@ export async function ownProfile(client: Db) {
 
 export async function publicProfile(
   client: Db, username: string, cursor: ReturnType<typeof parseCaptureCursor>, capture?: string,
+  activity?: ReturnType<typeof parseActivityCursor>,
 ) {
-  return client.rpc("public_profile", { p_username: username, ...cursor, p_credit_capture: capture }).maybeSingle<PublicProfile>();
+  return client.rpc("public_profile", {
+    p_username: username, ...cursor, p_credit_capture: capture,
+    p_activity_day: activity?.before ? activity.day : undefined,
+    p_activity_before_time: activity?.before?.time, p_activity_before_id: activity?.before?.id,
+  }).maybeSingle<PublicProfile>();
 }
 
 export async function captureProfileCredit(client: Db, id: string) {
@@ -73,22 +85,19 @@ export function lifetimeShakas(value: PublicProfile["lifetime_shakas"]) {
   return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
 }
 
-/** Publicly playable pins. A failed read shows no pins rather than an error on the whole profile. */
-export async function profilePins(client: Db, username: string): Promise<ProfilePin[]> {
-  try {
-    const { data, error } = await client.rpc<ProfilePin[]>("profile_pins", { p_username: username });
-    return !error && Array.isArray(data) ? data.filter((pin) => isUuid(pin.id)).slice(0, 3) : [];
-  } catch {
-    return [];
-  }
+/** Publicly playable pins from the profile snapshot. Anything malformed is left out. */
+export function profilePins(value: PublicProfile["pins"]): ProfilePin[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((pin) => {
+    if (!pin || typeof pin !== "object") return [];
+    const { id, beach, caption, captured_on } = pin as Record<string, unknown>;
+    if (!isUuid(id) || typeof beach !== "string" || typeof captured_on !== "string" || !CAPTURE_DAY.test(captured_on)) return [];
+    return [{ id, beach, caption: typeof caption === "string" && caption.trim() ? caption : null, captured_on }];
+  }).slice(0, 3);
 }
 
-/** The signed-in owner's pinned ids, so each clip shows Pin or Unpin. */
-export async function ownPinIds(client: Db): Promise<Set<string> | null> {
-  try {
-    const { data, error } = await client.rpc<{ media_id: string }[]>("own_clip_pins");
-    return !error && Array.isArray(data) ? new Set(data.map((row) => row.media_id)) : null;
-  } catch {
-    return null;
-  }
+/** The owner's pin ids from the same snapshot, so each clip shows Pin or Unpin; null for anyone else. */
+export function ownerPinIds(profile: Pick<PublicProfile, "viewer_owns" | "owner_pins">): Set<string> | null {
+  if (profile.viewer_owns !== true || !Array.isArray(profile.owner_pins)) return null;
+  return new Set(profile.owner_pins.filter((id): id is string => isUuid(id)));
 }

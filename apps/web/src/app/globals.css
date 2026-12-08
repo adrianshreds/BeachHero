@@ -529,6 +529,8 @@ button.clip-activity-day:focus-visible { outline: 3px solid var(--coastal-focus)
 }
 .clip-activity-clips a:hover strong { text-decoration: underline; }
 .clip-activity-clips a span { color: var(--coastal-slate); font-size: .875rem; }
+.clip-activity-selected .clip-activity-pages { display: flex; flex-wrap: wrap; gap: 0 20px; }
+.clip-activity-pages a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
 @media (forced-colors: active) {
   .clip-activity-dot { forced-color-adjust: none; border: 1px solid CanvasText; }
   button.clip-activity-day[aria-pressed="true"] { outline: 2px solid Highlight; }
@@ -551,6 +553,9 @@ footer.site-footer {
 }
 footer.site-footer a { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; min-height: 44px; }
 footer.site-footer a svg { flex: none; width: 18px; height: 18px; }
+/* Tab can scroll a footer link to the screen's edge (or the fixed phone bar): keep its whole focus ring,
+   3 px plus a 3 px offset, in view with room to spare, also with larger text. */
+footer.site-footer a { scroll-margin-block: 16px; }
 @media (min-width: 700px) {
   footer.site-footer { grid-template-columns: auto auto; justify-content: center; align-items: center; gap: 0 32px; }
 }

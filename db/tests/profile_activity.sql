@@ -30,7 +30,7 @@ do $$ begin
     or has_function_privilege('authenticated', 'beachhero_private.activity_day(timestamptz)', 'EXECUTE')
     or has_function_privilege('authenticated', 'beachhero_private.expire_media_finish(uuid)', 'EXECUTE')
     or not has_function_privilege('beachhero_sweeper', 'beachhero_private.expire_media_finish(uuid)', 'EXECUTE')
-    or not has_function_privilege('anon', 'public.public_profile(text,date,timestamptz,uuid,uuid)', 'EXECUTE')
+    or not has_function_privilege('anon', 'public.public_profile(text,date,timestamptz,uuid,uuid,date,timestamptz,uuid)', 'EXECUTE')
   then raise exception 'FAIL: activity privilege boundary'; end if;
   if exists (select 1 from information_schema.columns where table_schema = 'beachhero_private'
                and table_name = 'profile_shaka_archive' and column_name not in ('account_id', 'shakas')) then
@@ -136,7 +136,7 @@ begin
      or v->'available'->0->>'id' <> '66000000-0000-4000-8001-000000000001'
      or v->'available'->0->>'beach' <> 'Activity test beach'
      or v->'available'->0->>'caption' <> 'Synthetic 01'
-     or (select array_agg(k order by k collate "C") from jsonb_object_keys(v->'available'->0) k) <> array['beach','caption','captured_on','id']
+     or (select array_agg(k order by k collate "C") from jsonb_object_keys(v->'available'->0) k) <> array['beach','caption','captured_on','id','published_at']
   then raise exception 'FAIL: today''s entry %', v; end if;
   if public.bh_test_day(29)->'available'->0->>'id' <> '66000000-0000-4000-8001-000000000002' then
     raise exception 'FAIL: first day of the window';

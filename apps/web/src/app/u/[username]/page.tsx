@@ -10,9 +10,9 @@ import { formatDate } from "@/lib/beaches";
 import { formatNumber, translations } from "@/lib/i18n/messages";
 import { getLocale } from "@/lib/i18n/server";
 import { isUuid } from "@/lib/media/rules";
-import { parseActivity } from "@/lib/profile/activity";
+import { parseActivity, parseActivityCursor } from "@/lib/profile/activity";
 import {
-  lifetimeShakas, ownPinIds, ownProfile, parseCaptureCursor, profilePath, PROFILE_PAGE_SIZE, profilePins, publicProfile,
+  lifetimeShakas, ownerPinIds, parseCaptureCursor, profilePath, PROFILE_PAGE_SIZE, profilePins, publicProfile,
 } from "@/lib/profile/data";
 import { instagramProfileUrl } from "@/lib/profile/instagram";
 import { parseUsername } from "@/lib/profile/rules";
@@ -20,7 +20,9 @@ import "../../landing.css";
 
 type Props = {
   params: Promise<{ username: string }>;
-  searchParams: Promise<{ before?: string | string[]; capture?: string | string[] }>;
+  searchParams: Promise<{
+    before?: string | string[]; capture?: string | string[]; day?: string | string[]; clips?: string | string[];
+  }>;
 };
 
 export async function generateMetadata({ params }: Props) {
@@ -30,30 +32,37 @@ export async function generateMetadata({ params }: Props) {
 }
 
 export default async function PublicProfilePage({ params, searchParams }: Props) {
-  const [{ username: raw }, { before, capture }, locale] = await Promise.all([params, searchParams, getLocale()]);
+  const [{ username: raw }, { before, capture, day, clips }, locale] = await Promise.all([params, searchParams, getLocale()]);
   const { username } = parseUsername(raw);
   if (!username || (capture !== undefined && !isUuid(capture))) notFound();
   const t = translations(locale);
   const canonical = profilePath(username);
   const path = profilePath(username, capture);
   const cursor = parseCaptureCursor(before);
-  function pagePath(before?: string) {
+  const activityCursor = parseActivityCursor(day, clips);
+  function pagePath(before?: string, activity = false) {
     const url = new URLSearchParams(isUuid(capture) ? { capture } : undefined);
     if (before) url.set("before", before);
+    if (activity && activityCursor) {
+      url.set("day", activityCursor.day);
+      if (activityCursor.before) url.set("clips", `${activityCursor.before.time}|${activityCursor.before.id}`);
+    }
     return `${canonical}?${url}`;
   }
-  const currentPath = cursor && typeof before === "string" ? pagePath(before) : path;
+  const captureBefore = cursor && typeof before === "string" ? before : undefined;
+  // Activity links keep the capture page; capture paging starts the activity again on its newest clips.
+  const activityBase = captureBefore ? pagePath(captureBefore) : path;
+  const currentPath = captureBefore || activityCursor ? pagePath(captureBefore, true) : path;
   if (username !== raw) redirect(currentPath);
   const { db, user } = await getViewer();
-  const { data: profile, error } = await publicProfile(db, username, cursor, capture);
+  const { data: profile, error } = await publicProfile(db, username, cursor, capture, activityCursor);
   if (!error && !profile) notFound();
-  // The owner sees a way back to settings. If that lookup fails the link is simply left out.
-  const isOwner = Boolean(user && profile && await ownProfile(db).then(
-    ({ data, error: ownError }) => !ownError && data?.username === profile.username, () => false));
+  // Identity, pins and ownership all come from that one snapshot of the profile, keyed by its account,
+  // so a rename between requests cannot attach another account's pins or controls to this page.
+  const isOwner = Boolean(user && profile && !error && profile.viewer_owns === true);
+  const pins = profile && !error ? profilePins(profile.pins) : [];
+  const pinned = profile && !error && isOwner ? ownerPinIds(profile) : null;
   const instagramUrl = profile ? instagramProfileUrl(profile.instagram) : null;
-  const [pins, pinned] = profile && !error
-    ? await Promise.all([profilePins(db, profile.username), isOwner ? ownPinIds(db) : null])
-    : [[], null];
   const activity = profile && !error ? parseActivity(profile.activity_today, profile.activity) : null;
   const shakas = profile && !error ? lifetimeShakas(profile.lifetime_shakas) : null;
   const clipTitle = (item: { caption: string | null; beach: string }) =>
@@ -117,7 +126,7 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
             {isOwner ? <p className="muted profile-pins-help">{t("profilePinsHelp")}</p> : null}
           </section>
         ) : null}
-        {activity ? <ClipActivity activity={activity} /> : null}
+        {activity ? <ClipActivity activity={activity} selectedDay={activityCursor?.day} basePath={activityBase} /> : null}
         <section className="stack" aria-labelledby="profile-captures">
           <h2 id="profile-captures">{t("profileCaptures")}</h2>
           {error ? (
