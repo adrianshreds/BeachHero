@@ -1,0 +1,27 @@
+/* Signed-out detail page only. On phones the fixed bottom bar and the sign-in prompts push the side
+   column's Back to results below the fold, so a text link above the player takes its place there.
+   Exactly one of the two is rendered (and so exposed and focusable) at any width: one media condition
+   switches both. Two conditions (max-width 699.98px / min-width 700px) both match at some fractional
+   widths under browser zoom and would hide both links. */
+.phoneBack {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  min-width: 44px;
+  min-height: 44px;
+  color: var(--coastal-link);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.phoneBack:hover { text-decoration-thickness: 2px; }
+/* Doubled to outrank the shared `.button` display rule regardless of stylesheet order. */
+.wideBack.wideBack { display: none; }
+
+@media (min-width: 700px) {
+  .phoneBack { display: none; }
+  /* The shared `.button` display. */
+  .wideBack.wideBack { display: inline-flex; }
+}

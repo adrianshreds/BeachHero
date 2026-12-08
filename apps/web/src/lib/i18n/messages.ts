@@ -206,6 +206,8 @@ export const messages = {
   uploadStartFailed: ["Could not start the upload. Try again.", "No se pudo iniciar la subida del archivo. Intente de nuevo."],
   uploadUnknown: ["Unknown upload.", "No se encontró esa captura."],
   publishSignIn: ["Sign in again to publish.", "Vuelva a iniciar sesión para publicar."],
+  uploadSessionEnded: ["You were signed out, so nothing was published. {signIn}, then come back here and choose {tryAgain}. Your file and details are still here.", "Se cerró su sesión, así que no se publicó nada. {signIn} y luego regrese aquí y elija {tryAgain}. Su archivo y sus datos siguen aquí."],
+  signInNewTab: ["Sign in again in a new tab", "Vuelva a iniciar sesión en una pestaña nueva"],
   clipUnreadable: ["Could not read the clip. Choose a readable MP4, WebM or MOV.", "No se pudo leer el video. Elija un archivo MP4, WebM o MOV que se pueda reproducir."],
   publishHidden: ["This item was hidden by a moderator and can't be published.", "Moderación ocultó esta captura y no se puede publicar."],
   uploadUnfinished: ["The upload isn't finished yet. Try again.", "La subida del archivo aún no ha terminado. Intente de nuevo."],

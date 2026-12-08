@@ -730,7 +730,10 @@ test("HERO-1: 20-second uploads and saved drafts use the stored clip limit", { t
   await page.getByLabel("Date you shot it", { exact: true }).fill("2000-03-04");
   const limitMessage = "Clips must be 20 seconds or shorter.";
   await page.getByRole("button", { name: "Upload and publish" }).tap();
-  await page.getByRole("status").getByText(limitMessage, { exact: true }).waitFor();
+  // HERO-26: a problem with the chosen file is said beside the file field, which it describes, not under Publish.
+  await page.locator("#upload-error[role=alert]").getByText(limitMessage, { exact: true }).waitFor();
+  assert.equal(await file.getAttribute("aria-describedby"), "upload-error");
+  assert.equal(await page.getByRole("status").getByText(limitMessage, { exact: true }).count(), 0);
   assert.deepEqual((await db.query("select id from public.media where owner_id = $1 and status = 'published'", [owner])).rows, []);
 
   await file.setInputFiles(exact);

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
-import type { ElementHandle, Locator, Page } from "playwright";
+import { fileURLToPath } from "node:url";
+import { chromium, type ElementHandle, type Locator, type Page } from "playwright";
 import { formatDate } from "../src/lib/beaches.ts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { fakeGoogle } from "./lib/fake-google-maps.mts";
@@ -214,6 +218,165 @@ test("HERO-2: a signed-out visitor can find and play published media on a phone 
   assert.equal(await alert.count(), 0);
   await assertGuest(page);
   await assertNoOverflow(page);
+});
+
+test("HERO-24: a signed-out clip page offers one Back to results, above the player on phones", { timeout: 90_000 }, async (t) => {
+  const appUrl = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const owner = await fx.account("hero-24");
+  t.after(() => fx.cleanup(owner));
+  const beach = { name: "Playa Dominical", id: "dominical" };
+  const date = "2000-03-02";
+  const clip = await fx.published(owner, { kind: "clip", beach: beach.id, capturedOn: date, caption: `Synthetic HERO-24 clip ${randomUUID()}` });
+  const results = `/gallery?beach=${beach.id}&date=${date}`;
+  const copy = {
+    en: { back: "Back to results", download: "Sign in to download", skip: "Skip to content", change: "Change search" },
+    "es-CR": { back: "Volver a los resultados", download: "Inicie sesión para descargar", skip: "Ir al contenido", change: "Cambiar búsqueda" },
+  } as const;
+  // The visible name of the focused element, without decoration hidden from assistive technology.
+  const focusedName = (page: Page) => page.evaluate(() => {
+    const copy = document.activeElement?.cloneNode(true) as Element | undefined;
+    copy?.querySelectorAll("[aria-hidden=true]").forEach((hidden) => hidden.remove());
+    return copy?.textContent?.trim() ?? "";
+  });
+
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const viewport of [{ width: 360, height: 740 }, { width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1280, height: 800 }]) {
+      const phone = viewport.width < 700;
+      const where = `${locale} ${viewport.width}x${viewport.height}`;
+      const context = await browser.newContext({ viewport, locale: locale === "en" ? "en-US" : "es-CR", isMobile: phone, hasTouch: phone });
+      t.after(() => context.close());
+      await context.addCookies([{ name: "bh-locale", value: locale, url: appUrl }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      const main = page.getByRole("main");
+      const text = copy[locale];
+
+      // Arrive from the beach and date search, as a visitor does.
+      await page.goto(`${appUrl}${results}`);
+      const card = main.locator(`a[href="/media/${clip.id}"]`);
+      await (phone ? card.tap() : card.click());
+      await page.waitForURL(`${appUrl}/media/${clip.id}`);
+      const video = main.locator("video[controls]");
+      await video.waitFor();
+      await page.evaluate(() => window.scrollTo(0, 0));
+
+      const back = main.getByRole("link", { name: text.back, exact: true });
+      assert.equal(await back.count(), 1, `${where}: exactly one exposed Back to results`);
+      assert.equal(await page.locator(`a[href="${results}"]`).filter({ visible: true }).count(), 1, `${where}: one visible link back`);
+      assert.equal(await back.getAttribute("href"), results, `${where}: same beach and date`);
+      const box = await back.boundingBox();
+      assert.ok(box && box.width >= 44 && box.height >= 44, `${where}: 44 px target (${JSON.stringify(box)})`);
+      const layout = await back.evaluate((link) => {
+        const player = document.querySelector("main video")!;
+        const bar = document.querySelector<HTMLElement>(".coastal-navigation")!;
+        return {
+          beforePlayer: Boolean(link.compareDocumentPosition(player) & Node.DOCUMENT_POSITION_FOLLOWING),
+          inSideColumn: Boolean(link.closest(".coastal-side-stack")),
+          barTop: getComputedStyle(bar).position === "fixed" ? bar.getBoundingClientRect().top : Infinity,
+        };
+      });
+      if (phone) {
+        assert.ok(layout.beforePlayer && !layout.inSideColumn, `${where}: above the player`);
+        assert.ok(box.y >= 0 && box.y + box.height <= Math.min(layout.barTop, viewport.height),
+          `${where}: visible without scrolling and clear of the bottom bar (${box.y}+${box.height}, bar ${layout.barTop})`);
+      } else {
+        assert.ok(!layout.beforePlayer && layout.inSideColumn, `${where}: keeps its place beside the player`);
+      }
+      await assertNoOverflow(page);
+
+      // Keyboard: skip link, then Back first on phones; after Download on wider screens.
+      await page.keyboard.press("Tab");
+      assert.equal(await focusedName(page), text.skip, `${where}: skip link first`);
+      await page.keyboard.press("Enter");
+      const order: string[] = [];
+      for (let i = 0; i < 15 && order.at(-1) !== text.back; i++) {
+        await page.keyboard.press("Tab");
+        order.push(await focusedName(page));
+      }
+      if (phone) assert.equal(order[0], text.back, `${where}: first stop after the skip link (${order.join(" | ")})`);
+      else assert.ok(order.indexOf(text.download) >= 0 && order.indexOf(text.download) < order.indexOf(text.back), `${where}: ${order.join(" | ")}`);
+      const ring = await back.evaluate((link) => ({ focused: link.matches(":focus-visible"), style: getComputedStyle(link).outlineStyle, width: parseFloat(getComputedStyle(link).outlineWidth) }));
+      assert.ok(ring.focused && ring.style === "solid" && ring.width >= 2, `${where}: visible focus ring ${JSON.stringify(ring)}`);
+
+      // The clip plays as a guest, then Back returns to the same search.
+      assert.ok(await video.evaluate(async (player: HTMLVideoElement) => {
+        player.muted = true;
+        await player.play();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return !player.paused && player.currentTime > 0 && player.error === null;
+      }), `${where}: guest playback`);
+      await (phone ? back.tap() : back.click());
+      await page.waitForURL((url) => url.pathname === "/gallery" && url.searchParams.get("beach") === beach.id && url.searchParams.get("date") === date);
+      const summary = main.locator(".coastal-summary dd");
+      assert.deepEqual(await summary.allTextContents(), [beach.name, formatDate(date, locale)], `${where}: same selection shown`);
+      await card.waitFor();
+      await main.getByRole("link", { name: text.change, exact: true }).click();
+      assert.equal(await main.locator("select[name=beach]").inputValue(), beach.id);
+      assert.equal(await main.locator("input[name=date]").inputValue(), date);
+      await context.close();
+    }
+  }
+});
+
+// Browser zoom lays the page out at fractional CSS widths that viewport emulation (whole pixels) never produces.
+// Near 125% zoom on an 875 px window Chromium matched both `max-width: 699.98px` and `min-width: 700px`, and
+// two complementary-looking rules then hid both links (review of 690a7ad).
+test("HERO-24: Back to results stays available at fractional widths around the 700 px switch", { timeout: 90_000 }, async (t) => {
+  const appUrl = localUrl("APP_URL");
+  const owner = await fx.account("hero-24-zoom");
+  t.after(() => fx.cleanup(owner));
+  const beach = "dominical";
+  const date = "2000-03-03";
+  const clip = await fx.published(owner, { kind: "clip", beach, capturedOn: date });
+  const results = `/gallery?beach=${beach}&date=${date}`;
+  const extension = fileURLToPath(new URL("./fixtures/zoom-extension", import.meta.url));
+  const profile = mkdtempSync(join(tmpdir(), "hero24-zoom-"));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const context = await chromium.launchPersistentContext(profile, {
+    channel: "chromium", viewport: null,
+    env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !/(SECRET|PASSWORD|TOKEN|_KEY|DB_URL|DATABASE_URL)/i.test(name))),
+    args: ["--lang=en-US", "--window-size=875,700", `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+  });
+  t.after(() => context.close());
+  await context.route("**/*", (route) => route.request().url().startsWith(`${appUrl}/`) ? route.continue() : route.abort());
+  const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+  const page = context.pages()[0] ?? await context.newPage();
+  page.setDefaultTimeout(8_000);
+  type ZoomApi = { chrome: { tabs: {
+    query(filter: { active: boolean }): Promise<{ id?: number }[]>;
+    setZoom(tabId: number, factor: number): Promise<void>;
+  } } };
+  const setZoom = (factor: number) => worker.evaluate(async (factor) => {
+    const { tabs } = (globalThis as unknown as ZoomApi).chrome;
+    const [tab] = await tabs.query({ active: true });
+    await tabs.setZoom(tab.id!, factor);
+  }, factor);
+
+  for (const [locale, name] of [["en", "Back to results"], ["es-CR", "Volver a los resultados"]] as const) {
+    await context.addCookies([{ name: "bh-locale", value: locale, url: appUrl }]);
+    await setZoom(1);
+    await page.goto(`${appUrl}/media/${clip.id}`);
+    await page.locator("main video[controls]").waitFor();
+    const width = await page.evaluate(() => innerWidth);
+    for (const target of [699, 699.97, 699.985, 699.995, 700, 701]) {
+      await setZoom(width / target);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const where = `${locale} at ${target} CSS px (${await page.evaluate(() => JSON.stringify({
+        small: matchMedia("(max-width: 699.98px)").matches, wide: matchMedia("(min-width: 700px)").matches,
+      }))})`;
+      const back = page.getByRole("main").getByRole("link", { name, exact: true });
+      assert.equal(await back.count(), 1, `${where}: exactly one exposed Back to results`);
+      assert.equal(await page.locator(`main a[href="${results}"]`).filter({ visible: true }).count(), 1, `${where}: one visible link`);
+      assert.equal(await back.getAttribute("href"), results, `${where}: same beach and date`);
+      await back.focus();
+      assert.ok(await back.evaluate((link) => link === document.activeElement), `${where}: focusable`);
+      const phone = target < 700;
+      const inSideColumn = await back.evaluate((link) => Boolean(link.closest(".coastal-side-stack")));
+      // Between 699.98 and 700 either placement is acceptable; outside it each width keeps its own.
+      if (target <= 699.97 || target >= 700) assert.equal(inSideColumn, !phone, `${where}: placement`);
+    }
+  }
 });
 
 test("HERO-2: the landing highlights the gallery on compact phones and desktop", { timeout: 30_000 }, async (t) => {
