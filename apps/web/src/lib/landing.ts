@@ -2,34 +2,6 @@ import type { Db } from "@/lib/db/types";
 import { BEACH_PLACES } from "./beach-geography";
 import { LANDING_BEACH_IDS, type LandingBeachId } from "./landing-beach";
 
-export const LANDING_LIMIT = 6;
-
-export type LandingCapture = {
-  id: string;
-  kind: "photo" | "clip";
-  caption: string | null;
-  captured_on: string;
-  beaches: { name: string };
-};
-
-type LatestRow = { id: string; kind: "photo" | "clip"; caption: string | null; captured_on: string; beach_name: string };
-
-/**
- * The newest public captures. The list comes from a function that keeps only
- * published captures with a validated public rendition before it orders and
- * limits, the same for guests, owners and moderators.
- */
-export async function latestCaptures(db: Db) {
-  // Keep the gallery entry usable even when the discovery upstream hangs.
-  const deadline = AbortSignal.timeout(4_000);
-  const { data, error } = await db.rpc("latest_public_captures", { p_limit: LANDING_LIMIT }).abortSignal(deadline);
-  if (error) return { captures: [], failed: true };
-  const captures = ((data ?? []) as LatestRow[]).map((row): LandingCapture => ({
-    id: row.id, kind: row.kind, caption: row.caption, captured_on: row.captured_on, beaches: { name: row.beach_name },
-  }));
-  return { captures, failed: false };
-}
-
 export type LandingBeach = {
   id: LandingBeachId;
   name: string;

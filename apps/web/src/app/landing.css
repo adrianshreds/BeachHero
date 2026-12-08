@@ -171,40 +171,6 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   .landing-share { font-size: .8125rem; }
 }
 
-.landing-latest { margin-top: clamp(28px, 5vw, 60px); }
-.landing-latest h2 {
-  margin: 0 0 16px;
-  font-size: clamp(1.65rem, 4vw, 2.75rem);
-  font-weight: 720;
-  letter-spacing: -.055em;
-  line-height: 1.1;
-}
-
-.landing-publish {
-  grid-template-columns: minmax(0, 1fr);
-  align-items: center;
-  gap: 14px;
-  margin-top: clamp(26px, 5vw, 56px);
-  background: var(--coastal-seafoam);
-}
-
-.landing-publish .button { justify-self: start; }
-.landing-publish p { max-width: 56ch; }
-
-@media (min-width: 640px) {
-  .landing-publish { grid-template-columns: minmax(0, 1fr) auto; }
-}
-
-.landing-message {
-  padding: 16px 20px;
-  border: 1px solid var(--landing-line);
-  border-radius: 12px;
-  background: var(--coastal-paper);
-}
-
-.landing-message p { margin: 0; }
-.landing-message a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 650; }
-
 .coastal-captures {
   display: grid;
   gap: 12px;

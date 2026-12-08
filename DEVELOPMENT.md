@@ -9,7 +9,7 @@ Signed-in viewers can report media, and moderators can hide it. Only the owner c
 | Issue | What it covers | Where |
 | --- | --- | --- |
 | TES-1 | Photographer signs in, uploads a photo (JPEG/PNG/WebP) or clip (MP4/WebM/MOV, at most 20 s and 150 MB) with a beach and date, and publishes it once | `/login`, `/settings`, `/upload`, `publish_media()` |
-| HERO-2 | Coastal landing page with a surf hero, six newest published captures, and **Find my footage** into the gallery | `/` |
+| HERO-2 | Coastal landing page with a surf hero, beach discovery map, and **Find my footage** into the gallery | `/` |
 | TES-2 | Anonymous gallery by beach and date, detail page, clip playback with seeking (HTTP range) | `/`, `/gallery`, `/media/[id]`, `/api/media/[id]` |
 | TES-3 | Report (signed-in, once per viewer), moderator hide with a reason, audit log, owner-only edit/delete | `/media/[id]`, `/mod`, `hide_media()`, `dismiss_report()` |
 | TES-4 | End-to-end journey check | `npm run test:integration` and `npm run test:browser` in CI (see `apps/web/scripts/TESTING.md`, which also lists what is not ported) |

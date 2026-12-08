@@ -41,28 +41,6 @@ async function publishFixtures(t: TestContext, capturedOn = DATE) {
   return captions;
 }
 
-async function landingPhotographer(t: TestContext, appUrl: string) {
-  const owner = await fx.account("hero-2-landing");
-  t.after(() => fx.cleanup(owner));
-  const previewStatus = async (id: string) => (await fetch(`${appUrl}/api/media/${id}?preview=card`)).status;
-
-  return async function add(capturedOn: string, state: "published" | "draft" | "deleting" = "published") {
-    const draft = await fx.draft(owner, { beach: "dominical", capturedOn });
-    const id = draft.id;
-    if (state === "draft") {
-      assert.equal(await previewStatus(id), 404, "A draft has no public preview");
-      return id;
-    }
-    await fx.publish(owner, id);
-    if (state === "deleting") {
-      assert.equal(await previewStatus(id), 200);
-      assert.equal((await fx.as(owner).rpc("begin_media_deletion", { p_media_id: id })).error, null);
-      assert.equal(await previewStatus(id), 404, "A generated preview must not outlive the start of deletion");
-    }
-    return id;
-  };
-}
-
 async function submitSearch(page: Page, beach: typeof BEACH, date: string) {
   const form = searchForm(page);
   await form.beach.selectOption({ label: beach.name });
@@ -397,8 +375,13 @@ test("HERO-2: the landing highlights the gallery on compact phones and desktop",
       assert.ok(actionBox && actionBox.y >= 0);
       if (viewport.width >= 390) assert.ok(actionBox.y + actionBox.height <= viewport.height);
       await landing.getByText("Someone on the beach might have caught your ride. Find your photos and clips by beach and date.", { exact: true }).waitFor();
-      const publishInvite = landing.getByRole("region", { name: "Shot the session?" });
-      assert.equal(await publishInvite.getByRole("link", { name: "Publish a capture", exact: true }).getAttribute("href"), "/upload");
+      assert.equal(await landing.getByRole("heading", { name: "Latest captures", exact: true }).count(), 0);
+      assert.equal(await landing.getByRole("heading", { name: "Shot the session?", exact: true }).count(), 0);
+      const poster = page.locator(".landing-poster img");
+      assert.ok(await poster.evaluate(async (image: HTMLImageElement) => {
+        await image.decode();
+        return image.currentSrc.includes("/landing/beachhero-poster-") && image.currentSrc.endsWith(".webp");
+      }));
       await assertNoOverflow(page);
       const masthead = page.getByRole("banner");
       assert.equal(await masthead.count(), 1);
@@ -413,81 +396,32 @@ test("HERO-2: the landing highlights the gallery on compact phones and desktop",
   }
 });
 
-// Safe on a reused disposable stack. Its six cards use the latest capture date the database
-// accepts (UTC tomorrow) and the latest publication times, so earlier rows cannot displace
-// them. Nothing else may publish while it runs.
-test("HERO-2: the landing page shows the six newest public captures and defers media", { timeout: 60_000 }, async (t) => {
+test("the homepage omits the capture panels even with published footage", { timeout: 60_000 }, async (t) => {
   const appUrl = localUrl("APP_URL");
+  const captions = await publishFixtures(t);
   const browser = await launchTestBrowser(t);
-  const today = new Date().toISOString().slice(0, 10);
-  const newest = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
-  const add = await landingPhotographer(t, appUrl);
-  const seventh = await add(newest);
-  const fixtures = await publishFixtures(t, newest);
-  const latestFour: string[] = [];
-  for (let i = 0; i < 4; i++) latestFour.unshift(await add(newest));
-  const olderDate = await add(today);
-  const draft = await add(newest, "draft");
-  const deleting = await add(newest, "deleting");
-
   const page = await newMobilePage(browser, VIEWPORT);
-  // The landing's map must not depend on Google's real servers: with the suite's synthetic key Google refuses it
-  // about a second after load and the map turns into the beach list, 396 px shorter, so the captures below jump
-  // up under a tap that is already on its way (CI run on 473bb60: the tap opened the next capture).
   await fakeGoogle(page);
-  const requested: string[] = [];
+  const mediaRequests: string[] = [];
   page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (url.pathname.startsWith("/api/media/")) requested.push(url.pathname.slice("/api/media/".length) + url.search);
+    if (new URL(request.url()).pathname.startsWith("/api/media/")) mediaRequests.push(request.url());
   });
 
-  await page.goto(`${appUrl}/`, { waitUntil: "networkidle" });
-  await page.getByRole("link", { name: "Find my footage", exact: true }).waitFor();
-  const poster = page.locator(".landing-poster img");
-  assert.ok(await poster.evaluate(async (image: HTMLImageElement) => {
-    await image.decode();
-    return image.currentSrc.includes("/landing/beachhero-poster-") && image.currentSrc.endsWith(".webp");
-  }));
-
-  const feed = page.getByRole("region", { name: "Latest captures", exact: true });
-  const cards = feed.getByRole("listitem").getByRole("link");
-  assert.equal(await cards.count(), 6);
-  const hrefs = await cards.evaluateAll((links) => links.map((link) => link.getAttribute("href")!));
-  assert.deepEqual(hrefs.slice(0, 4), latestFour.map((id) => `/media/${id}`), "Same capture date: newest publication first");
-  const [clipCard, photoCard] = [cards.nth(4), cards.nth(5)];
-  assert.match(await clipCard.innerText(), new RegExp(`Watch clip[\\s\\S]*Clip[\\s\\S]*Pavones[\\s\\S]*${fixtures.clip}`));
-  assert.match(await photoCard.innerText(), new RegExp(`Photo[\\s\\S]*Pavones[\\s\\S]*${fixtures.photo}`));
-  assert.ok((await cards.first().innerText()).includes(formatDate(newest)));
-  for (const excluded of [seventh, olderDate, draft, deleting]) {
-    assert.ok(!hrefs.includes(`/media/${excluded}`),
-      "The limit, an older capture date, drafts and items being deleted keep rows out");
+  for (const [locale, beachHeading, capturesHeading, publishHeading] of [
+    ["en", "Choose your beach", "Latest captures", "Shot the session?"],
+    ["es-CR", "Elija su playa", "Capturas recientes", "¿Tomó fotos o grabó la sesión?"],
+  ] as const) {
+    await page.context().addCookies([{ name: "bh-locale", value: locale, url: appUrl }]);
+    await page.goto(appUrl, { waitUntil: "networkidle" });
+    const landing = page.getByRole("main");
+    await landing.getByRole("heading", { name: beachHeading, exact: true }).waitFor();
+    for (const name of [capturesHeading, publishHeading]) {
+      assert.equal(await landing.getByRole("heading", { name, exact: true }).count(), 0);
+    }
+    for (const caption of Object.values(captions)) {
+      assert.equal(await landing.getByText(caption, { exact: true }).count(), 0);
+    }
+    assert.deepEqual(mediaRequests, []);
+    await assertNoOverflow(page);
   }
-  const [clipId, photoId] = [hrefs[4], hrefs[5]].map((href) => href.split("/").at(-1)!);
-  assert.ok(!requested.some((request) => request.startsWith(photoId)), "An off-screen photo must wait until scrolled into view");
-  await cards.first().scrollIntoViewIfNeeded();
-  await assertDecodedFixturePhoto(cards.first().locator("img"));
-  assert.equal(await page.locator("video").count(), 0);
-  assert.ok(requested.every((request) => /\?preview=card$/.test(request)), "The landing page never requests originals");
-  assert.ok(!requested.some((request) => request.startsWith(clipId)), "The landing page must not request clip bytes");
-  await assertNoOverflow(page);
-
-  await photoCard.scrollIntoViewIfNeeded();
-  await assertDecodedFixturePhoto(photoCard.locator("img"));
-  assert.ok(requested.includes(`${photoId}?preview=card`));
-  await clipCard.tap();
-  await page.waitForURL(`${appUrl}${hrefs[4]}`);
-  await assertGuestMedia(page, fixtures.clip);
-
-  await page.goto(`${appUrl}/`);
-  await cards.first().tap();
-  await page.waitForURL(`${appUrl}/media/${latestFour[0]}`);
-  assert.equal(await page.getByRole("main").locator("img[src^='/api/media/']").getAttribute("src"),
-    `/api/media/${latestFour[0]}`, "Detail keeps the original");
-
-  await page.route(new RegExp(`/api/media/${latestFour[0]}\\?preview=`), (route) => route.abort());
-  await page.goto(`${appUrl}/`);
-  await poster.waitFor();
-  await cards.first().scrollIntoViewIfNeeded();
-  await cards.first().getByText("Photo preview unavailable. Open details.", { exact: true }).waitFor();
-  assert.equal(await cards.first().getAttribute("href"), `/media/${latestFour[0]}`);
 });
