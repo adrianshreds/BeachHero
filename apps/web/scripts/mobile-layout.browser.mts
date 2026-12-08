@@ -63,31 +63,36 @@ async function assertFits(page: Page, label: string) {
   if (Math.max(found.document, found.body) > found.client || found.wide.length > 0) problems.push(`${label}: sideways overflow ${JSON.stringify(found)}`);
 }
 
-// With the page scrolled to the end, the footer link is the thing under its own centre and a click would land on it.
+// With the page scrolled to the end, each footer link is the thing under its own centre and a click would land on it.
 async function assertFooterReachable(page: Page, label: string) {
-  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-  const link = page.locator("footer.site-footer a");
-  await link.waitFor();
-  await link.scrollIntoViewIfNeeded();
-  const hit = await link.evaluate((anchor) => {
-    const box = anchor.getBoundingClientRect();
-    const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-    return { covered: top !== anchor && !anchor.contains(top), by: top ? `${top.tagName.toLowerCase()}.${top.className}` : null, bottom: box.bottom, height: innerHeight };
-  });
-  if (hit.covered) { problems.push(`${label}: the footer link is covered by ${hit.by}`); return; }
-  const size = await link.boundingBox();
-  if (!size || size.height < 44 || size.width < 44) problems.push(`${label}: the footer link is ${size?.width}x${size?.height}, under 44 px`);
-  // Keyboard focus scrolls the link clear of the fixed bar, not just the end of the page.
-  await page.evaluate(() => window.scrollTo(0, 0));
-  await link.focus();
-  const clear = await page.evaluate(() => {
-    const anchor = document.querySelector<HTMLElement>("footer.site-footer a");
-    const bar = document.querySelector(".coastal-navigation");
-    if (!anchor || !bar || getComputedStyle(bar).position !== "fixed") return true;
-    return anchor.getBoundingClientRect().bottom <= bar.getBoundingClientRect().top + 0.5;
-  });
-  if (!clear) problems.push(`${label}: focus leaves the footer link under the bottom navigation`);
-  await link.click({ trial: true, timeout: 3_000 }).catch((error: Error) => problems.push(`${label}: the footer link cannot be clicked (${error.message.split("\n")[0]})`));
+  const links = page.locator("footer.site-footer a");
+  await links.first().waitFor();
+  const count = await links.count();
+  if (count < 2) problems.push(`${label}: the footer has ${count} link(s), expected Privacy and Instagram`);
+  for (let index = 0; index < count; index += 1) {
+    const link = links.nth(index);
+    const name = `${label}, footer link ${index + 1}`;
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await link.scrollIntoViewIfNeeded();
+    const hit = await link.evaluate((anchor) => {
+      const box = anchor.getBoundingClientRect();
+      const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return { covered: top !== anchor && !anchor.contains(top), by: top ? `${top.tagName.toLowerCase()}.${top.className}` : null };
+    });
+    if (hit.covered) { problems.push(`${name} is covered by ${hit.by}`); continue; }
+    const size = await link.boundingBox();
+    if (!size || size.height < 44 || size.width < 44) problems.push(`${name} is ${size?.width}x${size?.height}, under 44 px`);
+    // Keyboard focus scrolls the link clear of the fixed bar, not just the end of the page.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await link.focus();
+    const clear = await link.evaluate((anchor) => {
+      const bar = document.querySelector(".coastal-navigation");
+      if (!bar || getComputedStyle(bar).position !== "fixed") return true;
+      return anchor.getBoundingClientRect().bottom <= bar.getBoundingClientRect().top + 0.5;
+    });
+    if (!clear) problems.push(`${name}: focus leaves it under the bottom navigation`);
+    await link.click({ trial: true, timeout: 3_000 }).catch((error: Error) => problems.push(`${name} cannot be clicked (${error.message.split("\n")[0]})`));
+  }
 }
 
 test("HERO-2: every page fits a phone and a tablet and keeps its footer link clear of the bottom navigation", { timeout: 240_000 }, async (t) => {
