@@ -136,7 +136,11 @@ systemctl start beachhero-media-expiry.service
   record keeps the enablement Guard Off would have given back (enabled). Guard Off reports the hold, the effective mode
   (non-deleting only when verified, above) and the expiry timer's actual state separately: it says the timer "stays PAUSED" only when the timer answers
   disabled and inactive; with the hold in place but the timer not verified (for example a pause whose disable failed) it says
-  "NOT verified paused" and tells the operator to run `pause` again. To resume:
+  "NOT verified paused" and tells the operator to run `pause` again. An approved `apply` while the hold record exists is
+  always refused and changes nothing; it names the mode and timer it read under the expiry lock and, when the mode is not
+  verified non-deleting (an INCOMPLETE hold), says deleting runs are NOT verified blocked and points to `dry-run`, then
+  `pause`. In the supported mode `off` a run is an overdue check, not a dry-run inventory: Guard Off and `apply` say so and
+  name `dry-run` as the step before the inventory that `apply` needs. To resume:
   1. `/usr/local/sbin/beachhero-restore-proof gate-check` says "gate open" and `restore-guard.sh status` shows no restore;
   2. `media-expiry-mode.sh status` shows the mode; `resume` refuses while it is `apply` or not verified non-deleting; on an
      install without the restore proof (before HERO-16 is deployed) `resume` refuses, and every message that names it says so;

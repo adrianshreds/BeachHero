@@ -10,7 +10,8 @@
 # timer is verified back) when a restore was ever released, else 7 days ago (first activation). Not accepted: no history, off-mode runs,
 # a banner without its completion line (crash, database error), a completion line outside a unit invocation, and runs from before the
 # reopening. Accepted: a completed inventory that reported overdue items or a tripwire refusal (shown for review). apply also takes the
-# expiry lock and REFUSES while the expiry hold record exists ($BH_EXP_HELD): resume first.
+# expiry lock and REFUSES while the expiry hold record exists ($BH_EXP_HELD): resume first. Every apply refusal changes nothing and reports the
+# effective mode and timer read under the expiry lock (a record whose mode is not verified is an INCOMPLETE hold: dry-run, then pause).
 # pause: the supported operator pause, also during a deploy, HOLD or restore (it takes only the expiry lock, never the maintenance lock).
 #   Under the expiry lock it writes the hold record (prior enablement and mode, a random hold_id), lowers apply to dry-run and verifies it, then disables and
 #   stops the timer and verifies that. Because every automatic give-back of the timer decides inside the same lock and refuses while the
@@ -40,14 +41,26 @@ setmode() { [ -e $F ] || { echo "FAIL: $F missing (run 40-service.sh)"; exit 1; 
   chown root:root $F; chmod 0600 $F;   # holds the bh_sweep DB password: root-only (systemd reads EnvironmentFile as root); never readable by the app user
   [ "$(stat -c '%a %U:%G' $F)" = '600 root:root' ] || { echo "FAIL: $F is not 600 root:root"; exit 1; }; echo "BEACHHERO_MEDIA_EXPIRY=$(cur)  ($(stat -c '%a %U:%G' $F))"; }
 case "${1:-status}" in
-  status) echo "mode: $(cur | grep . || echo "unset (= dry-run)")"; systemctl list-timers beachhero-media-expiry.timer --no-pager | head -3;;
+  status) exp_mode_verdict || true; echo "mode: $EXP_MODE_TXT"; systemctl list-timers beachhero-media-expiry.timer --no-pager | head -3;;
   dry-run|off) setmode "$1"; echo "applies from the next run (each run reads the file fresh)";;
   apply)
     [ "${BH_MEDIA_EXPIRY_APPLY_APPROVED:-}" = yes-adrian-approved ] || { echo "REFUSED: turning deletion on needs BH_MEDIA_EXPIRY_APPLY_APPROVED=yes-adrian-approved (only after the Lead confirms Adrian's go, and after the dry-run journal below was reviewed)"; exit 1; }
     maint_lock
     [ -x "$BH_PROOF" ] || { echo "REFUSED: $BH_PROOF missing (run 60-deploy.sh)"; exit 1; }
     exp_lock || { echo "REFUSED: another expiry change holds $BH_EXP_LOCK (pause, resume or a deploy giving the timer back); nothing was changed"; exit 1; }
-    ! exp_held || { echo "REFUSED: the expiry hold is in place ($BH_EXP_HELD: $(head -c 300 "$BH_EXP_HELD" 2>/dev/null | head -1)): deletion stays off. Resume first ('$0 resume', after the cause is fixed), then apply; nothing was changed"; exit 1; }
+    # every refusal below says what it OBSERVED: the effective mode (lib.sh exp_mode_verdict) and the timer, read under the expiry lock. A hold
+    # record alone does not block deletion (a pause whose mode write failed leaves an INCOMPLETE hold), and a refusal changes nothing.
+    MV=0; exp_mode_verdict || MV=$?; e=$(systemctl is-enabled $T 2>/dev/null || true); a=$(systemctl is-active $T 2>/dev/null || true)
+    SEEN="mode $EXP_MODE_TXT, read under the expiry lock; $T is-enabled ${e:-no answer}, is-active ${a:-no answer}"
+    if exp_held; then
+      REC=$(head -c 300 "$BH_EXP_HELD" 2>/dev/null | head -1)
+      if [ $MV = 0 ]; then echo "REFUSED: the expiry hold is in place ($BH_EXP_HELD: $REC); this command changed nothing ($SEEN). Resume first ('$0 resume', after the cause is fixed), then apply"
+      else
+        case "$e/$a" in disabled/inactive|disabled/failed) SEEN="$SEEN: disabled and inactive, but a manual start may DELETE";; *) SEEN="$SEEN: NOT verified paused, a scheduled, boot or manual start may DELETE";; esac
+        echo "REFUSED: the expiry hold record is in place ($BH_EXP_HELD: $REC) but INCOMPLETE: deleting runs are NOT verified blocked ($SEEN). This command changed nothing$([ $MV = 1 ] && echo ': deletion is already selected and this refusal does not turn it off'). Run '$0 dry-run', then '$0 pause' until it says paused; resume and apply only after that"
+      fi
+      exit 1
+    fi
     # The restore release records (restore-proof.sh, root 0700) and their reopening records (restore-guard.sh off). No release is the
     # normal first activation. A record that cannot be read, or a release without its reopening record, refuses.
     RECS=()
@@ -61,7 +74,7 @@ case "${1:-status}" in
         s=${r##*/released.}; o=$BH_STATE/reopened.$s
         [ -f "$o" ] && [ ! -L "$o" ] && [ "$(sed -n 's/^format=//p' "$o" 2>/dev/null | head -1)" = beachhero-reopened-v1 ] \
           && [ "$(sed -n 's/^session=//p' "$o" | head -1)" = "$s" ] \
-          || { echo "REFUSED: the restore release of session $s has no complete reopening record ($o): restore-guard.sh off did not verify every timer back for it; expiry stays dry-run"; exit 1; }
+          || { echo "REFUSED: the restore release of session $s has no complete reopening record ($o): restore-guard.sh off did not verify every timer back for it; nothing was changed ($SEEN)"; exit 1; }
         e=$(sed -n 's/^reopened_epoch=//p' "$o" | head -1)
         [[ $e =~ ^[0-9]{9,11}$ ]] || { echo "REFUSED: unreadable reopening record $o"; exit 1; }
         [ -n "$REF" ] && [ "$REF" -ge "$e" ] || REF=$e
@@ -74,7 +87,14 @@ case "${1:-status}" in
     fi
     [ "$(timedatectl show -p NTPSynchronized --value)" = yes ] || { echo "REFUSED: clock not NTP-synchronised"; exit 1; }
     DONE_RE='^Media expiry dry run inventory complete \(invocation [0-9a-f]{32}\): '
-    NODRY="REFUSED: no completed expiry dry-run inventory from $U since $REFTXT. An off-mode run, a start banner without its completion line or a run from before that time does not count. Run one (systemctl start $U; the mode stays dry-run), check that it ends with 'Media expiry dry run inventory complete', review it, then apply again"
+    # the first step names the mode as read under the lock: only dry-run (or unset) makes the next run an inventory
+    case $MV/$EXP_MODE_V in
+      0/dry-run|0/unset) RUN1="Run one (systemctl start $U; $SEEN)";;
+      0/off) RUN1="The mode is off ($SEEN): an off-mode run is an overdue check only, not an inventory. Set '$0 dry-run' first, then run one (systemctl start $U)";;
+      1/*) RUN1="The mode is ALREADY apply ($SEEN): a start may DELETE and this refusal does not turn it off. Set '$0 dry-run' first, then run one (systemctl start $U)";;
+      *) RUN1="The mode is NOT verified non-deleting ($SEEN). Set '$0 dry-run' first, then run one (systemctl start $U)";;
+    esac
+    NODRY="REFUSED: no completed expiry dry-run inventory from $U since $REFTXT. An off-mode run, a start banner without its completion line or a run from before that time does not count. $RUN1, check that it ends with 'Media expiry dry run inventory complete', review it, then apply again"
     # newest first; each candidate's own invocation (trusted journal field) must have started after the reference time and finished its inventory
     IDS=$(journalctl _SYSTEMD_UNIT=$U --since "@$REF" --no-pager -o cat 2>/dev/null | grep -E "$DONE_RE" | sed -E 's/^Media expiry dry run inventory complete \(invocation ([0-9a-f]{32})\): .*/\1/' | tac || true)
     ID=""; INV=""
@@ -83,7 +103,7 @@ case "${1:-status}" in
       INV=$(journalctl _SYSTEMD_UNIT=$U _SYSTEMD_INVOCATION_ID=$c --since "@$REF" --no-pager -o cat 2>/dev/null || true)
       if grep -q '^Media expiry dry run (BEACHHERO_MEDIA_EXPIRY=' <<<"$INV" && grep -qE "^Media expiry dry run inventory complete \(invocation $c\): " <<<"$INV"; then ID=$c; break; fi
     done
-    [ -n "$ID" ] || { echo "$NODRY${IDS:+ (a completion line was found, but no unit invocation recorded both its start and its completion after that time)}"; exit 1; }
+    [ -n "$ID" ] || { echo "$NODRY${IDS:+ (a completion line was found, but no unit invocation recorded both its start and its completion after that time)}; nothing was changed"; exit 1; }
     echo "== completed dry-run inventory to review (invocation $ID, since $REFTXT) =="
     printf '%s\n' "$INV" | tail -40
     echo "== overview (due|total) =="; sudo -u postgres psql -d "$BH_DB" -Atc "select * from beachhero_private.expiry_overview()"
@@ -98,7 +118,7 @@ case "${1:-status}" in
     { [ -e "$BH_MARKER" ] || [ -e "$BH_REOPEN" ]; } && pe=enabled
     exp_hold_enforce "the operator (media-expiry-mode.sh pause)" "operator pause" "${pe:-unreadable}" || { echo "FAIL: the pause is NOT complete (see the expiry hold lines above); run pause again once the cause is fixed"; exit 1; }
     e=$(systemctl is-enabled $T 2>/dev/null || true); a=$(systemctl is-active $T 2>/dev/null || true)
-    case "$e/$a" in disabled/inactive|disabled/failed) ;; *) echo "FAIL: future runs are blocked from deleting durably, but $T is not verified disabled and inactive (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}): it may still start dry-run inventories; run pause again"; exit 1;; esac
+    case "$e/$a" in disabled/inactive|disabled/failed) ;; *) echo "FAIL: future runs are blocked from deleting durably, but $T is not verified disabled and inactive (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}): it may still start non-deleting runs (mode $EXP_MODE_TXT); run pause again"; exit 1;; esac
     HID=$(exp_hold_id)
     [[ $HID =~ ^[0-9a-f]{16}$ ]] || { echo "FAIL: the hold record $BH_EXP_HELD has no readable hold_id; the pause is NOT complete: run pause again"; exit 1; }
     # Future starts are blocked now (record, mode, timer). A run that started before (for example a catch-up run when a deploy gave the
@@ -119,7 +139,7 @@ case "${1:-status}" in
       exit 4
     fi
     case "$e/$a" in disabled/inactive|disabled/failed) ;; *)
-      if [ $MV = 0 ]; then echo "INCOMPLETE: the hold record is still in place (hold_id $HID, mode $MODE), but $T is not verified disabled and inactive after the wait (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}): it may start dry-run inventories. Do not report expiry as paused; run '$0 pause' again"
+      if [ $MV = 0 ]; then echo "INCOMPLETE: the hold record is still in place (hold_id $HID, mode $MODE), but $T is not verified disabled and inactive after the wait (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}): it may start non-deleting runs. Do not report expiry as paused; run '$0 pause' again"
       else echo "INCOMPLETE: the hold record is still in place (hold_id $HID), but $T is not verified disabled and inactive after the wait (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}) AND the mode is NOT verified non-deleting ($BH_EXP_ENV mode reads '$EXP_MODE_SHOW'): a start may DELETE. Do not report expiry as paused; run '$0 dry-run', then '$0 pause' again"; fi
       exit 3;; esac
     [ $MV = 0 ] || { echo "INCOMPLETE: the hold record is still in place (hold_id $HID) and $T is disabled and inactive, but the mode is NOT verified non-deleting after the wait ($BH_EXP_ENV mode reads '$EXP_MODE_SHOW'): a manual start may DELETE. Do not report expiry as paused; run '$0 dry-run', then '$0 pause' again"; exit 3; }

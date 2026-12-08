@@ -85,7 +85,7 @@ TAG=bhrb$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 PASS=0; FAIL=0
 cleanup() {
   if [ -n "${KEEP_REHEARSAL:-}" ]; then echo "kept $W (containers $TAG-*)"; return 0; fi
-  for c in FRESH UPG ABORT MATRIX; do docker rm -f "$TAG-$c" >/dev/null 2>&1 || true; done
+  for c in FRESH UPG ABORT MATRIX MATRIXL; do docker rm -f "$TAG-$c" >/dev/null 2>&1 || true; done
   rm -rf "$W"
 }
 trap cleanup EXIT
@@ -425,8 +425,15 @@ seqmark() { hsh "echo '--- $1' >>/var/log/rehearsal-seq.log"; }
 #      does not overwrite an operator's value, resume refused; N2 real hold, timer disable fails: non-deleting is true, NOT verified paused 0
 #   W1 BH_EXPIRY_WAIT=08 (decimal 8 s), unknown state: INCOMPLETE 3 within 8 + 3 s; W2 BH_EXPIRY_WAIT=abc: noted first, default wait
 #   G5 off after a restore while a pause leaves an incomplete hold (apply hand edit, both faults): exit 1, INCOMPLETE named, steps printed
+#   N3 mode off, timer disable fails: the warning, durable and FAIL lines say an overdue check, never a dry run or an inventory
+#   A1-A5 approved apply while a hold record exists: always refused (1), record byte-identical, mode and timer unchanged; the message
+#      names the mode and timer read under the expiry lock: INCOMPLETE (apply: "already selected", not turned off; invalid mode) with the
+#      dry-run then pause steps, or the real hold (verified dry-run, timer paused or not); never "deletion stays off" from a record alone
+#   G6/G7 Guard Off after a restore in the supported mode off (hold placed / no hold): NEXT says an overdue check, not a DRY RUN, and
+#      names dry-run as the step before the inventory apply needs
 #   L1-L4 legacy install (no restore proof): incomplete hold (guard not on / on: marker kept), real hold "stays held" with resume marked
-#      NOT available (and resume refusing), real hold with the timer started by hand (non-deleting, NOT verified paused)
+#      NOT available (and resume refusing), real hold with the timer started by hand (non-deleting, NOT verified paused); LA legacy
+#      approved apply refused (proof missing), state unchanged
 #   Every row also asserts the worker: the service state and no deleting run ("Expired") in the modeled journal.
 MXS=beachhero-media-expiry.service; MXT=beachhero-media-expiry.timer; MXF=/var/lib/fakesd/beachhero-media-expiry.service.active
 mx_pause() {   # wait-seconds [env...]: run pause now; sets MX_RC, MX_OUT, MX_SECS (wall clock)
@@ -572,14 +579,22 @@ EOF
 chmod 0755 /usr/local/bin/sed'; }
   mx_wfail() { hsh 'touch /var/lib/fakesd/fail-mode-write'; }; mx_wok() { hsh 'rm -f /var/lib/fakesd/fail-mode-write'; }
   mx_rec() { hsh "sha256sum $EXPHELD 2>/dev/null" || true; }
-  mx_kept() {   # label, record checksum before: Guard Off kept the record byte-identical (mode and timer are asserted by the row)
-    [ "$(mx_rec)" = "$2" ] && ok "matrix: $1 ... Guard Off kept the hold record byte-identical (no repair, no newer decision undone)" || bad "matrix: $1 the hold record changed"; }
+  mx_kept() {   # label, record checksum before[, who]: the record stayed byte-identical (mode and timer are asserted by the row)
+    [ "$(mx_rec)" = "$2" ] && ok "matrix: $1 ... ${3:-Guard Off} kept the hold record byte-identical (no repair, no newer decision undone)" || bad "matrix: $1 the hold record changed"; }
+  mx_apply() { MX_RC=0; MX_OUT=$(docker exec -i -e BH_MEDIA_EXPIRY_APPLY_APPROVED=yes-adrian-approved "$C" /root/runbook/media-expiry-mode.sh apply 2>&1 </dev/null) || MX_RC=$?; }
+  mx_setmode() { hsh "sed -i '/^BEACHHERO_MEDIA_EXPIRY=/d' /etc/beachhero/media-sweep.env; printf 'BEACHHERO_MEDIA_EXPIRY=$1\n' >>/etc/beachhero/media-sweep.env"; }
   mx_sedshim
   local INC="expiry hold record is in place \($EXPHELD\) but INCOMPLETE: deleting runs are NOT verified blocked \(/etc/beachhero/media-sweep.env mode: "
   local NEXTI="NEXT: deletion is NOT verified off: run 'media-expiry-mode.sh dry-run', then 'media-expiry-mode.sh pause' until it says paused \(the hold record is kept as it is\)"
   local FALSE="every future (expiry )?run is non-deleting|only as a dry run|blocked from deleting|stays held|is held|stays PAUSED|paused:|durable: every"
   local APPLY="apply \(deleting runs selected\)\)\." ENA="$MXT: is-enabled enabled, is-active active: NOT verified paused, a scheduled, boot or manual start may DELETE"
   local DIS="$MXT: is-enabled disabled, is-active inactive \(disabled and inactive, but a manual start may DELETE\)"
+  local MXM=/root/runbook/media-expiry-mode.sh
+  # approved apply while a hold record exists: always refused, changes nothing, and reports what it observed under the expiry lock
+  local AFALSE="deletion stays off|REFUSED: the expiry hold is in place|verified non-deleting\)|stays dry-run"
+  local AINC="^REFUSED: the expiry hold record is in place \($EXPHELD: held by .*\) but INCOMPLETE: deleting runs are NOT verified blocked \(mode "
+  local ASTEP="Run '$MXM dry-run', then '$MXM pause' until it says paused; resume and apply only after that"
+  local AREAL="^REFUSED: the expiry hold is in place \($EXPHELD: held by .*\); this command changed nothing \(mode dry-run \(verified non-deleting\), read under the expiry lock; $MXT is-enabled "
   local HELDV="^$MXT is held \(expiry hold record $EXPHELD\): disabled/inactive, mode dry-run \(verified non-deleting\); media-expiry-mode.sh resume brings it back"
   local h1 s1
   # C1: the case Reviewer and Security hold: mode write AND timer disable fail
@@ -592,12 +607,18 @@ chmod 0755 /usr/local/bin/sed'; }
   grep -qE "^$NEXTI" <<<"$MX_OUT" && ok "matrix: C1 ... NEXT: dry-run, then pause (actionable)" || bad "matrix: C1 NEXT line"
   mx_kept C1 "$s1"
   expect_refused "matrix: C1: resume refuses while the mode is apply (the hold stays)" "REFUSED: the mode is apply" rb media-expiry-mode.sh resume
+  s1=$(mx_rec); mx_apply
+  mx_row "A1 approved apply, incomplete hold (apply, timer on)" 1 "${AINC}apply \(deleting runs selected\), read under the expiry lock; $MXT is-enabled enabled, is-active active: NOT verified paused, a scheduled, boot or manual start may DELETE\)\. This command changed nothing: deletion is already selected and this refusal does not turn it off\. $ASTEP" "$AFALSE" held enabled/active apply inactive
+  mx_kept A1 "$s1" "the refused apply"
   # C2: the mode write still fails, the timer disable now succeeds
   mx_pause 5
   mx_row "C2 pause: mode write fails, timer disable succeeds" 1 "expiry hold: FAILED: deleting runs are NOT verified blocked \(/etc/beachhero/media-sweep.env mode reads 'apply'\)\. This is NOT a durable hold: the hold record $EXPHELD stays as an INCOMPLETE hold" "$FALSE" held disabled/inactive apply inactive
   s1=$(mx_rec); mx_off ""
   mx_row "C2 no-op Guard Off (incomplete hold, timer disabled and inactive)" 1 "^${INC}${APPLY} $DIS" "$FALSE" held disabled/inactive apply inactive
   mx_kept C2 "$s1"
+  mx_apply
+  mx_row "A2 approved apply, incomplete hold (apply, timer disabled and inactive)" 1 "${AINC}apply \(deleting runs selected\), read under the expiry lock; $MXT is-enabled disabled, is-active inactive: disabled and inactive, but a manual start may DELETE\)\. This command changed nothing: deletion is already selected" "$AFALSE" held disabled/inactive apply inactive
+  mx_kept A2 "$s1" "the refused apply"
   # C3: the printed steps complete the SAME hold
   mx_wok; expect_ok "matrix: C3: the printed first step: dry-run" "BEACHHERO_MEDIA_EXPIRY=dry-run" rb media-expiry-mode.sh dry-run
   mx_pause 5
@@ -606,12 +627,18 @@ chmod 0755 /usr/local/bin/sed'; }
   s1=$(mx_rec); mx_off ""
   mx_row "N1 no-op Guard Off, real issued hold (verified)" 0 "$HELDV" "INCOMPLETE|MAY DELETE" held disabled/inactive dry-run inactive
   mx_kept N1 "$s1"
+  mx_apply
+  mx_row "A3 approved apply, real hold (verified, paused)" 1 "${AREAL}disabled, is-active inactive\)\. Resume first" "deletion stays off|INCOMPLETE|MAY DELETE" held disabled/inactive dry-run inactive
+  mx_kept A3 "$s1" "the refused apply"
   # C4: an unrecognised value under a real hold (a hand edit): never called non-deleting; pause does not overwrite it, resume refuses
   hsh "sed -i 's/^BEACHHERO_MEDIA_EXPIRY=.*/BEACHHERO_MEDIA_EXPIRY=yes/' /etc/beachhero/media-sweep.env"
   s1=$(mx_rec); mx_off ""
   mx_row "C4 no-op Guard Off, invalid mode under the hold" 1 "^${INC}'yes', not dry-run, off or unset \(NOT verified non-deleting\)\)\. $DIS" "$FALSE" held disabled/inactive yes inactive
   mx_kept C4 "$s1"
   expect_refused "matrix: C4: resume refuses an unverified mode (the hold stays)" "REFUSED: the mode is NOT verified non-deleting \('yes', not dry-run, off or unset" rb media-expiry-mode.sh resume
+  mx_apply
+  mx_row "A5 approved apply, incomplete hold (invalid mode)" 1 "${AINC}'yes', not dry-run, off or unset \(NOT verified non-deleting\), read under the expiry lock; $MXT is-enabled disabled, is-active inactive: disabled and inactive, but a manual start may DELETE\)\. This command changed nothing\. $ASTEP" "deletion stays off|REFUSED: the expiry hold is in place|already selected" held disabled/inactive yes inactive
+  mx_kept A5 "$s1" "the refused apply"
   mx_pause 5
   mx_row "C4 pause, invalid mode" 1 "expiry hold: FAILED: deleting runs are NOT verified blocked \(/etc/beachhero/media-sweep.env mode reads 'yes'\)\. This is NOT a durable hold: the hold record" "$FALSE" held disabled/inactive yes inactive
   expect_ok "matrix: C4: dry-run" "BEACHHERO_MEDIA_EXPIRY=dry-run" rb media-expiry-mode.sh dry-run
@@ -621,6 +648,7 @@ chmod 0755 /usr/local/bin/sed'; }
   s1=$(mx_rec); mx_off ""
   mx_row "C5 no-op Guard Off, unsafe mode file" 1 "^${INC}unverifiable: /etc/beachhero/media-sweep.env is not a regular root file closed to group and others \(NOT verified non-deleting\)\)\. $DIS" "$FALSE" held disabled/inactive dry-run inactive
   mx_kept C5 "$s1"
+  expect_ok "matrix: C5: status names the mode as unverified, never as dry-run" "^mode: unverifiable: /etc/beachhero/media-sweep.env is not a regular root file" rb media-expiry-mode.sh status
   expect_ok "matrix: C5: dry-run" "BEACHHERO_MEDIA_EXPIRY=dry-run  \(600 root:root\)" rb media-expiry-mode.sh dry-run
   mx_off ""; mx_row "C5 no-op Guard Off after dry-run" 0 "$HELDV" "INCOMPLETE" held disabled/inactive dry-run inactive
   mx_resume C5
@@ -629,7 +657,18 @@ chmod 0755 /usr/local/bin/sed'; }
   mx_row "N2 pause: timer disable fails, mode verified" 1 "expiry hold: WARNING: $MXT could NOT be verified disabled and stopped \(is-enabled: enabled, is-active: active\): a reboot or a later start may run it, but only as a dry run \(nondeleting\) while the hold holds \(mode dry-run, verified just now\)" "INCOMPLETE|MAY DELETE|paused:" held enabled/active dry-run inactive
   mx_off ""
   mx_row "N2 no-op Guard Off, real hold, timer on" 0 "^expiry hold in place \(record $EXPHELD, mode dry-run \(verified non-deleting\)\): every future run is non-deleting, but $MXT is NOT verified paused \(is-enabled: enabled, is-active: active\)" "INCOMPLETE|MAY DELETE|is held" held enabled/active dry-run inactive
+  s1=$(mx_rec); mx_apply
+  mx_row "A4 approved apply, real hold, timer on" 1 "${AREAL}enabled, is-active active\)\. Resume first" "deletion stays off|INCOMPLETE|MAY DELETE" held enabled/active dry-run inactive
+  mx_kept A4 "$s1" "the refused apply"
   mx_repause N2; mx_resume N2
+  # N3: the supported mode off under a hold whose timer disable fails: non-deleting is true, but it is no dry run (no inventory)
+  mx_setmode off; fault disable $MXT; mx_pause 5
+  mx_row "N3 pause in mode off: timer disable fails" 1 "expiry hold: WARNING: $MXT could NOT be verified disabled and stopped \(is-enabled: enabled, is-active: active\): a reboot or a later start may run it, but only as an overdue check \(mode off: no deletion and no dry-run inventory\) while the hold holds \(mode off, verified just now\)" "only as a dry run|dry-run inventory still runs|start dry-run inventories|MAY DELETE" held enabled/active off inactive
+  grep -q "mode off runs only an overdue check, no dry-run inventory" <<<"$MX_OUT" && grep -q "it may still start non-deleting runs (mode off (verified non-deleting))" <<<"$MX_OUT" \
+    && ok "matrix: N3 ... the durable and FAIL lines say off runs no inventory (no dry-run promise)" || bad "matrix: N3 durable/FAIL lines: $(tr '\n' ' ' <<<"$MX_OUT" | cut -c1-600)"
+  mx_pause 5
+  mx_row "N3: pause again (mode off)" 0 "$MXT paused: disabled and inactive" "INCOMPLETE|SUPERSEDED" held disabled/inactive off inactive
+  expect_ok "matrix: N3: resume (explicit, mode off kept)" "resumed \(enabled/active, mode off\); the hold record is removed" rb media-expiry-mode.sh resume
   # W1/W2: BH_EXPIRY_WAIT is decimal (08 = 8 s) and checked before anything changes
   setapply; fault is-active $MXS always; mx_pause 08
   mx_row "W1 BH_EXPIRY_WAIT=08, service state unknown (${MX_SECS}s)" 3 "INCOMPLETE: .*but the state of $MXS is unknown \(systemd gave no verifiable answer within 8s\)" "paused:|SUPERSEDED|value too great|FAIL" held disabled/inactive dry-run -
@@ -658,6 +697,20 @@ SHIM
   expect_ok "matrix: G5: dry-run" "BEACHHERO_MEDIA_EXPIRY=dry-run" rb media-expiry-mode.sh dry-run
   mx_repause G5; mx_resume G5
   hsh 'rm -rf /opt/mx-bin5'
+  # G6/G7: the supported mode off survives a proved reopening; Guard Off reports it and never promises a dry run (no inventory in mode off)
+  local OFFNEXT="in mode off: an overdue check only, NOT a dry-run inventory \(no deletion\)\. For the inventory that apply needs: media-expiry-mode.sh dry-run first, review the next run's journal, then media-expiry-mode.sh apply if wanted"
+  mx_setmode off; expect_ok "matrix: G6: restore-guard.sh on (mode off)" "restore guard ON: app stopped.*mode off" rb restore-guard.sh on
+  expect_ok "matrix: G6: capture" "CAPTURED: session [0-9a-f]{32}" rb restore-guard.sh capture
+  expect_ok "matrix: G6: pause during the restore (mode off)" "$MXT paused: disabled and inactive" rb media-expiry-mode.sh pause; mx_off ""
+  mx_row "G6 off, mode off, hold placed before off" 0 "$RES2 $MXT stays PAUSED by the expiry hold \($EXPHELD: held by the operator.*\): disabled/inactive, mode off" "is a DRY RUN|NOT verified" held disabled/inactive off inactive
+  grep -qE "^NEXT: expiry stays paused until 'media-expiry-mode.sh resume' \(an explicit decision\); its first run after that is $OFFNEXT" <<<"$MX_OUT" && ok "matrix: G6 ... NEXT names mode off and the dry-run step, no dry-run promise" || bad "matrix: G6 NEXT line: $(grep NEXT <<<"$MX_OUT")"
+  expect_ok "matrix: G6: resume (explicit, mode off kept)" "resumed \(enabled/active, mode off\)" rb media-expiry-mode.sh resume
+  expect_ok "matrix: G7: restore-guard.sh on (mode off)" "restore guard ON: app stopped.*mode off" rb restore-guard.sh on
+  expect_ok "matrix: G7: capture" "CAPTURED: session [0-9a-f]{32}" rb restore-guard.sh capture
+  mx_off ""
+  mx_row "G7 off, mode off, no hold" 0 "$RES3 \(beachhero-media-expiry in mode off; $MXT enabled/active\)" "is a DRY RUN|PAUSED|NOT verified" none enabled/active off inactive
+  grep -qE "^NEXT: the next expiry run \(timer, or systemctl start $MXS\) is $OFFNEXT" <<<"$MX_OUT" && ok "matrix: G7 ... NEXT names mode off and the dry-run step, no dry-run promise (Security's off-mode case)" || bad "matrix: G7 NEXT line: $(grep NEXT <<<"$MX_OUT")"
+  expect_ok "matrix: G7: back to dry-run" "BEACHHERO_MEDIA_EXPIRY=dry-run" rb media-expiry-mode.sh dry-run
   hsh 'rm -rf /opt/mx-bin'
   docker rm -f "$C" >/dev/null
   legacy_matrix
@@ -679,6 +732,9 @@ legacy_matrix() {
   s1=$(mx_rec); mx_off ""
   mx_row "L1 legacy Guard Off, guard not on, incomplete hold" 1 "^FAIL: nothing changed \(the restore guard was not on\); the ${INC}apply \(deleting runs selected\)\)\. $MXT: is-enabled enabled, is-active active: NOT verified paused" "$FALSE" held enabled/active apply inactive
   mx_kept L1 "$s1"
+  mx_apply
+  mx_row "LA legacy approved apply, incomplete hold" 1 "^REFUSED: /usr/local/sbin/beachhero-restore-proof missing \(run 60-deploy.sh\)" "$FALSE|deletion stays off" held enabled/active apply inactive
+  mx_kept LA "$s1" "the refused apply"
   # L2: the printed steps; the paused message says resume is NOT available here; Guard Off after a legacy on keeps it held
   mx_wok; expect_ok "matrix: L2: dry-run" "BEACHHERO_MEDIA_EXPIRY=dry-run" rb media-expiry-mode.sh dry-run
   mx_pause 5
@@ -810,7 +866,11 @@ hsh 'rm -f /var/log/fakejournal/beachhero-media-expiry.service'
 NODRY="no completed expiry dry-run inventory from beachhero-media-expiry.service since the last 7 days"
 expect_refused "upgrade: apply with an empty expiry history" "$NODRY" approved rb media-expiry-mode.sh apply
 hsh "printf 'BEACHHERO_MEDIA_EXPIRY=off\n' >>/etc/beachhero/media-sweep.env; systemctl start beachhero-media-expiry.service; sed -i '/^BEACHHERO_MEDIA_EXPIRY=/d' /etc/beachhero/media-sweep.env"
-expect_refused "upgrade: apply with only an off-mode run logged" "$NODRY" approved rb media-expiry-mode.sh apply
+expect_refused "upgrade: apply with only an off-mode run logged" "$NODRY.*Run one \(systemctl start beachhero-media-expiry.service; mode unset \(= dry-run, verified non-deleting\), read under the expiry lock" approved rb media-expiry-mode.sh apply
+hsh "printf 'BEACHHERO_MEDIA_EXPIRY=off\n' >>/etc/beachhero/media-sweep.env"
+expect_refused "upgrade: apply in mode off: the first step is the dry-run setting (an off-mode run is no inventory), nothing changed" "$NODRY.*The mode is off \(mode off \(verified non-deleting\), read under the expiry lock.*Set '/root/runbook/media-expiry-mode.sh dry-run' first, then run one.*nothing was changed\$" approved rb media-expiry-mode.sh apply
+check "upgrade: ... the refused apply left mode off" bash -c "[ \"\$(docker exec $C sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env | tail -1)\" = off ]"
+hsh "sed -i '/^BEACHHERO_MEDIA_EXPIRY=/d' /etc/beachhero/media-sweep.env"
 hsh 'touch /var/lib/fakesd/expiry-crash; systemctl start beachhero-media-expiry.service || true'
 check "upgrade: ... the crashed run logged its dry-run start banner but no completion line" bash -c "docker exec $C journalctl -u beachhero-media-expiry.service | grep -q 'Media expiry dry run (BEACHHERO_MEDIA_EXPIRY=dry-run)' && ! docker exec $C journalctl -u beachhero-media-expiry.service | grep -q 'inventory complete'"
 expect_refused "upgrade: apply with a start banner but no completed inventory (crash)" "$NODRY" approved rb media-expiry-mode.sh apply
@@ -1276,7 +1336,8 @@ hsh 'chown root /etc/pgbackrest/pgbackrest.conf'   # against the printed advice:
 seqmark F3R
 expect_refused "abort: mode write fails: a retry while deletion is not verified blocked" "FAILED: the expiry hold could not be verified \(above\): SAFE ABORT, nothing stopped, installed or switched" deploy $H1
 nomigrate_since F3R && nostart_since F3R && [ "$(tstate)" = disabled/inactive ] && held_rec && ok "abort: ... SAFE ABORT before anything was stopped: no migration, no timer start, timer disabled and inactive, record kept" || bad "abort: mode write retry: $(tstate)"
-expect_refused "abort: mode write fails: approved apply refused while held" "REFUSED: the expiry hold is in place" approved rb media-expiry-mode.sh apply
+expect_refused "abort: mode write fails: approved apply refused while held, named an INCOMPLETE hold (mode apply), never 'deletion stays off'" "REFUSED: the expiry hold record is in place \(.*\) but INCOMPLETE: deleting runs are NOT verified blocked \(mode apply \(deleting runs selected\), read under the expiry lock; beachhero-media-expiry.timer is-enabled disabled, is-active inactive: disabled and inactive, but a manual start may DELETE\)\. This command changed nothing: deletion is already selected" approved rb media-expiry-mode.sh apply
+grep -q 'deletion stays off' <<<"$LAST_OUT" && bad "abort: mode write fails: the refused apply still says deletion stays off" || ok "abort: ... the refused apply makes no non-deleting claim"
 hsh 'rm -f /var/lib/fakesd/fail-mode-write /usr/local/bin/sed'
 expect_ok "abort: mode write fixed: the printed first step (dry-run)" "BEACHHERO_MEDIA_EXPIRY=dry-run" rb media-expiry-mode.sh dry-run
 seqmark F3S

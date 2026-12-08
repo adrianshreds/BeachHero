@@ -87,6 +87,10 @@ exp_mode_verdict() {
   esac
   return 2
 }
+# exp_first_run: what the next expiry run really is, from the verdict just read (EXP_MODE_V, verified non-deleting): dry-run or unset runs the
+# dry-run inventory; off runs only an overdue check (no deletion, no inventory), so apply first needs the dry-run setting and an inventory.
+exp_first_run() { if [ "$EXP_MODE_V" = off ]; then printf "in mode off: an overdue check only, NOT a dry-run inventory (no deletion). For the inventory that apply needs: media-expiry-mode.sh dry-run first, review the next run's journal, then media-expiry-mode.sh apply if wanted"
+  else printf "a DRY RUN. Review its journal, then media-expiry-mode.sh apply if wanted"; fi; }
 # exp_resume_note: on an install without the restore proof (HERO-16 not deployed) 'media-expiry-mode.sh resume' refuses, so every message that
 # names resume says so there (nothing else changes: the hold stays until 60-deploy.sh installs the proof and a resume is verified).
 exp_resume_note() { [ -x "$BH_PROOF" ] || printf ' (NOT available on this install: resume refuses until 60-deploy.sh installs %s; until then the hold stays)' "$BH_PROOF"; }
@@ -157,7 +161,7 @@ exp_hold_enforce() {
     disabled/inactive|disabled/failed) echo "expiry hold: $t disabled and inactive (verified; no boot starts it; it was $pe)";;
     not-found/*) echo "expiry hold: $t is not installed (systemd: not-found)";;
     *) if [ $mv = 0 ]; then
-         echo "expiry hold: WARNING: $t could NOT be verified disabled and stopped (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}): a reboot or a later start may run it, but only as a dry run (nondeleting) while the hold holds (mode $m2, verified just now)"
+         echo "expiry hold: WARNING: $t could NOT be verified disabled and stopped (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}): a reboot or a later start may run it, but only $([ "$EXP_MODE_V" = off ] && echo "as an overdue check (mode off: no deletion and no dry-run inventory)" || echo "as a dry run (nondeleting)") while the hold holds (mode $m2, verified just now)"
        else
          echo "expiry hold: WARNING: $t could NOT be verified disabled and stopped (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}), AND the mode is NOT verified non-deleting (mode: $EXP_MODE_TXT): a reboot, a scheduled or a manual start may run it and it MAY DELETE"
        fi;;
@@ -170,7 +174,7 @@ exp_hold_enforce() {
     echo "expiry hold: FAILED: the hold record $BH_EXP_HELD could not be written or verified (root 0600). This is NOT a durable hold: deleting runs are blocked now only by the mode ($m2), which 'apply' could turn back without a resume. Fix the cause, then run 'media-expiry-mode.sh pause'"
     return 1
   fi
-  echo "expiry hold: durable: every FUTURE expiry run is blocked from deleting (mode $m2$([ "$m" = apply ] && echo ", lowered from apply"), verified; the nondeleting dry-run inventory still runs) and the hold record $BH_EXP_HELD is in place. Only a verified 'media-expiry-mode.sh resume'$(exp_resume_note) clears it; deletion then needs 'media-expiry-mode.sh apply' with its own approval"
+  echo "expiry hold: durable: every FUTURE expiry run is blocked from deleting (mode $m2$([ "$m" = apply ] && echo ", lowered from apply"), verified; $([ "$EXP_MODE_V" = off ] && echo "mode off runs only an overdue check, no dry-run inventory" || echo "the nondeleting dry-run inventory still runs")) and the hold record $BH_EXP_HELD is in place. Only a verified 'media-expiry-mode.sh resume'$(exp_resume_note) clears it; deletion then needs 'media-expiry-mode.sh apply' with its own approval"
   # what the hold cannot change: a run already in flight read its mode when it started (reported, never interrupted)
   local sv; sv=$(exp_svc_state "$(date +%s)")   # one read: pause waits for a run in flight within its own budget
   case $sv in

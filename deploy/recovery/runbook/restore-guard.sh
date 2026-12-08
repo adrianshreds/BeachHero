@@ -200,13 +200,13 @@ case "${1:-status}" in
       exit 1
     elif [ $HELD = 1 ] && [ $P = 1 ]; then
       echo "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): $RD. $EXP.timer stays PAUSED by the expiry hold ($BH_EXP_HELD: $(head -1 "$BH_EXP_HELD" 2>/dev/null | head -c 200))$([ "$EXP_KEPT" = 0 ] && echo ", put in place after it was resumed"): $EXP_E/$EXP_A, mode $M$LKN. Start the app: systemctl start beachhero"
-      echo "NEXT: expiry stays paused until 'media-expiry-mode.sh resume' (an explicit decision); its first run after that is a DRY RUN. Review its journal, then media-expiry-mode.sh apply if wanted"
+      echo "NEXT: expiry stays paused until 'media-expiry-mode.sh resume' (an explicit decision); its first run after that is $(exp_first_run)"
     elif [ $HELD = 1 ]; then
-      echo "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): $RD. Expiry hold: in place ($BH_EXP_HELD: $(head -1 "$BH_EXP_HELD" 2>/dev/null | head -c 200)), mode $M: every future expiry run is non-deleting. $EXP.timer: is-enabled ${EXP_E:-no answer}, is-active ${EXP_A:-no answer}: NOT verified paused, it may still start dry-run inventories$LKN. Start the app: systemctl start beachhero"
-      echo "NEXT: expiry is NOT verified paused; run 'media-expiry-mode.sh pause' again (safe to repeat) until it says paused; deletion stays off while the hold is in place"
+      echo "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): $RD. Expiry hold: in place ($BH_EXP_HELD: $(head -1 "$BH_EXP_HELD" 2>/dev/null | head -c 200)), mode $M: every future expiry run is non-deleting. $EXP.timer: is-enabled ${EXP_E:-no answer}, is-active ${EXP_A:-no answer}: NOT verified paused, it may still start non-deleting runs$LKN. Start the app: systemctl start beachhero"
+      echo "NEXT: expiry is NOT verified paused; run 'media-expiry-mode.sh pause' again (safe to repeat) until it says paused; deletion stays off while the mode stays $M (verified just now; apply refuses while the hold record exists)"
     elif [ $MV = 0 ]; then
       echo "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): $RD ($EXP in mode $M; $EXP.timer $EXP_E/$EXP_A)$LKN. Start the app: systemctl start beachhero"
-      echo "NEXT: the next expiry run (timer, or systemctl start $EXP.service) is a DRY RUN. Review its journal, then media-expiry-mode.sh apply if wanted"
+      echo "NEXT: the next expiry run (timer, or systemctl start $EXP.service) is $(exp_first_run)"
     else
       echo "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): $RD; but $EXP mode is $EXP_MODE_TXT, changed after the timers were verified ($EXP.timer $EXP_E/$EXP_A)$LKN. Start the app: systemctl start beachhero"
       echo "NEXT: the next expiry run is NOT verified a dry run$([ $MV = 1 ] && echo ': it may DELETE (a later apply is left as it is)'); back to non-deleting: media-expiry-mode.sh dry-run"
