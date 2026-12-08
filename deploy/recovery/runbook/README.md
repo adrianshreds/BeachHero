@@ -8,10 +8,10 @@ Launch adopts these after the independent rechecks. `runbook.patch` in the evide
 | --- | --- |
 | `lib.sh` | Fixed interlock paths (one block, never from the environment), `maint_lock` (the one maintenance lock; it also refuses while a release is still bringing the timers back) and `pgbr_config_adopt`. |
 | `50-backup.sh` (changed) | Writes the pgBackRest configuration root-managed: `root:postgres 0640` in a `root:root 0755` `/etc/pgbackrest` without `conf.d`, `cipher.pass` `root:root 0600`; ends with `pgbr_config_adopt` as a check. The live script writes `postgres:postgres 0640`: re-running the live one after HERO-16 closes the startup gate, so Launch adopts this one together with the rest. |
-| `60-deploy.sh` | Refuses under the restore marker before anything, also on a first install without the proof tool; takes the lock; **before it stops a timer or installs anything** it makes the pgBackRest configuration root-managed (`pgbr_config_adopt`), pins on first install (or resumes an interrupted first install: validates the existing pin and never rewrites it) and runs the release's own `preflight`; records the expiry timer's enablement and activity, stops it, waits for a run in flight and verifies both stopped (only an explicit systemd answer counts: an error, empty or `unknown` answer is unverifiable and refuses; units count as absent only when systemd says not-found and no unit file or expiry script exists); verifies again right before migrating; runs `preflight` again; then installs this release's proof and the four unit hooks (the previous ones kept aside); requires `gate-check` before migrating; a refusal up to the hooks is a SAFE ABORT, a gate that closes for a safety reason after them is an intentional HOLD (below); checks the installed proof and hooks are byte-identical to this release before switching; the expiry timer stays stopped while the gate is closed; a rollback reinstalls the previous release's proof, or warns and names the repair when the previous release predates HERO-16. The release pruning no longer fails a first deploy (below). The dry run lists the new order. |
+| `60-deploy.sh` | Refuses under the restore marker before anything, also on a first install without the proof tool; takes the lock; **before it stops a timer or installs anything** it makes the pgBackRest configuration root-managed (`pgbr_config_adopt`), pins on first install (or resumes an interrupted first install: validates the existing pin and never rewrites it) and runs the release's own `preflight`; records the expiry timer's enablement and activity, stops it, waits for a run in flight and verifies both stopped (only an explicit systemd answer counts: an error, empty or `unknown` answer is unverifiable and refuses; units count as absent only when systemd says not-found and no unit file or expiry script exists); verifies again right before migrating; runs `preflight` again; then installs this release's proof and the four unit hooks (the previous ones kept aside); requires `gate-check` before migrating; a refusal up to the hooks is a SAFE ABORT, a gate that closes for a safety reason after them is an intentional HOLD (below); checks the installed proof and hooks are byte-identical to this release before switching; the expiry timer it stopped is given back only while its enablement still reads as found, and stays stopped and disabled (no boot starts it) while the gate is closed, until `media-expiry-mode.sh resume`; a rollback reinstalls the previous release's proof, or warns and names the repair when the previous release predates HERO-16. The release pruning no longer fails a first deploy (below). The dry run lists the new order. |
 | `migrate.sh`, `rollback.sh` | Take the lock with the gate. `rollback.sh` refuses a target whose proof is not the installed one once a pin exists. |
 | `delete-account.sh` (new) | The supported operator account deletion: lock with the gate, then `delete-account.mts` with a clean environment. The script itself also refuses under the marker. |
-| `media-expiry-mode.sh` | `apply` takes the lock with the gate and needs a **completed** dry-run inventory (the job's `Media expiry dry run inventory complete (invocation …)` line and its start banner, in the same `_SYSTEMD_INVOCATION_ID` of the expiry unit) after the last complete reopening, or in the last 7 days when no restore release is recorded. Empty history, off-mode runs, a banner without completion and evidence from before the reopening refuse; a release without its reopening record refuses. A completed inventory with tripwire or overdue warnings is accepted and shown for review. |
+| `media-expiry-mode.sh` | `pause` stops and disables the timer (lock only); `resume` (lock with the gate, refused in mode `apply`) restores the enablement a deploy hold recorded and removes the record. `apply` takes the lock with the gate and needs a **completed** dry-run inventory (the job's `Media expiry dry run inventory complete (invocation …)` line and its start banner, in the same `_SYSTEMD_INVOCATION_ID` of the expiry unit) after the last complete reopening, or in the last 7 days when no restore release is recorded. Empty history, off-mode runs, a banner without completion and evidence from before the reopening refuse; a release without its reopening record refuses. A completed inventory with tripwire or overdue warnings is accepted and shown for review. |
 | `media-expiry-mode.sh` (zero records) | The first approved activation works with no restore release recorded (no record directory or an empty one); every other check still applies. |
 | `restore-guard.sh` | `on`, `capture`, `restore`, `off`, `status`, all driving `beachhero-restore-proof` under the same lock. `on` checks the release pair first (`check-candidate`), disables and verifies instead of masking, and is completed by running it again; `off` keeps "reopen pending" until every timer is verified back, then writes the reopening record (`/var/lib/beachhero-recovery/reopened.<session>`, root 0400: format, session, epoch) before it clears it. |
 | `restore-drill.sh` (guard check) | While a restore marker exists it asks the installed proof (`quiesced`) instead of expecting `masked`, so a correct guard passes and an incomplete one fails. |
@@ -77,24 +77,35 @@ systemctl start beachhero-media-expiry.service
   refusing a second time after expiry stopped (a condition that changed meanwhile, e.g. the configuration owner), or the
   proof and hooks failing to install (the previous ones are put back), or expiry state that systemd cannot report. The running
   release, its hooks and its restart stay as they were; on exit the expiry timer is started again only if this same attempt found
-  it running and stopped it (its enablement is never touched). A timer found stopped (paused, disabled, or held by an earlier
-  deploy) stays stopped with its enablement as found, whatever the expiry mode, also after a successful deploy (which then warns
-  that it was left paused). On a first install the pin is already written then: `lib.sh` refuses
+  it running, its own `systemctl stop` succeeded, and the timer's enablement still reads exactly as found (its enablement is never
+  touched before the switch). A refused stop authorizes nothing; an enablement that changed meanwhile (an operator's
+  `systemctl disable --now` during the deploy) or cannot be read is a newer decision or unprovable, so the timer stays as it is,
+  also after a successful deploy (which warns). A successful deploy gives back the enablement it found (`enable --now` only if it
+  was enabled, otherwise `start`). A timer found stopped (paused, disabled, or held by an earlier deploy) stays stopped with its
+  enablement as found, whatever the expiry mode, also after a successful deploy (which then warns that it was left paused). A bare
+  `systemctl stop` while the deploy runs cannot be told apart from the deploy's own stop: pause with `disable --now` (or
+  `media-expiry-mode.sh pause` outside a deploy) to make the decision visible and durable. On a first install the pin is already written then: `lib.sh` refuses
   every entry point except `60-deploy.sh` (`maint_lock deploy`) while the pin exists without the proof, and the rerun resumes:
   the existing pin is validated by the release preflight and must stay byte-identical (it is never rewritten). If the gate
   refuses right after the hooks and the preflight also refuses, the gate is closed for a real safety reason: **HOLD**. The
-  proof and hooks stay installed on purpose, the app keeps serving but guarded units do not (re)start and the expiry timer
-  stays stopped (recorded in `/var/lib/beachhero-deploy/expiry-timer-held` as history only: no deploy reads it as permission
-  to start the timer). Do not reboot, restart the app or roll back. Supported recovery: fix the cause named, check `gate-check`
-  says "gate open", rerun the same `60-deploy.sh` command (the timer stays paused), then decide on the resume below. If only the
+  proof and hooks stay installed on purpose, the app keeps serving but guarded units do not (re)start and the expiry timer the
+  deploy stopped stays stopped **and is disabled**, so no boot starts it after the gate reopens, whatever the mode (its prior
+  enablement is recorded in `/var/lib/beachhero-deploy/expiry-timer-held`, root 0600, history only: no deploy reads it as
+  permission to start the timer). If the disable fails the deploy warns: run `media-expiry-mode.sh pause`. The same applies after
+  a restore guard or a rollback to a release without the expiry script. Do not reboot, restart the app or roll back. Supported
+  recovery: fix the cause named, check `gate-check` says "gate open", rerun the same `60-deploy.sh` command (the timer stays
+  paused), then decide on the resume below. If only the
   new hooks are refused (preflight passes), they are put back (safe abort).
-- **Resume the expiry timer after a hold.** No deploy restarts a timer it found stopped, so after a HOLD (or a restore guard, or a
-  rollback to a release without the expiry script) the timer stays paused until the operator decides, under the normal gates:
+- **Pause and resume the expiry timer.** No deploy restarts a timer it found stopped, so after a HOLD (or a restore guard, or a
+  rollback to a release without the expiry script) the timer stays stopped and disabled until the operator decides:
   1. `/usr/local/sbin/beachhero-restore-proof gate-check` says "gate open" and `restore-guard.sh status` shows no restore;
-  2. `media-expiry-mode.sh status` shows the mode; if deletion should not resume yet, `media-expiry-mode.sh dry-run` first
-     (turning `apply` on again needs its own approval and a completed dry-run inventory);
-  3. `systemctl start beachhero-media-expiry.timer` (add `systemctl enable` only if it should also survive a reboot; a deliberate
-     `systemctl disable --now` is kept by every deploy). The next deploy that finds the timer running removes the stale hold record.
+  2. `media-expiry-mode.sh status` shows the mode; `resume` refuses while it is `apply`, so set `media-expiry-mode.sh dry-run`
+     first (turning `apply` on again afterwards needs its own approval and a completed dry-run inventory);
+  3. `media-expiry-mode.sh resume`: takes the maintenance lock, refuses under the restore marker, a pending reopening or a
+     closed gate, restores the enablement the hold recorded (`enable --now`, or `start` only if it was not enabled; no record:
+     `enable --now`), verifies the timer active, then removes the hold record.
+  `media-expiry-mode.sh pause` (stop and disable, verified; lock only, so it also works during a HOLD or restore) is the durable
+  pause. It is refused while a deploy holds the lock; during a deploy, `systemctl disable --now` is seen and kept by the deploy.
 - **No expiry run between migrations.** The deploy migrates only after the expiry timer and service are verified stopped. The
   owner-deletion rule (`media_deletion_causes`) also ships in the first migration that can archive Lifetime Shakas
   (`20261212100000`), so even an expiry run of the previous release between two migration commits never archives an

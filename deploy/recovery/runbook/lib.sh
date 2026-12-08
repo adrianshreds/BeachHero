@@ -23,6 +23,9 @@ BH_REOPEN=/var/lib/beachhero-recovery/reopen-pending      # written by "$BH_PROO
 BH_STATE=/var/lib/beachhero-recovery                      # restore-proof.sh records (root 0700)
 BH_PGBR_CONF=/etc/pgbackrest/pgbackrest.conf
 # <<< recovery interlock constants (END)
+# A deploy that keeps the expiry timer stopped on purpose (HOLD, restore guard, release without the script) disables it and records the
+# enablement it had here (root 0600). History for the operator only: no deploy reads it as permission; media-expiry-mode.sh resume uses it.
+BH_EXP_HELD=/var/lib/beachhero-deploy/expiry-timer-held
 # maint_lock [nogate|deploy|open]: the ONE maintenance interlock, taken by every entry point that can write the database or start the
 # app (60-deploy.sh, migrate.sh, rollback.sh, delete-account.sh, media-expiry-mode.sh apply, restore-guard.sh). One exclusive
 # lock that never waits (also held by restore-proof.sh, which inherits it on fd 9 from these scripts), then:
