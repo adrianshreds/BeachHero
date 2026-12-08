@@ -99,6 +99,15 @@ systemctl start beachhero-media-expiry.service
   verify it). Only a verified `resume` removes the record; deletion then needs `apply` with its own approval. The hold is called
   **durable** only when the record and the non-deleting mode are both verified; otherwise it prints `FAILED ... NOT a durable
   hold` (and `pause` fails), whatever systemd did. A failed disable alone is a WARNING: the hold stays durable through the mode.
+  "Non-deleting" always means the **effective** mode, read under the expiry lock (`lib.sh exp_mode_verdict`, the same test
+  as the proof's `quiesced`: a regular root file closed to group and others whose last `BEACHHERO_MEDIA_EXPIRY` assignment is
+  `dry-run`, `off` or empty; no file is unset = dry-run). `apply`, an unrecognised value, an `export ...` line, or an unsafe or
+  unreadable file is never called non-deleting, and the timer and the worker are reported separately. A record whose mode
+  is not verified is an **INCOMPLETE hold**: it records the intent, it does not block deletion. It is kept as it is (nothing
+  repairs it automatically, so no newer operator decision is undone) and every confirmation names it: the failed-disable
+  WARNING says the timer "MAY DELETE", `pause` fails (exit 1), `resume` refuses, and `restore-guard.sh off` (no-op, after a
+  restore, and on a legacy install) exits 1 with `... but INCOMPLETE: deleting runs are NOT verified blocked` and the next
+  step: `media-expiry-mode.sh dry-run`, then `media-expiry-mode.sh pause` until it says "paused" (same `hold_id`).
 - **Giving the timer back (automatic).** On exit (safe abort, failed migration, rollback, crash) and on success the deploy
   decides inside the expiry lock: it starts the timer again only if this attempt found it running without a hold record, its
   own `systemctl stop` succeeded, no hold record exists now, and the enablement still reads as found. A successful deploy gives
@@ -112,8 +121,11 @@ systemctl start beachhero-media-expiry.service
 - **Pause and resume the expiry timer.** `media-expiry-mode.sh pause` is the supported pause at any time (also during a deploy,
   HOLD or restore; it waits up to `BH_EXP_LOCK_WAIT`, default 60 s, for the expiry lock and fails without changing anything if
   it stays busy). After the hold and the timer check it releases the expiry lock and waits up to `BH_EXPIRY_WAIT` (default
-  300 s, one elapsed-time budget that includes the retries of unknown answers) for `beachhero-media-expiry.service` to be
-  verified inactive; it never interrupts a run (a run stopped half way can leave partial state). After the wait it takes the
+  300 s, one elapsed-time budget that includes the retries of unknown answers; whole decimal seconds, `08` is 8 s; any other
+  value is said on the first line, before anything changes, and waits the default) for `beachhero-media-expiry.service` to be
+  verified inactive; it never interrupts a run (a run stopped half way can leave partial state). The budget bounds the
+  retries (no new read starts after it), not one slow `systemctl` call already running, nor the expiry lock waits
+  (`BH_EXP_LOCK_WAIT`): a manager that takes 3 s per answer can end a 1 s budget after about 3 s. After the wait it takes the
   expiry lock again and decides there, writing nothing: it says "paused" (exit 0) only when the **same** hold is still in
   place (the record's `hold_id`), the timer is verified disabled and inactive, the mode is non-deleting **and** the service is
   verified inactive. If the service is still active, systemd gives no verifiable answer, the timer is no longer disabled and
@@ -121,12 +133,13 @@ systemctl start beachhero-media-expiry.service
   again (safe to repeat) until it says "paused". If a supported `resume` removed the hold during the wait, or a newer hold
   replaced it, it says `SUPERSEDED: ...` with the current timer state and mode and exits 4: the later command decides, and the
   old pause never takes the hold or the timer back. A failure before the wait is `FAIL` (exit 1). Paused during a restore, the
-  record keeps the enablement Guard Off would have given back (enabled). Guard Off reports the hold (every future run
-  non-deleting) and the expiry timer's actual state separately: it says the timer "stays PAUSED" only when the timer answers
+  record keeps the enablement Guard Off would have given back (enabled). Guard Off reports the hold, the effective mode
+  (non-deleting only when verified, above) and the expiry timer's actual state separately: it says the timer "stays PAUSED" only when the timer answers
   disabled and inactive; with the hold in place but the timer not verified (for example a pause whose disable failed) it says
   "NOT verified paused" and tells the operator to run `pause` again. To resume:
   1. `/usr/local/sbin/beachhero-restore-proof gate-check` says "gate open" and `restore-guard.sh status` shows no restore;
-  2. `media-expiry-mode.sh status` shows the mode; `resume` refuses while it is `apply`;
+  2. `media-expiry-mode.sh status` shows the mode; `resume` refuses while it is `apply` or not verified non-deleting; on an
+     install without the restore proof (before HERO-16 is deployed) `resume` refuses, and every message that names it says so;
   3. `media-expiry-mode.sh resume`: takes the maintenance lock (refused under the restore marker, a pending reopening or a
      closed gate) and the expiry lock, restores the enablement the record names (`enable --now`, or `start` only if it was not
      enabled; no record: `enable --now`), verifies it, then removes the record. If that fails the timer is put back to held
@@ -168,7 +181,8 @@ ever used, keep the site offline and treat it as a manual decision for Adrian.
   cannot be lowered from `apply` **and** systemd cannot disable the timer, nothing durable blocks deletion: the hold reports
   FAILED / NOT durable, the closed gate still refuses the expiry service during a HOLD, and a deploy retry SAFE ABORTs until
   the mode is fixed, but a reboot after the gate is repaired against that advice could run the enabled timer in `apply`. A
-  hand edit of `media-sweep.env` back to `apply` while held bypasses the hold (the supported `apply` refuses). Boot and
+  hand edit of `media-sweep.env` back to `apply` while held bypasses the hold (the supported `apply` refuses); every later
+  confirmation then reports an INCOMPLETE hold instead of a non-deleting one, but nothing reverts the edit. Boot and
   systemd are modeled in the rehearsal (no real reboot, no calendar catch-up). An expiry run already in flight when the hold
   is put in place is not interrupted: it finishes with the mode it started with (it may still delete); `pause` reports
   INCOMPLETE (exit 3) until it has ended. The deploy's own stop waits for a run in flight before migrating, as before. The
@@ -201,6 +215,13 @@ ever used, keep the site offline and treat it as a manual decision for Adrian.
   timer disable (FAIL), a resume or a newer hold during the wait (SUPERSEDED, nothing taken back, the newer record
   byte-identical), the timer started again during the wait or the lock busy after it (INCOMPLETE), a run ending within the
   wait (paused); and Guard Off with no hold, a hold before off, and a pause at the reopening whose disable fails (hold and
-  non-deleting mode reported, timer NOT verified paused) or succeeds (stays PAUSED).
+  non-deleting mode reported, timer NOT verified paused) or succeeds (stays PAUSED). Incomplete hold rows (every row also
+  asserts the worker: service state and no deleting run in the modeled journal): mode write and timer disable both failing
+  (pause 1 with "MAY DELETE", no-op Guard Off 1 naming the INCOMPLETE hold with record, `apply` and the enabled timer kept,
+  resume refused), the mode write failing alone, the printed steps completing the same `hold_id`, an invalid value and an
+  unsafe file (never non-deleting, not overwritten by pause), a real hold whose disable failed (non-deleting, NOT verified
+  paused), `BH_EXPIRY_WAIT=08` (INCOMPLETE within 8 s + 3 s) and `abc` (noted first), Guard Off after a restore while a
+  concurrent pause leaves an incomplete hold (exit 1), and a legacy host (incomplete hold with the guard off and on, the
+  marker kept; a real hold "stays held" with resume marked NOT available, and resume refusing).
 
 See `apps/web/scripts/TESTING.md`.

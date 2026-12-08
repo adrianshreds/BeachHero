@@ -35,10 +35,19 @@ TIMERS="$EXP.timer beachhero-media-sweep.timer beachhero-draft-expiry.timer"
 mode_now() { sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' $ENVF 2>/dev/null | tail -1; }
 force_dry_run() { if [ "$(mode_now)" = apply ]; then sed -i 's/^BEACHHERO_MEDIA_EXPIRY=.*/BEACHHERO_MEDIA_EXPIRY=dry-run/' $ENVF; echo "expiry mode was apply: forced to dry-run"; fi; }
 unit_state() { systemctl "$1" "$2" 2>/dev/null || true; }
-# exp_timer_paused: the media expiry timer is verified paused only when it answers disabled AND inactive (or failed). The hold record alone
-# means every future run is non-deleting, not that the timer is stopped: callers report the two separately (sets EXP_E, EXP_A).
+# exp_timer_paused: the media expiry timer is verified paused only when it answers disabled AND inactive (or failed). Neither the hold record
+# nor the mode says the timer is stopped, and the record alone never says the mode is non-deleting (lib.sh exp_mode_verdict does): callers
+# report hold, mode and timer separately (sets EXP_E, EXP_A).
 exp_timer_paused() { EXP_E=$(unit_state is-enabled $EXP.timer); EXP_A=$(unit_state is-active $EXP.timer)
   case "$EXP_E/$EXP_A" in disabled/inactive|disabled/failed) return 0;; esac; return 1; }
+# exp_incomplete_hold: the hold record exists but the effective mode is NOT verified non-deleting (lib.sh exp_mode_verdict: apply, an
+# unrecognised value, an unsafe or unreadable file). The record only records the intent; it does not block deletion, so nothing here calls
+# it non-deleting. Reported, never repaired here (a later operator decision is not undone): the operator lowers the mode, then pauses again.
+exp_incomplete_hold() {   # prefix; uses EXP_E/EXP_A (exp_timer_paused) and the exp_mode_verdict variables
+  local p=0; case "$EXP_E/$EXP_A" in disabled/inactive|disabled/failed) p=1;; esac
+  echo "$1expiry hold record is in place ($BH_EXP_HELD) but INCOMPLETE: deleting runs are NOT verified blocked ($BH_EXP_ENV mode: $EXP_MODE_TXT). $EXP.timer: is-enabled ${EXP_E:-no answer}, is-active ${EXP_A:-no answer}$([ $p = 1 ] && echo ' (disabled and inactive, but a manual start may DELETE)' || echo ': NOT verified paused, a scheduled, boot or manual start may DELETE')${2:-}"
+  echo "NEXT: deletion is NOT verified off: run 'media-expiry-mode.sh dry-run', then 'media-expiry-mode.sh pause' until it says paused (the hold record is kept as it is)"
+}
 if [ ! -x $BH_PROOF ]; then
   [ ! -e "$BH_PIN" ] || { echo "FAIL: $BH_PIN exists but $BH_PROOF is missing (HERO-16 was installed here): reinstall it (60-deploy.sh); nothing changed"; exit 1; }
   maint_lock open
@@ -54,20 +63,32 @@ if [ ! -x $BH_PROOF ]; then
         && [ "$(mode_now)" != apply ] || { echo "FAIL: restore guard ON but $EXP is not stopped and disabled, or the mode is apply: run on again"; exit 1; }
       echo "restore guard ON: sweep, draft-expiry and media-expiry disabled ($EXP timer+service stopped, timer disabled)"; echo "$NOTE";;
     off)
-      [ "$(mode_now)" != apply ] || { echo "FAIL: expiry mode is apply right after a restore; set it back with media-expiry-mode.sh dry-run; guard stays ON"; exit 1; }
+      # the effective mode first (lib.sh exp_mode_verdict): apply, an unrecognised value or an unsafe file refuses before anything changes
+      MV=0; exp_mode_verdict || MV=$?
+      if [ $MV != 0 ]; then
+        G=$({ [ -e "$BH_MARKER" ] || [ -L "$BH_MARKER" ]; } && echo "restore guard stays ON" || echo "the restore guard was not on")
+        if exp_held; then exp_timer_paused || true; exp_incomplete_hold "FAIL: nothing changed ($G); the "
+        elif [ $MV = 1 ]; then echo "FAIL: expiry mode is apply; set it back with media-expiry-mode.sh dry-run, then off again; nothing changed ($G)"
+        else echo "FAIL: expiry mode is NOT verified non-deleting ($EXP_MODE_TXT); set it with media-expiry-mode.sh dry-run, then off again; nothing changed ($G)"; fi
+        exit 1
+      fi
       for u in beachhero-media-sweep beachhero-draft-expiry; do
         [ -e /etc/systemd/system/$u.service.d/restore-guard.conf ] || { echo "FAIL: $u has no restore-guard drop-in (run 60-deploy.sh); guard stays ON"; exit 1; }
       done
       rm -f "$BH_MARKER"
       [ ! -e "$BH_MARKER" ] || { echo "FAIL: marker still present; expiry stays disabled"; exit 1; }
       exp_lock || { echo "FAIL: the expiry lock $BH_EXP_LOCK is busy (pause or resume running); $EXP.timer not started: run off again"; exit 1; }
+      # hold, effective mode and timer read together under the expiry lock, each reported for what it is
+      MV=0; exp_mode_verdict || MV=$?
       if exp_held; then
-        if exp_timer_paused; then echo "restore guard OFF: guard check passed; $EXP.timer stays held (expiry hold record $BH_EXP_HELD): $EXP_E/$EXP_A, mode $(mode_now | grep . || echo 'unset (dry-run)'): media-expiry-mode.sh resume"
-        else echo "restore guard OFF: guard check passed; expiry hold in place (record $BH_EXP_HELD, mode $(mode_now | grep . || echo 'unset (dry-run)')): every future run is non-deleting, but $EXP.timer is NOT verified paused (is-enabled: ${EXP_E:-no answer}, is-active: ${EXP_A:-no answer}): run media-expiry-mode.sh pause until it says paused"; fi
+        if [ $MV != 0 ]; then exp_timer_paused || true; exp_incomplete_hold "restore guard OFF: guard check passed (marker removed); the "; exp_unlock; echo "$NOTE"; exit 1
+        elif exp_timer_paused; then echo "restore guard OFF: guard check passed; $EXP.timer stays held (expiry hold record $BH_EXP_HELD): $EXP_E/$EXP_A, mode $EXP_MODE_TXT: media-expiry-mode.sh resume$(exp_resume_note)"
+        else echo "restore guard OFF: guard check passed; expiry hold in place (record $BH_EXP_HELD, mode $EXP_MODE_TXT, read under the expiry lock): every future run is non-deleting, but $EXP.timer is NOT verified paused (is-enabled: ${EXP_E:-no answer}, is-active: ${EXP_A:-no answer}): run media-expiry-mode.sh pause until it says paused"; fi
         exp_unlock; echo "$NOTE"; exit 0; fi
+      [ $MV = 0 ] || { exp_unlock; echo "FAIL: expiry mode is NOT verified non-deleting ($EXP_MODE_TXT); $EXP.timer not started: set it with media-expiry-mode.sh dry-run, then off again"; exit 1; }
       systemctl enable --now $EXP.timer; exp_unlock
       [ "$(unit_state is-enabled $EXP.timer)" = enabled ] && [ "$(unit_state is-active $EXP.timer)" = active ] || { echo "FAIL: $EXP.timer is not enabled and active; run off again"; exit 1; }
-      echo "restore guard OFF: guard check passed; $EXP.timer re-enabled in mode $(mode_now | grep . || echo 'unset (dry-run)')"; echo "$NOTE";;
+      echo "restore guard OFF: guard check passed; $EXP.timer re-enabled in mode $EXP_MODE_TXT"; echo "$NOTE";;
     capture|restore) echo "FAIL: $NOTE"; exit 1;;
     status) if [ -e "$BH_MARKER" ]; then echo "ON ($(cat "$BH_MARKER"))"; else echo off; fi; echo "$NOTE"
       echo "$EXP.timer: $(unit_state is-enabled $EXP.timer) / $(unit_state is-active $EXP.timer)";;
@@ -86,6 +107,8 @@ timers_back() {
   $BH_PROOF gate-check || { echo "FAIL: gate closed; timers not started; reopen still pending ($BH_REOPEN): fix the cause, then ./restore-guard.sh off again"; exit 1; }
   [ "$(mode_now)" != apply ] || { echo "FAIL: expiry mode is apply right after a restore; set it back with media-expiry-mode.sh dry-run, then ./restore-guard.sh off again; timers not started, reopen still pending"; exit 1; }
   exp_lock || { echo "FAIL: the expiry lock $BH_EXP_LOCK is busy (pause or resume running); timers not started, reopen still pending: ./restore-guard.sh off again"; exit 1; }
+  local mv=0; exp_mode_verdict || mv=$?
+  [ $mv = 0 ] || { exp_unlock; echo "FAIL: expiry mode is $([ $mv = 1 ] && echo apply || echo "NOT verified non-deleting ($EXP_MODE_TXT)") right after a restore; set it back with media-expiry-mode.sh dry-run, then ./restore-guard.sh off again; timers not started, reopen still pending"; exit 1; }
   if exp_held; then tt="beachhero-media-sweep.timer beachhero-draft-expiry.timer"; EXP_KEPT=1; echo "note: $EXP.timer stays held (expiry hold record $BH_EXP_HELD); resume it after off with media-expiry-mode.sh resume"; fi
   systemctl enable --now $tt || echo "WARNING: systemctl enable --now did not succeed for every timer; checking each"
   exp_unlock
@@ -147,9 +170,20 @@ case "${1:-status}" in
       [ ! -e "$BH_MARKER" ] || { echo "FAIL: marker still present; timers stay stopped"; exit 1; }
     elif [ ! -e "$BH_REOPEN" ] && [ ! -L "$BH_REOPEN" ]; then
       echo "restore guard is not on and no release is pending"; $BH_PROOF gate-check
-      ! exp_held || { exp_timer_paused && echo "$EXP.timer is held (expiry hold record $BH_EXP_HELD): $EXP_E/$EXP_A; media-expiry-mode.sh resume brings it back" \
-        || echo "expiry hold in place (record $BH_EXP_HELD): every future run is non-deleting, but $EXP.timer is NOT verified paused (is-enabled: ${EXP_E:-no answer}, is-active: ${EXP_A:-no answer}): run media-expiry-mode.sh pause until it says paused"; exit 0; }
+      # nothing to bring back: report the hold, the EFFECTIVE mode and the timer, read together under the expiry lock; a record alone is
+      # never proof of a non-deleting mode (a pause whose mode write failed leaves an INCOMPLETE hold: exit 1, nothing changed here)
+      LK=0; exp_lock && LK=1
+      HELD=0; exp_held && HELD=1; MV=0; exp_mode_verdict || MV=$?; P=0; exp_timer_paused && P=1
+      [ $LK = 1 ] && exp_unlock
+      LKN=$([ $LK = 1 ] || echo " (read without the expiry lock: it stayed busy)")
+      if [ $HELD = 1 ]; then
+        [ $MV = 0 ] || { exp_incomplete_hold "" "$LKN"; exit 1; }
+        if [ $P = 1 ]; then echo "$EXP.timer is held (expiry hold record $BH_EXP_HELD): $EXP_E/$EXP_A, mode $EXP_MODE_TXT$LKN; media-expiry-mode.sh resume brings it back"
+        else echo "expiry hold in place (record $BH_EXP_HELD, mode $EXP_MODE_TXT$LKN): every future run is non-deleting, but $EXP.timer is NOT verified paused (is-enabled: ${EXP_E:-no answer}, is-active: ${EXP_A:-no answer}): run media-expiry-mode.sh pause until it says paused"; fi
+        exit 0
+      fi
       [ "$(unit_state is-enabled $EXP.timer)" = enabled ] || { echo "FAIL: $EXP.timer is $(unit_state is-enabled $EXP.timer), not enabled (enable it after review: systemctl enable --now $EXP.timer)"; exit 1; }
+      [ $MV != 2 ] || { echo "FAIL: $EXP.timer is enabled, but the expiry mode is NOT verified non-deleting ($EXP_MODE_TXT): set it with media-expiry-mode.sh dry-run"; exit 1; }
       exit 0
     else echo "resuming: reopen pending ($BH_REOPEN): bringing the timers back"; fi
     EXP_KEPT=0; RESUMED=""
@@ -158,18 +192,25 @@ case "${1:-status}" in
     # The hold (non-deleting mode) and the timer's actual state are reported separately, read together under the expiry lock (a pause in
     # its locked part finishes first); "PAUSED" only when the timer answers disabled and inactive.
     LK=0; exp_lock && LK=1
-    HELD=0; exp_held && HELD=1; P=0; exp_timer_paused && P=1; M=$(mode_now | grep . || echo 'unset (dry-run)')
+    HELD=0; exp_held && HELD=1; P=0; exp_timer_paused && P=1; MV=0; exp_mode_verdict || MV=$?; M=$EXP_MODE_V; [ "$M" != unset ] || M='unset (dry-run)'
     [ $LK = 1 ] && exp_unlock
     RD="${RESUMED// /, }"; LKN=$([ $LK = 1 ] || echo " (read without the expiry lock: it stayed busy)")
-    if [ $HELD = 1 ] && [ $P = 1 ]; then
+    if [ $HELD = 1 ] && [ $MV != 0 ]; then
+      exp_incomplete_hold "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): $RD. Start the app: systemctl start beachhero. But the " "$LKN"
+      exit 1
+    elif [ $HELD = 1 ] && [ $P = 1 ]; then
       echo "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): $RD. $EXP.timer stays PAUSED by the expiry hold ($BH_EXP_HELD: $(head -1 "$BH_EXP_HELD" 2>/dev/null | head -c 200))$([ "$EXP_KEPT" = 0 ] && echo ", put in place after it was resumed"): $EXP_E/$EXP_A, mode $M$LKN. Start the app: systemctl start beachhero"
       echo "NEXT: expiry stays paused until 'media-expiry-mode.sh resume' (an explicit decision); its first run after that is a DRY RUN. Review its journal, then media-expiry-mode.sh apply if wanted"
     elif [ $HELD = 1 ]; then
       echo "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): $RD. Expiry hold: in place ($BH_EXP_HELD: $(head -1 "$BH_EXP_HELD" 2>/dev/null | head -c 200)), mode $M: every future expiry run is non-deleting. $EXP.timer: is-enabled ${EXP_E:-no answer}, is-active ${EXP_A:-no answer}: NOT verified paused, it may still start dry-run inventories$LKN. Start the app: systemctl start beachhero"
       echo "NEXT: expiry is NOT verified paused; run 'media-expiry-mode.sh pause' again (safe to repeat) until it says paused; deletion stays off while the hold is in place"
-    else
+    elif [ $MV = 0 ]; then
       echo "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): $RD ($EXP in mode $M; $EXP.timer $EXP_E/$EXP_A)$LKN. Start the app: systemctl start beachhero"
       echo "NEXT: the next expiry run (timer, or systemctl start $EXP.service) is a DRY RUN. Review its journal, then media-expiry-mode.sh apply if wanted"
+    else
+      echo "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): $RD; but $EXP mode is $EXP_MODE_TXT, changed after the timers were verified ($EXP.timer $EXP_E/$EXP_A)$LKN. Start the app: systemctl start beachhero"
+      echo "NEXT: the next expiry run is NOT verified a dry run$([ $MV = 1 ] && echo ': it may DELETE (a later apply is left as it is)'); back to non-deleting: media-expiry-mode.sh dry-run"
+      [ $MV = 1 ] || exit 1
     fi;;
   status)
     if [ -e "$BH_MARKER" ]; then echo ON; elif [ -e "$BH_REOPEN" ]; then echo "OFF PENDING: timers not verified back; run ./restore-guard.sh off again"; else echo off; fi
