@@ -73,7 +73,7 @@
 # Usage (repository root, Docker running): deploy/recovery/runbook.rehearsal.sh [evidence-dir]
 #        scoped rerun of the pause matrix only: RB_SCOPE=pause-matrix deploy/recovery/runbook.rehearsal.sh [evidence-dir]
 #        release success contract and paired fallback: RB_SCOPE=rollback-health deploy/recovery/runbook.rehearsal.sh [evidence-dir]
-#        first-install failure and return to the live code: RB_SCOPE=first-install [FI_F2_ART=<F2 artifact> FI_F2_SHA=<sha>] \
+#        first-install failure and return to the live code: RB_SCOPE=first-install [FI_F2_ART=<F2 artifact> FI_F2_SHA=<sha> TMPDIR=<disk dir>] \
 #          deploy/recovery/runbook.rehearsal.sh [evidence-dir]   (the full run covers neither scope; run all three)
 set -Eeuo pipefail
 trap 'echo "ERROR: line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -83,7 +83,7 @@ RB=$ROOT/deploy/recovery/runbook
 LIVE=${BH_LIVE_RUNBOOK:-/home/adrian/OpenBot/Shared/BeachHero/release-prod/vps-runbook}
 IMAGE=postgres:17
 EVIDENCE=${1:-}
-W=$(mktemp -d /tmp/bh-rb.XXXXXX); chmod 0755 "$W"
+W=$(mktemp -d "${TMPDIR:-/tmp}/bh-rb.XXXXXX"); chmod 0755 "$W"   # TMPDIR on disk for a real (large) FI_F2_ART
 TAG=bhrb$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 PASS=0; FAIL=0
 cleanup() {

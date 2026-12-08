@@ -255,7 +255,8 @@ unpaired old release. Cost: one more deploy and artifact; the candidate's own de
   on fresh hosts as live today (the migrate stub keeps a ledger seeded with F2's migrations): rows (a), (b), (d) with migration 2
   of 3 failing, (e), each with its refusals and a verified return to F2 (migrate runs and applies nothing, pin byte-identical)
   followed by the completed candidate deploy, and the F-first order; F2 is synthetic unless `FI_F2_ART=<artifact>
-  FI_F2_SHA=<sha>` names the real one (its proof and migrations are checked against this tree). Row (c) is the abort host above. The expiry hold: durable at
+  FI_F2_SHA=<sha>` names the real one (its proof and migrations are checked against this tree; set `TMPDIR` to a disk
+  directory, the real artifact is too large for a small /tmp). Row (c) is the abort host above. The expiry hold: durable at
   the HOLD (mode lowered, record, timer disabled), kept across a modeled boot and both retry paths, `apply` refused while held,
   resume refusals and a failed resume, an older record re-asserted; the supported pause during the deploy's stop and the late
   pause launched inside the give-back's own start, each on abort and on success (INCOMPLETE while a run is still in flight,
