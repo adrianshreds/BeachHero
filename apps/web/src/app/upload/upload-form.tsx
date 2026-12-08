@@ -4,7 +4,8 @@ import { useTranslations } from "@/lib/i18n/client";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { createDraftAction, publishAction } from "@/app/actions/media";
-import type { MessageKey } from "@/lib/i18n/messages";
+import { loginPath } from "@/lib/auth-links";
+import { messageParts, type MessageKey } from "@/lib/i18n/messages";
 import type { Beach } from "@/lib/beaches";
 import { ACCEPTED_TYPES, MAX_CAPTION, MAX_CLIP_SECONDS, checkUpload, todayLocalIso } from "@/lib/media/rules";
 
@@ -21,6 +22,10 @@ const FILE_MESSAGES: ReadonlySet<MessageKey> = new Set<MessageKey>([
   "choosePhotoClip", "uploadType", "uploadEmpty", "uploadPhotoSize", "uploadClipSize", "clipTooLong", "clipUnreadable",
   "photoPublishUnreadable", "photoPublishResolution", "storedUploadSize",
 ]);
+
+// The server's "sign in again" answers. Sign-in opens in a new tab, so this form keeps the chosen file, beach, date and
+// caption, and Try again then resumes the same private draft.
+const SIGN_IN_MESSAGES: ReadonlySet<MessageKey> = new Set<MessageKey>(["uploadSignIn", "publishSignIn"]);
 
 function clipSeconds(file: File): Promise<number> {
   return new Promise((resolve) => {
@@ -250,7 +255,9 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
             <progress aria-label={t(phase.label)} />
           </div>
         ) : null}
-        {phase.step === "error" && !fieldError ? <p className="error">{t(phase.message, { seconds: MAX_CLIP_SECONDS })}</p> : null}
+        {phase.step === "error" && !fieldError ? <p className="error">{SIGN_IN_MESSAGES.has(phase.message) ? messageParts(t("uploadSessionEnded"), {
+          signIn: <a key="signIn" href={loginPath("/upload")} target="_blank" rel="noopener">{t("signInNewTab")}</a>, tryAgain: t("tryAgain"),
+        }) : t(phase.message, { seconds: MAX_CLIP_SECONDS })}</p> : null}
         {phase.step === "done" ? (
           <p className="ok">
             {phase.earlierDetails ? t("alreadyPublishedEarlierDetails") : phase.already ? t("alreadyPublished") : t("publishedNotice")} <Link href={`/media/${phase.id}`}>{t("viewPublished")}</Link>

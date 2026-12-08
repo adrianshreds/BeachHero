@@ -99,6 +99,8 @@ export type PublishResult =
 
 export async function publishAction(id: string): Promise<PublishResult> {
   if (!isUuid(id)) return { ok: false, error: "uploadUnknown" };
+  // Signed out, the guest's database refusal would read as a moderator's hide.
+  if (!await currentAccount()) return { ok: false, error: "publishSignIn" };
   const db = await createClient();
   let { data, error } = await db.rpc("publish_media", { p_media_id: id });
   if (error?.code === "BH001") {
