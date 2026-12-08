@@ -53,7 +53,9 @@ case "${1:-status}" in
     MV=0; exp_mode_verdict || MV=$?; e=$(systemctl is-enabled $T 2>/dev/null || true); a=$(systemctl is-active $T 2>/dev/null || true)
     SEEN="mode $EXP_MODE_TXT, read under the expiry lock; $T is-enabled ${e:-no answer}, is-active ${a:-no answer}"
     if exp_held; then
-      REC=$(head -c 300 "$BH_EXP_HELD" 2>/dev/null | head -1)
+      # the record text is an optional excerpt: a failed or empty read must not end this refusal (exit 1 and the observed state below stay)
+      REC=$(head -c 300 "$BH_EXP_HELD" 2>/dev/null | head -1) || REC=""
+      [ -n "$REC" ] || REC="record present, its text unreadable or empty"
       if [ $MV = 0 ]; then echo "REFUSED: the expiry hold is in place ($BH_EXP_HELD: $REC); this command changed nothing ($SEEN). Resume first ('$0 resume', after the cause is fixed), then apply"
       else
         case "$e/$a" in disabled/inactive|disabled/failed) SEEN="$SEEN: disabled and inactive, but a manual start may DELETE";; *) SEEN="$SEEN: NOT verified paused, a scheduled, boot or manual start may DELETE";; esac

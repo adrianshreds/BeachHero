@@ -139,7 +139,8 @@ systemctl start beachhero-media-expiry.service
   "NOT verified paused" and tells the operator to run `pause` again. An approved `apply` while the hold record exists is
   always refused and changes nothing; it names the mode and timer it read under the expiry lock and, when the mode is not
   verified non-deleting (an INCOMPLETE hold), says deleting runs are NOT verified blocked and points to `dry-run`, then
-  `pause`. In the supported mode `off` a run is an overdue check, not a dry-run inventory: Guard Off and `apply` say so and
+  `pause`. The record text it quotes is optional: when it cannot be read or is empty the refusal says so and keeps the rest.
+  In the supported mode `off` a run is an overdue check, not a dry-run inventory: Guard Off and `apply` say so and
   name `dry-run` as the step before the inventory that `apply` needs. To resume:
   1. `/usr/local/sbin/beachhero-restore-proof gate-check` says "gate open" and `restore-guard.sh status` shows no restore;
   2. `media-expiry-mode.sh status` shows the mode; `resume` refuses while it is `apply` or not verified non-deleting; on an

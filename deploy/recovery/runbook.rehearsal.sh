@@ -429,6 +429,8 @@ seqmark() { hsh "echo '--- $1' >>/var/log/rehearsal-seq.log"; }
 #   A1-A5 approved apply while a hold record exists: always refused (1), record byte-identical, mode and timer unchanged; the message
 #      names the mode and timer read under the expiry lock: INCOMPLETE (apply: "already selected", not turned off; invalid mode) with the
 #      dry-run then pause steps, or the real hold (verified dry-run, timer paused or not); never "deletion stays off" from a record alone
+#   A1u/A1e/A3u/A3e the same applies when the optional record excerpt read fails (I/O error) or is empty: still refused (1) with a
+#      neutral note, the mode, the timer and the steps, nothing changed (never a silent exit)
 #   G6/G7 Guard Off after a restore in the supported mode off (hold placed / no hold): NEXT says an overdue check, not a DRY RUN, and
 #      names dry-run as the step before the inventory apply needs
 #   L1-L4 legacy install (no restore proof): incomplete hold (guard not on / on: marker kept), real hold "stays held" with resume marked
@@ -578,12 +580,23 @@ exec /usr/bin/sed "$@"
 EOF
 chmod 0755 /usr/local/bin/sed'; }
   mx_wfail() { hsh 'touch /var/lib/fakesd/fail-mode-write'; }; mx_wok() { hsh 'rm -f /var/lib/fakesd/fail-mode-write'; }
+  # the hold record text read fails (I/O error) or comes back empty: /usr/local/bin/head on the record path only, while
+  # /var/lib/fakesd/fail-hold-read holds 'fail' or 'empty'; the record itself is not touched
+  mx_headshim() { hsh 'cat >/usr/local/bin/head <<"EOF"
+#!/bin/bash
+m=$(cat /var/lib/fakesd/fail-hold-read 2>/dev/null || true)
+if [ -n "$m" ] && [ "${!#}" = /var/lib/beachhero-deploy/expiry-timer-held ]; then
+  [ "$m" = empty ] && exit 0; echo "head: error reading /var/lib/beachhero-deploy/expiry-timer-held: Input/output error (injected fault)" >&2; exit 1; fi
+exec /usr/bin/head "$@"
+EOF
+chmod 0755 /usr/local/bin/head'; }
+  mx_apply_rec() { hsh "echo $1 >/var/lib/fakesd/fail-hold-read"; mx_apply; hsh 'rm -f /var/lib/fakesd/fail-hold-read'; }   # fail|empty
   mx_rec() { hsh "sha256sum $EXPHELD 2>/dev/null" || true; }
   mx_kept() {   # label, record checksum before[, who]: the record stayed byte-identical (mode and timer are asserted by the row)
     [ "$(mx_rec)" = "$2" ] && ok "matrix: $1 ... ${3:-Guard Off} kept the hold record byte-identical (no repair, no newer decision undone)" || bad "matrix: $1 the hold record changed"; }
   mx_apply() { MX_RC=0; MX_OUT=$(docker exec -i -e BH_MEDIA_EXPIRY_APPLY_APPROVED=yes-adrian-approved "$C" /root/runbook/media-expiry-mode.sh apply 2>&1 </dev/null) || MX_RC=$?; }
   mx_setmode() { hsh "sed -i '/^BEACHHERO_MEDIA_EXPIRY=/d' /etc/beachhero/media-sweep.env; printf 'BEACHHERO_MEDIA_EXPIRY=$1\n' >>/etc/beachhero/media-sweep.env"; }
-  mx_sedshim
+  mx_sedshim; mx_headshim
   local INC="expiry hold record is in place \($EXPHELD\) but INCOMPLETE: deleting runs are NOT verified blocked \(/etc/beachhero/media-sweep.env mode: "
   local NEXTI="NEXT: deletion is NOT verified off: run 'media-expiry-mode.sh dry-run', then 'media-expiry-mode.sh pause' until it says paused \(the hold record is kept as it is\)"
   local FALSE="every future (expiry )?run is non-deleting|only as a dry run|blocked from deleting|stays held|is held|stays PAUSED|paused:|durable: every"
@@ -593,8 +606,11 @@ chmod 0755 /usr/local/bin/sed'; }
   # approved apply while a hold record exists: always refused, changes nothing, and reports what it observed under the expiry lock
   local AFALSE="deletion stays off|REFUSED: the expiry hold is in place|verified non-deleting\)|stays dry-run"
   local AINC="^REFUSED: the expiry hold record is in place \($EXPHELD: held by .*\) but INCOMPLETE: deleting runs are NOT verified blocked \(mode "
+  local RECU="record present, its text unreadable or empty"
+  local AINCU="^REFUSED: the expiry hold record is in place \($EXPHELD: $RECU\) but INCOMPLETE: deleting runs are NOT verified blocked \(mode "
   local ASTEP="Run '$MXM dry-run', then '$MXM pause' until it says paused; resume and apply only after that"
   local AREAL="^REFUSED: the expiry hold is in place \($EXPHELD: held by .*\); this command changed nothing \(mode dry-run \(verified non-deleting\), read under the expiry lock; $MXT is-enabled "
+  local AREALU="^REFUSED: the expiry hold is in place \($EXPHELD: $RECU\); this command changed nothing \(mode dry-run \(verified non-deleting\), read under the expiry lock; $MXT is-enabled "
   local HELDV="^$MXT is held \(expiry hold record $EXPHELD\): disabled/inactive, mode dry-run \(verified non-deleting\); media-expiry-mode.sh resume brings it back"
   local h1 s1
   # C1: the case Reviewer and Security hold: mode write AND timer disable fail
@@ -610,6 +626,12 @@ chmod 0755 /usr/local/bin/sed'; }
   s1=$(mx_rec); mx_apply
   mx_row "A1 approved apply, incomplete hold (apply, timer on)" 1 "${AINC}apply \(deleting runs selected\), read under the expiry lock; $MXT is-enabled enabled, is-active active: NOT verified paused, a scheduled, boot or manual start may DELETE\)\. This command changed nothing: deletion is already selected and this refusal does not turn it off\. $ASTEP" "$AFALSE" held enabled/active apply inactive
   mx_kept A1 "$s1" "the refused apply"
+  # A1u/A1e: the optional record excerpt cannot be read (I/O error) or reads empty: the same refusal, exit 1, mode, timer and steps
+  local r; for r in fail:A1u empty:A1e; do
+    mx_apply_rec ${r%%:*}
+    mx_row "${r#*:} approved apply, incomplete hold, record text read: ${r%%:*}" 1 "${AINCU}apply \(deleting runs selected\), read under the expiry lock; $MXT is-enabled enabled, is-active active: NOT verified paused, a scheduled, boot or manual start may DELETE\)\. This command changed nothing: deletion is already selected and this refusal does not turn it off\. $ASTEP" "$AFALSE" held enabled/active apply inactive
+    mx_kept ${r#*:} "$s1" "the refused apply"
+  done
   # C2: the mode write still fails, the timer disable now succeeds
   mx_pause 5
   mx_row "C2 pause: mode write fails, timer disable succeeds" 1 "expiry hold: FAILED: deleting runs are NOT verified blocked \(/etc/beachhero/media-sweep.env mode reads 'apply'\)\. This is NOT a durable hold: the hold record $EXPHELD stays as an INCOMPLETE hold" "$FALSE" held disabled/inactive apply inactive
@@ -630,6 +652,11 @@ chmod 0755 /usr/local/bin/sed'; }
   mx_apply
   mx_row "A3 approved apply, real hold (verified, paused)" 1 "${AREAL}disabled, is-active inactive\)\. Resume first" "deletion stays off|INCOMPLETE|MAY DELETE" held disabled/inactive dry-run inactive
   mx_kept A3 "$s1" "the refused apply"
+  for r in fail:A3u empty:A3e; do
+    mx_apply_rec ${r%%:*}
+    mx_row "${r#*:} approved apply, real hold, record text read: ${r%%:*}" 1 "${AREALU}disabled, is-active inactive\)\. Resume first" "deletion stays off|INCOMPLETE|MAY DELETE" held disabled/inactive dry-run inactive
+    mx_kept ${r#*:} "$s1" "the refused apply"
+  done
   # C4: an unrecognised value under a real hold (a hand edit): never called non-deleting; pause does not overwrite it, resume refuses
   hsh "sed -i 's/^BEACHHERO_MEDIA_EXPIRY=.*/BEACHHERO_MEDIA_EXPIRY=yes/' /etc/beachhero/media-sweep.env"
   s1=$(mx_rec); mx_off ""
