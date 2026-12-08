@@ -25,9 +25,10 @@ BH_PGBR_CONF=/etc/pgbackrest/pgbackrest.conf
 # <<< recovery interlock constants (END)
 # HERO-16 expiry hold. A deploy safety HOLD (startup gate closed, restore guard on, release without the expiry script) and the operator's
 # 'media-expiry-mode.sh pause' write the hold record (root 0600; prior enablement and mode) and keep it until a verified
-# 'media-expiry-mode.sh resume'. While it exists: deleting runs are blocked at the one point every scheduled run reads fresh (the mode in
+# 'media-expiry-mode.sh resume'. While it exists: every future run is blocked from deleting at the one point each run reads when it starts (the mode in
 # $BH_EXP_ENV is lowered from apply to dry-run and verified; dry-run still writes the nondeleting inventory), 'apply' refuses, no deploy
-# or restore release starts or enables the expiry timer, and a deploy re-asserts the hold before it stops anything. The record is never
+# or restore release starts or enables the expiry timer, and a deploy re-asserts the hold before it stops anything. A run already in flight
+# keeps the mode it started with: the hold reports it and 'pause' waits for it (never interrupts it). The record is never
 # permission to start anything.
 BH_EXP_HELD=/var/lib/beachhero-deploy/expiry-timer-held
 BH_EXP_ENV=/etc/beachhero/media-sweep.env
@@ -43,6 +44,35 @@ exp_lock() {
 exp_unlock() { exec 8>&-; }
 exp_held() { [ -e "$BH_EXP_HELD" ] || [ -L "$BH_EXP_HELD" ]; }
 exp_mode() { sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' "$BH_EXP_ENV" 2>/dev/null | tail -1; }
+# exp_svc_state: the expiry SERVICE state as systemd really reports it (a run in flight keeps the mode it started with: the hold and a
+# stopped timer only block FUTURE runs). Prints inactive|failed (no run in flight), active|activating|deactivating|reloading|refreshing
+# (a run in flight), or unknown (no verifiable answer after 3 tries; never taken as stopped).
+exp_svc_state() {
+  local out rc n
+  for n in 1 2 3; do
+    rc=0; out=$(systemctl is-active beachhero-media-expiry.service 2>/dev/null) || rc=$?
+    case "$out" in
+      active) [ $rc = 0 ] && { echo active; return 0; };;
+      inactive|failed) [ $rc != 0 ] && { echo "$out"; return 0; };;
+      activating|deactivating|reloading|refreshing) echo "$out"; return 0;;
+    esac
+    sleep 1
+  done
+  echo unknown
+}
+# exp_svc_settle SECONDS: wait (never interrupt: a run stopped half way can leave partial state) until the expiry service is verified
+# inactive or failed. Sets EXP_SVC to the last state. Returns 0 when no run is in flight, 1 when one still is, 2 when the state is unknown.
+exp_svc_settle() {
+  local w=${1:-300} i=0; [[ $w =~ ^[0-9]{1,5}$ ]] || w=300
+  while :; do
+    EXP_SVC=$(exp_svc_state)
+    case $EXP_SVC in inactive|failed) return 0;; esac
+    [ "$i" -ge "$w" ] && break
+    [ "$i" = 0 ] && echo "waiting up to ${w}s for beachhero-media-expiry.service to finish the run in flight (it is not interrupted)"
+    sleep 1; i=$((i + 1))
+  done
+  [ "$EXP_SVC" = unknown ] && return 2; return 1
+}
 # exp_hold_enforce WHO REASON PRIOR-ENABLEMENT: put the expiry hold in place (call with exp_lock held) and print what was OBSERVED.
 # Returns 0 only when the hold is durable: the record is in place and the mode is verified non-deleting. The timer is disabled and
 # stopped as well when systemd allows it; a failed disable is reported, and deletion stays blocked by the mode while the record exists.
@@ -78,7 +108,13 @@ exp_hold_enforce() {
     echo "expiry hold: FAILED: the hold record $BH_EXP_HELD could not be written or verified (root 0600). This is NOT a durable hold: deleting runs are blocked now only by the mode (${m2:-unset = dry-run}), which 'apply' could turn back without a resume. Fix the cause, then run 'media-expiry-mode.sh pause'"
     return 1
   fi
-  echo "expiry hold: durable: deleting runs are blocked (mode ${m2:-unset = dry-run}$([ "$m" = apply ] && echo ", lowered from apply"), verified; the nondeleting dry-run inventory still runs) and the hold record $BH_EXP_HELD is in place. Only a verified 'media-expiry-mode.sh resume' clears it; deletion then needs 'media-expiry-mode.sh apply' with its own approval"
+  echo "expiry hold: durable: every FUTURE expiry run is blocked from deleting (mode ${m2:-unset = dry-run}$([ "$m" = apply ] && echo ", lowered from apply"), verified; the nondeleting dry-run inventory still runs) and the hold record $BH_EXP_HELD is in place. Only a verified 'media-expiry-mode.sh resume' clears it; deletion then needs 'media-expiry-mode.sh apply' with its own approval"
+  # what the hold cannot change: a run already in flight read its mode when it started (reported, never interrupted)
+  local sv; sv=$(exp_svc_state)
+  case $sv in
+    inactive|failed) echo "expiry hold: beachhero-media-expiry.service is $sv (no run in flight)";;
+    *) echo "expiry hold: NOTE: beachhero-media-expiry.service is $sv: a run that started before the hold may still be in flight with the mode it started with (it may still delete); it is not interrupted. 'media-expiry-mode.sh pause' waits for it and reports";;
+  esac
 }
 # maint_lock [nogate|deploy|open]: the ONE maintenance interlock, taken by every entry point that can write the database or start the
 # app (60-deploy.sh, migrate.sh, rollback.sh, delete-account.sh, media-expiry-mode.sh apply|resume, restore-guard.sh). One exclusive

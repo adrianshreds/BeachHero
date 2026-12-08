@@ -79,7 +79,7 @@ timers_back() {
   $BH_PROOF gate-check || { echo "FAIL: gate closed; timers not started; reopen still pending ($BH_REOPEN): fix the cause, then ./restore-guard.sh off again"; exit 1; }
   [ "$(mode_now)" != apply ] || { echo "FAIL: expiry mode is apply right after a restore; set it back with media-expiry-mode.sh dry-run, then ./restore-guard.sh off again; timers not started, reopen still pending"; exit 1; }
   exp_lock || { echo "FAIL: the expiry lock $BH_EXP_LOCK is busy (pause or resume running); timers not started, reopen still pending: ./restore-guard.sh off again"; exit 1; }
-  if exp_held; then tt="beachhero-media-sweep.timer beachhero-draft-expiry.timer"; echo "note: $EXP.timer stays held (expiry hold record $BH_EXP_HELD); resume it after off with media-expiry-mode.sh resume"; fi
+  if exp_held; then tt="beachhero-media-sweep.timer beachhero-draft-expiry.timer"; EXP_KEPT=1; echo "note: $EXP.timer stays held (expiry hold record $BH_EXP_HELD); resume it after off with media-expiry-mode.sh resume"; fi
   systemctl enable --now $tt || echo "WARNING: systemctl enable --now did not succeed for every timer; checking each"
   exp_unlock
   for t in $tt; do
@@ -88,6 +88,7 @@ timers_back() {
   [ -z "$bad" ] || { echo "FAIL: timers not back:$bad. Reopen still pending ($BH_REOPEN): deploys, migrations, rollbacks, account deletion and expiry apply stay refused. Fix the cause, then ./restore-guard.sh off again"; exit 1; }
   reopened_record || { echo "FAIL: could not write the reopening record in $BH_STATE; reopen still pending ($BH_REOPEN): ./restore-guard.sh off again"; exit 1; }
   rm -f "$BH_REOPEN"
+  RESUMED=$tt
 }
 # The reopening is complete only now (database reopened by release, every timer verified back): record when, root-only and atomically, as
 # $BH_STATE/reopened.<session>. media-expiry-mode.sh apply accepts only a dry-run inventory completed after it.
@@ -143,10 +144,16 @@ case "${1:-status}" in
       [ "$(unit_state is-enabled $EXP.timer)" = enabled ] || { echo "FAIL: $EXP.timer is $(unit_state is-enabled $EXP.timer), not enabled (enable it after review: systemctl enable --now $EXP.timer)"; exit 1; }
       exit 0
     else echo "resuming: reopen pending ($BH_REOPEN): bringing the timers back"; fi
+    EXP_KEPT=0; RESUMED=""
     timers_back
-    ! exp_held || echo "note: $EXP.timer is held by the expiry hold ($BH_EXP_HELD); the other timers are back. Resume it with media-expiry-mode.sh resume"
-    echo "restore guard OFF: restore proven, guard check passed; timers enabled and active ($EXP in mode $(mode_now | grep . || echo 'unset (dry-run)')). Start the app: systemctl start beachhero"
-    echo "NEXT: the next expiry run (timer, or systemctl start $EXP.service) is a DRY RUN. Review its journal, then media-expiry-mode.sh apply if wanted";;
+    # name what was really resumed; the expiry hold may have been in place before (kept) or a pause may have landed after the give-back
+    if exp_held; then
+      echo "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): ${RESUMED// /, }. $EXP.timer stays PAUSED by the expiry hold ($BH_EXP_HELD: $(head -1 "$BH_EXP_HELD" 2>/dev/null | head -c 200))$([ "$EXP_KEPT" = 0 ] && echo ", put in place after it was resumed"): $(unit_state is-enabled $EXP.timer)/$(unit_state is-active $EXP.timer), mode $(mode_now | grep . || echo 'unset (dry-run)'). Start the app: systemctl start beachhero"
+      echo "NEXT: expiry stays paused until 'media-expiry-mode.sh resume' (an explicit decision); its first run after that is a DRY RUN. Review its journal, then media-expiry-mode.sh apply if wanted"
+    else
+      echo "restore guard OFF: restore proven, guard check passed; timers resumed (enabled and active): ${RESUMED// /, } ($EXP in mode $(mode_now | grep . || echo 'unset (dry-run)')). Start the app: systemctl start beachhero"
+      echo "NEXT: the next expiry run (timer, or systemctl start $EXP.service) is a DRY RUN. Review its journal, then media-expiry-mode.sh apply if wanted"
+    fi;;
   status)
     if [ -e "$BH_MARKER" ]; then echo ON; elif [ -e "$BH_REOPEN" ]; then echo "OFF PENDING: timers not verified back; run ./restore-guard.sh off again"; else echo off; fi
     $BH_PROOF status

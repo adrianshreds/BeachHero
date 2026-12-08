@@ -96,8 +96,8 @@ exp_absent() {   # positive absence only: systemd answers not-found for both uni
 }
 EXP_ABSENT=0; EXP_STOPPED=0; EXP_WAS_ENABLED=""; EXP_WAS_ACTIVE=""
 # The expiry hold (lib.sh): a safety HOLD of this deploy, a restore guard, a release without the script, or the operator's
-# 'media-expiry-mode.sh pause' writes $BH_EXP_HELD. While it exists no deploy starts or enables the timer, deleting runs are blocked by the
-# mode, and only a verified 'media-expiry-mode.sh resume' clears it. It is never permission to start anything.
+# 'media-expiry-mode.sh pause' writes $BH_EXP_HELD. While it exists no deploy starts or enables the timer, future runs are blocked from deleting by
+# the mode (a run already in flight keeps its own; pause waits for it), and only a verified 'media-expiry-mode.sh resume' clears it. It is never permission to start anything.
 EXP_HELD=$BH_EXP_HELD
 EXP_RESUME="media-expiry-mode.sh resume (runbook README, 'Pause and resume the expiry timer')"
 if exp_absent; then
