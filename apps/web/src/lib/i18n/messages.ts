@@ -223,6 +223,7 @@ export const messages = {
   keepGuest: ["Want to keep it? Sign in and download it before {date}.", "¿Quiere conservarla? Inicie sesión y descárguela antes del {date}."],
   keepSignedIn: ["Download it before {date} to keep it.", "Descárguela antes del {date} para conservarla."],
   privacy: ["Privacy", "Privacidad"],
+  footerInstagram: ["BeachHero on Instagram:", "BeachHero en Instagram:"],
   privacyHelp: ["What BeachHero keeps, for how long, and what happens when you delete something.", "Qué conserva BeachHero, por cuánto tiempo y qué pasa cuando usted elimina algo."],
   privacyKeepHeading: ["What we keep", "Qué conservamos"],
   privacyKeepBody: ["Your email address (to sign you in), the photos and clips you upload with their caption, beach and date, and the reports and moderation notes about them. Your location is never saved. If you answer the home map’s location question, this browser tab remembers only that you answered, until you close it.", "Su correo electrónico (para que pueda ingresar), las fotos y videos que sube con su descripción, playa y fecha, y los reportes y notas de moderación sobre ellos. Su ubicación nunca se guarda. Si responde la pregunta de ubicación del mapa de inicio, esta pestaña del navegador solo recuerda que respondió, hasta que la cierre."],

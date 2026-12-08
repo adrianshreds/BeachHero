@@ -394,7 +394,7 @@ test("HERO-8 follow-up: Instagram handle, naming rules and the redesigned profil
   await phone.waitForFunction(() => document.activeElement?.getAttribute("name") === "instagram");
   assert.equal(await phone.getByRole("button", { name: "Remove Instagram handle" }).count(), 0);
   await guest.reload();
-  assert.equal(await guest.getByRole("link", { name: /Instagram/ }).count(), 0);
+  assert.equal(await guest.getByRole("main").getByRole("link", { name: /Instagram/ }).count(), 0);
   await phone.locator("[name=instagram]").fill("again_here");
   await phone.getByRole("button", { name: "Save profile", exact: true }).click();
   await phone.getByRole("status").filter({ hasText: "Profile saved." }).waitFor();
