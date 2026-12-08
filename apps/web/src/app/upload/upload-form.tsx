@@ -181,6 +181,9 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
           }}
         />
       </label>
+      {/* A file problem is said right under the field it is about (role="alert" announces it when it appears); the
+          status under the button keeps the messages that are not about the file: the connection, the server. */}
+      {fieldError ? <p className="error" id="upload-error" role="alert">{t(phase.message, { seconds: MAX_CLIP_SECONDS })}</p> : null}
       <label>
         {t("beach")}
         <select name="beach" defaultValue="" required>
@@ -213,7 +216,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
             <progress aria-label={t(phase.label)} />
           </div>
         ) : null}
-        {phase.step === "error" ? <p className="error" id="upload-error">{t(phase.message, { seconds: MAX_CLIP_SECONDS })}</p> : null}
+        {phase.step === "error" && !fieldError ? <p className="error">{t(phase.message, { seconds: MAX_CLIP_SECONDS })}</p> : null}
         {phase.step === "done" ? (
           <p className="ok">
             {phase.earlierDetails ? t("alreadyPublishedEarlierDetails") : phase.already ? t("alreadyPublished") : t("publishedNotice")} <Link href={`/media/${phase.id}`}>{t("viewPublished")}</Link>

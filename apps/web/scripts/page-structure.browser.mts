@@ -137,6 +137,111 @@ test("HERO-2: a file the site cannot take is said next to the file field when it
   await page.waitForFunction(() => document.activeElement?.getAttribute("type") === "file");
 });
 
+// HERO-26: the unsupported-file message sits right under the file field (it used to be drawn under Publish, off the
+// first screen), stays announced and tied to the field, gives the field the Coastal error border and clears on a good
+// file. A failure that is not about the file (the connection) still reports under Publish. English and Costa Rican
+// Spanish at 360/390 (emulated touch) and 820/1280 (keyboard, classic scrollbar). Browser emulation, not a phone.
+test("HERO-26: an unsupported file is said beside the file field; connection failures stay by Publish", { timeout: 240_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const touch = await launchTestBrowser(t);
+  const classic = await launchTestBrowser(t, { scrollbars: true });
+  const owner = await fx.account("page-structure-field-error");
+  t.after(() => fx.cleanup(owner));
+  const TEXT = {
+    en: { file: "Photo or short clip", beach: "Beach", submit: "Upload and publish", retry: "Try again",
+      type: "Use a JPEG, PNG or WebP photo, or an MP4, WebM or MOV clip.",
+      unreachable: "Could not reach BeachHero. Check your connection and try again. Your file is still selected." },
+    "es-CR": { file: "Foto o video corto", beach: "Playa", submit: "Subir y publicar", retry: "Intentar de nuevo",
+      type: "Use una foto JPEG, PNG o WebP, o un video MP4, WebM o MOV.",
+      unreachable: "No se pudo comunicar con BeachHero. Revise su conexión e intente de nuevo. Su archivo sigue seleccionado." },
+  } as const;
+  const DANGER = "rgb(134, 43, 33)";
+  const failures: string[] = [];
+  const check = (ok: boolean, message: string) => { if (!ok) failures.push(message); };
+  for (const locale of ["en", "es-CR"] as const) for (const width of [360, 390, 820, 1280]) {
+    const L = TEXT[locale];
+    const phone = width < 700;
+    const where = `${width}px ${phone ? "touch" : "keyboard"} (${locale})`;
+    const page = await fx.signedInPage(phone ? touch : classic, owner,
+      { viewport: { width, height: phone ? 740 : 800 }, locale: "en-US", isMobile: phone, hasTouch: phone });
+    await inLocale(page, app, locale);
+    await page.goto(app + "/upload", { waitUntil: "networkidle" });
+    const input = page.getByLabel(L.file, { exact: true });
+    const submit = page.getByRole("button", { name: new RegExp(`^(${L.submit}|${L.retry})$`) });
+    const restBorder = await input.evaluate((e) => getComputedStyle(e).borderTopColor);
+    /** Where the file message is, relative to the field (and its label), the form and the screen, as drawn. */
+    const read = () => page.evaluate((text) => {
+      const field = document.querySelector<HTMLInputElement>("input[type=file]")!;
+      const form = field.form!;
+      const holders = [...form.querySelectorAll<HTMLElement>("p")].filter((e) => e.innerText.trim() === text);
+      const message = holders[0] ?? null;
+      const f = field.getBoundingClientRect();
+      const m = message?.getBoundingClientRect();
+      const button = form.querySelector("button[type=submit]")!.getBoundingClientRect();
+      const visible = (r: DOMRect, e: Element) => {
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= document.documentElement.clientWidth && Boolean(hit && (hit === e || e.contains(hit)));
+      };
+      const described = (field.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => document.getElementById(id)?.innerText.trim() ?? "");
+      return {
+        copies: holders.length, ids: document.querySelectorAll("#upload-error").length,
+        gap: m ? m.top - f.bottom : null, aligned: m ? Math.abs(m.left - f.left) <= 1 && m.right <= f.right + 1 : false,
+        beforeBeach: message ? Boolean(message.compareDocumentPosition(form.querySelector("select[name=beach]")!) & Node.DOCUMENT_POSITION_FOLLOWING) : false,
+        inStatus: Boolean(message?.closest("#upload-status")), belowButton: m ? m.top >= button.bottom : false,
+        announced: Boolean(message?.closest("[role=alert], [role=status], [aria-live=polite], [aria-live=assertive]")),
+        invalid: field.getAttribute("aria-invalid"), described, border: getComputedStyle(field).borderTopColor,
+        fieldVisible: visible(f, field) && field.closest("label")!.getBoundingClientRect().top >= 0, messageVisible: m ? visible(m, message!) : false,
+        focused: document.activeElement === field, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        order: [...form.querySelectorAll("label, p.muted, button[type=submit], #upload-status")].map((e) => e.matches("label") ? "field" : e.matches("p") ? "notice" : e.matches("button") ? "button" : "status").join(","),
+      };
+    }, text);
+    let text: string = L.type;
+
+    // 1. An unsupported file (a .txt handed over past the accept filter) is said at once, under the field.
+    await input.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("synthetic, not a photo") });
+    await input.evaluate((e) => e.scrollIntoView({ block: "center" }));
+    let s = await read();
+    check(s.copies === 1 && s.ids === 1, `${where}: one copy of the file message (${s.copies} copies, ${s.ids} #upload-error)`);
+    check(s.gap !== null && s.gap >= 0 && s.gap <= 16, `${where}: message within 16 px under the field (gap ${s.gap})`);
+    check(s.aligned && s.beforeBeach && !s.inStatus, `${where}: message beside the field, before Beach, outside the submit status (aligned ${s.aligned}, before beach ${s.beforeBeach}, in status ${s.inStatus})`);
+    check(s.announced, `${where}: the message is in a live region`);
+    check(s.invalid === "true" && s.described.includes(text), `${where}: field invalid and described by the message (${s.invalid}, ${JSON.stringify(s.described)})`);
+    check(s.border === DANGER, `${where}: field has the Coastal error border (${s.border})`);
+    check(s.fieldVisible && s.messageVisible, `${where}: field and full message on screen (${s.fieldVisible}/${s.messageVisible})`);
+    check(s.overflow <= 0, `${where}: no horizontal overflow (${s.overflow})`);
+    check(s.order === "field,field,field,field,notice,button,status", `${where}: form order unchanged (${s.order})`);
+
+    // 2. Publish with the bad file, from the bottom of the page: focus goes back to the field, the message is in view.
+    await page.getByRole("combobox", { name: L.beach, exact: true }).selectOption("pavones");
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    if (phone) await submit.tap();
+    else { await submit.focus(); await page.keyboard.press("Enter"); }
+    await page.waitForFunction(() => document.activeElement?.getAttribute("type") === "file");
+    s = await read();
+    check(s.focused && s.fieldVisible && s.messageVisible, `${where}: after Publish, focus on the field with field and message in view (${s.focused}/${s.fieldVisible}/${s.messageVisible})`);
+    check(s.copies === 1, `${where}: still one copy after Publish (${s.copies})`);
+    check((await submit.textContent()) === L.submit, `${where}: a file problem does not turn the button into a retry`);
+
+    // 3. A good file clears the message, the invalid state and the border.
+    await input.setInputFiles(PHOTO);
+    s = await read();
+    check(s.copies === 0 && s.ids === 0 && s.invalid === null && s.described.length === 0 && s.border === restBorder,
+      `${where}: a good file clears everything (copies ${s.copies}, invalid ${s.invalid}, described ${JSON.stringify(s.described)}, border ${s.border} vs ${restBorder})`);
+
+    // 4. A failure that is not about the file stays in the status under Publish, with a retry.
+    await page.route((url) => url.pathname === "/upload", (route) => route.request().method() === "POST" ? route.abort("connectionrefused") : route.continue());
+    if (phone) await submit.tap(); else { await submit.focus(); await page.keyboard.press("Enter"); }
+    text = L.unreachable;
+    await page.getByRole("status").getByText(text, { exact: true }).waitFor({ timeout: 15_000 });
+    s = await read();
+    check(s.copies === 1 && s.inStatus && s.belowButton && s.invalid === null, `${where}: connection failure under Publish, field not invalid (status ${s.inStatus}, below ${s.belowButton}, invalid ${s.invalid})`);
+    check((await submit.textContent()) === L.retry, `${where}: connection failure offers a retry`);
+    check(s.overflow <= 0, `${where}: no horizontal overflow with the status (${s.overflow})`);
+    await page.context().close();
+  }
+  assert.deepEqual(failures, [], `${failures.length} HERO-26 failures`);
+});
+
 test("HERO-2: after the code is sent, keyboard focus is on the code field, described by the confirmation", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const mailboxes = fixtureMailboxes((email) => fx.sql(`select i.account_id from beachhero_private.better_auth_identities i

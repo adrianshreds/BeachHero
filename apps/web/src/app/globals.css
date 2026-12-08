@@ -185,6 +185,9 @@ input[type="date"]::-webkit-date-and-time-value { text-align: start; }
 input[type="checkbox"] { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--coastal-link); }
 
 input[type="file"] { border-style: dashed; background: var(--coastal-surface); }
+/* When a file problem sends focus back to the field, its label and focus ring stay on screen above it. */
+input[type="file"] { scroll-margin-block-start: 3rem; }
+input[type="file"][aria-invalid="true"] { border-color: var(--coastal-danger); }
 input::file-selector-button {
   margin-inline-end: 8px;
   padding: 7px 10px;
