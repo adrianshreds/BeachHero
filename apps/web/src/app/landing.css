@@ -389,6 +389,8 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   border-radius: 11px 11px 0 0;
   aspect-ratio: 16 / 9;
   background: var(--landing-deep);
+  /* Brought into view with focus (a Play that fell back to the List), its whole focus ring shows. */
+  scroll-margin: 16px;
 }
 .landing-preview > .landing-preview-dismiss {
   position: absolute;

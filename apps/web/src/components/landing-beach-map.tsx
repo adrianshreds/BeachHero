@@ -241,6 +241,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     video.current = element;
     if (element && focusPlayer.current) {
       focusPlayer.current = false;
+      // A Play that fell back to the List can leave its player far below the screen: it comes into view (once,
+      // instantly) before it takes focus, so focus never lands off screen (WCAG 2.4.11).
+      element.scrollIntoView({ block: "nearest", behavior: "instant" });
       element.focus({ preventScroll: true });
     }
   }, []);

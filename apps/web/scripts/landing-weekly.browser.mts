@@ -1894,6 +1894,102 @@ test("map-world: a Play waiting past the List fallback gives way to keyboard nav
   }
 });
 
+test("HERO-31: an uninterrupted keyboard Play that falls back to the List shows its focused video at once", { timeout: 300_000 }, async (t) => {
+  // Accessibility review of 5cf1aaa: at 390 × 500, Enter on Dominical's Play with its pin panned away and the map's
+  // drawing held past the 2.5 s fallback. The List's video took focus about 1,895 px (es-CR 2,040 px) below the
+  // screen and stayed there until the next Tab.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic fallback focus clip", 2);
+  const browser = await launchTestBrowser(t);
+  const allow = { en: "Allow location check", "es-CR": "Permitir la verificación de ubicación" } as const;
+  const playName = { en: "Play clip", "es-CR": "Reproducir video" } as const;
+  async function reach(page: Page, target: Locator) {
+    for (let n = 0; n < 65 && !(await active(target)); n++) await page.keyboard.press("Tab");
+    assert.ok(await active(target), "reached with Tab");
+  }
+  for (const viewport of [{ width: 390, height: 500 }, PHONE]) {
+    for (const locale of ["en", "es-CR"] as const) {
+      for (const motion of ["no-preference", "reduce"] as const) {
+        const where = `${locale} ${viewport.width}×${viewport.height} ${motion}`;
+        await t.test(where, async () => {
+          const context = await browser.newContext({ viewport, locale: "en-US", isMobile: true, hasTouch: true, reducedMotion: motion });
+          try {
+            if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+            // Where the video is at the very moment it takes focus, and every key pressed after Play.
+            await context.addInitScript(() => {
+              const state = { keys: [] as string[], atFocus: null as unknown, armed: false };
+              Object.assign(window, { __hero31: state });
+              addEventListener("keydown", (event) => { if (state.armed) state.keys.push(event.key); }, true);
+              addEventListener("focusin", (event) => {
+                if (!(event.target instanceof HTMLVideoElement) || state.atFocus) return;
+                const box = event.target.getBoundingClientRect();
+                state.atFocus = { top: box.top, bottom: box.bottom, scrollY };
+              }, true);
+            });
+            const page = await context.newPage();
+            page.setDefaultTimeout(8_000);
+            await fakeGoogle(page);
+            await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+            const clips = clipRequests(page);
+            await page.goto(app, { waitUntil: "networkidle" });
+            await settled(page);
+            await reach(page, page.getByRole("button", { name: allow[locale], exact: true }));
+            await page.keyboard.press("Enter");
+            await page.waitForFunction(() => Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+            await settled(page);
+            await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+            await settled(page);
+            assert.equal(await pin(page, "dominical").count(), 0, `Dominical's pin is off the map, ${where}`);
+            await reach(page, page.locator("[data-nearby='dominical']").getByRole("button", { name: playName[locale], exact: true }));
+            const scrollBefore = await page.evaluate(() => scrollY);
+            await page.evaluate(() => {
+              (window as unknown as { __mapsNoDraw: boolean }).__mapsNoDraw = true;
+              (window as unknown as { __hero31: { armed: boolean } }).__hero31.armed = true;
+            });
+            await page.keyboard.press("Enter");
+            await page.waitForFunction(() => document.querySelector(".landing-map-frame")?.getAttribute("data-view") === "list"
+              && document.activeElement?.matches("#landing-beach-preview video[src]"), undefined, { timeout: 6_000 });
+            const geometry = () => page.evaluate(() => {
+              const video = document.activeElement as HTMLVideoElement;
+              const box = video.getBoundingClientRect();
+              const style = getComputedStyle(video);
+              const ring = style.outlineStyle === "none" ? 0 : Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset));
+              // The visible screen ends at the top of the phone's fixed navigation, when it shows.
+              const fixed = [...document.querySelectorAll<HTMLElement>("body *")].filter((element) => getComputedStyle(element).position === "fixed")
+                .map((element) => element.getBoundingClientRect()).filter((rect) => rect.height > 0 && rect.top > innerHeight / 2 && rect.top < innerHeight);
+              const floor = Math.min(innerHeight, ...fixed.map((rect) => rect.top));
+              const hit = video.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+              return { tag: video.tagName, top: Math.round(box.top), bottom: Math.round(box.bottom), ring, floor: Math.round(floor), hit,
+                focusVisible: video.matches(":focus-visible"), scrollY: Math.round(scrollY), playing: !video.paused };
+            });
+            const state = () => page.evaluate(() => (window as unknown as { __hero31: { keys: string[]; atFocus: { top: number; bottom: number; scrollY: number } } }).__hero31);
+            const first = await state();
+            const shown = await geometry();
+            await page.waitForFunction(() => (document.activeElement as HTMLVideoElement | null)?.paused === false, undefined, { timeout: 6_000 });
+            await delay(700);
+            const later = await geometry();
+            const keys = (await state()).keys;
+            t.diagnostic(`fallback focus ${where}: before Play scrollY ${scrollBefore}; at focus ${JSON.stringify(first.atFocus)}; then ${JSON.stringify(shown)}; 700 ms later ${JSON.stringify(later)}; keys ${JSON.stringify(keys)}`);
+            assert.deepEqual(keys, ["Enter"], `only the Enter on Play, ${where}`);
+            const inView = (box: { top: number; bottom: number }, ring: number, floor: number) => box.top - ring >= 0 && box.bottom + ring <= floor;
+            assert.ok(first.atFocus && inView(first.atFocus, shown.ring, shown.floor), `the video is on screen as it takes focus, ${where}: ${JSON.stringify(first.atFocus)} ${JSON.stringify(shown)}`);
+            for (const [when, box] of [["right after", shown], ["700 ms later", later]] as const) {
+              assert.ok(inView(box, box.ring, box.floor) && box.hit, `the focused video and its ring are on screen and uncovered ${when}, ${where}: ${JSON.stringify(box)}`);
+            }
+            assert.ok(later.focusVisible && later.playing, `focus shows on the playing video, ${where}`);
+            assert.deepEqual(clips, [dominical], `one clip request, ${where}`);
+            assert.equal(await page.locator("#landing-beach-preview video").getAttribute("src"), source(dominical));
+          } finally {
+            await context.close();
+          }
+        });
+      }
+    }
+  }
+});
+
 test("map-world: Enter on a focused pin whose preview had no room opens it; focus that moved on stays", { timeout: 120_000 }, async (t) => {
   // Accessibility review of f8c6f69 (AC-32): at 320 × 640 with reduced motion and the pin near the bottom of the
   // screen, the focus rest opened a preview with no room; Enter then did nothing. And a player arriving after
