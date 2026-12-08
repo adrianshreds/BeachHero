@@ -1194,3 +1194,4 @@ rollback;
 \ir media_expiry.sql
 \ir check_in_durations.sql
 \ir beach_names.sql
+\ir draft_retry_details.sql

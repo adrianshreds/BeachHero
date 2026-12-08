@@ -12,6 +12,7 @@ import {
   assertDecodedFixturePhoto, assertGuest, assertNoOverflow, launchTestBrowser, localUrl, newMobilePage, searchForm,
 } from "./lib/browser-harness.mts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
+import { fakeGoogle } from "./lib/fake-google-maps.mts";
 import { clipFixture, fixtureMediaTools } from "./lib/clip-duration-media.mts";
 import { mailLink, redeem, requestLink, typeCode } from "./lib/browser-email-auth.mts";
 import { startBrowserStack, type Account, type BrowserStack } from "./lib/browser-stack.mts";
@@ -828,4 +829,136 @@ test("HERO-1: when the server cannot be reached the upload form recovers, keeps 
   await attempt();
   await status.getByText("Published.", { exact: false }).waitFor({ timeout: 20_000 });
   assert.equal((await fx.operator.query("select count(*)::int as n from public.media where owner_id = $1", [account.id])).rows[0].n, 1);
+});
+
+// HERO-19 (QA sweep on main 3d6d330): the owner corrects beach, date and caption after a failed transfer and presses
+// Try again. The retry reuses the draft the first attempt saved, so the corrected details must reach that draft.
+const PHONE = { width: 390, height: 844 };
+const TABLET = { width: 768, height: 1024 };
+const FIRST = { beach: "pavones", date: "2025-11-20", caption: "First attempt" };
+const CORRECTED = { beach: "dominical", date: "2025-11-21", caption: "Corrected retry" };
+
+async function fillUpload(page: Page, details: { beach: string; date: string; caption: string }) {
+  await page.getByRole("combobox", { name: "Beach", exact: true }).selectOption(details.beach);
+  await page.getByLabel("Date you shot it", { exact: true }).fill(details.date);
+  await page.getByLabel("Caption (optional)", { exact: true }).fill(details.caption);
+}
+
+async function ownedDetails(owner: string) {
+  return (await fx.operator.query(
+    `select m.id, m.beach_id, to_char(m.captured_on, 'YYYY-MM-DD') as captured_on, m.caption, m.status,
+            exists (select 1 from storage.objects o where o.bucket_id = 'media' and o.name = m.storage_path
+                    and o.archived_at is null) as stored
+       from public.media m where m.owner_id = $1`, [owner])).rows;
+}
+
+// Signed out, through the search form: the capture is listed only under the beach and date it was published with.
+async function guestFinds(page: Page, beach: string, date: string, caption: string, listed: boolean) {
+  const app = localUrl("APP_URL");
+  await page.goto(`${app}/gallery`);
+  await assertGuest(page);
+  const form = searchForm(page);
+  await form.beach.selectOption(beach);
+  await form.date.fill(date);
+  await form.submit.tap();
+  await page.waitForURL((url) => url.pathname === "/gallery" && url.searchParams.get("beach") === beach && url.searchParams.get("date") === date);
+  const main = page.getByRole("main");
+  const card = main.getByRole("list", { name: "Published media" }).getByRole("link", { name: `View footage: ${caption} (photo)`, exact: true });
+  if (listed) {
+    await card.waitFor();
+    await card.tap();
+    await main.getByRole("heading", { name: caption, exact: true }).waitFor();
+    await assertGuest(page);
+  } else {
+    await main.getByText("No captures from this beach on that date.", { exact: false }).waitFor();
+    assert.equal(await card.count(), 0, `${caption} must not be listed under ${beach} on ${date}`);
+  }
+  await assertNoOverflow(page);
+}
+
+test("HERO-19: a retry after a failed transfer publishes the corrected beach, date and caption", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, PHONE);
+  const account = await fx.account("retry-details");
+  t.after(() => fx.cleanup(account));
+  await page.context().addCookies(fx.cookies(account));
+  await page.goto(`${app}/upload`);
+
+  // The first attempt saves the draft, then the file transfer is cut off.
+  let failUpload = true;
+  await page.route((url) => url.pathname.startsWith("/api/upload/"), (route) =>
+    route.request().method() === "PUT" && failUpload ? route.abort("connectionrefused") : route.continue());
+  const file = page.getByLabel("Photo or short clip", { exact: true });
+  const status = page.getByRole("status");
+  const submit = page.getByRole("button", { name: /^(Upload and publish|Try again)$/ });
+  await file.setInputFiles(PHOTO);
+  await fillUpload(page, FIRST);
+  await submit.tap();
+  await status.getByText("Upload failed. Check your connection and try again.", { exact: true }).waitFor({ timeout: 15_000 });
+  const [draft] = await ownedDetails(account.id);
+  const { id: draftId, ...saved } = draft;
+  assert.deepEqual(saved, { beach_id: FIRST.beach, captured_on: FIRST.date, caption: FIRST.caption, status: "draft", stored: false });
+
+  // The owner corrects all three details and retries the same file.
+  await fillUpload(page, CORRECTED);
+  failUpload = false;
+  assert.equal(await submit.textContent(), "Try again");
+  await submit.tap();
+  await status.getByText("Published.", { exact: false }).waitFor({ timeout: 20_000 });
+  assert.deepEqual(await ownedDetails(account.id), [
+    { id: draftId, beach_id: CORRECTED.beach, captured_on: CORRECTED.date, caption: CORRECTED.caption, status: "published", stored: true },
+  ], "one item, the same draft, with the corrected details and its stored original");
+
+  // Signed-out discovery on a phone and a tablet: found under the corrected beach and date, not the first ones.
+  for (const viewport of [PHONE, TABLET]) {
+    const guest = await newMobilePage(browser, viewport);
+    await fakeGoogle(guest);
+    await guestFinds(guest, CORRECTED.beach, CORRECTED.date, CORRECTED.caption, true);
+    await guestFinds(guest, FIRST.beach, FIRST.date, FIRST.caption, false);
+    await guestFinds(guest, FIRST.beach, FIRST.date, CORRECTED.caption, false);
+    await guest.close();
+  }
+});
+
+test("HERO-19: a retry after publication went through keeps the published details and says so", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const page = await newMobilePage(browser, PHONE);
+  const account = await fx.account("retry-published");
+  t.after(() => fx.cleanup(account));
+  await page.context().addCookies(fx.cookies(account));
+  await page.goto(`${app}/upload`);
+
+  // The publish request reaches the server and succeeds, but its answer is lost on the way back.
+  let posts = 0;
+  let loseAnswer = true;
+  await page.route((url) => url.pathname === "/upload", async (route) => {
+    if (route.request().method() !== "POST" || ++posts !== 2 || !loseAnswer) return route.continue();
+    await route.fetch();
+    return route.abort("connectionreset");
+  });
+  const status = page.getByRole("status");
+  const submit = page.getByRole("button", { name: /^(Upload and publish|Try again)$/ });
+  // Its own beach dates, so the gallery checks of the test above stay independent of this one.
+  const first = { beach: "pavones", date: "2025-11-18", caption: "Published first" };
+  const late = { beach: "dominical", date: "2025-11-19", caption: "Edited too late" };
+  await page.getByLabel("Photo or short clip", { exact: true }).setInputFiles(PHOTO);
+  await fillUpload(page, first);
+  await submit.tap();
+  await status.getByText("Could not reach BeachHero. Check your connection and try again. Your file is still selected.", { exact: true })
+    .waitFor({ timeout: 20_000 });
+  const [published] = await ownedDetails(account.id);
+  assert.equal(published.status, "published");
+
+  // Edits made now cannot move a capture that is already public: the owner is told to check it instead.
+  loseAnswer = false;
+  await fillUpload(page, late);
+  await submit.tap();
+  const notice = status.getByText("Already published with the beach, date and caption saved before your changes. Open it to check them.", { exact: false });
+  await notice.waitFor({ timeout: 20_000 });
+  assert.equal(await status.getByRole("link", { name: "View it" }).getAttribute("href"), `/media/${published.id}`);
+  assert.deepEqual(await ownedDetails(account.id), [
+    { id: published.id, beach_id: first.beach, captured_on: first.date, caption: first.caption, status: "published", stored: true },
+  ]);
 });

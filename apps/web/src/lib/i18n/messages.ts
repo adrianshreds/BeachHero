@@ -197,6 +197,7 @@ export const messages = {
   optionalCaption: ["Caption (optional)", "Descripción (opcional)"],
   uploadPublish: ["Upload and publish", "Subir y publicar"],
   alreadyPublished: ["Already published.", "Esta captura ya estaba publicada."],
+  alreadyPublishedEarlierDetails: ["Already published with the beach, date and caption saved before your changes. Open it to check them.", "Esta captura ya estaba publicada con la playa, la fecha y la descripción guardadas antes de sus cambios. Ábrala para revisarlas."],
   publishedNotice: ["Published.", "Captura publicada."],
   viewPublished: ["View it", "Ver la captura"],
   uploadSignIn: ["Sign in again to upload.", "Vuelva a iniciar sesión para subir el archivo."],
