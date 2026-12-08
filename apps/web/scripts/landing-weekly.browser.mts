@@ -1293,6 +1293,179 @@ test("map-world: right after a card's Play, a finger scroll and a tap reach Show
   }
 });
 
+// HERO-29 (hosted CI #99, replayed 3/3 on main): a card's Play waiting for its pin calls up the player the moment
+// the pin is back, but React renders that choice in a later task. A first touch that lands in between used to clear
+// the "not shown yet" mark while the queued choice survived, so the player still opened and its video asked for the
+// clip 9–16 ms after the touch. Here the renderer's next scheduler task after the returning pin is held, while no
+// video has a source, and released by the first trusted touch, so the touch always lands in that gap (no timing
+// luck, no sleep). Then a finger scroll and a tap on "Use my location": no source and no clip request after the
+// touch, the tap does its job, Map stays selected and no player opens. With the player already loaded before the
+// touch, the tap closes it without reopening and only its own earlier request exists. Both languages and motions.
+test("HERO-29: a touch right after a waiting Play's pin returns cancels the queued player before it requests a clip", { timeout: 300_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  await fixtures.publish("dominical", "Synthetic queued Play clip", 2);
+  await fixtures.publish("uvita", "Synthetic queued Play Uvita clip", 1);
+  const browser = await launchTestBrowser(t);
+  const words = {
+    en: { allow: "Allow location check", play: "Play clip", locate: "Use my location", locating: "Locating…" },
+    "es-CR": { allow: "Permitir la verificación de ubicación", play: "Reproducir video", locate: "Usar mi ubicación", locating: "Buscando su ubicación…" },
+  } as const;
+  type Log = { downs: { t: number; src: boolean }[]; clicks: string[]; videos: number[]; marks: { name: string; t: number }[] };
+  const width = 320, height = 640;
+  for (const phase of ["queued", "loaded"] as const) for (const locale of ["en", "es-CR"] as const) for (const motion of ["reduce", "no-preference"] as const) {
+    const where = `${phase} player, ${locale}, ${motion === "reduce" ? "reduced" : "default"} motion, ${width}px`;
+    await t.test(where, async () => {
+      const context = await browser.newContext({ viewport: { width, height }, locale: "en-US", isMobile: true, hasTouch: true, reducedMotion: motion });
+      try {
+        if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+        await context.addInitScript((hold: boolean) => {
+          const log: Log = { downs: [], clicks: [], videos: [], marks: [] };
+          Object.assign(window, { __hero29: log });
+          const mark = (name: string) => log.marks.push({ name, t: performance.now() });
+          let armed = false, back = false, held = false;
+          let pulled: (() => void) | undefined;
+          const release = () => { const post = pulled; pulled = undefined; if (post) { mark("release"); post(); } };
+          // Recorded first, before the held render is let go (that listener comes after this one).
+          addEventListener("pointerdown", (event) => {
+            // Only touches after the Play's own click (its press came before it).
+            if (event.isTrusted && armed) log.downs.push({ t: performance.now(), src: Boolean(document.querySelector("video[src]")) });
+          }, { capture: true, passive: true });
+          if (hold) {
+            // The returning pin: the page looks it up after each render while the Play waits, and calls up the
+            // player once it is there and the map is still. That render runs past one scheduler slice here, so
+            // React renders the new choice in its next task, the one held below.
+            const lookup = Element.prototype.querySelector;
+            Element.prototype.querySelector = function (this: Element, selector: string) {
+              const found = lookup.call(this, selector);
+              if (armed && !back && found && selector === 'button.landing-map-pin[data-beach="dominical"]'
+                && !document.querySelector(".landing-map")?.hasAttribute("data-moving")) {
+                back = true;
+                mark("pin-back");
+                const until = performance.now() + 12;
+                while (performance.now() < until) { /* one long task */ }
+              }
+              return found;
+            };
+            const Native = window.MessageChannel;
+            window.MessageChannel = class extends Native {
+              constructor() {
+                super();
+                const post = this.port2.postMessage.bind(this.port2);
+                this.port2.postMessage = (data: unknown, ...rest: unknown[]) => {
+                  const send = () => Reflect.apply(post, null, [data, ...rest]);
+                  if (data === null && back && !held && !document.querySelector("video[src]")) {
+                    held = true;
+                    pulled = send;
+                    mark("hold");
+                  } else send();
+                };
+              }
+            };
+            addEventListener("pointerdown", (event) => { if (event.isTrusted && pulled) queueMicrotask(release); }, { capture: true });
+          }
+          addEventListener("click", (event) => {
+            const button = event.target instanceof Element ? event.target.closest("button") : null;
+            if (event.isTrusted && button?.closest("[data-nearby='dominical']")) armed = true;
+            log.clicks.push(button?.textContent?.trim() || button?.getAttribute("aria-label") || "none");
+          }, { capture: true, passive: true });
+          const seen = new WeakSet<Element>();
+          new MutationObserver(() => {
+            for (const video of document.querySelectorAll("video[src]")) if (!seen.has(video)) { seen.add(video); log.videos.push(performance.now()); }
+          }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
+        }, phase === "queued");
+        const page = await context.newPage();
+        page.setDefaultTimeout(8_000);
+        await fakeGoogle(page);
+        const location = await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+        const clips = clipRequests(page);
+        const read = () => page.evaluate(() => (window as unknown as { __hero29: Log }).__hero29);
+        await page.goto(app, { waitUntil: "networkidle" });
+        await settled(page);
+        const said = words[locale];
+        await page.locator(".landing-ask").getByRole("button", { name: said.allow }).tap();
+        await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "area"
+          && Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+        await settled(page);
+        await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+        await settled(page);
+        assert.equal(await pin(page, "dominical").count(), 0, `Dominical panned off the map, ${where}`);
+        await location.mode("pending");
+        const played = await page.evaluate(() => performance.now());
+        await page.locator("[data-nearby='dominical']").getByRole("button", { name: said.play, exact: true }).tap();
+        if (phase === "queued") {
+          // The pin is back, the player is called up, and its render waits for the first touch.
+          await page.waitForFunction(() => (window as unknown as { __hero29: Log }).__hero29.marks.some((m) => m.name === "hold"), undefined, { timeout: 5_000 });
+        } else {
+          await mini(page).waitFor({ state: "visible" });
+          await page.locator("video[src]").waitFor({ state: "attached" });
+        }
+        // A finger scroll from the page's left margin (held before lifting, so no fling) until the control is
+        // well inside the screen, then a tap on its centre, checked to be the control first.
+        const control = page.getByRole("button", { name: said.locate, exact: true });
+        const session = await context.newCDPSession(page);
+        const swipe = async (from: number, by: number) => {
+          await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 6, y: from }] });
+          for (let i = 1; i <= 8; i++) {
+            await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 6, y: from - (by * i) / 8 }] });
+            await delay(16);
+          }
+          await delay(120);
+          await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        };
+        let swiped = false;
+        for (let step = 0; step < 6; step++) {
+          const edge = await control.evaluate((element) => { const box = element.getBoundingClientRect(); return { top: box.top, bottom: box.bottom }; });
+          if (swiped && edge.top >= 16 && edge.bottom <= height - 16) break;
+          const distance = (edge.top + edge.bottom) / 2 - height * 0.55;
+          // The first touch is always a scroll, even when the control is already in view.
+          const span = Math.abs(distance) < 24 ? 24 : Math.sign(distance) * Math.min(Math.abs(distance), height - 120);
+          await swipe(span > 0 ? height - 40 : 40, span);
+          swiped = true;
+        }
+        const box = (await control.boundingBox())!;
+        const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        assert.ok(await control.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), centre), `the control is under the finger, ${where}`);
+        await page.touchscreen.tap(centre.x, centre.y);
+        await page.waitForFunction((text) => document.querySelector(".landing-bar [role=status]")?.textContent?.endsWith(text) ?? false, said.locating).catch(() => {});
+        assert.ok((await bar(page).textContent())?.endsWith(said.locating), `a new location check is running, ${where}`);
+        await location.mode("near");
+        await location.finish();
+        await settled(page);
+        const log = await read();
+        const touched = log.downs[0]?.t;
+        const requested = await page.evaluate(() => performance.getEntriesByType("resource")
+          .filter((entry) => new URL(entry.name).pathname.startsWith("/api/landing-clip/")).map((entry) => entry.startTime));
+        const state = await page.evaluate(() => ({
+          view: document.querySelector(".landing-map")?.getAttribute("data-map-view"),
+          surface: document.querySelector(".landing-map-frame")?.getAttribute("data-view"),
+          players: document.querySelectorAll("[data-mini-player], video").length,
+        }));
+        const detail = JSON.stringify({ ...state, clicks: log.clicks.slice(-3), clips: clips.length, requested, videos: log.videos, touched, played, marks: log.marks, downs: log.downs.slice(0, 2) });
+        t.diagnostic(`${where}: ${detail}`);
+        assert.ok(touched !== undefined && touched > played, `the finger reached the page after the Play, ${where}`);
+        assert.equal(log.clicks.at(-1), said.locate, `the tap's click reached ${said.locate}, ${where}: ${detail}`);
+        assert.equal(state.view, "area", `the location check ended on the beaches found, ${where}: ${detail}`);
+        assert.equal(state.surface, "map", `Map stays selected, ${where}: ${detail}`);
+        assert.equal(state.players, 0, `no player and no video, ${where}: ${detail}`);
+        assert.ok(log.videos.every((at) => at < touched!), `no clip given to a video after the first touch, ${where}: ${detail}`);
+        assert.ok(requested.every((at) => at < touched!) && requested.length === clips.length, `no clip request after the first touch, ${where}: ${detail}`);
+        if (phase === "queued") {
+          assert.equal(log.downs[0].src, false, `no video source at the first touch, ${where}: ${detail}`);
+          assert.ok(log.marks.some((m) => m.name === "release" && m.t >= touched!), `the held render ran only after the touch, ${where}: ${detail}`);
+          assert.deepEqual([log.videos.length, clips.length], [0, 0], `the queued player requested no clip, ${where}: ${detail}`);
+        } else {
+          assert.equal(log.downs[0].src, true, `the player had its source before the touch, ${where}: ${detail}`);
+          assert.ok(log.videos.length === 1 && clips.length <= 1, `only the loaded player's own request, ${where}: ${detail}`);
+        }
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
 test("map-world: Show all beaches and dismiss keep their hit areas while a player opens and closes", { timeout: 300_000 }, async (t) => {
   // Review of f8c6f69: at 390 px with reduced motion the result bar stepped aside about 34 ms after a card's Play
   // and moved "Show all beaches" up 64 px; the opening player then covered its old centre. A finger aimed at

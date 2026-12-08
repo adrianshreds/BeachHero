@@ -207,7 +207,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const selectedId = useRef<string | null>(null);
   // The selection as event handlers and timers see it (they run after the render that set it).
   const current = useRef<Selection | null>(null);
-  useLayoutEffect(() => { current.current = selection; }, [selection]);
+  // A choice made but not rendered yet (`current` catches up only when it is): a press in between still drops it.
+  const queued = useRef<Selection | null>(null);
+  useLayoutEffect(() => { current.current = selection; queued.current = null; }, [selection]);
   const locationRequest = useRef(0);
   const locationPending = useRef(false);
   const watchdog = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -498,6 +500,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
 
   const clearSelection = useCallback(() => {
     selectedId.current = null;
+    queued.current = null;
     stopHover();
     stopLeave();
     stopFocusTimer();
@@ -678,7 +681,10 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       unshown.current = null;
       const scrolling = Boolean(pendingScroll.current);
       stopScroll();
-      if (waiting && current.current?.id === waiting && isMini(current.current)) clearSelection();
+      // The choice may still be queued (a Play whose pin just came back, say): `current` then still holds the
+      // earlier selection, and the queued one must not go on to place its player and request the clip.
+      const choice = queued.current ?? current.current;
+      if (waiting && choice?.id === waiting && isMini(choice)) clearSelection();
       else if (scrolling) setTick((value) => value + 1);
     };
     const input = () => yieldTo(true);
@@ -1024,7 +1030,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     const open = current.current;
     if (open && selectedId.current === id && open.loadClip && open.source !== "location") {
       if (source === "pinned" && open.source !== "pinned") {
-        setSelection({ ...open, source });
+        queued.current = { ...open, source };
+        setSelection(queued.current);
         // A preview that opened on its own (a focus rest, a hover) and has not found room on screen yet is now
         // an explicit choice: it gets a fresh placement, which may bring the map into view or move it.
         if (shownFor.current !== id) fresh.current = unshown.current = id;
@@ -1040,7 +1047,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     focusPlayer.current = explicitPlay && source === "list";
     const autoPlay = explicitPlay || !calm();
     setPlayback(autoPlay ? "landingClipLoading" : "landingClipManual");
-    setSelection({ id, source, loadClip: true, autoPlay });
+    queued.current = { id, source, loadClip: true, autoPlay };
+    setSelection(queued.current);
     const beach = beaches.find((item) => item.id === id);
     if (beach && MINI_SOURCES.includes(source)) {
       const label = t("landingMiniLabel", { beach: beach.name });
