@@ -1,0 +1,1 @@
+{"manifest_version":3,"name":"Local viewport zoom fixture","version":"1.0","description":"Test only: lets a browser test set exact page zoom through chrome.tabs.setZoom.","background":{"service_worker":"worker.js"}}
