@@ -1,0 +1,985 @@
+{
+ "catalogue": "costa-rica-pacific-surf-spots",
+ "version": 1,
+ "generated": "2026-12-07",
+ "coverage": "Costa Rica, Pacific coast. Beaches that the ICT/UNA Atlas de Playas de Costa Rica (2024, maps from 2018) marks with its surf symbol and that OpenStreetMap maps as a beach of that name. Not every surf spot: reefs, points and breaks the atlas does not mark, or that OSM does not name, are missing.",
+ "precision": "Beach level. Each point is on the mapped sand of the named beach, near where the atlas puts its symbol; it is not a surveyed peak.",
+ "sources": [
+  {
+   "id": "osm",
+   "role": "coordinates and names",
+   "text": "© OpenStreetMap contributors",
+   "licence": "ODbL 1.0",
+   "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+   "url": "https://www.openstreetmap.org/copyright",
+   "extract": "Geofabrik costa-rica-latest.osm.pbf, replication timestamp 2026-12-07T21:21Z",
+   "extract_sha256": "cc374902997aa96d4acbdce510935bc284df44fbe677484a0cd87620b141103f"
+  },
+  {
+   "id": "ict",
+   "role": "where surf is practised (cross-check only; no coordinates or text copied)",
+   "text": "Instituto Costarricense de Turismo and Universidad Nacional, Atlas de Playas de Costa Rica (2024)",
+   "sha256": "b5f2893f051f5e2f9a43ef96c21dd1e2313f64d9b07bc2f92c8f4b67fac63eaf"
+  },
+  {
+   "id": "sinac",
+   "role": "Playa Chamon (uvita) only",
+   "text": "SINAC, Parque Nacional Marino Ballena public-use brochure (2015)",
+   "sha256": "7bba113a676714290340fdc102eb8d9e8c016c89583b0149d587fed97dcefae3"
+  }
+ ],
+ "count": 36,
+ "spots": [
+  {
+   "id": "playa-naranjo-n5612804699",
+   "name": "Playa Naranjo",
+   "area": "Liberia",
+   "province": "Guanacaste",
+   "lat": 10.78826,
+   "lng": -85.67325,
+   "osm": {
+    "type": "node",
+    "id": 5612804699,
+    "version": 2
+   },
+   "ict": [
+    {
+     "map": "3P",
+     "page": 36,
+     "label": "Playa Naranjo"
+    }
+   ]
+  },
+  {
+   "id": "playa-hermosa-w113048698",
+   "name": "Playa Hermosa",
+   "area": "Carrillo",
+   "province": "Guanacaste",
+   "lat": 10.57373,
+   "lng": -85.67987,
+   "osm": {
+    "type": "way",
+    "id": 113048698,
+    "version": 4
+   },
+   "ict": [
+    {
+     "map": "3P",
+     "page": 36,
+     "label": "Playa Hermosa"
+    }
+   ]
+  },
+  {
+   "id": "playa-ventanas-n4301409237",
+   "name": "Playa Ventanas",
+   "area": "Santa Cruz",
+   "province": "Guanacaste",
+   "lat": 10.3429,
+   "lng": -85.85545,
+   "osm": {
+    "type": "node",
+    "id": 4301409237,
+    "version": 2
+   },
+   "ict": [
+    {
+     "map": "4P",
+     "page": 43,
+     "label": "Playa Ventanas"
+    }
+   ]
+  },
+  {
+   "id": "playa-langosta-r6905153",
+   "name": "Playa Langosta",
+   "area": "Santa Cruz",
+   "province": "Guanacaste",
+   "lat": 10.28029,
+   "lng": -85.849,
+   "osm": {
+    "type": "relation",
+    "id": 6905153,
+    "version": 4
+   },
+   "ict": [
+    {
+     "map": "5P",
+     "page": 51,
+     "label": "Playa Langosta"
+    }
+   ]
+  },
+  {
+   "id": "playa-avellanas-w518442272",
+   "name": "Playa Avellanas",
+   "area": "Santa Cruz",
+   "province": "Guanacaste",
+   "lat": 10.23406,
+   "lng": -85.84003,
+   "osm": {
+    "type": "way",
+    "id": 518442272,
+    "version": 4
+   },
+   "ict": [
+    {
+     "map": "5P",
+     "page": 51,
+     "label": "Playa Avellanas"
+    }
+   ]
+  },
+  {
+   "id": "playa-negra-r6997819",
+   "name": "Playa Negra",
+   "area": "Santa Cruz",
+   "province": "Guanacaste",
+   "lat": 10.19552,
+   "lng": -85.83139,
+   "osm": {
+    "type": "relation",
+    "id": 6997819,
+    "version": 2
+   },
+   "ict": [
+    {
+     "map": "5P",
+     "page": 51,
+     "label": "Playa Negra"
+    }
+   ]
+  },
+  {
+   "id": "playa-coco-r6997830",
+   "name": "Playa Coco",
+   "area": "Santa Cruz",
+   "province": "Guanacaste",
+   "lat": 10.09127,
+   "lng": -85.78333,
+   "osm": {
+    "type": "relation",
+    "id": 6997830,
+    "version": 1
+   },
+   "ict": [
+    {
+     "map": "5P",
+     "page": 51,
+     "label": "Playa Coco"
+    }
+   ]
+  },
+  {
+   "id": "playa-cementerio-r6997832",
+   "name": "Playa Cementerio",
+   "area": "Santa Cruz",
+   "province": "Guanacaste",
+   "lat": 10.07819,
+   "lng": -85.77495,
+   "osm": {
+    "type": "relation",
+    "id": 6997832,
+    "version": 1
+   },
+   "ict": [
+    {
+     "map": "5P",
+     "page": 51,
+     "label": "Playa Cementerio"
+    }
+   ]
+  },
+  {
+   "id": "playa-nosara-w411846810",
+   "name": "Playa Nosara",
+   "area": "Nicoya",
+   "province": "Guanacaste",
+   "lat": 9.97968,
+   "lng": -85.69107,
+   "osm": {
+    "type": "way",
+    "id": 411846810,
+    "version": 7
+   },
+   "ict": [
+    {
+     "map": "6P",
+     "page": 57,
+     "label": "Playa Nosara"
+    }
+   ]
+  },
+  {
+   "id": "playa-chacarita-w529283856",
+   "name": "Playa Chacarita",
+   "area": "Puntarenas",
+   "province": "Puntarenas",
+   "lat": 9.97955,
+   "lng": -84.77879,
+   "osm": {
+    "type": "way",
+    "id": 529283856,
+    "version": 4
+   },
+   "ict": [
+    {
+     "map": "11P",
+     "page": 92,
+     "label": "Playa Chacarita"
+    }
+   ]
+  },
+  {
+   "id": "playa-boca-de-barranca-w363530536",
+   "name": "Playa Boca de Barranca",
+   "area": "Puntarenas",
+   "province": "Puntarenas",
+   "lat": 9.96316,
+   "lng": -84.73861,
+   "osm": {
+    "type": "way",
+    "id": 363530536,
+    "version": 4
+   },
+   "ict": [
+    {
+     "map": "11P",
+     "page": 92,
+     "label": "Playa Boca de Barranca"
+    }
+   ]
+  },
+  {
+   "id": "playa-pelada-r6911876",
+   "name": "Playa Pelada",
+   "area": "Nicoya",
+   "province": "Guanacaste",
+   "lat": 9.95723,
+   "lng": -85.67664,
+   "osm": {
+    "type": "relation",
+    "id": 6911876,
+    "version": 5
+   },
+   "ict": [
+    {
+     "map": "6P",
+     "page": 57,
+     "label": "Playa Pelada"
+    }
+   ]
+  },
+  {
+   "id": "playa-guiones-w468979654",
+   "name": "Playa Guiones",
+   "area": "Nicoya",
+   "province": "Guanacaste",
+   "lat": 9.9348,
+   "lng": -85.66713,
+   "osm": {
+    "type": "way",
+    "id": 468979654,
+    "version": 5
+   },
+   "ict": [
+    {
+     "map": "6P",
+     "page": 57,
+     "label": "Playa Guiones"
+    }
+   ]
+  },
+  {
+   "id": "playa-barrigona-w147683406",
+   "name": "Playa Barrigona",
+   "area": "Nicoya",
+   "province": "Guanacaste",
+   "lat": 9.8824,
+   "lng": -85.57797,
+   "osm": {
+    "type": "way",
+    "id": 147683406,
+    "version": 3
+   },
+   "ict": [
+    {
+     "map": "6P",
+     "page": 57,
+     "label": "Playa Barrigona"
+    }
+   ]
+  },
+  {
+   "id": "playa-bajamar-w896259856",
+   "name": "Playa Bajamar",
+   "area": "Garabito",
+   "province": "Puntarenas",
+   "lat": 9.8525,
+   "lng": -84.69071,
+   "osm": {
+    "type": "way",
+    "id": 896259856,
+    "version": 1
+   },
+   "ict": [
+    {
+     "map": "11P",
+     "page": 92,
+     "label": "Playa Bajamar"
+    }
+   ]
+  },
+  {
+   "id": "playa-bejuco-w430493153",
+   "name": "Playa Bejuco",
+   "area": "Nandayure",
+   "province": "Guanacaste",
+   "lat": 9.83605,
+   "lng": -85.35309,
+   "osm": {
+    "type": "way",
+    "id": 430493153,
+    "version": 6
+   },
+   "ict": [
+    {
+     "map": "7P",
+     "page": 63,
+     "label": "Playa Bejuco"
+    }
+   ]
+  },
+  {
+   "id": "playa-san-miguel-w469268533",
+   "name": "Playa San Miguel",
+   "area": "Nandayure",
+   "province": "Guanacaste",
+   "lat": 9.811,
+   "lng": -85.30983,
+   "osm": {
+    "type": "way",
+    "id": 469268533,
+    "version": 3
+   },
+   "ict": [
+    {
+     "map": "7P",
+     "page": 63,
+     "label": "Playa San Miguel de Jabilla"
+    }
+   ],
+   "ict_name": "Playa San Miguel de Jabilla"
+  },
+  {
+   "id": "playa-coyote-w469266719",
+   "name": "Playa Coyote",
+   "area": "Nandayure",
+   "province": "Guanacaste",
+   "lat": 9.7939,
+   "lng": -85.28211,
+   "osm": {
+    "type": "way",
+    "id": 469266719,
+    "version": 3
+   },
+   "ict": [
+    {
+     "map": "7P",
+     "page": 63,
+     "label": "Playa Coyote"
+    }
+   ]
+  },
+  {
+   "id": "playa-caletas-w1143701147",
+   "name": "Playa Caletas",
+   "area": "Nandayure",
+   "province": "Guanacaste",
+   "lat": 9.75573,
+   "lng": -85.26209,
+   "osm": {
+    "type": "way",
+    "id": 1143701147,
+    "version": 1
+   },
+   "ict": [
+    {
+     "map": "7P",
+     "page": 63,
+     "label": "Playa Caletas"
+    }
+   ]
+  },
+  {
+   "id": "playa-hermosa-w932522416",
+   "name": "Playa Hermosa",
+   "area": "Puntarenas",
+   "province": "Puntarenas",
+   "lat": 9.66878,
+   "lng": -85.19621,
+   "osm": {
+    "type": "way",
+    "id": 932522416,
+    "version": 1
+   },
+   "ict": [
+    {
+     "map": "8P",
+     "page": 70,
+     "label": "Playa Hermosa"
+    }
+   ]
+  },
+  {
+   "id": "playa-cedro-w932628137",
+   "name": "Playa Cedro",
+   "area": "Puntarenas",
+   "province": "Puntarenas",
+   "lat": 9.63226,
+   "lng": -85.07584,
+   "osm": {
+    "type": "way",
+    "id": 932628137,
+    "version": 3
+   },
+   "ict": [
+    {
+     "map": "8P",
+     "page": 70,
+     "label": "Playa Cedro"
+    }
+   ]
+  },
+  {
+   "id": "playa-del-carmen-w378235947",
+   "name": "Playa del Carmen",
+   "area": "Puntarenas",
+   "province": "Puntarenas",
+   "lat": 9.62854,
+   "lng": -85.15508,
+   "osm": {
+    "type": "way",
+    "id": 378235947,
+    "version": 3
+   },
+   "ict": [
+    {
+     "map": "8P",
+     "page": 70,
+     "label": "Playa Carmen"
+    }
+   ],
+   "ict_name": "Playa Carmen"
+  },
+  {
+   "id": "playa-jaco-r14467835",
+   "name": "Playa Jacó",
+   "area": "Garabito",
+   "province": "Puntarenas",
+   "lat": 9.61168,
+   "lng": -84.62928,
+   "osm": {
+    "type": "relation",
+    "id": 14467835,
+    "version": 4
+   },
+   "ict": [
+    {
+     "map": "13P",
+     "page": 105,
+     "label": "Playa Jacó"
+    }
+   ]
+  },
+  {
+   "id": "playa-cabuya-w932628138",
+   "name": "Playa Cabuya",
+   "area": "Puntarenas",
+   "province": "Puntarenas",
+   "lat": 9.60084,
+   "lng": -85.08455,
+   "osm": {
+    "type": "way",
+    "id": 932628138,
+    "version": 1
+   },
+   "ict": [
+    {
+     "map": "8P",
+     "page": 70,
+     "label": "Playa Cabuya"
+    }
+   ]
+  },
+  {
+   "id": "playa-hermosa-w25925238",
+   "name": "Playa Hermosa",
+   "area": "Garabito",
+   "province": "Puntarenas",
+   "lat": 9.56799,
+   "lng": -84.5953,
+   "osm": {
+    "type": "way",
+    "id": 25925238,
+    "version": 2
+   },
+   "ict": [
+    {
+     "map": "13P",
+     "page": 105,
+     "label": "Playa Hermosa"
+    }
+   ]
+  },
+  {
+   "id": "playa-esterillos-este-w320579796",
+   "name": "Playa Esterillos Este",
+   "area": "Parrita",
+   "province": "Puntarenas",
+   "lat": 9.5248,
+   "lng": -84.45651,
+   "osm": {
+    "type": "way",
+    "id": 320579796,
+    "version": 4
+   },
+   "ict": [
+    {
+     "map": "13P",
+     "page": 105,
+     "label": "Playa Esterillos Este"
+    }
+   ]
+  },
+  {
+   "id": "playa-esterillos-oeste-w1086829186",
+   "name": "Playa Esterillos Oeste",
+   "area": "Parrita",
+   "province": "Puntarenas",
+   "lat": 9.52403,
+   "lng": -84.50872,
+   "osm": {
+    "type": "way",
+    "id": 1086829186,
+    "version": 1
+   },
+   "ict": [
+    {
+     "map": "13P",
+     "page": 105,
+     "label": "Playa Esterillos Oeste"
+    }
+   ]
+  },
+  {
+   "id": "playa-bejuco-w320578997",
+   "name": "Playa Bejuco",
+   "area": "Parrita",
+   "province": "Puntarenas",
+   "lat": 9.51712,
+   "lng": -84.43377,
+   "osm": {
+    "type": "way",
+    "id": 320578997,
+    "version": 5
+   },
+   "ict": [
+    {
+     "map": "13P",
+     "page": 105,
+     "label": "Playa Bejuco"
+    }
+   ]
+  },
+  {
+   "id": "playa-palma-w819231138",
+   "name": "Playa Palma",
+   "area": "Parrita",
+   "province": "Puntarenas",
+   "lat": 9.50497,
+   "lng": -84.38614,
+   "osm": {
+    "type": "way",
+    "id": 819231138,
+    "version": 8
+   },
+   "ict": [
+    {
+     "map": "14P",
+     "page": 111,
+     "label": "Playa Palma"
+    }
+   ]
+  },
+  {
+   "id": "playa-palo-seco-w819219942",
+   "name": "Playa Palo Seco",
+   "area": "Parrita",
+   "province": "Puntarenas",
+   "lat": 9.48511,
+   "lng": -84.29704,
+   "osm": {
+    "type": "way",
+    "id": 819219942,
+    "version": 4
+   },
+   "ict": [
+    {
+     "map": "14P",
+     "page": 111,
+     "label": "Playa Palo Seco"
+    }
+   ]
+  },
+  {
+   "id": "playa-espadilla-w25440208",
+   "name": "Playa Espadilla",
+   "area": "Quepos",
+   "province": "Puntarenas",
+   "lat": 9.3955,
+   "lng": -84.15755,
+   "osm": {
+    "type": "way",
+    "id": 25440208,
+    "version": 17
+   },
+   "ict": [
+    {
+     "map": "15P",
+     "page": 118,
+     "label": "Playa Espadilla Norte"
+    }
+   ],
+   "ict_name": "Playa Espadilla Norte"
+  },
+  {
+   "id": "playa-guapil-r14576481",
+   "name": "Playa Guápil",
+   "area": "Quepos",
+   "province": "Puntarenas",
+   "lat": 9.2759,
+   "lng": -83.89751,
+   "osm": {
+    "type": "relation",
+    "id": 14576481,
+    "version": 3
+   },
+   "ict": [
+    {
+     "map": "16P",
+     "page": 125,
+     "label": "Playa Guapil"
+    }
+   ],
+   "ict_name": "Playa Guapil"
+  },
+  {
+   "id": "playa-baru-w538678659",
+   "name": "Playa Barú",
+   "area": "Quepos",
+   "province": "Puntarenas",
+   "lat": 9.26377,
+   "lng": -83.88269,
+   "osm": {
+    "type": "way",
+    "id": 538678659,
+    "version": 1
+   },
+   "ict": [
+    {
+     "map": "16P",
+     "page": 125,
+     "label": "Playa Barú"
+    }
+   ]
+  },
+  {
+   "id": "playa-langostino-w138758569",
+   "name": "Playa Langostino",
+   "area": "Golfito",
+   "province": "Puntarenas",
+   "lat": 8.46714,
+   "lng": -83.09909,
+   "osm": {
+    "type": "way",
+    "id": 138758569,
+    "version": 5
+   },
+   "ict": [
+    {
+     "map": "23P",
+     "page": 168,
+     "label": "Playa Langostino"
+    }
+   ]
+  },
+  {
+   "id": "playa-sombrero-w162719989",
+   "name": "Playa Sombrero",
+   "area": "Puerto Jiménez",
+   "province": "Puntarenas",
+   "lat": 8.42202,
+   "lng": -83.27646,
+   "osm": {
+    "type": "way",
+    "id": 162719989,
+    "version": 8
+   },
+   "ict": [
+    {
+     "map": "20P",
+     "page": 150,
+     "label": "Playa Sombrero"
+    }
+   ]
+  },
+  {
+   "id": "playa-pan-dulce-w162630014",
+   "name": "Playa Pan Dulce",
+   "area": "Puerto Jiménez",
+   "province": "Puntarenas",
+   "lat": 8.39716,
+   "lng": -83.27927,
+   "osm": {
+    "type": "way",
+    "id": 162630014,
+    "version": 3
+   },
+   "ict": [
+    {
+     "map": "20P",
+     "page": 150,
+     "label": "Playa Pan Dulce"
+    }
+   ]
+  }
+ ],
+ "linked_beaches": [
+  {
+   "beach": "dominical",
+   "osm": "relation/13566222",
+   "ict": [
+    {
+     "map": "16P",
+     "page": 125,
+     "label": "Playa Dominical"
+    }
+   ],
+   "aliases": [
+    "Dominical"
+   ]
+  },
+  {
+   "beach": "pavones",
+   "osm": "way/138761614",
+   "ict": [
+    {
+     "map": "23P",
+     "page": 168,
+     "label": "Playa Chocoaco"
+    },
+    {
+     "map": "23P",
+     "page": 168,
+     "label": "Playa Río Claro"
+    },
+    {
+     "map": "23P",
+     "page": 168,
+     "label": "Playa La Piña"
+    },
+    {
+     "map": "23P",
+     "page": 168,
+     "label": "Playa Rancho del Mar"
+    }
+   ],
+   "note": "No atlas symbol is labelled Playa Pavones; these labels are 0.3-1.1 km from that OSM beach.",
+   "aliases": [
+    "Playa Pavones"
+   ]
+  },
+  {
+   "beach": "santa-teresa",
+   "osm": "way/503227829",
+   "ict": [
+    {
+     "map": "8P",
+     "page": 70,
+     "label": "Playa Santa Teresa"
+    }
+   ],
+   "aliases": [
+    "Playa Santa Teresa"
+   ]
+  },
+  {
+   "beach": "tamarindo",
+   "osm": "relation/6905151",
+   "ict": [
+    {
+     "map": "4P",
+     "page": 43,
+     "label": "Playa Tamarindo"
+    }
+   ],
+   "aliases": [
+    "Playa Tamarindo"
+   ]
+  },
+  {
+   "beach": "uvita",
+   "osm": "relation/13511257 (Playa Colonia, outline not used) and coastline way 1009167810",
+   "ict": [],
+   "other": "SINAC, Parque Nacional Marino Ballena public-use map (2015): \"Playa Colonia o Chamán\", surf symbol, sector Colonia",
+   "aliases": [
+    "Playa Uvita",
+    "Playa Chamán",
+    "Playa Chaman",
+    "Playa Colonia",
+    "Punta Uvita",
+    "Chamán",
+    "Colonia"
+   ]
+  }
+ ],
+ "unresolved": [
+  {
+   "map": "5P",
+   "page": 51,
+   "label": "Playa Cóncavas",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Cementerio (382 m)"
+  },
+  {
+   "map": "5P",
+   "page": 51,
+   "label": "Playa Estero",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Junquillal (1125 m)"
+  },
+  {
+   "map": "8P",
+   "page": 70,
+   "label": "Playa Cocal del Peñón",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Hermosa (879 m)"
+  },
+  {
+   "map": "11P",
+   "page": 92,
+   "label": "Playa El Roble",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa San Isidro (584 m)"
+  },
+  {
+   "map": "13P",
+   "page": 105,
+   "label": "Playa Esterillos Centro",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Esterillos Este (1006 m)"
+  },
+  {
+   "map": "14P",
+   "page": 111,
+   "label": "Playa Cocal",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol"
+  },
+  {
+   "map": "20P",
+   "page": 150,
+   "label": "Playa Bacuas",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "unnamed (607 m)"
+  },
+  {
+   "map": "20P",
+   "page": 150,
+   "label": "Playa Carbonera",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Sombrero (542 m)"
+  },
+  {
+   "map": "20P",
+   "page": 150,
+   "label": "Playa Cabo Matapalo",
+   "reason": "only a partial name match (Playa Matapalo, 2066 m)",
+   "nearest_osm_beach": "Playa Matapalo (2066 m)"
+  },
+  {
+   "map": "23P",
+   "page": 168,
+   "label": "Playa La Yerba",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "unnamed (555 m)"
+  },
+  {
+   "map": "23P",
+   "page": 168,
+   "label": "Playa La Estrechura",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Banco (692 m)"
+  },
+  {
+   "map": "23P",
+   "page": 168,
+   "label": "Playa Pta. Salea",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Langostino (1302 m)"
+  },
+  {
+   "map": "23P",
+   "page": 168,
+   "label": "Playa Arena Alta",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Zancudo (711 m)"
+  },
+  {
+   "map": "23P",
+   "page": 168,
+   "label": "Playa Pta. Banco",
+   "reason": "only a partial name match (Playa Banco, 1754 m)",
+   "nearest_osm_beach": "Playa Banco (1754 m)"
+  },
+  {
+   "map": "23P",
+   "page": 168,
+   "label": "Playa Chocoaco",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Pavones (449 m)",
+   "covered_by_beach": "pavones"
+  },
+  {
+   "map": "23P",
+   "page": 168,
+   "label": "Playa La Nicaragua",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Pavones (2256 m)"
+  },
+  {
+   "map": "23P",
+   "page": 168,
+   "label": "Playa Río Claro",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Pavones (347 m)",
+   "covered_by_beach": "pavones"
+  },
+  {
+   "map": "23P",
+   "page": 168,
+   "label": "Playa La Piña",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Pavones (753 m)",
+   "covered_by_beach": "pavones"
+  },
+  {
+   "map": "23P",
+   "page": 168,
+   "label": "Playa Rancho del Mar",
+   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
+   "nearest_osm_beach": "Playa Pavones (1015 m)",
+   "covered_by_beach": "pavones"
+  }
+ ]
+}

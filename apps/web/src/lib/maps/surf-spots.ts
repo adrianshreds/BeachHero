@@ -1,0 +1,37 @@
+// Surf beaches from the reference catalogue (src/data/surf-spots, ODbL, see its README): places to surf
+// with no BeachHero clips. The home map shows them as neutral markers under the clip beaches' labels, and
+// the List view names them all. They are bundled with the page, so showing them sends nothing anywhere.
+import catalogue from "../../data/surf-spots/cr-pacific.json" with { type: "json" };
+
+export type SurfSpot = { id: string; name: string; area: string; province: string; position: { lat: number; lng: number } };
+
+// Where the page offers the catalogue file itself (ODbL 1.0 section 4.6), and its exact text: the bundled
+// file is written with one-space indents and no final newline, so this gives back the same bytes.
+export const SURF_SPOT_CATALOGUE_URL = "/data/surf-spots/cr-pacific.json";
+export const surfSpotCatalogueText = () => JSON.stringify(catalogue, null, 1);
+
+export const SURF_SPOTS: SurfSpot[] = catalogue.spots.map(({ id, name, area, province, lat, lng }) => ({ id, name, area, province, position: { lat, lng } }));
+
+// From this zoom on (the coast, where clip beaches get their own labels) the spots appear.
+export const SPOT_ZOOM = 6;
+// Markers closer than this, in pixels, are drawn as one count (a 44 px target each).
+export const SPOT_CLUSTER_DISTANCE = 48;
+
+export type SpotPoint = { id: string; x: number; y: number };
+export type SpotMarker = { kind: "spot"; id: string; x: number; y: number } | { kind: "cluster"; ids: string[]; x: number; y: number };
+
+// Groups the spots on screen: each joins the first group whose middle is near enough, in catalogue order,
+// so the same view always gives the same markers. Every spot is in exactly one marker.
+export function clusterSpots(points: SpotPoint[], distance = SPOT_CLUSTER_DISTANCE): SpotMarker[] {
+  const groups: { members: SpotPoint[]; x: number; y: number }[] = [];
+  for (const point of points) {
+    const near = groups.find((group) => Math.hypot(group.x - point.x, group.y - point.y) < distance);
+    if (!near) { groups.push({ members: [point], x: point.x, y: point.y }); continue; }
+    near.members.push(point);
+    near.x = near.members.reduce((sum, { x }) => sum + x, 0) / near.members.length;
+    near.y = near.members.reduce((sum, { y }) => sum + y, 0) / near.members.length;
+  }
+  return groups.map(({ members, x, y }) => members.length === 1
+    ? { kind: "spot", ...members[0] }
+    : { kind: "cluster", ids: members.map(({ id }) => id), x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 });
+}
