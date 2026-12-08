@@ -9,6 +9,8 @@ import { deliverObject } from "../src/lib/media/stream-delivery.ts";
 import { createTransferLimiter } from "../src/lib/media/transfer-limiter.ts";
 import { deleteMediaFlow } from "../src/lib/media/delete.ts";
 import { hideMediaFlow } from "../src/lib/media/hide.ts";
+import { definitelyNotCommitted, putAndRegister } from "../src/lib/db/objects.ts";
+import type { Db, DbError } from "../src/lib/db/types.ts";
 import {
   assertPrivateRoot, createObjectStore, ObjectExists, ObjectSizeMismatch, ObjectTooLarge, type ObjectStore,
 } from "../src/lib/storage/object-store.ts";
@@ -286,4 +288,99 @@ test("the media root must be private, owned by the service account and absolute"
     const typed: ObjectStore = createObjectStore(root);
     assert.equal(typeof typed.sweep, "function");
   } finally { done(); }
+});
+
+// HERO-18: the registry insert commits, then its answer is lost. A synthetic database stands in for
+// PostgreSQL: it records the row (the commit went through) and then reports the error a dropped
+// connection gives. The stored bytes must stay for the row that now points at them; only a
+// definite refusal removes them, and the sweep later settles anything left unregistered.
+function registry(answer: (id: string) => { commit: boolean; error: DbError | null }) {
+  const rows = new Set<string>();
+  const db: Db = {
+    rpc: () => { throw new Error("not used"); },
+    query: async (_text, params) => {
+      const id = String(params?.[0]);
+      const { commit, error } = answer(id);
+      if (commit) rows.add(id);
+      return error ? { data: null, error } : { data: [], error: null };
+    },
+  };
+  return { db, rows };
+}
+const upload = (store: ObjectStore, db: Db) => putAndRegister({
+  store, db, kind: "original", path: "owner/clip.mp4", owner: randomUUID(), contentType: "video/mp4",
+  body: bodyOf(DATA), maxBytes: 5000, expectedSize: DATA.length,
+});
+
+test("HERO-18: a lost answer after the registry commit keeps the stored file for its row", async () => {
+  const { root, store, done } = fixture();
+  try {
+    for (const error of [
+      { message: "Connection terminated unexpectedly" },
+      { code: "ECONNRESET", message: "read ECONNRESET" },
+      { code: "EPIPE", message: "write EPIPE" },
+      { code: "ABORT", message: "aborted" },
+      { code: "08006", message: "connection failure" },
+      { code: "57P01", message: "terminating connection due to administrator command" },
+      { code: "57014", message: "canceling statement due to user request" },
+      { code: "XX000", message: "internal error" },
+    ]) {
+      const { db, rows } = registry(() => ({ commit: true, error }));
+      const stored = await upload(store, db);
+      assert.equal(stored.ok, false, error.message);
+      assert.equal(!stored.ok && stored.reason, "failed", `${error.message}: answered as a temporary failure (502), not a refusal`);
+      const [id] = [...rows];
+      assert.ok(id, `${error.message}: the row committed`);
+      assert.deepEqual(await store.stat("original", id), { size: DATA.length }, `${error.message}: the bytes are still stored`);
+      // Reconciliation: once past the grace period, the sweep keeps a file whose row exists.
+      const old = new Date(Date.now() - 7_200_000);
+      utimesSync(join(root, "originals", id.slice(0, 2), id), old, old);
+      assert.equal(await store.sweep(async (kind, name) => kind === "original" && rows.has(name), 3_600_000), 0, error.message);
+      assert.deepEqual(await store.stat("original", id), { size: DATA.length }, `${error.message}: kept by the sweep`);
+      await store.remove("original", id);
+    }
+  } finally { done(); }
+});
+
+test("HERO-18: a lost answer when nothing committed leaves a file only the sweep removes", async () => {
+  const { root, store, done } = fixture();
+  try {
+    const { db, rows } = registry(() => ({ commit: false, error: { message: "Connection terminated unexpectedly" } }));
+    const stored = await upload(store, db);
+    assert.equal(!stored.ok && stored.reason, "failed");
+    assert.equal(rows.size, 0);
+    const files = everyFile(join(root, "originals"));
+    assert.equal(files.length, 1, "kept until reconciled");
+    const old = new Date(Date.now() - 7_200_000);
+    utimesSync(files[0], old, old);
+    assert.equal(await store.sweep(async (kind, name) => kind === "original" && rows.has(name), 3_600_000), 1);
+    assert.deepEqual(everyFile(join(root, "originals")), [], "no row accepted it, so the sweep removed it");
+  } finally { done(); }
+});
+
+test("HERO-18: a definite refusal still removes the stored file at once", async () => {
+  const { root, store, done } = fixture();
+  try {
+    for (const [code, reason] of [["23505", "exists"], ["53400", "quota"], ["42501", "refused"], ["P0001", "refused"], ["40001", "refused"]] as const) {
+      const { db, rows } = registry(() => ({ commit: false, error: { code, message: "refused by the database" } }));
+      const stored = await upload(store, db);
+      assert.equal(!stored.ok && stored.reason, reason, code);
+      assert.equal(rows.size, 0);
+      assert.deepEqual(everyFile(join(root, "originals")), [], `${code}: no bytes left behind`);
+    }
+    // A success registers and keeps the file.
+    const { db, rows } = registry(() => ({ commit: true, error: null }));
+    const stored = await upload(store, db);
+    assert.ok(stored.ok && rows.has(stored.id));
+    assert.deepEqual(await store.stat("original", stored.ok ? stored.id : ""), { size: DATA.length });
+  } finally { done(); }
+});
+
+test("HERO-18: only a PostgreSQL answer counts as a definite rollback", () => {
+  for (const code of ["23505", "53400", "42501", "P0001", "40001", "F0000", "HV000", "22P02"]) {
+    assert.equal(definitelyNotCommitted({ code, message: "" }), true, code);
+  }
+  for (const code of [undefined, "", "ABORT", "EPIPE", "EPERM", "ECONNRESET", "ETIMEDOUT", "08000", "08006", "08P01", "57P01", "57014", "58030", "XX000", "PGRST116"]) {
+    assert.equal(definitelyNotCommitted({ code, message: "" }), false, String(code));
+  }
 });
