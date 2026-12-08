@@ -355,4 +355,7 @@ body:has(> main > .coastal[data-guest]) > footer.site-footer {
   .coastal-navigation a { border-color: Canvas; }
   .coastal-navigation a[aria-current], .coastal-navigation .coastal-publish { border-color: LinkText; }
   .coastal-publish-disc { border-color: CanvasText; }
+  /* The icons set their own colour, which forced colours would keep (Coastal ink is 1.58:1 on a black Canvas), so
+     they take the menu links' system colour instead, like their labels. */
+  .coastal-navigation svg, .coastal-navigation a[aria-current] svg, .coastal-publish-disc svg { color: LinkText; }
 }

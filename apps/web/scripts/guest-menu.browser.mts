@@ -373,3 +373,62 @@ test("HERO-21: the menu's rendered Coastal colours keep readable contrast in eve
   }
   t.diagnostic(report.join("\n"));
 });
+
+// WCAG 1.4.11 in Windows-style forced colours (Chromium emulation, dark and light): the current tab's icon and the
+// Publish icon must follow the system colours like their labels, not keep the Coastal ink, which on a black Canvas is
+// 1.58:1. Measured on the drawn pixels: each icon is screenshotted and its strongest stroke pixel compared with the
+// most common pixel of the same crop (the surface behind it), so the result is what a person sees, not the CSS.
+test("HERO-21: in dark and light forced colours the current tab and Publish icons stay visible (3:1 drawn)", { timeout: 300_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  const report: string[] = [], failures: string[] = [];
+  for (const scheme of ["dark", "light"] as const) for (const locale of ["en", "es-CR"] as const) for (const width of [320, 820, 1280]) {
+    const page = await open(browser, locale, { width, height: 720 });
+    await page.emulateMedia({ forcedColors: "active", colorScheme: scheme });
+    for (const [path, current] of [["/gallery", "/gallery"], ["/map", "/map"]] as const) {
+      await visit(page, path);
+      const icons = await page.evaluate((current) => {
+        const nav = document.querySelector(".coastal-navigation")!;
+        const active = [...nav.querySelectorAll<HTMLAnchorElement>("a[aria-current]")]
+          .filter((a) => new URL(a.href).pathname === current);
+        const publish = nav.querySelector<HTMLAnchorElement>(".coastal-publish")!;
+        return [...active, publish].map((a) => {
+          const svg = [...a.querySelectorAll<SVGElement>("svg")].find((s) => s.getClientRects().length)!;
+          const b = svg.getBoundingClientRect();
+          return { name: a.innerText.trim(), label: getComputedStyle(a).color, stroke: getComputedStyle(svg.querySelector("path")!).stroke,
+            box: { x: Math.floor(b.left) - 1, y: Math.floor(b.top) - 1, width: Math.ceil(b.width) + 2, height: Math.ceil(b.height) + 2 } };
+        });
+      }, current);
+      assert.equal(icons.length, 2, `${path} ${width}px ${scheme} (${locale}): the current tab and Publish`);
+      for (const icon of icons) {
+        const png = (await page.screenshot({ clip: icon.box })).toString("base64");
+        const drawn = await page.evaluate(async (src) => {
+          const img = new Image(); img.src = `data:image/png;base64,${src}`; await img.decode();
+          const canvas = document.createElement("canvas"); canvas.width = img.width; canvas.height = img.height;
+          const ctx = canvas.getContext("2d", { willReadFrequently: true })!; ctx.drawImage(img, 0, 0);
+          const data = ctx.getImageData(0, 0, img.width, img.height).data;
+          const lum = (r: number, g: number, b: number) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
+            .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+          const counts = new Map<string, number>();
+          for (let i = 0; i < data.length; i += 4) { const k = `${data[i]},${data[i + 1]},${data[i + 2]}`; counts.set(k, (counts.get(k) ?? 0) + 1); }
+          const surface = [...counts].sort((a, b) => b[1] - a[1])[0][0].split(",").map(Number);
+          const ls = lum(surface[0], surface[1], surface[2]);
+          let best = 1, at = surface;
+          for (let i = 0; i < data.length; i += 4) {
+            const l = lum(data[i], data[i + 1], data[i + 2]);
+            const r = (Math.max(l, ls) + 0.05) / (Math.min(l, ls) + 0.05);
+            if (r > best) { best = r; at = [data[i], data[i + 1], data[i + 2]]; }
+          }
+          return { ratio: best, stroke: `rgb(${at.join(", ")})`, surface: `rgb(${surface.join(", ")})` };
+        }, png);
+        const where = `${path} ${width}px forced ${scheme} (${locale}): ${icon.name} icon`;
+        report.push(`${where} ${drawn.ratio.toFixed(2)}:1 drawn ${drawn.stroke} on ${drawn.surface}; CSS stroke ${icon.stroke}, label ${icon.label}`);
+        if (drawn.ratio < 3) failures.push(`${where} ${drawn.ratio.toFixed(2)}:1 < 3:1 (${drawn.stroke} on ${drawn.surface})`);
+        if (icon.stroke !== icon.label) failures.push(`${where} stroke ${icon.stroke} is not its label's system colour ${icon.label}`);
+      }
+    }
+    await page.context().close();
+  }
+  t.diagnostic(report.join("\n"));
+  assert.equal(report.length, 2 * 2 * 3 * 2 * 2, "every scheme, language, width, page and icon was measured");
+  assert.deepEqual(failures, [], `${failures.length} forced-colour icon failures`);
+});
