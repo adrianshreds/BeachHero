@@ -175,7 +175,7 @@ do_start() {
     fi
   fi
   case $u in
-    beachhero.service) touch $S/$u.active; jlog $u "Started beachhero.service";;
+    beachhero.service) touch $S/$u.active; app_proc; jlog $u "Started beachhero.service";;
     beachhero-media-expiry.service)
       # the lines media-expiry.mts prints, under one invocation id per run (systemd's INVOCATION_ID / _SYSTEMD_INVOCATION_ID)
       m=$(expiry_mode); inv=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -203,12 +203,26 @@ do_start() {
     *) jlog $u "Finished $u (synthetic oneshot)";;
   esac
 }
+app_proc() {   # a stand-in app process whose cwd is the release it was started from ($S/serve-from: one-shot wrong start directory)
+  local d; [ ! -f $S/beachhero.pid ] || kill "$(cat $S/beachhero.pid)" $(cat $S/beachhero.child 2>/dev/null) 2>/dev/null || true
+  d=$(readlink -f /opt/beachhero/current); [ ! -d "$d/apps/web" ] || d=$d/apps/web
+  if [ -e $S/serve-from ]; then d=$(cat $S/serve-from); rm -f $S/serve-from; fi
+  rm -f $S/beachhero.child
+  if [ -e $S/app-forks ]; then   # the main process forks the listener (as a server that serves from a child would)
+    (for f in /proc/$BASHPID/fd/*; do n=${f##*/}; [ "$n" -le 2 ] 2>/dev/null || eval "exec $n>&-"; done 2>/dev/null; cd "$d" && exec bash -c 'sleep 2147483647 & echo $! >/var/lib/fakesd/beachhero.child; wait') </dev/null >/dev/null 2>&1 &
+    echo $! >$S/beachhero.pid; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s $S/beachhero.child ] && break; sleep 0.1; done
+  else
+    (for f in /proc/$BASHPID/fd/*; do n=${f##*/}; [ "$n" -le 2 ] 2>/dev/null || eval "exec $n>&-"; done 2>/dev/null; cd "$d" && exec sleep 2147483647) </dev/null >/dev/null 2>&1 &
+    echo $! >$S/beachhero.pid
+  fi
+}
 do_stop() {
   local u=$1
   if ispg $u; then pgctl status >/dev/null 2>&1 && pgctl stop -m fast >/dev/null; return 0; fi
   if [ -e $S/before-stop-$u ]; then sh $S/before-stop-$u; rm -f $S/before-stop-$u; fi   # one-shot: another actor acts while this stop is in flight
   if fault stop $u; then echo "Failed to stop $u (injected fault)." >&2; return 1; fi
   rm -f $S/$u.active
+  if [ $u = beachhero.service ] && [ -f $S/beachhero.pid ]; then kill "$(cat $S/beachhero.pid)" $(cat $S/beachhero.child 2>/dev/null) 2>/dev/null || true; rm -f $S/beachhero.pid $S/beachhero.child; fi
   if [ -e $S/on-stop-$u ]; then sh $S/on-stop-$u; rm -f $S/on-stop-$u; fi   # one-shot: something else changes the host during this stop
   return 0
 }
@@ -257,7 +271,8 @@ case $verb in
   show)
     prop=""; for ((i = 0; i < ${#a[@]}; i++)); do [ "${a[i]}" != -p ] || prop=${a[i + 1]}; done
     u=$(norm "${a[${#a[@]}-1]}")
-    case $prop in DropInPaths) ls -1 "$U/$u.d/"*.conf 2>/dev/null | tr '\n' ' '; echo;;
+    case $prop in MainPID) if [ -e $S/$u.active ] && [ -f $S/${u%.service}.pid ]; then cat $S/${u%.service}.pid; else echo 0; fi;;
+      DropInPaths) ls -1 "$U/$u.d/"*.conf 2>/dev/null | tr '\n' ' '; echo;;
       LoadState) if fault show $u; then exit 1; elif [ -e $S/$u.masked ]; then echo masked; elif known $u; then echo loaded; else echo not-found; fi;;
       *) echo;; esac;;
   list-timers) echo "NEXT LEFT LAST PASSED UNIT ACTIVATES"; for x in "${a[@]}"; do echo "- - - - $x $([ -e $S/$x.active ] && echo active || echo inactive)"; done;;
@@ -290,10 +305,30 @@ key=""; for a; do case $a in "X-BeachHero-Ingress-Key: "*) key=${a#*: };; esac; 
 exp=$(sed -n 's/^BEACHHERO_INGRESS_KEY=//p' /etc/beachhero/ingress.env)
 [ -e /var/lib/fakesd/beachhero.service.active ] || { printf 000; exit 7; }
 [ ! -e /var/lib/fakesd/fail-health ] || { printf 500; exit 0; }
-# a broken release: health 500 while that release is current (rollback-health scope)
-[ ! -e /var/lib/fakesd/fail-health-at ] || [ "$(readlink -f /opt/beachhero/current)" != "$(cat /var/lib/fakesd/fail-health-at)" ] || { printf 500; exit 0; }
+# rollback-health scope: faults of the release the app process RUNS (its cwd), not of the link: health 500, a cut response (200 printed,
+# curl exit 18) or a stalled one (nothing until --max-time, exit 28; without --max-time it hangs)
+S=/var/lib/fakesd; srv=$(readlink -f /proc/$(cat $S/beachhero.pid 2>/dev/null)/cwd 2>/dev/null); srv=${srv%/apps/web}
+# (a fault file names one release, "any", or a glob such as /opt/beachhero/releases/hero16bbbbbbbb2-*)
+at() { local v; [ -e $S/$1 ] && v=$(cat $S/$1) && { [ "$v" = any ] || [[ "$srv" == $v ]]; }; }
+! at fail-health-at || { printf 500; exit 0; }
+! at health-cut-at || { printf 200; exit 18; }
+[ -n "$key" ] || ! at nokey-cut-at || { printf 403; exit 18; }
+if at health-hang-at; then mt=""; p=""; for a; do [ "$p" != --max-time ] || mt=$a; p=$a; done
+  if [ -n "$mt" ]; then sleep "$mt"; printf 000; exit 28; fi; sleep 3600; printf 000; exit 28; fi
 if [ -n "$key" ] && [ "$key" = "$exp" ]; then printf 200; else printf 403; fi
 CU
+cat >"$S/ss" <<'SS'
+#!/bin/bash
+# fake ss -Hltnp "sport = :PORT": the stand-in app process (or, with app-forks, its child) holds the port while beachhero.service is active.
+# Faults: listener-foreign (a pid that is not the app's, e.g. 1, holds the port), ss-noperm (a line without the process), ss-fail (ss exits 1).
+S=/var/lib/fakesd
+[ ! -e $S/ss-fail ] || exit 1
+[ ! -e $S/ss-noperm ] || { echo 'LISTEN 0 511 127.0.0.1:3000 0.0.0.0:*'; exit 0; }
+[ ! -e $S/listener-foreign ] || { echo "LISTEN 0 511 127.0.0.1:3000 0.0.0.0:* users:((\"stale-node\",pid=$(cat $S/listener-foreign),fd=21))"; exit 0; }
+[ -e $S/beachhero.service.active ] && [ -f $S/beachhero.pid ] || exit 0
+p=$(cat $S/beachhero.pid); [ ! -f $S/beachhero.child ] || p=$(cat $S/beachhero.child)
+echo "LISTEN 0 511 127.0.0.1:3000 0.0.0.0:* users:((\"next-server\",pid=$p,fd=19))"
+SS
 cat >"$S/sudo" <<'SU'
 #!/bin/bash
 u=root
@@ -363,14 +398,14 @@ mkart $H1; mkart $H2
 mkhost() {   # name
   C=$TAG-$1
   docker run -d --name "$C" --network none "$IMAGE" sleep infinity >/dev/null
-  for f in systemctl journalctl timedatectl curl sudo systemd-run pgbackrest; do docker cp "$S/$f" "$C:/usr/bin/$f"; done
+  for f in systemctl journalctl timedatectl curl ss sudo systemd-run pgbackrest; do docker cp "$S/$f" "$C:/usr/bin/$f"; done
   docker exec "$C" mkdir -p /root/runbook /root/live /root/art
   for f in lib.sh 50-backup.sh 60-deploy.sh restore-guard.sh media-expiry-mode.sh rollback.sh restore-drill.sh; do docker cp "$RB/$f" "$C:/root/runbook/$f"; done
   docker cp "$S/migrate.sh" "$C:/root/runbook/migrate.sh"
   for f in lib.sh 50-backup.sh restore-guard.sh restore-drill.sh; do docker cp "$LIVE/$f" "$C:/root/live/$f"; done
   for a in $H1 $H2; do docker cp "$W/$a.tar.gz" "$C:/root/art/$a.tar.gz"; done
-  hsh 'set -e; chown -R root:root /root/runbook /root/live /usr/bin/systemctl /usr/bin/journalctl /usr/bin/timedatectl /usr/bin/curl /usr/bin/sudo /usr/bin/systemd-run /usr/bin/pgbackrest
-    chmod 0755 /root/runbook/*.sh /root/live/*.sh /usr/bin/systemctl /usr/bin/journalctl /usr/bin/timedatectl /usr/bin/curl /usr/bin/sudo /usr/bin/systemd-run /usr/bin/pgbackrest
+  hsh 'set -e; chown -R root:root /root/runbook /root/live /usr/bin/systemctl /usr/bin/journalctl /usr/bin/timedatectl /usr/bin/curl /usr/bin/ss /usr/bin/sudo /usr/bin/systemd-run /usr/bin/pgbackrest
+    chmod 0755 /root/runbook/*.sh /root/live/*.sh /usr/bin/systemctl /usr/bin/journalctl /usr/bin/timedatectl /usr/bin/curl /usr/bin/ss /usr/bin/sudo /usr/bin/systemd-run /usr/bin/pgbackrest
     install -d -m 0755 /etc/cron.d /etc/beachhero /var/lib/beachhero /opt/beachhero/releases /etc/systemd/system /etc/postgresql/17/main/conf.d /var/lib/fakesd /var/log/fakejournal
     : >/var/log/rehearsal-seq.log; chmod 0666 /var/log/rehearsal-seq.log
     printf "BEACHHERO_INGRESS_KEY=synthetic-ingress-key-not-a-secret\n" >/etc/beachhero/ingress.env; chmod 0600 /etc/beachhero/ingress.env
@@ -832,7 +867,7 @@ rollback_health() {
 
   echo "== rh 2: 60-deploy automatic fallback, F does not come back"
   hsh 'touch /var/lib/fakesd/fail-health'
-  expect_rc "rh 2: candidate unhealthy (health 500) and F unhealthy after the fallback: ROLLBACK NOT HEALTHY, exit 2, no success line" 2 "ROLLBACK NOT HEALTHY: switched to $RELF .*the site is DOWN" dep $H1
+  expect_rc "rh 2: candidate unhealthy (health 500) and F unhealthy after the fallback: ROLLBACK NOT HEALTHY, exit 2, no success line" 2 "ROLLBACK NOT HEALTHY: switched to $RELF .*treat the site as DOWN" dep $H1
   grep -q "rolled back to $RELF and healthy" <<<"$LAST_OUT" && bad "rh 2: success line printed" || ok "rh 2: ... no 'healthy' success line"
   hsh 'rm -f /var/lib/fakesd/fail-health'
   expect_ok "rh 2: REPAIR as printed: rollback.sh F by name" "rolled back and healthy" rbh "$(basename "$RELF")"
@@ -843,20 +878,200 @@ rollback_health() {
   RELH=$(cur)
   check "rh 3: named fallback F still available after the candidate deploy (prune keeps current + 2)" bash -c "docker exec $C test -d $RELF"
   hsh "echo $RELF >/var/lib/fakesd/fail-health-at"
-  expect_rc "rh 3: rollback.sh F while F is broken (health 500 only on F): returns to the candidate and verifies it, exit 1" 1 "RETURNED: $RELH is current again and healthy" rbh "$(basename "$RELF")"
-  grep -q "ROLLBACK TARGET NOT HEALTHY: $RELF" <<<"$LAST_OUT" && ok "rh 3: ... names the unhealthy target" || bad "rh 3: target not named"
+  expect_rc "rh 3: rollback.sh F while F is broken (health 500 only on F): returns to the candidate and verifies it, exit 1" 1 "RETURNED: $RELH is current again, running and healthy" rbh "$(basename "$RELF")"
+  grep -q "ROLLBACK TARGET NOT VERIFIED: $RELF" <<<"$LAST_OUT" && ok "rh 3: ... names the unhealthy target" || bad "rh 3: target not named"
   paired "rh 3: ... candidate current, app paired" "$RELH"
   check "rh 3: ... app active" bash -c "docker exec $C systemctl is-active --quiet beachhero"
   hsh 'rm -f /var/lib/fakesd/fail-health-at'
 
   echo "== rh 4: explicit rollback.sh, target and return both unhealthy"
   hsh 'touch /var/lib/fakesd/fail-health'
-  expect_rc "rh 4: rollback.sh F with health 500 everywhere: ROLLBACK FAILED, exit 2" 2 "ROLLBACK FAILED: neither $RELF nor the previously current $RELH answered 200 .*current is $RELH" rbh "$(basename "$RELF")"
+  expect_rc "rh 4: rollback.sh F with health 500 everywhere: ROLLBACK FAILED, exit 2" 2 "ROLLBACK FAILED: neither $RELF nor the previously current $RELH was verified running and serving" rbh "$(basename "$RELF")"
   check "rh 4: ... current is the previously current release (not left on the failed target)" bash -c "[ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $RELH ]"
   hsh 'rm -f /var/lib/fakesd/fail-health'
   expect_ok "rh 4: REPAIR: rollback.sh F by name" "rolled back and healthy" rbh "$(basename "$RELF")"
   paired "rh 4: ... F current and paired (installed proof kept)" "$RELF"
   expect_refused "rh 4: rollback.sh to the pre-HERO-16 release stays refused" "does not carry the installed restore proof" rbh 4070f4f-20261101T000000
+
+  # ---- success contract (HERO-16 correction): link, restart outcome, running release, complete bounded probe. Stand-ins: the fake app
+  # process's cwd is the release it runs; /var/lib/fakesd/serve-from makes the next start run from another directory; health-cut-at and
+  # health-hang-at cut or stall the response of one release (or "any"); ln and mv shims refuse a switch of current to one release.
+  # the shim matches only what the command would make current (ln -sfn TARGET LINK: TARGET; mv -T SRC DST: what SRC names), never the
+  # destination it replaces, so it breaks exactly the intended switch (the fault file names a release or a glob)
+  hsh 'for t in ln mv; do printf "#!/bin/bash\nf=/var/lib/fakesd/fail-%s-to; a=(); for x in \"\$@\"; do case \$x in -*) ;; *) a+=(\"\$x\");; esac; done\nif [ -e \$f ] && [ \${#a[@]} -ge 1 ] && [[ \"\$(readlink -f \"\${a[0]}\" 2>/dev/null)\" == \$(cat \$f) ]]; then echo \"%s: cannot switch to \${a[0]}: Input/output error (injected fault)\" >&2; exit 1; fi\nexec /usr/bin/%s \"\$@\"\n" $t $t $t >/usr/local/bin/$t; chmod 0755 /usr/local/bin/$t; done'
+  running() { check "$1" bash -c "[ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $2 ] && p=\$(docker exec $C systemctl show -p MainPID --value beachhero) && [ \"\$(docker exec $C readlink -f /proc/\$p/cwd | sed 's|/apps/web\$||')\" = $2 ]"; }
+  nosuccess() { grep -qE "rolled back (to .* )?and healthy" <<<"$LAST_OUT" && bad "$1: success line printed" || ok "$1: ... no success line"; }
+  bounded() { local l=$1 t0 t; shift; t0=$(date +%s); "$@"; t=$(( $(date +%s) - t0 )); [ $t -le 90 ] && ok "$l: ... finished in ${t}s (bounded)" || bad "$l: took ${t}s"; }
+  rbt() { docker exec -i -e BH_HEALTH_TRIES=2 -e BH_HEALTH_TIMEOUT=3 "$C" timeout 120 /root/runbook/rollback.sh "$@"; }
+  dept() { docker exec -i -e BH_DEPLOY_APPROVED=yes-adrian-approved -e BH_MEDIA_EXPIRY_APPLY_APPROVED=yes-adrian-approved -e BH_HEALTH_TRIES=2 -e BH_HEALTH_TIMEOUT=3 "$C" timeout 300 /root/runbook/60-deploy.sh "/root/art/$1.tar.gz" "$(cat "$W/$1.sum")" "$1"; }
+  expect_ok "rc 0: healthy named control: rollback.sh <candidate> (rh 4 left F current)" "rolled back and healthy \(restart ok, running $RELH, complete HTTP 200\)" rbt "$(basename "$RELH")"
+  running "rc 0: ... candidate current, app process runs it" "$RELH"
+
+  echo "== rc 1: named target whose restart fails while the previous process still answers 200 (reviewer case)"
+  fault restart beachhero.service
+  expect_rc "rc 1: rollback.sh F, restart of F fails: not success; return to the candidate verified, exit 1" 1 "RETURNED: $RELH is current again, running and healthy" rbt "$(basename "$RELF")"
+  grep -qE "ROLLBACK TARGET NOT VERIFIED: $RELF" <<<"$LAST_OUT" && grep -qE "observed: restart failed; .*restart exit 1; app main process runs $RELH; last probe HTTP 200, curl exit 0" <<<"$LAST_OUT" \
+    && ok "rc 1: ... reports the observed state (restart exit 1, still running the candidate, which answers 200)" || bad "rc 1: observed state: $(grep observed <<<"$LAST_OUT" | head -1)"
+  nosuccess "rc 1"; running "rc 1: ... candidate current and running" "$RELH"
+
+  echo "== rc 2: named target, restart exits 0 but the app runs another release"
+  hsh "echo $RELH >/var/lib/fakesd/serve-from"
+  expect_rc "rc 2: rollback.sh F, app restarted from the candidate's tree: not success, return verified, exit 1" 1 "RETURNED: $RELH is current again" rbt "$(basename "$RELF")"
+  grep -qE "observed: another release is running; wanted $RELF; current -> $RELF; restart exit 0; app main process runs $RELH" <<<"$LAST_OUT" && ok "rc 2: ... names the release really running" || bad "rc 2: $(grep observed <<<"$LAST_OUT" | head -1)"
+  nosuccess "rc 2"; running "rc 2: ... candidate current and running" "$RELH"
+
+  echo "== rc 3: named target answers 200 with a cut response"
+  hsh "echo $RELF >/var/lib/fakesd/health-cut-at"
+  expect_rc "rc 3: rollback.sh F, F's response is cut (200 printed, curl exit 18): not success, return verified, exit 1" 1 "RETURNED: $RELH is current again" rbt "$(basename "$RELF")"
+  grep -qE "observed: health probe failed; wanted $RELF; .*app main process runs $RELF; last probe HTTP 200, curl exit 18" <<<"$LAST_OUT" && ok "rc 3: ... reports HTTP 200 with curl exit 18 as a failure" || bad "rc 3: $(grep observed <<<"$LAST_OUT" | head -1)"
+  nosuccess "rc 3"; running "rc 3: ... candidate current and running" "$RELH"; hsh 'rm -f /var/lib/fakesd/health-cut-at'
+
+  echo "== rc 4: named target accepts and stalls"
+  hsh "echo $RELF >/var/lib/fakesd/health-hang-at"
+  bounded "rc 4" expect_rc "rc 4: rollback.sh F, F stalls: each probe ends at --max-time, return verified, exit 1" 1 "RETURNED: $RELH is current again" rbt "$(basename "$RELF")"
+  grep -qE "observed: health probe failed; wanted $RELF; .*last probe HTTP 000, curl exit 28" <<<"$LAST_OUT" && ok "rc 4: ... reports the timeout (curl exit 28)" || bad "rc 4: $(grep observed <<<"$LAST_OUT" | head -1)"
+  running "rc 4: ... candidate current and running" "$RELH"
+
+  echo "== rc 5: return target also stalls: bounded, exit 2, lock released"
+  hsh 'echo any >/var/lib/fakesd/health-hang-at'
+  bounded "rc 5" expect_rc "rc 5: rollback.sh F, every release stalls: ROLLBACK FAILED, exit 2" 2 "ROLLBACK FAILED: neither $RELF nor the previously current $RELH was verified" rbt "$(basename "$RELF")"
+  grep -qE "return observed: health probe failed; wanted $RELH; current -> $RELH; restart exit 0; app main process runs $RELH; last probe HTTP 000, curl exit 28" <<<"$LAST_OUT" && ok "rc 5: ... reports the observed return state" || bad "rc 5: $(grep observed <<<"$LAST_OUT" | tail -1)"
+  hsh 'rm -f /var/lib/fakesd/health-hang-at'
+  check "rc 5: ... maintenance lock released (flock -n succeeds)" docker exec $C flock -n /run/beachhero-maintenance.lock true
+
+  echo "== rc 6: named target, link switch fails (ln, then mv)"
+  for t in ln mv; do
+    hsh "echo $RELF >/var/lib/fakesd/fail-$t-to"
+    expect_rc "rc 6 $t: rollback.sh F, $t of current fails: nothing restarted on F, return verified, exit 1" 1 "RETURNED: $RELH is current again" rbt "$(basename "$RELF")"
+    grep -qE "observed: link switch failed; wanted $RELF; current -> $RELH; restart exit not-run" <<<"$LAST_OUT" && ok "rc 6 $t: ... reports the failed switch and the real current link" || bad "rc 6 $t: $(grep observed <<<"$LAST_OUT" | head -1)"
+    nosuccess "rc 6 $t"; hsh "rm -f /var/lib/fakesd/fail-$t-to"; running "rc 6 $t: ... candidate current and running" "$RELH"
+  done
+
+  echo "== rc 7: return switch fails after an unhealthy target: reports where current really is"
+  hsh "echo $RELF >/var/lib/fakesd/fail-health-at; echo $RELH >/var/lib/fakesd/fail-mv-to"
+  expect_rc "rc 7: rollback.sh F, F unhealthy and the return mv fails: ROLLBACK FAILED, exit 2" 2 "ROLLBACK FAILED: neither $RELF nor the previously current $RELH" rbt "$(basename "$RELF")"
+  grep -qE "return observed: link switch failed; wanted $RELH; current -> $RELF;" <<<"$LAST_OUT" && ok "rc 7: ... says current is still $RELF (not the candidate)" || bad "rc 7: $(grep observed <<<"$LAST_OUT" | tail -1)"
+  hsh 'rm -f /var/lib/fakesd/fail-health-at /var/lib/fakesd/fail-mv-to'
+  expect_ok "rc 7: REPAIR: rollback.sh <candidate> by name" "rolled back and healthy \(restart ok, running $RELH, complete HTTP 200\)" rbt "$(basename "$RELH")"
+  running "rc 7: ... candidate current and running" "$RELH"
+
+  echo "== rc 8: healthy named control"
+  expect_ok "rc 8: rollback.sh F healthy: verified success, exit 0" "rolled back and healthy \(restart ok, running $RELF, complete HTTP 200\)" rbt "$(basename "$RELF")"
+  paired "rc 8: ... F current and paired" "$RELF"; running "rc 8: ... F running" "$RELF"
+  expect_ok "rc 8: back to the candidate (healthy control)" "rolled back and healthy" rbt "$(basename "$RELH")"
+
+  echo "== rc 9: automatic fallback: restart of the fallback fails while the old process still serves"
+  hsh 'echo always >/var/lib/fakesd/fail-restart-beachhero.service'
+  expect_rc "rc 9: deploy, candidate and fallback restarts fail: ROLLBACK NOT HEALTHY, exit 2" 2 "ROLLBACK NOT HEALTHY: switched to $RELH but it is not verified" dept $H2
+  grep -qE "observed: restart failed; wanted $RELH; current -> $RELH; restart exit 1" <<<"$LAST_OUT" && ok "rc 9: ... reports restart exit 1" || bad "rc 9: $(grep observed <<<"$LAST_OUT" | head -1)"
+  nosuccess "rc 9"; nofault restart beachhero.service
+  expect_ok "rc 9: REPAIR: rollback.sh <candidate> by name" "rolled back and healthy" rbt "$(basename "$RELH")"
+
+  echo "== rc 10: automatic fallback starts another release"
+  fault restart beachhero.service; hsh "echo $RELF >/var/lib/fakesd/serve-from"
+  expect_rc "rc 10: deploy, candidate restart fails, fallback starts from F's tree: exit 2" 2 "ROLLBACK NOT HEALTHY: switched to $RELH" dept $H2
+  grep -qE "observed: another release is running; wanted $RELH; current -> $RELH; restart exit 0; app main process runs $RELF" <<<"$LAST_OUT" && ok "rc 10: ... names the release really running" || bad "rc 10: $(grep observed <<<"$LAST_OUT" | head -1)"
+  nosuccess "rc 10"; expect_ok "rc 10: REPAIR: rollback.sh <candidate>" "rolled back and healthy" rbt "$(basename "$RELH")"
+
+  echo "== rc 11: automatic fallback, fallback cut and stalled (bounded)"
+  for m in cut hang; do
+    fault restart beachhero.service; hsh "echo $RELH >/var/lib/fakesd/health-$m-at"
+    bounded "rc 11 $m" expect_rc "rc 11 $m: deploy, candidate restart fails, fallback response $m: exit 2" 2 "ROLLBACK NOT HEALTHY: switched to $RELH" dept $H2
+    grep -qE "observed: health probe failed; wanted $RELH; .*curl exit (18|28)" <<<"$LAST_OUT" && ok "rc 11 $m: ... curl failure reported" || bad "rc 11 $m: $(grep observed <<<"$LAST_OUT" | head -1)"
+    nosuccess "rc 11 $m"; hsh "rm -f /var/lib/fakesd/health-$m-at"
+    expect_ok "rc 11 $m: REPAIR: rollback.sh <candidate>" "rolled back and healthy" rbt "$(basename "$RELH")"
+  done
+
+  echo "== rc 12: automatic fallback, switch back fails"
+  fault restart beachhero.service; hsh "echo $RELH >/var/lib/fakesd/fail-mv-to"
+  expect_rc "rc 12: deploy, candidate restart fails, mv back fails: ROLLBACK NOT DONE, exit 2, proof untouched" 2 "ROLLBACK NOT DONE: the switch back to $RELH failed; nothing was restarted" dept $H2
+  grep -qE "observed: link switch failed; wanted $RELH; current -> /opt/beachhero/releases/$H2" <<<"$LAST_OUT" && ok "rc 12: ... says current is the candidate" || bad "rc 12: $(grep observed <<<"$LAST_OUT" | head -1)"
+  hsh 'rm -f /var/lib/fakesd/fail-mv-to'
+  expect_ok "rc 12: REPAIR: rollback.sh <previous> by name" "rolled back and healthy" rbt "$(basename "$RELH")"
+  running "rc 12: ... previous current and running" "$RELH"
+
+  echo "== rc 13: automatic fallback healthy control"
+  fault restart beachhero.service
+  expect_rc "rc 13: deploy, candidate restart fails, fallback verified: exit 1" 1 "rolled back to $RELH and healthy \(restart ok, running $RELH, complete HTTP 200\)" dept $H2
+  paired "rc 13: ... previous current and paired" "$RELH"; running "rc 13: ... previous running" "$RELH"
+
+  obs() { grep -m1 "observed" <<<"$LAST_OUT" || echo "(no observed line)"; }
+  echo "== rc 14: a foreign process holds the port and answers 200 (stale listener)"
+  hsh 'echo 1 >/var/lib/fakesd/listener-foreign'
+  expect_rc "rc 14: rollback.sh F while pid 1 holds the port: neither verified, exit 2" 2 "ROLLBACK FAILED: neither $RELF nor the previously current $RELH was verified" rbt "$(basename "$RELF")"
+  grep -qE "observed: port 3000 is not held by the app; wanted $RELF; .*app main process runs $RELF; last probe HTTP none, curl exit none; port 3000 listener foreign pid 1 \(" <<<"$LAST_OUT" \
+    && ok "rc 14: ... the 200 of a foreign listener is never probed or accepted; the foreign pid is named" || bad "rc 14: $(obs)"
+  nosuccess "rc 14"; hsh 'rm -f /var/lib/fakesd/listener-foreign'
+  expect_ok "rc 14: REPAIR: rollback.sh <candidate>" "rolled back and healthy \(restart ok, running $RELH, complete HTTP 200\)" rbt "$(basename "$RELH")"
+
+  echo "== rc 15: the listener cannot be identified (ss shows no process, ss fails)"
+  for m in ss-noperm ss-fail; do
+    hsh "touch /var/lib/fakesd/$m"
+    expect_rc "rc 15 $m: rollback.sh F: not verified, exit 2" 2 "ROLLBACK FAILED: neither $RELF" rbt "$(basename "$RELF")"
+    grep -qE "observed: port 3000 is not held by the app; wanted $RELF; .*port 3000 listener unreadable" <<<"$LAST_OUT" && ok "rc 15 $m: ... unreadable listener is a failure" || bad "rc 15 $m: $(obs)"
+    hsh "rm -f /var/lib/fakesd/$m"
+    expect_ok "rc 15 $m: REPAIR: rollback.sh <candidate>" "rolled back and healthy" rbt "$(basename "$RELH")"
+  done
+
+  echo "== rc 16: healthy control, the main process serves from a child (listener is a descendant)"
+  hsh 'touch /var/lib/fakesd/app-forks'
+  expect_ok "rc 16: rollback.sh F with a forking app: verified" "rolled back and healthy \(restart ok, running $RELF, complete HTTP 200\)" rbt "$(basename "$RELF")"
+  check "rc 16: ... the listener pid is the child, not MainPID" bash -c "[ \"\$(docker exec $C cat /var/lib/fakesd/beachhero.child)\" != \"\$(docker exec $C systemctl show -p MainPID --value beachhero)\" ]"
+  expect_ok "rc 16: back to the candidate (forking app)" "rolled back and healthy \(restart ok, running $RELH" rbt "$(basename "$RELH")"
+  hsh 'rm -f /var/lib/fakesd/app-forks'
+
+  # ---- the forward switch of 60-deploy.sh under the same contract (the new release of $H2 is unknown until the deploy: faults use a glob)
+  NEW="/opt/beachhero/releases/$H2-*"
+  echo "== dp 1: deploy restarts but the app runs another release"
+  hsh "echo $RELF >/var/lib/fakesd/serve-from"
+  expect_rc "dp 1: deploy $H2, the app starts from F's tree: not deployed, fallback to the candidate verified, exit 1" 1 "rolled back to $RELH and healthy" dept $H2
+  grep -qE "FAILED: app health check: /opt/beachhero/releases/$H2-[0-9T]+ is not verified running and serving \(observed: another release is running; .*app main process runs $RELF" <<<"$LAST_OUT" \
+    && ok "dp 1: ... names the release really running" || bad "dp 1: $(obs)"
+  grep -q "deployed and healthy" <<<"$LAST_OUT" && bad "dp 1: deploy claimed success" || ok "dp 1: ... no deploy success line"
+  running "dp 1: ... candidate current and running" "$RELH"
+
+  echo "== dp 2: deploy, the new release answers 200 with a cut response"
+  hsh "echo '$NEW' >/var/lib/fakesd/health-cut-at"
+  expect_rc "dp 2: deploy $H2, cut response: fallback verified, exit 1" 1 "rolled back to $RELH and healthy" dept $H2
+  grep -qE "FAILED: app health check: .*observed: health probe failed; .*last probe HTTP 200, curl exit 18" <<<"$LAST_OUT" && ok "dp 2: ... 200 with curl exit 18 is a failure" || bad "dp 2: $(obs)"
+  hsh 'rm -f /var/lib/fakesd/health-cut-at'; running "dp 2: ... candidate current and running" "$RELH"
+
+  echo "== dp 3: deploy, the new release accepts and stalls"
+  hsh "echo '$NEW' >/var/lib/fakesd/health-hang-at"
+  bounded "dp 3" expect_rc "dp 3: deploy $H2, stalled response: each probe bounded, fallback verified, exit 1" 1 "rolled back to $RELH and healthy" dept $H2
+  grep -qE "FAILED: app health check: .*last probe HTTP 000, curl exit 28" <<<"$LAST_OUT" && ok "dp 3: ... timeout reported (curl exit 28)" || bad "dp 3: $(obs)"
+  hsh 'rm -f /var/lib/fakesd/health-hang-at'; running "dp 3: ... candidate current and running" "$RELH"
+
+  echo "== dp 4: deploy, the switch of current to the new release fails"
+  hsh "echo '$NEW' >/var/lib/fakesd/fail-mv-to"
+  expect_rc "dp 4: deploy $H2, mv of current fails: never started, previous verified, exit 1" 1 "rolled back to $RELH and healthy" dept $H2
+  grep -qE "FAILED: the switch of current to /opt/beachhero/releases/$H2-[0-9T]+ failed; .* was never started \(observed: link switch failed; .*current -> $RELH; restart exit not-run" <<<"$LAST_OUT" \
+    && ok "dp 4: ... reports the failed switch and the real current link (previously a silent set -e exit)" || bad "dp 4: $(obs)"
+  hsh 'rm -f /var/lib/fakesd/fail-mv-to'; running "dp 4: ... candidate current and running" "$RELH"
+
+  echo "== dp 5: deploy, a foreign process holds the port"
+  hsh 'echo 1 >/var/lib/fakesd/listener-foreign'
+  expect_rc "dp 5: deploy $H2 while pid 1 holds the port: not deployed; the fallback is not verified either, exit 2" 2 "ROLLBACK NOT HEALTHY: switched to $RELH" dept $H2
+  grep -qE "FAILED: app health check: .*port 3000 listener foreign pid 1" <<<"$LAST_OUT" && ok "dp 5: ... foreign listener named" || bad "dp 5: $(obs)"
+  grep -q "deployed and healthy" <<<"$LAST_OUT" && bad "dp 5: deploy claimed success" || ok "dp 5: ... no deploy success line"
+  hsh 'rm -f /var/lib/fakesd/listener-foreign'
+  expect_ok "dp 5: REPAIR: rollback.sh <candidate>" "rolled back and healthy" rbt "$(basename "$RELH")"
+
+  echo "== dp 6: deploy, the keyless 403 check is cut"
+  hsh "echo '$NEW' >/var/lib/fakesd/nokey-cut-at"
+  expect_rc "dp 6: deploy $H2, the 403 without the key is cut: rolled back, exit 1" 1 "rolled back to $RELH and healthy" dept $H2
+  grep -qE "FAILED: app answered 403 \(curl exit 18\) without the ingress key \(expected a complete 403\)" <<<"$LAST_OUT" && ok "dp 6: ... an incomplete 403 is a failure" || bad "dp 6: $(grep -m1 'without the ingress key' <<<"$LAST_OUT")"
+  hsh 'rm -f /var/lib/fakesd/nokey-cut-at'
+
+  echo "== dp 7: healthy deploy control (forking app)"
+  hsh "touch $RELF $RELH /var/lib/fakesd/app-forks"   # keep F and the candidate the two newest others, so the prune of a good deploy keeps them
+  expect_ok "dp 7: deploy $H2 healthy: verified" "deployed and healthy: $H2" dept $H2
+  grep -qE "app verified: restart ok, running /opt/beachhero/releases/$H2-[0-9T]+, port 3000 held by it, complete HTTP 200" <<<"$LAST_OUT" && ok "dp 7: ... the deploy names the verified release" || bad "dp 7: $(grep -m1 'app verified' <<<"$LAST_OUT")"
+  running "dp 7: ... new release current and running" "$(cur)"; hsh 'rm -f /var/lib/fakesd/app-forks'
+  check "dp 7: ... F and the candidate survive the prune" docker exec $C test -d "$RELF" -a -d "$RELH"
+
+  # rh 5 starts from F serving (the cases above end on another release)
+  expect_ok "rh 5 setup: rollback.sh F by name" "rolled back and healthy \(restart ok, running $RELF, complete HTTP 200\)" rbt "$(basename "$RELF")"
 
   echo "== rh 5: migrate failure after the guard install while F serves"
   hsh 'cp /root/runbook/migrate.sh /root/migrate.ok; printf "#!/usr/bin/env bash\n. \"\$(dirname \"\$0\")/lib.sh\"; need_root; maint_lock\necho \"migrate \$1 (lab fault: failing)\" >>/var/log/rehearsal-seq.log\necho \"migration 20261212110000 failed (lab fault)\" >&2; exit 1\n" >/root/runbook/migrate.sh; chmod 0755 /root/runbook/migrate.sh'

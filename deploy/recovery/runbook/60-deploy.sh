@@ -192,7 +192,14 @@ PREV=$(readlink -f $BH_HOME/current 2>/dev/null || true); [ -d "$PREV" ] && [ "$
 rollback() {
   echo "FAILED: $1"
   if [ -n "$PREV" ] && [ -d "$PREV" ]; then
-    ln -sfn "$PREV" $BH_HOME/current
+    # the fallback is reported done only under the rollback success contract in lib.sh (link, restart, running release, complete 200)
+    if ! link_release "$PREV"; then
+      echo "ROLLBACK NOT DONE: the switch back to $PREV failed; nothing was restarted and the installed proof and hooks are unchanged (still those of $SHA)"
+      echo "  $(switch_state)"
+      echo "  Next: check $BH_HOME (disk, permissions), then ./rollback.sh $(basename "$PREV") (it verifies and returns if unhealthy), or rerun 60-deploy.sh with a known-good paired release"
+      [ -e /etc/systemd/system/beachhero-alert@.service ] && systemctl start beachhero-alert@deploy.service 2>&1 | tail -2 || true
+      exit 2
+    fi
     # keep the installed guard paired with the release in place (restore-proof.sh release requires them byte-identical)
     if [ -f "$PREV/deploy/recovery/restore-proof.sh" ]; then install -m0755 -o root -g root "$PREV/deploy/recovery/restore-proof.sh" $BH_PROOF
     else
@@ -201,12 +208,11 @@ rollback() {
       echo "WARNING: $PREV predates HERO-16 (no restore proof): $BH_PROOF and the hooks stay those of $SHA, and restore-guard.sh on refuses (before stopping anything) until the pair is repaired:"
       echo "  deploy a HERO-16 release with 60-deploy.sh, or ./rollback.sh $(basename "$REL") once that release is usable"
     fi
-    systemctl restart beachhero || true
-    # a fallback is reported only once the release it switched to answers 200 (same check as the deploy's own health check)
-    if app_healthy; then echo "rolled back to $PREV and healthy"
+    if start_release; then echo "rolled back to $PREV and healthy (restart ok, running $SW_SERVING, complete HTTP 200)"
     else
       journalctl -u beachhero -n 30 --no-pager || true
-      echo "ROLLBACK NOT HEALTHY: switched to $PREV but it did not answer 200 (last code $HEALTH_LAST); the site is DOWN. Nothing else was changed."
+      echo "ROLLBACK NOT HEALTHY: switched to $PREV but it is not verified running and serving; treat the site as DOWN. Nothing else was changed."
+      echo "  $(switch_state)"
       echo "  Next: ./rollback.sh <name of a release that carries $BH_PROOF> (it health-checks and returns if unhealthy), or rerun 60-deploy.sh with a known-good paired release"
       [ -e /etc/systemd/system/beachhero-alert@.service ] && systemctl start beachhero-alert@deploy.service 2>&1 | tail -2 || true
       exit 2
@@ -302,19 +308,18 @@ for u in beachhero beachhero-media-sweep beachhero-draft-expiry beachhero-media-
     || { echo "FAILED: restore-guard hook of $u is not the expected one (nothing switched)"; exit 1; }
   systemctl show -p DropInPaths --value $u.service | grep -q "/etc/systemd/system/$u.service.d/restore-guard.conf" || { echo "FAILED: systemd has not loaded the restore-guard hook of $u (nothing switched)"; exit 1; }
 done
-ln -sfn $REL $BH_HOME/current.new && mv -T $BH_HOME/current.new $BH_HOME/current
-systemctl restart beachhero || rollback "beachhero.service did not start"
-
-# health check with the headers the proxy would set (proxy.ts answers 403 without a valid ingress key and client IP)
-KEY=$(sed -n 's/^BEACHHERO_INGRESS_KEY=//p' $BH_ETC/ingress.env)
-ok=0
-for i in $(seq 1 40); do
-  code=$(curl -s -o /dev/null -w '%{http_code}' -H "X-BeachHero-Ingress-Key: $KEY" -H "X-BeachHero-Client-IP: 127.0.0.1" -H "Host: $BH_DOMAIN" http://127.0.0.1:$BH_PORT/ || true)
-  [ "$code" = 200 ] && { ok=1; break; }; sleep 2
-done
-[ $ok = 1 ] || rollback "app health check did not return 200 (last code $code)"
-nocode=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $BH_DOMAIN" http://127.0.0.1:$BH_PORT/ || true)
-[ "$nocode" = 403 ] || rollback "app answered $nocode without the ingress key (expected 403)"
+# The switch and the health of THIS release under the release success contract (lib.sh): the link really names it, the restart exits 0,
+# the app's main process runs it and holds the port, and a complete bounded probe as the proxy asks answers 200 (at most BH_HEALTH_TRIES,
+# default 40, rounds). Anything less rolls back, and the message carries what was observed (switch_state).
+link_release "$REL" || rollback "the switch of current to $REL failed; $REL was never started ($(switch_state))"
+if ! start_release "${BH_HEALTH_TRIES:-40}"; then
+  case $SW_STEP in "restart failed") rollback "beachhero.service did not start ($(switch_state))";;
+    *) rollback "app health check: $REL is not verified running and serving ($(switch_state))";; esac
+fi
+echo "app verified: restart ok, running $SW_SERVING, port $BH_PORT held by it, complete HTTP 200"
+# without the ingress key the app must refuse: a complete, bounded 403 (proxy.ts)
+health_probe nokey
+[ "$HEALTH_CURL" = 0 ] && [ "$HEALTH_LAST" = 403 ] || rollback "app answered $HEALTH_LAST (curl exit $HEALTH_CURL) without the ingress key (expected a complete 403)"
 
 # the publication sandbox must work under the SAME hardening as the service (a directive such as ProtectKernelTunables breaks bwrap's /proc mount)
 PROPS=$(sed -n '/^\[Service\]/,/^\[Install\]/p' /etc/systemd/system/beachhero.service | grep -E '^(NoNewPrivileges|Protect[A-Za-z]+|Private[A-Za-z]+|LockPersonality|MemoryMax|TasksMax|UMask|ReadWritePaths|LimitNOFILE)=' | sed 's/^/-p /' | tr '\n' ' ')

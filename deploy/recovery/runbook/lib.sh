@@ -12,15 +12,70 @@ BH_PORT=${BH_PORT:-3000}
 BH_DB=${BH_DB:-beachhero}
 need_root() { [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }; }
 log() { printf '\n== %s\n' "$*"; }
-# App health as the proxy would ask (proxy.ts answers 403 without a valid ingress key and client IP): 200 within BH_HEALTH_TRIES x 2 s (default 30).
-# Returns 0 when healthy; otherwise 1 with the last HTTP code in HEALTH_LAST. Used by every rollback before it reports success.
-app_healthy() {
-  local key i; key=$(sed -n 's/^BEACHHERO_INGRESS_KEY=//p' $BH_ETC/ingress.env 2>/dev/null); HEALTH_LAST=none
-  for i in $(seq 1 "${BH_HEALTH_TRIES:-30}"); do
-    HEALTH_LAST=$(curl -s -o /dev/null -w '%{http_code}' -H "X-BeachHero-Ingress-Key: $key" -H 'X-BeachHero-Client-IP: 127.0.0.1' -H "Host: $BH_DOMAIN" http://127.0.0.1:$BH_PORT/ || true)
-    [ "$HEALTH_LAST" = 200 ] && return 0; [ "$i" = "${BH_HEALTH_TRIES:-30}" ] || sleep 2
+# Release success contract (the forward switch of 60-deploy.sh, its automatic fallback, rollback.sh's target and its return). A release
+# is reported running and healthy only when ALL of these were observed for the release wanted:
+#   1. link_release: the switch of $BH_HOME/current succeeded and current resolves to exactly that release;
+#   2. start_release: systemctl restart beachhero exited 0;
+#   3. the app's running main process (systemd MainPID) was started from that release: its working directory (WorkingDirectory=
+#      $BH_HOME/current/apps/web, resolved by the kernel at start) names the release it really runs, even after the link moves;
+#   4. every listener on $BH_PORT is that main process or one of its children (ss -ltnp, as root), so a stale or foreign process that
+#      still holds the port cannot answer for it;
+#   5. a complete HTTP probe as the proxy asks (proxy.ts answers 403 without a valid ingress key and client IP): curl exits 0 (a cut or
+#      stalled response is a failure, whatever status code it printed) and the status is 200. Every probe is bounded (BH_HEALTH_TIMEOUT s,
+#      default 5) and so is the wait: at most BH_HEALTH_TRIES rounds 2 s apart (default 30 for a rollback, 40 for a deploy), then it gives up.
+# A failed step is not followed by the next one (a link that did not switch is not restarted). switch_state prints what was observed.
+link_release() {   # <release dir>
+  SW_WANT=$(readlink -f "$1"); SW_STEP=link; SW_RESTART=not-run; SW_SERVING=not-checked; SW_PID=""; SW_LISTENER=not-checked; HEALTH_LAST=none; HEALTH_CURL=none
+  if ! { ln -sfn "$SW_WANT" $BH_HOME/current.new && mv -T $BH_HOME/current.new $BH_HOME/current; }; then
+    rm -f $BH_HOME/current.new 2>/dev/null || true; SW_STEP="link switch failed"; return 1
+  fi
+  [ "$(readlink -f $BH_HOME/current)" = "$SW_WANT" ] || { SW_STEP="link does not name the release after the switch"; return 1; }
+}
+serving_check() {   # SW_PID: the app's main process; SW_SERVING: the release it runs from, or none/unreadable
+  local d; SW_PID=$(systemctl show -p MainPID --value beachhero 2>/dev/null || true)
+  case $SW_PID in ''|0|*[!0-9]*) SW_PID=""; SW_SERVING=none; return 0;; esac
+  if d=$(readlink -f /proc/$SW_PID/cwd 2>/dev/null) && [ -n "$d" ]; then SW_SERVING=${d%/apps/web}; else SW_SERVING=unreadable; fi
+}
+listener_state() {   # <main pid>: "app" when every listener on $BH_PORT is that process or a descendant; else none, unreadable or foreign pid N (name)
+  local out pids p q n
+  out=$(ss -Hltnp "sport = :$BH_PORT" 2>/dev/null) || { echo unreadable; return 0; }
+  pids=$(grep -oE 'pid=[0-9]+' <<<"$out" | cut -d= -f2 | sort -u || true)
+  if [ -z "$pids" ]; then [ -z "$out" ] && echo none || echo unreadable; return 0; fi
+  for p in $pids; do
+    q=$p; n=0
+    while [ "$q" != "$1" ] && [ "$q" -gt 1 ] 2>/dev/null && [ $n -lt 32 ]; do q=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$q/status 2>/dev/null || true); n=$((n + 1)); done
+    [ "$q" = "$1" ] || { echo "foreign pid $p ($(cat /proc/$p/comm 2>/dev/null || echo gone))"; return 0; }
+  done
+  echo app
+}
+health_probe() {   # [nokey]: one complete, bounded probe: HEALTH_LAST = status code printed, HEALTH_CURL = curl exit
+  local key h=(-H 'X-BeachHero-Client-IP: 127.0.0.1'); HEALTH_CURL=0
+  if [ "${1:-}" = nokey ]; then h=(); else key=$(sed -n 's/^BEACHHERO_INGRESS_KEY=//p' $BH_ETC/ingress.env 2>/dev/null || true); h+=(-H "X-BeachHero-Ingress-Key: $key"); fi
+  HEALTH_LAST=$(curl -s -o /dev/null --connect-timeout "${BH_HEALTH_TIMEOUT:-5}" --max-time "${BH_HEALTH_TIMEOUT:-5}" -w '%{http_code}' \
+    "${h[@]}" -H "Host: $BH_DOMAIN" http://127.0.0.1:$BH_PORT/) || HEALTH_CURL=$?
+}
+start_release() {   # [rounds]: restart the app and verify it runs and serves $SW_WANT (set by link_release)
+  local i n=${1:-${BH_HEALTH_TRIES:-30}}
+  [[ $n =~ ^[0-9]{1,3}$ ]] && [ "$n" -ge 1 ] || n=30
+  SW_STEP=restart; if systemctl restart beachhero; then SW_RESTART=0; else SW_RESTART=$?; fi
+  if [ "$SW_RESTART" != 0 ]; then serving_check; [ -z "$SW_PID" ] || SW_LISTENER=$(listener_state "$SW_PID"); health_probe; SW_STEP="restart failed"; return 1; fi
+  for i in $(seq 1 "$n"); do
+    serving_check; SW_LISTENER=not-checked; HEALTH_LAST=none; HEALTH_CURL=none
+    if [ "$SW_SERVING" != "$SW_WANT" ]; then SW_STEP="another release is running"
+    else
+      SW_LISTENER=$(listener_state "$SW_PID")
+      if [ "$SW_LISTENER" != app ]; then SW_STEP="port $BH_PORT is not held by the app"
+      else
+        health_probe; [ "$HEALTH_CURL" = 0 ] && [ "$HEALTH_LAST" = 200 ] && { SW_STEP=verified; return 0; }
+        SW_STEP="health probe failed"
+      fi
+    fi
+    [ "$i" = "$n" ] || sleep 2
   done
   return 1
+}
+switch_state() {   # one line: what was observed for the release last wanted
+  echo "observed: $SW_STEP; wanted $SW_WANT; current -> $(readlink -f $BH_HOME/current 2>/dev/null || echo missing); restart exit $SW_RESTART; app main process runs ${SW_SERVING}; last probe HTTP $HEALTH_LAST, curl exit $HEALTH_CURL; port $BH_PORT listener ${SW_LISTENER:-not-checked}"
 }
 
 # HERO-16 recovery interlock. Fixed paths, never taken from the environment (the HERO-16 rehearsal replaces only this block).
