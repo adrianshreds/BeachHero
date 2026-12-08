@@ -12,11 +12,13 @@ export type FakeMapsState = {
   fits: { bounds: { north: number; south: number; east: number; west: number }; padding: unknown }[];
   pans: { lat: number; lng: number }[];
   zooms: number[];
+  cameras: { center: { lat: number; lng: number }; zoom: number }[];
+  setOptions: Record<string, unknown>[];
   overlays: number;
 };
 
 const SCRIPT = `
-  window.__maps = { options: [], fits: [], pans: [], zooms: [], overlays: 0 };
+  window.__maps = { options: [], fits: [], pans: [], zooms: [], cameras: [], setOptions: [], overlays: 0 };
   class FakeOverlay {
     setMap(map) {
       if (this.map) { this.map.overlays.delete(this); this.onRemove(); window.__maps.overlays--; }
@@ -35,6 +37,14 @@ const SCRIPT = `
       this.center = options.center;
       window.__maps.options.push(options);
       const inner = document.createElement("div"); inner.className = "gm-style"; element.append(inner);
+      // Tests drag the picture as a visitor's finger would (the fake has no gestures of its own).
+      Object.defineProperty(window, "__fakeMap", { value: this, configurable: true });
+    }
+    dragBy(dx, dy) {
+      const { w, h } = this.size();
+      this.centerAt(this.center, -dx, -dy);
+      this.redraw();
+      return { w, h };
     }
     size() { return { w: this.element.clientWidth || 1, h: this.element.clientHeight || 1 }; }
     fitBounds(bounds, padding) {
@@ -58,6 +68,15 @@ const SCRIPT = `
       this.center = { lng: (x / world) * 360, lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * y / world))) * 180 / Math.PI };
     }
     panTo(position) { window.__maps.pans.push(position); this.center = position; this.redraw(); }
+    setCenter(position) { this.center = position; this.redraw(); }
+    moveCamera({ center, zoom }) {
+      window.__maps.cameras.push({ center, zoom });
+      if (center) this.center = center;
+      if (zoom !== undefined) this.zoom = zoom;
+      this.redraw();
+    }
+    setOptions(options) { window.__maps.setOptions.push(options); }
+    getCenter() { const { lat, lng } = this.center; return { lat: () => lat, lng: () => lng }; }
     setZoom(zoom) { window.__maps.zooms.push(zoom); this.zoom = zoom; this.redraw(); }
     getZoom() { return this.zoom; }
     project(p) {
