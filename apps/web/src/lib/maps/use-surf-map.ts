@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale } from "@/lib/i18n/client";
 import { abandonGoogleMaps, loadGoogleMaps, LOAD_TIMEOUT, type Bounds, type GoogleMapInstance, type MapProjection, type Position } from "./google-maps";
 import { centerFor, fitPadding, NO_INSET, SURF_MAP_BOUNDS, SURF_MAP_STYLE, type Inset } from "./surf-style";
 import type { PinArea } from "./place-pins";
+import { between, fitCamera, project, unproject, worldCamera, type Camera } from "./camera";
+import { ZOOM_SIDE_PADDING } from "./preview-inset";
 
 export type SurfPin = { id: string; position: Position };
 export type Point = { x: number; y: number };
@@ -12,8 +14,9 @@ export type Point = { x: number; y: number };
 export type MapStatus = "off" | "loading" | "ready" | "failed";
 
 const NEAR_ZOOM = 10;
-// google.maps.ControlPosition.TOP_LEFT
+// google.maps.ControlPosition.TOP_LEFT and RIGHT_BOTTOM
 const TOP_LEFT = 1;
+const RIGHT_BOTTOM = 9;
 
 function boundsOf(pins: SurfPin[]): Bounds {
   const lat = pins.map(({ position }) => position.lat);
@@ -21,8 +24,25 @@ function boundsOf(pins: SurfPin[]): Bounds {
   return { north: Math.max(...lat), south: Math.min(...lat), east: Math.max(...lng), west: Math.min(...lng) };
 }
 
-type Controls = { panTo(id: string): void; zoomTo(id: string): void; reset(): void };
-const NO_CONTROLS: Controls = { panTo: () => undefined, zoomTo: () => undefined, reset: () => undefined };
+// What the home map frames: the whole world, or a set of beaches (as close as `maxZoom`).
+export type MapArea = { kind: "world" } | { kind: "beaches"; ids: string[]; maxZoom: number };
+// "fly" animates (unless the visitor asked for less motion); "jump" goes straight there.
+export type Motion = "fly" | "jump";
+
+type Controls = { panTo(id: string): void; zoomTo(id: string): void; reset(): void; show(area: MapArea, motion: Motion): void; refresh(): void; nudge(dx: number, dy: number): void };
+const NO_CONTROLS: Controls = { panTo: () => undefined, zoomTo: () => undefined, reset: () => undefined, show: () => undefined, refresh: () => undefined, nudge: () => undefined };
+const FLIGHT_MS = 1_000;
+// The whole world, for the home map. Not strict: a narrow phone shows the world once with sea above and below.
+const WORLD_BOUNDS = { north: 85, south: -85, west: -180, east: 180 };
+
+// A phone or tablet (no hover, coarse pointer) keeps Google's cooperative gestures: one finger scrolls the
+// page and two move the map. A mouse gets no wheel zoom at all, so the wheel always scrolls the page and
+// Google never darkens the map with its "use ctrl + scroll" message; drag, double-click, keys and the
+// zoom buttons still move it.
+function gestures() {
+  const touch = window.matchMedia("(pointer: coarse)").matches || !window.matchMedia("(hover: hover)").matches;
+  return touch ? { gestureHandling: "cooperative" } : { gestureHandling: "greedy", scrollwheel: false };
+}
 
 // A Google map restricted to the Costa Rica Pacific coast, with the surf beaches as the
 // only places on it. Google receives the public beach coordinates and the area on screen
@@ -35,7 +55,10 @@ const NO_CONTROLS: Controls = { panTo: () => undefined, zoomTo: () => undefined,
 // `inset` says how much of the map, in pixels for a given map width, the page covers with something
 // of its own (the beach preview). The whole coast is fitted into the rest, a chosen beach is centred
 // in the rest, and the zoom buttons move to the left so the cover never hides them.
-export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pins: SurfPin[]; inset?: (width: number) => Inset }) {
+//
+// `world` (the home page) opens on the whole world instead of the coast, lets the visitor go anywhere,
+// and frames areas with `show`. Without it (the /map page) nothing changes: coast-fitted and restricted.
+export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: string | null; pins: SurfPin[]; inset?: (width: number) => Inset; world?: boolean }) {
   const coverage = useRef(inset);
   coverage.current = inset;
   // The Maps script takes its language on its first load. The page's labels may change
@@ -46,6 +69,8 @@ export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pin
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [positions, setPositions] = useState<Record<string, Point>>({});
   const [size, setSize] = useState<PinArea>({ w: 0, h: 0 });
+  const [zoom, setZoom] = useState<number | null>(null);
+  const [moving, setMoving] = useState(false);
 
   // Only the ids and positions matter to the map, not the rest of what a page knows about a beach.
   const places = JSON.stringify(pins.map(({ id, position }) => ({ id, position })));
@@ -55,6 +80,8 @@ export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pin
     let frame = 0;
     let projector: { setMap(map: GoogleMapInstance | null): void } | null = null;
     let observer: ResizeObserver | null = null;
+    let flight = 0;
+    let stopInterrupts = () => {};
     const list = JSON.parse(places) as SurfPin[];
     const zoomLeft = Boolean(coverage.current);
     const covered = () => coverage.current?.(container.current?.clientWidth ?? 1000) ?? NO_INSET;
@@ -90,15 +117,86 @@ export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pin
     run();
     load.libraries.then(({ Map: GoogleMap, OverlayView }) => {
       if (cancelled || !container.current || list.length === 0) return;
-      const map = new GoogleMap(container.current, {
+      const element = container.current;
+      const boxSize = () => ({ w: element.clientWidth || 1, h: element.clientHeight || 1 });
+      const opening = world ? worldCamera(boxSize(), { top: covered().top, bottom: covered().bottom }) : null;
+      const map = new GoogleMap(element, world && opening ? {
+        center: opening.center, zoom: opening.zoom, minZoom: opening.zoom, maxZoom: 13,
+        isFractionalZoomEnabled: true, styles: SURF_MAP_STYLE, backgroundColor: "#bfe9e5",
+        restriction: { latLngBounds: WORLD_BOUNDS, strictBounds: false },
+        // 44 px zoom buttons at the bottom right, clear of the cards along the top.
+        disableDefaultUI: true, zoomControl: true, controlSize: 44, zoomControlOptions: { position: RIGHT_BOTTOM },
+        ...gestures(), clickableIcons: false,
+      } : {
         center: list[0].position, zoom: 8, minZoom: 7, maxZoom: 13,
         styles: SURF_MAP_STYLE, backgroundColor: "#bfe9e5",
         restriction: { latLngBounds: SURF_MAP_BOUNDS, strictBounds: false },
         disableDefaultUI: true, zoomControl: true, ...(zoomLeft ? { zoomControlOptions: { position: TOP_LEFT } } : {}),
         gestureHandling: "cooperative", clickableIcons: false,
       });
+      // A raster map that ignores fractional zoom reports a whole number: then views round instead.
+      const fractional = !world || !opening || Number.isInteger(opening.zoom) || !Number.isInteger(map.getZoom() ?? 0);
       const fitAll = () => map.fitBounds(boundsOf(list), fitPadding(container.current?.clientWidth ?? 1000, covered(), zoomLeft ? "left" : "right"));
       let zoomed = false;
+
+      // The home map's own camera (see camera.ts): what it frames now, and how it gets there.
+      let area: MapArea = { kind: "world" };
+      const cameraFor = (target: MapArea): Camera | null => {
+        if (target.kind === "world") return worldCamera(boxSize(), { top: covered().top, bottom: covered().bottom, fractional });
+        const points = target.ids.flatMap((id) => list.find((pin) => pin.id === id)?.position ?? []);
+        const padding = fitPadding(boxSize().w, covered(), "right");
+        // Clear of the zoom buttons along the right edge as well.
+        padding.right = Math.max(padding.right, ZOOM_SIDE_PADDING);
+        return fitCamera(points, boxSize(), padding, { maxZoom: target.maxZoom, fractional });
+      };
+      // The zoom the page itself last set: a zoom above it in the world view is the visitor's.
+      let placedZoom = opening?.zoom ?? 0;
+      const place = (camera: Camera) => {
+        placedZoom = camera.zoom;
+        if (map.moveCamera) map.moveCamera({ center: camera.center, zoom: camera.zoom });
+        else { map.setZoom(camera.zoom); map.setCenter(camera.center); }
+      };
+      const current = (): Camera | null => {
+        const z = map.getZoom();
+        const c = (map as unknown as { getCenter?: () => { lat(): number; lng(): number } | undefined }).getCenter?.();
+        return z === undefined || !c ? null : { zoom: z, center: { lat: c.lat(), lng: c.lng() } };
+      };
+      const show = (target: MapArea, motion: Motion) => {
+        area = target;
+        zoomed = false;
+        cancelAnimationFrame(flight);
+        flight = 0;
+        const camera = cameraFor(target);
+        if (!camera) return;
+        if (target.kind === "world") map.setOptions({ minZoom: camera.zoom });
+        const from = current();
+        const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (motion === "jump" || calm || !from) { setMoving(false); place(camera); return; }
+        // Labels wait for the end of the flight, so nothing slides under the pointer on the way.
+        setMoving(true);
+        const start = performance.now();
+        const step = (now: number) => {
+          const t = Math.min(1, (now - start) / FLIGHT_MS);
+          place(t < 1 ? between(from, camera, t) : camera);
+          if (t < 1) flight = requestAnimationFrame(step);
+          else { flight = 0; setMoving(false); }
+        };
+        flight = requestAnimationFrame(step);
+      };
+      // A press or a wheel on the map during a flight stops it where it is: the visitor's own pan or zoom wins,
+      // and no later frame of the flight moves the map from under their finger.
+      const interrupt = () => {
+        if (!flight) return;
+        cancelAnimationFrame(flight);
+        flight = 0;
+        setMoving(false);
+      };
+      element.addEventListener("pointerdown", interrupt, { capture: true, passive: true });
+      element.addEventListener("wheel", interrupt, { capture: true, passive: true });
+      stopInterrupts = () => {
+        element.removeEventListener("pointerdown", interrupt, true);
+        element.removeEventListener("wheel", interrupt, true);
+      };
 
       let latest: MapProjection | null | undefined;
       const publish = () => {
@@ -107,6 +205,8 @@ export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pin
         // The first projection means the map is drawn and the beaches can be placed.
         stopDeadline();
         setState((current) => current === "failed" ? current : "ready");
+        const level = map.getZoom();
+        if (level !== undefined) setZoom(Math.round(level * 100) / 100);
         const next: Record<string, Point> = {};
         for (const { id, position } of list) {
           const point = latest.fromLatLngToContainerPixel(position);
@@ -128,7 +228,7 @@ export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pin
       }
       projector = new Projector();
       projector.setMap(map);
-      fitAll();
+      if (!world) fitAll();
 
       const at = (id: string) => list.find((pin) => pin.id === id)?.position;
       controls.current = {
@@ -141,18 +241,50 @@ export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pin
           map.setZoom(zoom);
           map.panTo(centerFor(position, zoom, covered()));
         },
-        reset: () => { zoomed = false; fitAll(); },
+        reset: () => { zoomed = false; if (world) show(area, "jump"); else fitAll(); },
+        show,
+        refresh: () => undefined,
+        // Moves the picture right (dx > 0) and down (dy > 0) by that many pixels at once, at the same zoom: an
+        // open player with no room beside its beach makes some. What the map frames stays the same for a resize.
+        nudge: (dx, dy) => {
+          const from = current();
+          if (!from || (!dx && !dy)) return;
+          const scale = 2 ** from.zoom;
+          const middle = project(from.center);
+          cancelAnimationFrame(flight);
+          flight = 0;
+          place({ zoom: from.zoom, center: unproject({ x: middle.x - dx / scale, y: middle.y - dy / scale }) });
+        },
       };
       // A new size (rotating a phone, resizing a window) keeps the whole coast in view.
-      observer = new ResizeObserver(() => {
+      const measure = () => {
         const element = container.current;
         if (element) {
-          const { right, bottom } = covered();
-          setSize((current) => current.w === element.clientWidth && current.h === element.clientHeight && current.right === right && current.bottom === bottom
-            ? current : { w: element.clientWidth, h: element.clientHeight, right, bottom });
+          const { right, bottom, top } = covered();
+          setSize((current) => current.w === element.clientWidth && current.h === element.clientHeight && current.right === right
+            && current.bottom === bottom && current.top === top
+            ? current : { w: element.clientWidth, h: element.clientHeight, right, bottom, top });
         }
-        if (!zoomed) fitAll();
-      });
+        if (zoomed) return;
+        if (!world) fitAll();
+        else {
+          const camera = cameraFor(area);
+          if (!camera) return;
+          if (area.kind === "world") map.setOptions({ minZoom: camera.zoom });
+          // A visitor who zoomed in from the world view keeps their view (the home page widens the map then).
+          const now = current();
+          if (area.kind === "world" && now && now.zoom > placedZoom + 0.01) return;
+          // Already there (the view that resized the frame placed it): no second move.
+          if (now && Math.abs(now.zoom - camera.zoom) < 1e-6 && Math.abs(now.center.lat - camera.center.lat) < 1e-9
+            && Math.abs(now.center.lng - camera.center.lng) < 1e-9) return;
+          cancelAnimationFrame(flight);
+          flight = 0;
+          setMoving(false);
+          place(camera);
+        }
+      };
+      controls.current.refresh = measure;
+      observer = new ResizeObserver(measure);
       observer.observe(container.current);
     }).catch(() => {
       if (!cancelled) setState("failed");
@@ -163,16 +295,24 @@ export function useSurfMap({ apiKey, pins, inset }: { apiKey: string | null; pin
       load.release();
       controls.current = NO_CONTROLS;
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(flight);
+      stopInterrupts();
       observer?.disconnect();
       projector?.setMap(null);
     };
-  }, [apiKey, places, scriptLocale]);
+  }, [apiKey, places, scriptLocale, world]);
 
+  const show = useCallback((area: MapArea, motion: Motion) => controls.current.show(area, motion), []);
+  // The page changed the room its cards cover: measure again and re-frame the current area.
+  const refresh = useCallback(() => controls.current.refresh(), []);
+  const nudge = useCallback((dx: number, dy: number) => controls.current.nudge(dx, dy), []);
   const status: MapStatus = !apiKey ? "off" : state;
   return {
-    container, status, positions, size,
+    container, status, positions, size, zoom, moving,
+    show, refresh,
     panTo: (id: string) => controls.current.panTo(id),
     zoomTo: (id: string) => controls.current.zoomTo(id),
     reset: () => controls.current.reset(),
+    nudge,
   };
 }

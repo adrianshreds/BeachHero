@@ -154,15 +154,17 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .landing-map-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 24px; margin-bottom: 14px; }
 .landing-map-heading h2 { margin: 0; font-size: 1.5rem; letter-spacing: -.045em; }
 .landing-map-heading p, .landing-map-options p { margin: 0; color: var(--landing-slate); }
-.landing-map-switcher { display: flex; gap: 8px; margin-bottom: 7px; }
-.landing-pin-hint { margin: 0 0 12px; color: var(--landing-slate); font-size: .875rem; }
+.landing-map-switcher { display: flex; gap: 8px; margin-bottom: 12px; }
+.landing-pin-hint { margin: 0 0 7px; color: var(--landing-slate); font-size: .875rem; }
 .landing-map-switcher button, .landing-map-list button { min-height: 44px; }
 .landing-map-switcher button[aria-pressed="true"], .landing-map-list button[aria-pressed="true"],
 .landing-map-switcher button[aria-pressed="true"]:hover:not(:disabled),
 .landing-map-list button[aria-pressed="true"]:hover:not(:disabled) {
   border-color: var(--landing-sea); background: var(--landing-selection); box-shadow: inset 0 0 0 1px var(--landing-sea);
 }
+/* The map's own paper (UI-SPEC: #FBFCFA), lighter than the page surface around it. */
 .landing-map-frame {
+  --map-paper: #fbfcfa;
   border: 1px solid var(--landing-line);
   border-radius: var(--coastal-panel-radius);
   background: var(--landing-water);
@@ -171,27 +173,74 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .landing-map-body {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 34%);
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr) var(--column, 34%);
+  grid-template-areas: "list top" "list side";
+  grid-template-rows: auto 1fr;
+  align-items: start;
   min-height: clamp(520px, 49vw, 650px);
 }
 .landing-map { min-width: 0; min-height: 100%; }
-/* The Google map fills the whole body and the beach preview floats over it: a card on the right on a
-   desktop, a sheet along the bottom on a phone. The map keeps the beaches clear of the card
-   (src/lib/maps/preview-inset.ts has the matching sizes). */
+/* The Google map fills the whole body. On a desktop one column on the right holds the question card or the
+   result bar, then the location cards or the preview text card; src/lib/maps/preview-inset.ts has the
+   matching sizes and keeps the beaches clear of it. */
 .landing-map-frame[data-view="map"] .landing-map { position: absolute; inset: 0; min-height: 0; }
-.landing-map-frame[data-view="map"] .landing-preview {
+.landing-map-frame[data-view="map"] .landing-top {
   position: absolute;
   z-index: 3;
   top: 16px;
   right: 16px;
-  width: clamp(280px, 34%, 380px);
-  max-height: calc(100% - 32px);
-  margin: 0;
+  width: var(--column);
+  pointer-events: none;
+}
+.landing-top > * { pointer-events: auto; }
+.landing-top[data-filled] { padding-bottom: 12px; }
+/* On a phone the result bar steps aside while an open player needs its room; it is back when the player closes.
+   Stepping aside hides its message and its box only. Nothing moves: "Show all beaches" and dismiss keep their
+   exact hit areas while a player opens and closes, so a tap on its way to one keeps its target. */
+/* On a narrow map with "Show all beaches", its two buttons sit on the map along the top, as the map's own
+   controls do, and the message card follows below them: the player keeps the room under the buttons. */
+.landing-bar[data-compact]:has(.landing-show-all) {
+  grid-template-areas: "all dismiss" "message message";
+  row-gap: 12px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+.landing-bar[data-compact]:has(.landing-show-all) > * { pointer-events: auto; }
+.landing-bar[data-compact]:has(.landing-show-all) p {
+  grid-area: message;
+  padding: 10px 12px;
+  border: 1px solid var(--coastal-ink);
+  border-radius: 14px;
+  background: var(--map-paper);
+  box-shadow: var(--coastal-shadow);
+}
+.landing-bar[data-compact] .landing-show-all { grid-area: all; }
+.landing-bar[data-compact] .landing-bar-dismiss { grid-area: dismiss; }
+.landing-bar[data-empty][data-aside] { background: transparent; border-color: transparent; box-shadow: none; pointer-events: none; }
+.landing-bar[data-aside] p { visibility: hidden; }
+.landing-bar[data-aside] .landing-bar-dismiss { background: var(--map-paper); }
+.landing-bar[data-aside] button { pointer-events: auto; }
+/* The question card steps aside for a player hidden, its room kept: the cards beside it do not move when it returns. */
+.landing-ask[data-aside] { visibility: hidden; }
+.landing-map-frame[data-view="map"] .landing-side {
+  position: absolute;
+  z-index: 3;
+  top: calc(16px + var(--top-height, 0px));
+  right: 16px;
+  width: var(--column);
+  max-height: calc(100% - 72px - var(--top-height, 0px));
   overflow-y: auto;
-  align-self: auto;
+  display: grid;
+  gap: 12px;
 }
 .landing-map-frame[data-view="list"] .landing-map-body { min-height: 0; }
+.landing-map-frame[data-view="list"] .landing-top { grid-area: top; margin: clamp(10px, 2vw, 24px) clamp(10px, 2vw, 24px) 0; }
+.landing-map-frame[data-view="list"] .landing-top[data-filled] { padding-bottom: 0; }
+.landing-map-frame[data-view="list"] .landing-side { grid-area: side; display: grid; gap: 12px; margin: clamp(10px, 2vw, 24px); }
+.landing-map-frame[data-view="list"] .landing-map-list { grid-area: list; }
 .landing-map-list, .landing-preview { position: relative; }
 .landing-map-note {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
@@ -210,9 +259,10 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .landing-map-list button { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; width: 100%; text-align: left; }
 .landing-map-list button span:last-child { font-size: .875rem; font-weight: 450; }
 .landing-map-options { margin-top: 12px; }
+.landing-location { display: grid; justify-items: start; gap: 6px; }
 .landing-location button { min-height: 44px; }
-.landing-map-options .landing-location p { margin-bottom: 5px; font-size: .875rem; }
-.landing-location [role="status"] { font-size: .875rem; }
+.landing-map-options .landing-location p { font-size: .875rem; max-width: 72ch; }
+.landing-location button[aria-disabled="true"] { color: var(--landing-slate); cursor: progress; }
 .landing-map-credit {
   border-top: 1px solid var(--landing-line);
   background: color-mix(in srgb, var(--landing-paper) 80%, var(--landing-water));
@@ -222,20 +272,107 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   font-size: .8125rem;
 }
 .landing-map-credit a { text-underline-offset: 2px; }
+
+/* The location question: a small card on the map, not a dialog. */
+.landing-ask {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--coastal-line);
+  border-radius: 20px;
+  background: var(--map-paper);
+  color: var(--coastal-ink);
+  box-shadow: var(--coastal-shadow);
+}
+.landing-ask[hidden] { display: none; }
+.landing-ask h3 { margin: 0; font: 700 17px/1.25 Geist, system-ui, sans-serif; letter-spacing: -.01em; }
+.landing-ask p { margin: 0; font-size: 14px; line-height: 1.45; color: var(--coastal-ink); }
+.landing-ask-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
+.landing-ask-actions button { min-height: 44px; }
+/* Allow: dark Coastal ink with paper text (11.9:1), so it does not compete with the coral hero button. */
+.landing-ask .landing-ask-allow,
+.landing-ask .landing-ask-allow:hover:not(:disabled) {
+  min-width: 96px;
+  padding: 0 18px;
+  border: 1px solid var(--coastal-ink);
+  border-radius: 8px;
+  background: var(--coastal-ink);
+  color: var(--map-paper);
+  font: 710 15px/1 Geist, system-ui, sans-serif;
+}
+.landing-ask .landing-ask-allow:hover:not(:disabled) { background: #2b4552; }
+
+/* The result of a location check. The text is the page's one polite status for it. */
+.landing-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+.landing-bar p { margin: 0; }
+.landing-bar[data-empty="false"] {
+  padding: 10px 6px 10px 12px;
+  border: 1px solid var(--coastal-ink);
+  border-radius: 14px;
+  background: var(--map-paper);
+  color: var(--coastal-ink);
+  font-size: 14px;
+  line-height: 1.4;
+  box-shadow: var(--coastal-shadow);
+}
+.landing-bar[data-empty="false"] p { align-self: center; }
+.landing-bar[data-tone="failure"] { background: var(--coastal-error); color: var(--coastal-danger); border-color: var(--coastal-danger); }
+.landing-bar-icon { display: inline-block; min-width: 1.2em; margin-right: 6px; font-weight: 700; text-align: center; }
+.landing-bar-dismiss, .landing-mini-close {
+  display: grid;
+  place-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--coastal-slate);
+  border-radius: 50%;
+  background: var(--map-paper);
+  color: var(--coastal-ink);
+  font-size: 1.4rem;
+  line-height: 1;
+}
+.landing-bar .landing-show-all { grid-column: 1 / -1; justify-self: start; min-height: 44px; }
+
+/* Location cards: one per beach found, nearest first. */
+.landing-nearby { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.landing-nearby-card {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--landing-line);
+  border-radius: 14px;
+  background: var(--map-paper);
+}
+.landing-nearby-card[data-selected="true"] { border-color: var(--coastal-ink); box-shadow: var(--coastal-shadow); }
+.landing-nearby-card h3 { margin: 0; font-size: 1.05rem; }
+.landing-nearby-card p { margin: 0; font-size: .875rem; }
+.landing-nearby-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.landing-nearby-actions button { min-height: 44px; }
+.landing-nearby-actions a { display: inline-flex; align-items: center; min-height: 44px; text-underline-offset: 4px; }
+.landing-near-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #e6f7f5;
+  color: var(--coastal-ink);
+  font: 650 11px/1.4 Geist, system-ui, sans-serif;
+  vertical-align: middle;
+}
+
+/* The preview text card (map view) and the panel with its player (List view). */
 .landing-preview {
-  align-self: center;
   display: grid;
   gap: 9px;
   min-width: 0;
-  margin: clamp(10px, 2vw, 24px);
   padding: 14px;
   border: 1px solid var(--landing-line);
   border-radius: 12px;
-  background: var(--landing-paper);
+  background: var(--map-paper);
 }
+.landing-preview[hidden] { display: none; }
 .landing-preview[data-selected="true"] { border-color: var(--landing-sea); box-shadow: var(--coastal-shadow); }
 .landing-preview[data-selected="true"][data-has-player="false"] h3 { padding-inline-end: 48px; }
-.landing-preview[data-selected="false"] { background: color-mix(in srgb, var(--landing-paper) 86%, var(--landing-water)); }
 .landing-preview h3, .landing-preview p { margin: 0; }
 .landing-preview p:empty { display: none; }
 .landing-preview h3 { font-size: 1.2rem; letter-spacing: -.02em; }
@@ -269,19 +406,171 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 }
 .landing-preview > .landing-preview-dismiss:hover:not(:disabled) { background: var(--landing-selection); }
 .landing-preview [role="alert"] { color: var(--landing-ink); background: color-mix(in srgb, var(--coastal-coral) 19%, var(--landing-paper)); padding: 8px; border-radius: 6px; }
-.landing-location button[aria-disabled="true"] { color: var(--landing-slate); cursor: progress; }
-@media (max-width: 760px) {
-  .landing-map-body { grid-template-columns: minmax(0, 1fr); min-height: 0; }
-  .landing-map { min-height: clamp(400px, 112vw, 500px); }
-  .landing-preview { margin-top: 0; }
-  .landing-map-frame[data-view="map"] .landing-map-body { min-height: 820px; }
-  .landing-map-frame[data-view="map"] .landing-preview { inset: auto 8px 8px 8px; width: auto; max-height: calc(100% - 16px); }
-  /* The name, the status and any message come first and the player after them, so what a tap opened is
-     readable at the top of the sheet without scrolling to the player's end. */
-  .landing-preview video { order: 0; width: 100%; margin: 0; border-radius: 8px; }
-}
 .landing-preview-links { display: flex; flex-wrap: wrap; gap: 0 20px; }
 .landing-preview-links a { display: inline-flex; align-items: center; min-height: 44px; text-underline-offset: 4px; }
+
+/* Beach labels on the home map: ink-edged pills on the ocean side, with a paper halo on each dot. */
+.landing-map .landing-map-pin { max-width: 240px; border: 1.5px solid var(--coastal-ink); border-radius: 22px; background: var(--map-paper); font-weight: 650; }
+.landing-map .landing-map-pin:hover:not(:disabled) { background: var(--coastal-surface); }
+.landing-map .landing-map-pin[data-selected="true"],
+.landing-map .landing-map-pin[data-selected="true"]:hover:not(:disabled) {
+  border: 2.5px solid var(--coastal-ink); background: var(--coastal-seafoam); color: var(--coastal-ink);
+}
+.landing-map [data-side] > span:first-child { box-shadow: 0 0 0 2px var(--map-paper); }
+.landing-map [data-side][data-active="true"] { z-index: 3; }
+.landing-map [data-side][data-active="true"] > span:first-child { box-shadow: 0 0 0 2px var(--coastal-ink), 0 0 0 4px var(--map-paper); }
+/* While the map flies, the labels wait for it to arrive. */
+.landing-map[data-moving] [data-side], .landing-map[data-moving] .landing-cluster-slot { visibility: hidden; }
+
+/* A group of beaches too close to label at this zoom: one marker that zooms in to them. */
+.landing-cluster-slot { position: absolute; z-index: 2; width: 0; height: 0; }
+.landing-cluster {
+  position: absolute;
+  left: 0;
+  top: -24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--coastal-ink);
+  transform: translateX(-50%);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.landing-cluster:hover:not(:disabled) { background: none; }
+.landing-cluster-count {
+  display: grid;
+  place-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--coastal-ink);
+  box-shadow: 0 0 0 3px var(--map-paper);
+  color: var(--map-paper);
+  font: 700 18px/1 Geist, system-ui, sans-serif;
+}
+.landing-cluster:hover .landing-cluster-count { background: #2b4552; box-shadow: 0 0 0 4px var(--map-paper); }
+.landing-cluster-label {
+  padding: 6px 10px;
+  border: 1.5px solid var(--coastal-ink);
+  border-radius: 8px;
+  background: var(--map-paper);
+  font: 650 13px/1.2 Geist, system-ui, sans-serif;
+  white-space: nowrap;
+}
+.landing-cluster:focus-visible { outline: 3px solid var(--coastal-focus); outline-offset: 4px; border-radius: 12px; }
+.landing-cluster:active .landing-cluster-count { transform: scale(.97); }
+
+/* The mini player on a beach: placed by src/lib/maps/popover-place.ts, inside the beach's slot. */
+.landing-mini {
+  position: absolute;
+  z-index: 4;
+  box-sizing: border-box;
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1.5px solid var(--coastal-ink);
+  border-radius: 16px;
+  background: var(--map-paper);
+  color: var(--coastal-ink);
+  box-shadow: 0 8px 24px rgb(31 50 59 / 24%);
+  font: 400 14px/1.35 Geist, system-ui, sans-serif;
+  pointer-events: auto;
+  text-align: left;
+}
+.landing-mini-pointer { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.landing-mini-pointer polygon { fill: var(--map-paper); stroke: var(--coastal-ink); stroke-width: 1.5; stroke-linejoin: round; }
+.landing-mini-pointer line { stroke: var(--map-paper); stroke-width: 3; }
+.landing-mini-head { min-height: 32px; padding-inline-end: 48px; display: flex; align-items: center; }
+.landing-mini-head h3 { margin: 0; overflow: hidden; font: 700 14px/1.3 Geist, system-ui, sans-serif; text-overflow: ellipsis; white-space: nowrap; }
+.landing-mini-screen { position: relative; }
+/* Until the player is placed its video waits in a slot of the same size (no clip is fetched for an unplaced player). */
+.landing-mini-screen video, .landing-mini-slot { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: var(--coastal-ink); }
+.landing-mini-glyph {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: grid;
+  place-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgb(31 50 59 / 72%);
+  color: var(--map-paper);
+  font-size: 20px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.landing-mini-glyph:empty { display: none; }
+.landing-mini[data-shrink] .landing-mini-screen video, .landing-mini[data-shrink] .landing-mini-slot { height: var(--mini-video); aspect-ratio: auto; object-fit: contain; }
+.landing-mini[data-shrink="meta"] .landing-mini-meta { display: none; }
+.landing-mini-meta { margin: 0; color: var(--coastal-slate); font-size: 12.5px; line-height: 1.3; }
+.landing-mini[data-state="empty"] .landing-mini-meta, .landing-mini[data-state="error"] .landing-mini-meta { color: var(--coastal-ink); font-size: 14px; }
+.landing-mini-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.landing-mini-button {
+  display: grid;
+  place-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1.5px solid var(--coastal-ink);
+  border-radius: 12px;
+  background: var(--map-paper);
+  color: var(--coastal-ink);
+  font-size: 16px;
+  line-height: 1;
+}
+.landing-mini-controls .secondary { min-height: 44px; }
+.landing-mini-open { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; text-underline-offset: 4px; }
+.landing-mini .landing-mini-close { position: absolute; top: 4px; right: 4px; }
+.landing-mini :focus-visible { outline: 3px solid var(--coastal-focus); outline-offset: 3px; }
+/* A narrow map: the name sits on the video and the status line is left out (it is in the names). */
+.landing-mini[data-compact]:has(video, .landing-mini-slot) .landing-mini-meta { display: none; }
+.landing-mini[data-compact]:has(video, .landing-mini-slot) .landing-mini-head {
+  position: absolute;
+  z-index: 1;
+  top: 12px;
+  left: 12px;
+  max-width: calc(100% - 80px);
+  min-height: 0;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgb(31 50 59 / 72%);
+  color: var(--map-paper);
+}
+.landing-mini[data-compact]:has(video, .landing-mini-slot) .landing-mini-head h3 { font-size: 13px; }
+/* One row of controls on a narrow player: play, sound, then the link. */
+.landing-mini[data-compact] .landing-mini-controls { flex-wrap: nowrap; gap: 8px; }
+.landing-mini[data-compact] .landing-mini-open { font-size: 13px; white-space: nowrap; }
+.landing-mini[data-compact]:has(video, .landing-mini-slot) .landing-mini-close { top: 12px; right: 12px; border-color: transparent; background: rgb(31 50 59 / 85%); color: var(--map-paper); }
+
+@media (max-width: 760px) {
+  .landing-map-body { display: block; min-height: 0; }
+  /* A phone keeps room under the thumb to scroll the page past the map. */
+  /* Under the map the cards sit on the frame's paper band, not on the water, so they read as below the map. */
+  .landing-map-frame[data-view="map"] .landing-map-body { min-height: 0; background: color-mix(in srgb, var(--landing-paper) 80%, var(--landing-water)); }
+  .landing-map-frame[data-view="map"] .landing-map { position: relative; height: clamp(420px, 56svh, 480px); min-height: 0; }
+  .landing-map-frame[data-view="map"] .landing-top { top: 12px; left: 12px; right: 12px; width: auto; }
+  .landing-map-frame[data-view="map"] .landing-side { position: static; width: auto; max-height: none; overflow: visible; margin: 12px; }
+  .landing-map-frame[data-view="map"] .landing-side:has(.landing-preview[hidden]):not(:has(.landing-nearby)) { display: none; }
+  .landing-map-frame[data-view="list"] .landing-top { margin: 12px 12px 0; }
+  .landing-map-frame[data-view="list"] .landing-side { margin: 0 12px 12px; }
+  .landing-ask { padding: 14px; }
+  /* The name, the status and any message come first and the player after them, so what a tap opened is
+     readable at the top of the panel without scrolling to the player's end. */
+  .landing-preview video { order: 0; width: 100%; margin: 0; border-radius: 8px; }
+}
+@media (max-width: 340px) {
+  .landing-ask { padding: 12px; }
+  .landing-ask-actions { flex-direction: column; gap: 8px; }
+  .landing-ask-actions button { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .landing-cluster:active .landing-cluster-count { transform: none; }
+}
 
 @media (max-width: 850px) {
   .landing-hero { gap: 4%; }

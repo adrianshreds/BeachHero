@@ -111,9 +111,11 @@ Deploying, DNS, HTTPS ingress, backups and the restore drill belong to the VPS r
 ## Google map of the surf beaches
 
 The homepage and `/map` show a real Google map (Maps JavaScript API) of the five
-MVP surf beaches, and only those: Tamarindo, Santa Teresa, Dominical, Uvita and
+MVP surf beaches, and only those: Tamarindo, Santa Teresa, Dominical, Playa Chamon and
 Pavones (public positions in `src/lib/beach-geography.ts`, OpenStreetMap
-contributors; the Uvita point is the village, as no beach outline is mapped). The map is
+contributors; Playa Chamon keeps the id `uvita` and its point is the surf beach SINAC's
+Marino Ballena map calls "Playa Colonia o Chamán", on the OpenStreetMap coastline; OSM's
+"Playa Colonia" outline also covers the Playa Uvita shore, so it is not used). The map is
 a styled raster map in the Coastal palette. Its style (`src/lib/maps/surf-style.ts`) hides
 points of interest, businesses, transit, roads and town and neighbourhood labels, and
 the map is restricted to the Pacific coast. The beach buttons are ordinary page buttons

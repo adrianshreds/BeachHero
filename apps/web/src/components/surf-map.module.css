@@ -13,6 +13,8 @@
 .slot > button { position: absolute; top: var(--shift, 0px); transform: translateY(-50%); pointer-events: auto; }
 .slot[data-side="right"] > button { left: 11px; }
 .slot[data-side="left"] > button { right: 11px; }
+/* Straight above or below the dot, on the end of its stem. */
+.slot[data-side="center"] > button { left: 0; transform: translate(-50%, -50%); }
 
 /* The dot is the beach's exact point. */
 .dot {
@@ -42,6 +44,7 @@
 }
 .slot[data-shift][data-side="right"] > button::after { right: 100%; }
 .slot[data-shift][data-side="left"] > button::after { left: 100%; }
+.slot[data-side="center"] > button::after { display: none; }
 
 /* A beach label. */
 .pin {

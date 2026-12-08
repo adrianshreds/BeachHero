@@ -5,423 +5,1730 @@ import { after, before, test } from "node:test";
 import type { Locator, Page } from "playwright";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
+import { toScreen, WORLD_LAT } from "../src/lib/maps/camera.ts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { backgroundTab, fakeGoogle, mapsState, showTab } from "./lib/fake-google-maps.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { weeklyClipFixtures } from "./lib/weekly-clip-fixture.mts";
+import {
+  active, assertPlayerClear, assertReachable, bar, clipRequests, cluster, DESKTOP, expand, listBeach, LIVE_BUG, locationFixture,
+  mapBoxes, mapFrame, mini, miniIs, miniTitle, panel, PHONE, pin, pins, question, reachEvery, settled, showBeach, source, videos,
+} from "./lib/home-map-page.mts";
 
 let fx: BrowserStack;
 before(async () => { fx = await startBrowserStack(); });
 after(async () => { await fx?.stop(); });
 
-const PHONE = { width: 390, height: 844 };
-const DESKTOP = { width: 1280, height: 800 };
-const panel = (page: Page) => page.locator("#landing-beach-preview");
-const listBeach = (page: Page, id: string) => page.locator(`.landing-map-list button[data-beach="${id}"]`);
-const pin = (page: Page, id: string) => page.locator(`button.landing-map-pin[data-beach="${id}"]`);
-const video = (page: Page) => panel(page).locator("video");
-const source = (id: string) => `/api/landing-clip/${id}`;
 const name = (page: Page) => panel(page).getByRole("heading", { level: 3 });
+const UNAVAILABLE = "The map is not available right now. Choose a beach from the list; everything else still works.";
 
-async function active(element: Locator) {
-  return element.evaluate((node) => document.activeElement === node);
-}
-
-// The map refits after a viewport change and the labels move: wait until all five stop moving.
-async function pinsStill(page: Page) {
-  await page.waitForFunction(async () => {
-    const read = () => [...document.querySelectorAll(".landing-map-pin")].map((pin) => { const box = pin.getBoundingClientRect(); return `${box.x},${box.y}`; }).join("|");
-    const first = read();
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    return document.querySelectorAll(".landing-map-pin").length === 5 && first === read();
-  }, undefined, { timeout: 5_000 });
-}
-
-// The status line says "Playing" only while a clip plays, and the synthetic clips last three seconds.
-// Polling for that text can miss it when the machine stalls for a few seconds, so the page itself watches
-// the status line from before the action that starts playback and answers once it has said so.
-async function sawStatus(page: Page, text: string) {
+// The player's state changes quickly with three-second synthetic clips: the page watches for it from
+// before the action that starts playback.
+async function sawState(page: Page, state: string) {
   await page.evaluate((expected) => {
-    const root = document.querySelector("#landing-beach-preview");
-    const status = () => root?.querySelector("[role=status]")?.textContent;
-    const now = () => status() === expected;
-    const started = performance.now();
-    const at = () => Math.round(performance.now() - started);
-    // What happened since the watch began, so a failure says whether the key reached the player.
-    const trail: string[] = [];
-    const note = (what: string) => trail.push(`${at()}ms ${what}`);
-    for (const type of ["keydown", "keyup", "pointerdown", "click"]) document.addEventListener(type, (event) => note(`${type} ${(event as KeyboardEvent).key ?? ""} on ${(event.target as Element)?.tagName}`), true);
-    for (const type of ["play", "playing", "pause", "ended", "waiting", "canplay", "loadedmetadata", "stalled", "error", "emptied"]) document.addEventListener(type, () => note(type), true);
-    (window as unknown as { __statusSeen: Promise<void> }).__statusSeen = new Promise<void>((resolve, reject) => {
-      if (!root) return reject(new Error("The beach preview is missing"));
+    (window as unknown as { __stateSeen: Promise<void> }).__stateSeen = new Promise<void>((resolve, reject) => {
+      const now = () => document.querySelector("[data-mini-player]")?.getAttribute("data-state") === expected;
       if (now()) return resolve();
-      const watcher = new MutationObserver(() => { note(`status "${status()}"`); if (now()) { watcher.disconnect(); clearTimeout(giveUp); resolve(); } });
-      const giveUp = setTimeout(() => {
-        watcher.disconnect();
-        const player = root.querySelector("video");
-        reject(new Error(`The preview never said "${expected}": status "${status()}", player ${player
-          ? JSON.stringify({ paused: player.paused, ready: player.readyState, network: player.networkState, time: player.currentTime, error: player.error?.code ?? null, connected: player.isConnected })
-          : "missing"}, active ${document.activeElement?.tagName}; ${trail.join("; ")}`));
-      }, 8_000);
-      watcher.observe(root, { childList: true, characterData: true, subtree: true });
+      const watcher = new MutationObserver(() => { if (now()) { watcher.disconnect(); clearTimeout(giveUp); resolve(); } });
+      const giveUp = setTimeout(() => { watcher.disconnect(); reject(new Error(`The player never reached "${expected}"`)); }, 8_000);
+      watcher.observe(document.body, { attributes: true, subtree: true, attributeFilter: ["data-state"], childList: true });
     });
-    // A rejection nobody has awaited yet is not an error.
-    (window as unknown as { __statusSeen: Promise<void> }).__statusSeen.catch(() => undefined);
-  }, text);
-  return () => page.evaluate(() => (window as unknown as { __statusSeen: Promise<void> }).__statusSeen);
+    (window as unknown as { __stateSeen: Promise<void> }).__stateSeen.catch(() => undefined);
+  }, state);
+  return () => page.evaluate(() => (window as unknown as { __stateSeen: Promise<void> }).__stateSeen);
 }
 
-// With a clip open the preview is at its tallest: it stays on the map and no beach button is under it.
-async function assertCardClear(page: Page, where: string) {
-  await page.waitForFunction(() => {
-    const map = document.querySelector(".landing-map")!.getBoundingClientRect();
-    const card = document.querySelector("#landing-beach-preview")!.getBoundingClientRect();
-    const pins = [...document.querySelectorAll(".landing-map-pin")].map((button) => button.getBoundingClientRect());
-    return card.top >= map.top - 0.5 && card.bottom <= map.bottom + 0.5 && card.left >= map.left - 0.5 && card.right <= map.right + 0.5
-      && pins.length === 5 && pins.every((box) => box.right <= card.left || box.left >= card.right || box.bottom <= card.top || box.top >= card.bottom);
-  }, undefined, { timeout: 5_000 }).catch(async () => {
-    if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/card-${where.replace(/\W+/g, "-")}.png` });
-    const boxes = await page.evaluate(() => {
-      const round = (box: DOMRect) => [box.left, box.top, box.right, box.bottom].map(Math.round);
-      return { map: round(document.querySelector(".landing-map")!.getBoundingClientRect()), card: round(document.querySelector("#landing-beach-preview")!.getBoundingClientRect()),
-        pins: [...document.querySelectorAll(".landing-map-pin")].map((button) => round(button.getBoundingClientRect())) };
-    });
-    throw new Error(`The preview covers no beach button, ${where}: ${JSON.stringify(boxes)}`);
-  });
+async function notNow(page: Page) {
+  await question(page).getByRole("button", { name: "Not now" }).click();
+  await question(page).waitFor({ state: "detached" });
 }
 
-async function clipIs(page: Page, beach: string, id: string) {
-  await name(page).filter({ hasText: beach }).waitFor();
-  assert.equal(await video(page).count(), 1);
-  assert.equal(await video(page).getAttribute("src"), source(id));
-}
+test("map-world: the whole world first, one Costa Rica marker, the question card, and no clip or location call", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  for (const [viewport, phone] of [[LIVE_BUG, false], [PHONE, true]] as const) {
+    for (const locale of ["en", "es-CR"] as const) {
+      const context = await browser.newContext({ viewport, locale: "en-US", isMobile: phone, hasTouch: phone });
+      if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: "es-CR", url: app }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      const scripts: URL[] = [];
+      await fakeGoogle(page, scripts);
+      const location = await locationFixture(page, { latitude: 9.25, longitude: -83.86, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+      const clips = clipRequests(page);
+      await page.goto(app, { waitUntil: "networkidle" });
+      await settled(page);
+      const where = `${viewport.width}px ${locale}`;
+      assert.equal(scripts.length, 1);
+      assert.equal(scripts[0].searchParams.get("language"), locale === "en" ? "en" : "es-419", `Google's own labels in Latin American Spanish (${where})`);
+      assert.equal(await mapFrame(page).getAttribute("data-map-view"), "world");
+      // The provider's whole world exactly once: the map is staged as a square the size of one world, every
+      // longitude from edge to edge and pole to pole (about 85°, Arctic and Antarctica) inside the room the
+      // cards leave, the desktop's question card beside it, not over it. Fake Google: the projection maths,
+      // not real tiles (the real renderer is a separate check).
+      await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-stage") === "world");
+      await settled(page);
+      const frame = (await mapFrame(page).boundingBox())!;
+      const bodyBox = (await page.locator(".landing-map-body").boundingBox())!;
+      const options = (await mapsState(page)).options[0] as Record<string, unknown> & { zoom: number; minZoom: number; center: { lat: number; lng: number };
+        restriction: { latLngBounds: { north: number; south: number; east: number; west: number } }; zoomControlOptions: { position: number } };
+      const cameras = (await mapsState(page)).cameras;
+      const opening = cameras.at(-1) ?? { zoom: options.zoom, center: options.center };
+      const cardBox = (await question(page, locale === "en" ? "Show clips near you?" : "¿Mostrar videos cerca de usted?").boundingBox())!;
+      const cardEnd = phone ? cardBox.y + cardBox.height - frame.y : 0;
+      const size = { w: frame.width, h: frame.height };
+      const across = [toScreen({ lat: 0, lng: -179.999 }, opening, size).x, toScreen({ lat: 0, lng: 179.999 }, opening, size).x];
+      const down = [toScreen({ lat: WORLD_LAT, lng: 0 }, opening, size).y, toScreen({ lat: -WORLD_LAT, lng: 0 }, opening, size).y];
+      assert.ok(Math.abs(256 * 2 ** opening.zoom - size.w) <= 1, `the map is one world wide at ${where}: zoom ${opening.zoom}, ${size.w}px`);
+      assert.ok(Math.abs(across[0]) <= 1 && Math.abs(across[1] - size.w) <= 1, `every longitude once, date line at both edges, at ${where}: ${across}`);
+      // (2 px: at 390 px the room under the card is 253 px, just under Google's smallest world of 256 px.)
+      assert.ok(down[0] >= cardEnd - 2 && down[1] <= size.h - 40 + 2, `pole to pole, clear of the question card and the attribution, at ${where}: ${down} (card to ${cardEnd})`);
+      if (!phone) assert.ok(frame.x + frame.width <= cardBox.x + 0.5, `the question card is beside the world, not over it, at ${where}`);
+      assert.ok(frame.x >= bodyBox.x - 0.5 && frame.x + frame.width <= bodyBox.x + bodyBox.width + 0.5);
+      t.diagnostic(`world view ${where}: map ${Math.round(frame.x - bodyBox.x)}+${Math.round(size.w)} of ${Math.round(bodyBox.width)} x ${Math.round(size.h)}, zoom ${opening.zoom.toFixed(3)}, date line ${across.map(Math.round)}, poles ${down.map(Math.round)} (card to ${Math.round(cardEnd)})`);
+      assert.equal(options.minZoom, options.zoom);
+      assert.equal(options.isFractionalZoomEnabled, true);
+      assert.deepEqual(options.restriction.latLngBounds, { north: 85, south: -85, west: -180, east: 180 });
+      assert.equal(options.controlSize, 44);
+      assert.equal(options.zoomControlOptions.position, 9, "zoom buttons at the bottom right");
+      if (phone) assert.equal(options.gestureHandling, "cooperative", "one finger scrolls the page on a phone");
+      else assert.deepEqual([options.gestureHandling, options.scrollwheel], ["greedy", false], "the wheel scrolls the page on a desktop");
+      // One marker for Costa Rica, no beach buttons yet.
+      assert.equal(await cluster(page).count(), 1);
+      assert.equal(await cluster(page).getAttribute("aria-label"), locale === "en" ? "Costa Rica, 5 beaches. Press to zoom in." : "Costa Rica, 5 playas. Presione para acercar el mapa.");
+      assert.equal(await pins(page).count(), 0);
+      const marker = (await cluster(page).boundingBox())!;
+      assert.ok(marker.width >= 44 && marker.height >= 44);
+      // The question card is on the map, not a dialog, and takes no focus.
+      const card = question(page, locale === "en" ? "Show clips near you?" : "¿Mostrar videos cerca de usted?");
+      await card.waitFor();
+      assert.equal(await page.getByRole("dialog").count(), 0);
+      assert.ok(await page.evaluate(() => document.activeElement === document.body));
+      const box = (await card.boundingBox())!;
+      assert.ok(box.x >= bodyBox.x && box.y >= bodyBox.y && box.x + box.width <= bodyBox.x + bodyBox.width && box.y + box.height <= bodyBox.y + bodyBox.height);
+      assert.ok(!(marker.x < box.x + box.width && box.x < marker.x + marker.width && marker.y < box.y + box.height && box.y < marker.y + marker.height),
+        "the card does not cover the Costa Rica marker");
+      const allow = card.getByRole("button", { name: locale === "en" ? "Allow location check" : "Permitir la verificación de ubicación" });
+      assert.deepEqual(await allow.evaluate((button) => [getComputedStyle(button).backgroundColor, getComputedStyle(button).color]),
+        ["rgb(31, 50, 59)", "rgb(251, 252, 250)"], "Allow is dark Coastal ink with paper text");
+      for (const button of await card.getByRole("button").all()) {
+        const target = (await button.boundingBox())!;
+        assert.ok(target.width >= 44 && target.height >= 44);
+      }
+      await assertNoOverflow(page);
+      assert.equal(await location.calls(), 0);
+      assert.deepEqual(clips, []);
+      assert.equal(await videos(page).count(), 0);
+      if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/first-load-${viewport.width}-${locale}.png` });
+      if (locale === "en") {
+        // Zoomed in by the visitor (Google's + or a pinch), the map fills its frame again and keeps that zoom;
+        // opening the Costa Rica marker does the same.
+        await page.evaluate((zoom) => (window as unknown as { __fakeMap: { setZoom(zoom: number): void } }).__fakeMap.setZoom(zoom), opening.zoom + 1);
+        await page.waitForFunction(() => !document.querySelector(".landing-map")!.hasAttribute("data-stage"));
+        await settled(page);
+        const widened = (await mapFrame(page).boundingBox())!;
+        assert.ok(Math.abs(widened.width - bodyBox.width) <= 1 && Math.abs(widened.x - bodyBox.x) <= 1, `zoomed in, the map fills its frame at ${where}`);
+        assert.ok(Math.abs(Number(await mapFrame(page).getAttribute("data-map-zoom")) - (opening.zoom + 1)) < 0.01, "the visitor's zoom is kept");
+        await page.evaluate((zoom) => (window as unknown as { __fakeMap: { setZoom(zoom: number): void } }).__fakeMap.setZoom(zoom), opening.zoom);
+        await page.waitForFunction(() => document.querySelector(".landing-map")!.getAttribute("data-stage") === "world");
+        await settled(page);
+        assert.ok(Math.abs((await mapFrame(page).boundingBox())!.width - size.w) <= 1, "back at the world zoom, the world is staged again");
+        await expand(page, phone ? "tap" : "click");
+        assert.equal(await mapFrame(page).getAttribute("data-stage"), null);
+        assert.ok(Math.abs((await mapFrame(page).boundingBox())!.width - bodyBox.width) <= 1, "the opened marker's view fills the frame");
+      }
+      await context.close();
+    }
+  }
+});
 
-test("HERO-9: framed poster, bilingual touch targets, and stable list and player", { timeout: 95_000 }, async (t) => {
+test("map-world: after the marker opens, all five beaches have a clear button at every size (AC-04b)", { timeout: 150_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const sizes = [
+    [LIVE_BUG, false], [DESKTOP, false], [{ width: 768, height: 1024 }, true], [{ width: 1024, height: 768 }, true],
+    [PHONE, true], [{ width: 844, height: 390 }, true], [{ width: 320, height: 640 }, true],
+  ] as const;
+  for (const [viewport, touch] of sizes) {
+    const page = await browser.newPage({ viewport, locale: "en-US", isMobile: touch, hasTouch: touch });
+    page.setDefaultTimeout(8_000);
+    await fakeGoogle(page);
+    const clips = clipRequests(page);
+    await page.goto(app, { waitUntil: "networkidle" });
+    const where = `${viewport.width}x${viewport.height}`;
+    // With the question card still there: one press shows all five from a tablet up; a narrow phone may
+    // keep a smaller group that a second press opens (UI-SPEC 3.3).
+    const presses = await reachEvery(page, LANDING_BEACH_IDS, touch ? "tap" : "click", `${where} with the question card`);
+    assert.equal(await mapFrame(page).getAttribute("data-expanded"), "true");
+    if (viewport.width >= 768) assert.ok(Object.values(presses).every((count) => count === 1), `${where}: all five after one press ${JSON.stringify(presses)}`);
+    else assert.ok(Object.values(presses).every((count) => count <= 2), `${where}: at most two presses ${JSON.stringify(presses)}`);
+    t.diagnostic(`${where}: presses per beach ${JSON.stringify(presses)}`);
+    if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/expanded-${where}.png` });
+    assert.equal(await mini(page).count(), 0, "opening the marker opens no player");
+    assert.deepEqual(clips, []);
+    await assertNoOverflow(page);
+    await page.getByRole("button", { name: "List", exact: true }).click();
+    assert.deepEqual(await page.locator(".landing-map-list button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach"))), [...LANDING_BEACH_IDS]);
+    await page.getByRole("button", { name: "Map", exact: true }).click();
+    await page.close();
+  }
+  // Opened by keyboard: focus goes on to the first beach, which does not open its player.
+  const page = await browser.newPage({ viewport: LIVE_BUG, locale: "en-US" });
+  await fakeGoogle(page);
+  const clips = clipRequests(page);
+  await page.goto(app, { waitUntil: "networkidle" });
+  await notNow(page);
+  await expand(page, "keyboard");
+  await page.waitForFunction(() => document.activeElement?.matches("button.landing-map-pin[data-beach='tamarindo']"));
+  await page.getByText("Showing 5 beaches.", { exact: true }).waitFor();
+  await delay(600);
+  assert.equal(await mini(page).count(), 0);
+  assert.deepEqual(clips, []);
+  await assertReachable(page, LANDING_BEACH_IDS, "1238x650 after Not now");
+});
+
+test("map-world: hover opens the mini-player on the pin, clicks keep it, and it never covers what matters", { timeout: 90_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
   const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
-  const dominical = await fixtures.publish("dominical", "Synthetic Dominical weekly clip", 30);
-  const uvita = await fixtures.publish("uvita", "Synthetic Uvita weekly clip", 1);
-  const page = await newMobilePage(browser, PHONE);
+  const dominical = await fixtures.publish("dominical", "Synthetic hover clip", 30);
+  const uvita = await fixtures.publish("uvita", "Synthetic second clip", 1);
+  const page = await browser.newPage({ viewport: LIVE_BUG, locale: "en-US" });
+  page.setDefaultTimeout(8_000);
   await fakeGoogle(page);
-  const requested: string[] = [];
-  page.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/api/landing-clip/")) requested.push(request.url()); });
+  const clips = clipRequests(page);
   await page.goto(app, { waitUntil: "networkidle" });
-  assert.deepEqual(requested, []);
-  assert.equal(await video(page).count(), 0);
-  assert.deepEqual(await page.locator(".landing-map-pin").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach"))),
-    [...LANDING_BEACH_IDS]);
+  await notNow(page);
+  assert.ok(await active(page.getByRole("button", { name: "Use my location", exact: true })), "focus after Not now");
+  await expand(page);
+  // The marker went away under the pointer: a beach that slides under a still mouse is not chosen.
+  await delay(500);
+  assert.equal(await mini(page).count(), 0);
 
-  for (const locale of ["en", "es-CR"]) {
-    if (locale === "es-CR") {
-      await page.getByRole("button", { name: "Español", exact: true }).click();
-      await page.waitForFunction(() => document.documentElement.lang === "es-CR");
+  for (const id of LANDING_BEACH_IDS) {
+    // Every beach's player stays clear at the failing desktop size; the beaches without a clip show the empty card.
+    await page.mouse.move(5, 5);
+    await pin(page, id).click();
+    await miniIs(page, (await pin(page, id).textContent())!.replace("✓", "").trim());
+    await assertPlayerClear(page, id, `${id} at 1238x650`);
+    if (id === "dominical" || id === "uvita") {
+      await mini(page).locator("video").waitFor();
+    } else {
+      assert.equal(await mini(page).getAttribute("data-state"), "empty");
+      await mini(page).getByText("No clips at this beach received Shakas in the past seven days.", { exact: true }).waitFor();
+      assert.equal(await videos(page).count(), 0);
     }
-    for (const viewport of [{ width: 320, height: 750 }, { width: 375, height: 812 }, PHONE, DESKTOP]) {
-      await page.setViewportSize(viewport);
-      await assertNoOverflow(page);
-      // The map refits and the labels move after a resize, so wait for them to settle on the map.
-      await pinsStill(page);
-      await page.waitForFunction(() => {
-        const map = document.querySelector(".landing-map")?.getBoundingClientRect();
-        const pins = [...document.querySelectorAll(".landing-map-pin")].map((pin) => pin.getBoundingClientRect());
-        return Boolean(map) && pins.length === 5 && pins.every((box) => map && box.left >= map.left - 0.5 && box.right <= map.right + 0.5 && box.top >= map.top - 0.5 && box.bottom <= map.bottom + 0.5);
-      }, undefined, { timeout: 5_000 }).catch(() => { throw new Error(`Every beach label is fully on the map at ${viewport.width}px`); });
-      const languagePicker = page.locator("header .language-options");
-      assert.equal(await languagePicker.getByRole("button", { name: locale === "en" ? "English" : "Español", exact: true }).getAttribute("aria-pressed"), "true");
-      assert.deepEqual(await languagePicker.locator("img").evaluateAll((images) => images.map((image) => image.getAttribute("src"))),
-        ["/coastal/flag-us.svg", "/coastal/flag-cr.svg"]);
-      for (const button of await languagePicker.getByRole("button").all()) {
-        const target = await button.boundingBox();
-        assert.ok(target && target.width >= 44 && target.height >= 44);
-      }
-      const art = await page.locator(".landing-map").boundingBox();
-      const dock = await panel(page).boundingBox();
-      assert.ok(art && dock);
-      assert.ok(dock.x >= art.x && dock.y >= art.y && dock.x + dock.width <= art.x + art.width &&
-        dock.y + dock.height <= art.y + art.height, "The preview floats over the same full Google map");
-      if (viewport.width === DESKTOP.width) assert.ok(art.height >= 520);
-      // ...and the beaches are never hidden under it.
-      for (const id of LANDING_BEACH_IDS) {
-        const box = await pin(page, id).boundingBox();
-        assert.ok(box && (box.x + box.width <= dock.x || box.x >= dock.x + dock.width || box.y + box.height <= dock.y || box.y >= dock.y + dock.height),
-          `${id} is clear of the preview at ${viewport.width}px`);
-      }
-      const poster = page.locator(".landing-poster img");
-      assert.ok(await poster.evaluate(async (image: HTMLImageElement) => { await image.decode(); return image.currentSrc.endsWith(".webp"); }));
-      if (viewport.width === PHONE.width) {
-        const primary = await page.locator(".landing-open-app").boundingBox();
-        assert.ok(primary && primary.y >= 0 && primary.y + primary.height <= PHONE.height);
-      }
-      const [a, b] = await Promise.all([pin(page, "dominical").boundingBox(), pin(page, "uvita").boundingBox()]);
-      assert.ok(a && b && a.width >= 44 && a.height >= 44 && b.width >= 44 && b.height >= 44);
-      // Neighbouring labels sit side by side or one above the other, never overlapping.
-      assert.ok(a.y + a.height + 8 <= b.y || b.y + b.height + 8 <= a.y || a.x + a.width + 8 <= b.x || b.x + b.width + 8 <= a.x,
-        "The neighboring beach buttons must have distinct touch areas");
-    }
+    assert.equal(await mini(page).getByRole("link", { name: "Open this beach" }).getAttribute("href"), `/gallery?edit=1&beach=${id}`);
+    await mini(page).getByRole("button", { name: "Close preview" }).click();
+    await mini(page).waitFor({ state: "detached" });
+    assert.ok(await active(pin(page, id)), "close returns focus to the beach");
   }
-  await page.setViewportSize(PHONE);
-  const pinTouches: unknown[] = [];
-  await page.exposeFunction("recordPinTouch", (...details: unknown[]) => { pinTouches.push(details); });
-  await page.evaluate(() => {
-    document.addEventListener("pointerdown", (event) => {
-      const button = (event.target as Element).closest<HTMLButtonElement>(".landing-map-pin");
-      if (!button) return;
-      const record = (window as unknown as { recordPinTouch: (beach: string | undefined, pointer: string, trusted: boolean) => void }).recordPinTouch;
-      record(button.dataset.beach, event.pointerType, event.isTrusted);
-    });
-  });
-  async function tapAdjacentPin(id: string, edge: "top" | "bottom") {
-    const button = pin(page, id);
-    await pinsStill(page);
-    await button.scrollIntoViewIfNeeded();
-    const box = await button.boundingBox();
-    assert.ok(box && box.width >= 44 && box.height >= 44);
-    await page.touchscreen.tap(box.x + box.width / 2, edge === "bottom" ? box.y + box.height - 5 : box.y + 5);
-  }
-  await tapAdjacentPin("dominical", "bottom");
-  await clipIs(page, "Playa Dominical", dominical);
-  await assertCardClear(page, "on a phone");
-  await page.setViewportSize({ width: 320, height: 750 });
-  await assertCardClear(page, "on the narrowest phone");
-  await page.setViewportSize(PHONE);
-  await assertCardClear(page, "back on a phone");
-  if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/phone-clip-over-map.png` });
-  await page.setViewportSize(DESKTOP);
-  await assertCardClear(page, "on a desktop");
-  if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/desktop-clip-over-map.png` });
-  await page.setViewportSize(PHONE);
-  await assertCardClear(page, "on a phone again");
-  await panel(page).getByText("En reproducción · Playa Dominical", { exact: true }).waitFor();
-  const previous = await video(page).elementHandle();
-  assert.ok(previous);
-  assert.deepEqual(await previous.evaluate((element: HTMLVideoElement) => [element.muted, element.playsInline, element.controls, element.loop]),
-    [true, true, true, false]);
-  await tapAdjacentPin("uvita", "top");
-  await clipIs(page, "Playa Chamon", uvita);
-  assert.deepEqual(pinTouches, [["dominical", "touch", true], ["uvita", "touch", true]]);
-  assert.deepEqual(await previous.evaluate((element: HTMLVideoElement) => [element.paused, element.hasAttribute("src")]), [true, false]);
-  await panel(page).getByText("En reproducción · Playa Chamon", { exact: true }).waitFor();
-  const selected = await video(page).elementHandle();
-  assert.ok(selected);
-  await selected.evaluate((element: HTMLVideoElement) => { element.pause(); element.currentTime = 0.5; });
-  await page.getByRole("button", { name: "Lista", exact: true }).tap();
-  assert.equal(await page.locator(".landing-map-list button").count(), 5);
-  // The list is what is on screen: the hidden map takes its beach buttons away once it reports zero size.
-  assert.equal(await listBeach(page, "uvita").getAttribute("aria-pressed"), "true");
-  await page.getByRole("button", { name: "English", exact: true }).click();
-  await page.waitForFunction(() => document.documentElement.lang === "en");
-  assert.deepEqual(await selected.evaluate((element: HTMLVideoElement) => [element.isConnected, element.paused, element.currentTime]), [true, true, 0.5]);
-  await page.getByRole("button", { name: "Map", exact: true }).tap();
-  assert.equal(await pin(page, "uvita").getAttribute("aria-pressed"), "true");
-  const uvitaPlaying = await sawStatus(page, "Playing · Playa Chamon");
-  await selected.evaluate((element: HTMLVideoElement) => { void element.play().catch(() => {}); });
-  await uvitaPlaying();
-  await page.getByRole("button", { name: "Español", exact: true }).click();
-  await page.waitForFunction(() => document.documentElement.lang === "es-CR");
-  assert.ok(await selected.evaluate((element: HTMLVideoElement) => element.isConnected && element.currentTime >= 0.5));
-  await page.getByRole("button", { name: "English", exact: true }).click();
-  await page.waitForFunction(() => document.documentElement.lang === "en");
-  await pin(page, "tamarindo").tap();
-  await panel(page).getByText(/No clips at this beach received Shakas/).waitFor();
-  assert.equal(await video(page).count(), 0);
-  assert.equal(await panel(page).getByRole("link", { name: "Find footage here" }).getAttribute("href"), "/gallery?edit=1&beach=tamarindo");
-  await panel(page).getByRole("button", { name: "Close beach preview" }).tap();
-  assert.equal(await pin(page, "tamarindo").getAttribute("aria-pressed"), "false");
-  assert.ok(await active(pin(page, "tamarindo")));
+  assert.deepEqual([...new Set(clips)].sort(), [dominical, uvita].sort());
+
+  // Hover: opens after the intent delay, plays muted without native controls, and says so once.
+  await page.mouse.move(5, 5);
+  await pin(page, "dominical").hover();
+  await miniIs(page, "Playa Dominical", dominical);
+  assert.deepEqual(await mini(page).locator("video").evaluate((element: HTMLVideoElement) => [element.muted, element.playsInline, element.controls, element.loop]),
+    [true, true, false, false]);
+  await page.locator(".landing-map p.visually-hidden[role=status]").filter({ hasText: "Preview of Playa Dominical" }).waitFor({ state: "attached" });
+  await mini(page).getByRole("button", { name: "Unmute" }).waitFor();
+  // Leaving pin and player closes it after the grace period, and the download stops.
+  const first = await mini(page).locator("video").elementHandle();
+  await page.mouse.move(200, 600);
+  await mini(page).waitFor({ state: "detached" });
+  assert.ok(first);
+  assert.equal(await first.evaluate((element: HTMLVideoElement) => element.isConnected), false);
+
+  // Hover, then a click keeps it; another pin's hover does not replace a kept player.
+  await pin(page, "dominical").hover();
+  await miniIs(page, "Playa Dominical", dominical);
+  await pin(page, "dominical").click();
+  await page.mouse.move(200, 600);
+  await delay(600);
+  await miniIs(page, "Playa Dominical", dominical);
+  const kept = await mini(page).locator("video").elementHandle();
+  await pin(page, "uvita").hover();
+  await delay(400);
+  await miniIs(page, "Playa Dominical", dominical);
+  // A click on another pin switches: the first download is stopped before the second starts.
+  await pin(page, "uvita").click();
+  await miniIs(page, "Playa Chamon", uvita);
+  assert.ok(kept);
+  assert.deepEqual(await kept.evaluate((element: HTMLVideoElement) => [element.isConnected, element.hasAttribute("src")]), [false, false]);
+  await assertPlayerClear(page, "uvita", "after switching");
+  // Its neighbour stays reachable.
+  await assertReachable(page, ["dominical"], "next to the Uvita player");
+  // Escape with the mouse still on the pin: closed, focus on the pin, no reopen.
+  await page.keyboard.press("Escape");
+  await mini(page).waitFor({ state: "detached" });
+  assert.ok(await active(pin(page, "uvita")));
+  await delay(600);
+  assert.equal(await mini(page).count(), 0);
+  // A click outside closes a kept player.
+  await pin(page, "uvita").click();
+  await miniIs(page, "Playa Chamon", uvita);
+  await page.mouse.click(200, 600);
+  await mini(page).waitFor({ state: "detached" });
+  // The wheel over the player does not zoom the map.
+  await pin(page, "uvita").click();
+  await miniIs(page, "Playa Chamon", uvita);
+  const zoomBefore = await mapFrame(page).getAttribute("data-map-zoom");
+  await mini(page).hover();
+  await page.mouse.wheel(0, 200);
+  assert.equal(await mapFrame(page).getAttribute("data-map-zoom"), zoomBefore);
+  if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/desktop-mini-player.png` });
 });
 
-test("HERO-9: hover, keyboard, reduced motion, and a withdrawn weekly clip", { timeout: 60_000 }, async (t) => {
+test("map-world: keyboard dwell, Enter, tab order through the player, and reduced motion", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
   const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const dominical = await fixtures.publish("dominical", "Synthetic keyboard clip", 30);
-  const uvita = await fixtures.publish("uvita", "Synthetic withdrawn clip", 1);
-  let page = await browser.newPage({ viewport: DESKTOP, reducedMotion: "reduce" });
-  await fakeGoogle(page);
+  const page = await browser.newPage({ viewport: LIVE_BUG, locale: "en-US", reducedMotion: "reduce" });
   page.setDefaultTimeout(8_000);
-  await page.goto(app);
-  await pin(page, "dominical").hover();
-  await clipIs(page, "Playa Dominical", dominical);
-  assert.equal(await video(page).evaluate((element: HTMLVideoElement) => element.paused && !element.autoplay), true);
-  await page.locator(".landing-pin-hint").hover();
-  await clipIs(page, "Playa Dominical", dominical);
-  await pin(page, "dominical").click();
-  await pin(page, "uvita").hover();
-  await delay(260);
-  await clipIs(page, "Playa Dominical", dominical);
-  await page.keyboard.press("Escape");
-  await video(page).waitFor({ state: "detached" });
-
-  // Exercise pure keyboard navigation in a new document. Native media
-  // controls can retain pointer focus after a hover interaction.
-  await page.close();
-  page = await browser.newPage({ viewport: DESKTOP, reducedMotion: "reduce" });
   await fakeGoogle(page);
-  page.setDefaultTimeout(8_000);
-  await page.goto(app);
-  for (let presses = 0; presses < 20 && !await active(pin(page, "dominical")); presses++) await page.keyboard.press("Tab");
-  assert.ok(await active(pin(page, "dominical")));
-  await clipIs(page, "Playa Dominical", dominical);
+  const clips = clipRequests(page);
+  await page.goto(app, { waitUntil: "networkidle" });
+  await settled(page);
+  // Tab order: hint, Map/List, the question card, then the marker.
+  await page.locator("#landing-beaches-heading").focus();
+  const order: string[] = [];
+  for (let presses = 0; presses < 8 && !(await active(cluster(page))); presses++) {
+    await page.keyboard.press("Tab");
+    order.push(await page.evaluate(() => document.activeElement?.getAttribute("aria-label") || document.activeElement?.textContent?.trim() || ""));
+  }
+  assert.deepEqual(order.slice(-5), ["Map", "List", "Allow location check", "Not now", "Costa Rica, 5 beaches. Press to zoom in."]);
+  // Reduced motion: the camera jumps, with no flight.
+  const before = (await mapsState(page)).cameras.length;
   await page.keyboard.press("Enter");
-  assert.ok(await active(name(page)));
+  await page.waitForFunction(() => document.activeElement?.matches("button.landing-map-pin"));
+  assert.equal((await mapsState(page)).cameras.length - before, 1, "one camera move, no animation");
+  // Quick Tabs request no clip; a 300 ms rest opens the player and keeps focus on the beach.
   await page.keyboard.press("Tab");
-  assert.ok(await active(video(page)));
-  const playing = await sawStatus(page, "Playing · Playa Dominical");
+  await page.keyboard.press("Tab");
+  assert.ok(await active(pin(page, "dominical")));
+  await miniIs(page, "Playa Dominical", dominical);
+  assert.ok(await active(pin(page, "dominical")));
+  assert.deepEqual(clips, [dominical]);
+  // Reduced motion: no autoplay, a play button.
+  assert.equal(await mini(page).getAttribute("data-state"), "paused");
+  assert.equal(await mini(page).locator("video").evaluate((element: HTMLVideoElement) => element.paused && !element.autoplay), true);
+  // Enter pins it and moves focus to its heading; Tab goes through its controls to the next beach.
+  await page.keyboard.press("Enter");
+  assert.ok(await active(miniTitle(page)));
+  const names: string[] = [];
+  for (let presses = 0; presses < 5; presses++) {
+    await page.keyboard.press("Tab");
+    names.push(await page.evaluate(() => document.activeElement?.getAttribute("aria-label") || document.activeElement?.textContent?.trim() || ""));
+  }
+  assert.deepEqual(names.slice(0, 4), ["Play clip", "Unmute", "Open this beach", "Close preview"]);
+  assert.match(names[4], /^Playa Chamon/);
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Close preview");
+  for (let presses = 0; presses < 3; presses++) await page.keyboard.press("Shift+Tab");
+  const playing = await sawState(page, "playing");
   await page.keyboard.press("Space");
   await playing();
+  assert.equal(await mini(page).getByRole("button", { name: "Pause" }).count(), 1);
+  await mini(page).getByRole("button", { name: "Unmute" }).focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await mini(page).locator("video").evaluate((element: HTMLVideoElement) => element.muted), false);
+  assert.equal(await mini(page).getByRole("button", { name: "Mute" }).count(), 1);
+  // Escape from inside: closed, focus on the beach, which does not reopen.
   await page.keyboard.press("Escape");
-  await video(page).waitFor({ state: "detached" });
+  await mini(page).waitFor({ state: "detached" });
   assert.ok(await active(pin(page, "dominical")));
-  assert.equal(await pin(page, "dominical").getAttribute("aria-pressed"), "false");
-
-  await fixtures.beginDeletion(uvita);
-  await page.mouse.move(0, 0);
-  await pin(page, "uvita").hover();
-  await clipIs(page, "Playa Chamon", uvita);
-  assert.equal(await video(page).evaluate((element: HTMLVideoElement) => element.paused), true);
-  await video(page).evaluate((element: HTMLVideoElement) => { void element.play().catch(() => {}); });
-  await panel(page).getByText(/This clip is unavailable/).waitFor();
-  assert.equal(await video(page).count(), 0);
-  assert.equal(await panel(page).getByRole("link", { name: "Open clip" }).count(), 0);
-  assert.equal(await panel(page).getByRole("link", { name: "Find footage here" }).getAttribute("href"), "/gallery?edit=1&beach=uvita");
+  await delay(600);
+  assert.equal(await mini(page).count(), 0);
+  // Focus that leaves beach and player closes it.
+  await page.keyboard.press("Enter");
+  await miniIs(page, "Playa Dominical", dominical);
+  await page.locator("#landing-beaches-heading").focus();
+  await mini(page).waitFor({ state: "detached" });
 });
 
-test("HERO-9: keyboard focus during hover intent keeps the same clip playable", { timeout: 35_000 }, async (t) => {
+test("map-world: on a phone a tap opens the player, the idle card steps aside only when needed, and the language can change", { timeout: 90_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
   const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
-  const id = await fixtures.publish("dominical", "Synthetic mixed-input clip", 30);
-  const page = await browser.newPage({ viewport: DESKTOP });
-  await fakeGoogle(page);
-  page.setDefaultTimeout(8_000);
-  await page.clock.install();
-  await page.goto(app);
-  const previousPin = pin(page, "santa-teresa");
-  for (let presses = 0; presses < 20 && !await active(previousPin); presses++) await page.keyboard.press("Tab");
-  assert.ok(await active(previousPin));
-  await name(page).filter({ hasText: "Santa Teresa" }).waitFor();
-  const target = pin(page, "dominical");
-  await target.scrollIntoViewIfNeeded();
-  const box = await target.boundingBox();
-  assert.ok(box);
-  const hover = () => page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500));
-
-  // Establish that this mouse position really schedules a delayed selection.
-  await hover();
-  await page.clock.runFor(100);
-  assert.equal(await video(page).count(), 0);
-  await page.clock.runFor(110);
-  await clipIs(page, "Playa Dominical", id);
-  assert.ok(await active(previousPin), "Mouse hover must not move keyboard focus");
-  await page.keyboard.press("Escape");
-  assert.equal(await video(page).count(), 0);
-  assert.equal(await name(page).textContent(), "Beach preview");
-  await page.mouse.move(0, 0);
-
-  await hover();
-  await page.clock.runFor(100);
-  assert.equal(await video(page).count(), 0);
-  await page.keyboard.press("Tab");
-  assert.ok(await active(target));
-  await clipIs(page, "Playa Dominical", id);
-  const player = await video(page).elementHandle();
-  assert.ok(player);
-  await page.clock.runFor(250);
-  assert.ok(await player.evaluate((element) => element.isConnected), "The same player must remain connected");
-  assert.equal(await player.getAttribute("src"), source(id));
-  assert.ok(await active(target));
-  await page.clock.resume();
-  await page.waitForFunction(({ element, url }) => element.currentSrc === url && element.readyState >= 2 && element.currentTime > 0,
-    { element: player, url: new URL(source(id), app).href });
-  assert.equal(await player.evaluate((element: HTMLVideoElement) => element.error), null);
+  const dominical = await fixtures.publish("dominical", "Synthetic phone clip", 30);
+  const uvita = await fixtures.publish("uvita", "Synthetic phone neighbour", 1);
+  for (const viewport of [PHONE, { width: 320, height: 640 }]) {
+    const page = await newMobilePage(browser, viewport);
+    await fakeGoogle(page);
+    await page.goto(app, { waitUntil: "networkidle" });
+    await expand(page, "tap");
+    const where = `${viewport.width}px`;
+    const asked = () => page.evaluate(() => sessionStorage.getItem("beachhero.location-question"));
+    // Page positions (not affected by scrolling) of the map and of what follows it.
+    const layout = () => page.evaluate(() => [document.querySelector(".landing-map")!.getBoundingClientRect().top + scrollY,
+      document.querySelector(".landing-map-options")!.getBoundingClientRect().top + scrollY]);
+    const before = await layout();
+    await showBeach(page, "dominical", "tap");
+    for (const [id, beach, clip] of [["dominical", "Playa Dominical", dominical], ["uvita", "Playa Chamon", uvita]] as const) {
+      // On a phone the open player may sit over a neighbour when neither side is free: close it first.
+      if (await mini(page).count()) { await mini(page).getByRole("button", { name: "Close preview" }).tap(); await mini(page).waitFor({ state: "detached" }); await settled(page); }
+      await pin(page, id).tap();
+      await miniIs(page, beach, clip);
+      // AC-46 is set at 390 px; at 320 px the player only has to stay on the map and off the question card.
+      const boxes = viewport === PHONE ? await assertPlayerClear(page, id, `${id} at ${where}`) : await mapBoxes(page);
+      const frame = boxes.frame;
+      assert.ok(boxes.player!.right - boxes.player!.left <= Math.min(320, 0.8 * (frame.right - frame.left)) + 0.5, "at most 80 % of the map and 320 px wide");
+      // The question card is either clear of the player or hidden while it is open, never covered.
+      const card = question(page);
+      if (await card.count()) {
+        const cardBox = (await card.boundingBox())!;
+        assert.ok(boxes.player!.bottom <= cardBox.y || boxes.player!.top >= cardBox.y + cardBox.height, "the player does not cover the question card");
+      } else {
+        assert.equal(await page.locator(".landing-ask[hidden], .landing-ask[data-aside]").count(), 1, `the idle card is hidden, not removed (${where})`);
+      }
+      assert.equal(await asked(), null, "hiding the card does not answer it");
+      assert.deepEqual(await layout(), before, "no layout shift");
+    }
+    // A second tap on the open beach closes it, and the card comes back unless the opened beaches keep
+    // it aside on this narrow map.
+    await pin(page, "uvita").tap();
+    await mini(page).waitFor({ state: "detached" });
+    await settled(page);
+    if (await page.locator(".landing-ask[hidden]").count()) assert.equal(await question(page).count(), 0, "a hidden card is out of the accessibility tree");
+    else await question(page).waitFor();
+    assert.equal(await asked(), null);
+    assert.deepEqual(await layout(), before);
+    if (viewport === PHONE) {
+      await pin(page, "uvita").tap();
+      await miniIs(page, "Playa Chamon", uvita);
+      if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/phone-mini-player.png` });
+      // A tap outside the map (here the language switch) closes it; in Spanish it speaks Spanish.
+      await page.getByRole("button", { name: "Español", exact: true }).tap();
+      await page.waitForFunction(() => document.documentElement.lang === "es-CR");
+      await mini(page).waitFor({ state: "detached" });
+      await settled(page);
+      await pin(page, "uvita").tap();
+      await miniIs(page, "Playa Chamon", uvita);
+      assert.equal(await miniTitle(page).getAttribute("aria-label"), "Vista previa de Playa Chamon");
+      assert.equal(await mini(page).getByRole("button", { name: "Cerrar la vista previa" }).count(), 1);
+      assert.equal(await mini(page).getByRole("link", { name: "Abrir esta playa" }).count(), 1);
+      if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/phone-mini-player-es.png` });
+      await page.getByRole("button", { name: "English", exact: true }).tap();
+      await page.waitForFunction(() => document.documentElement.lang === "en");
+      await mini(page).waitFor({ state: "detached" });
+      await settled(page);
+      await showBeach(page, "tamarindo", "tap");
+      await pin(page, "tamarindo").tap();
+      await mini(page).getByText(/No clips at this beach received Shakas/).waitFor();
+      assert.equal(await videos(page).count(), 0);
+      await assertPlayerClear(page, "tamarindo", "empty Tamarindo");
+    }
+    await assertNoOverflow(page);
+    await page.close();
+  }
 });
 
-test("HERO-9: location runs once per press and the weekly read can fail safely", { timeout: 65_000 }, async (t) => {
+test("map-world: a drag or a pinch keeps the player on its pin, a tap outside closes it, and a pin that leaves takes its video down", { timeout: 60_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const clip = await fixtures.publish("dominical", "Synthetic gesture clip", 30);
+  const page = await newMobilePage(browser, PHONE);
+  await fakeGoogle(page);
+  await page.goto(app, { waitUntil: "networkidle" });
+  await expand(page, "tap");
+  await showBeach(page, "dominical", "tap");
+  await pin(page, "dominical").tap();
+  await miniIs(page, "Playa Dominical", clip);
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", points: { x: number; y: number }[]) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map((point, id) => ({ ...point, id })) });
+  // A point on the bare map: not the player, a beach, a marker or a card.
+  const bare = await page.evaluate(() => {
+    const frame = document.querySelector(".landing-map")!.getBoundingClientRect();
+    for (let y = frame.bottom - 60; y > frame.top + 20; y -= 10) for (let x = frame.left + 20; x < frame.right - 80; x += 10) {
+      const hit = document.elementFromPoint(x, y);
+      if (hit && hit.closest(".landing-map") && !hit.closest("[data-mini-player], button, .landing-top, .landing-side") && y > 0 && y < innerHeight) return { x, y };
+    }
+    return null;
+  });
+  assert.ok(bare, "a bare point on the map");
+  // The player's and its beach dot's places on the map (page scrolling moves both together).
+  const box = async () => { const boxes = await mapBoxes(page); return { y: boxes.player!.top - boxes.frame.top, dot: boxes.buttons.dominical.dot.y - boxes.frame.top }; };
+
+  // A one-finger drag (Google moves the picture with it): the player stays and follows its pin.
+  const start = await box();
+  await touch("touchStart", [bare]);
+  for (const step of [10, 20, 30]) {
+    await touch("touchMove", [{ x: bare.x, y: bare.y + step }]);
+    await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(0, 10));
+  }
+  await touch("touchEnd", []);
+  await assertPlayerClear(page, "dominical", "after a drag");
+  const moved = await box();
+  // Its beach moved with the finger and the player is still on it (above or below, its pointer on the dot).
+  assert.ok(Math.abs(moved.dot - start.dot - 30) <= 1, `the beach moved with the drag ${JSON.stringify([start, moved])}`);
+  // A pinch (two fingers) and a mouse drag do not close it either.
+  await touch("touchStart", [bare, { x: bare.x + 40, y: bare.y - 40 }]);
+  await touch("touchMove", [{ x: bare.x - 10, y: bare.y + 10 }, { x: bare.x + 50, y: bare.y - 50 }]);
+  await touch("touchEnd", []);
+  await page.mouse.move(bare.x, bare.y);
+  await page.mouse.down();
+  await page.mouse.move(bare.x + 30, bare.y, { steps: 3 });
+  await page.mouse.up();
+  await delay(200);
+  assert.equal(await mini(page).count(), 1, "a pan or pinch keeps the player open");
+  // A finished tap outside closes it.
+  await touch("touchStart", [bare]);
+  await touch("touchEnd", []);
+  await mini(page).waitFor({ state: "detached" });
+  // A map that moved to make room for the player moves back once it closes.
+  await settled(page);
+
+  // Open again, then the pin leaves the map: the player closes and its video drops its source (AC-37).
+  await pin(page, "dominical").tap();
+  await miniIs(page, "Playa Dominical", clip);
+  const element = await videos(page).first().elementHandle();
+  await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(0, 2_000));
+  await mini(page).waitFor({ state: "detached" });
+  assert.deepEqual(await element!.evaluate((video: HTMLVideoElement) => ({ connected: video.isConnected, src: video.getAttribute("src"), network: video.networkState, paused: video.paused })),
+    { connected: false, src: null, network: 0, paused: true });
+  assert.equal(await videos(page).count(), 0);
+
+  // No room on screen for the player (only the top of the map is in view, its beach below the fold): Enter
+  // brings the map into view and the player opens there, clear of the zoom buttons and the cards; it never
+  // hangs off the visible map in the meantime.
+  await page.reload({ waitUntil: "networkidle" });
+  await expand(page, "tap");
+  await showBeach(page, "dominical", "tap");
+  await settled(page);
+  await mapFrame(page).evaluate((frame) => window.scrollTo({ top: frame.getBoundingClientRect().top + scrollY - innerHeight + 100, behavior: "instant" }));
+  await pin(page, "dominical").evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => { const frame = document.querySelector(".landing-map")!.getBoundingClientRect(); return frame.top >= -1 && frame.bottom <= innerHeight + 1; });
+  await assertPlayerClear(page, "dominical", "after Enter below the fold");
+});
+
+test("map-world: Allow near the Osa coast frames the beaches found, with cards and no clip until a tap", { timeout: 90_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
   const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const id = await fixtures.publish("dominical", "Synthetic location match clip", 30);
-  const page = await browser.newPage({ viewport: DESKTOP, permissions: ["geolocation"] });
-  await fakeGoogle(page);
-  page.setDefaultTimeout(8_000);
-  const near = { latitude: 9.251234567, longitude: -83.864321987, accuracy: 25 };
-  const far = { latitude: 48.862345671, longitude: 2.352345679, accuracy: 25 };
-  await page.addInitScript(({ near, far }) => {
-    const controls: { calls: number; mode: string; hidden: boolean; finish?: () => void } =
-      { calls: 0, mode: "near", hidden: false };
-    Object.assign(window, { locationFixture: controls });
-    Object.defineProperty(document, "visibilityState", { get: () => controls.hidden ? "hidden" : "visible" });
-    Object.defineProperty(navigator, "geolocation", { value: {
-      watchPosition() { throw new Error("Unexpected watchPosition"); },
-      getCurrentPosition(success: PositionCallback, error: PositionErrorCallback, options: PositionOptions) {
-        controls.calls++;
-        if (options.maximumAge !== 0 || options.timeout !== 10_000 || options.enableHighAccuracy !== false) {
-          throw new Error("Incorrect location request options");
-        }
-        const state = controls.mode;
-        const finish = () => {
-          if (state === "denied" || state === "timeout" || state === "unavailable") {
-            error({ code: state === "denied" ? 1 : state === "timeout" ? 3 : 2 } as GeolocationPositionError);
-          } else {
-            const coords = state === "far" ? far : state === "imprecise" ? { ...near, accuracy: 26_000 } : near;
-            success({ coords } as GeolocationPosition);
-          }
-        };
-        if (state === "pending") controls.finish = finish;
-        else queueMicrotask(finish);
-      },
-    } });
-  }, { near, far });
-  const requests: { url: string; method: string; content: string }[] = [];
-  const readings = new Set([...Object.values(near), ...Object.values(far)].filter((value) => value !== 25).map(String));
-  page.on("request", (request) => requests.push({ url: request.url(), method: request.method(),
-    content: JSON.stringify([request.headers(), request.postData()]) }));
-  await page.goto(app);
-  const calls = () => page.evaluate(() => (window as unknown as { locationFixture: { calls: number } }).locationFixture.calls);
-  assert.equal(await calls(), 0);
-  await pin(page, "uvita").hover();
-  await pin(page, "tamarindo").click();
-  assert.equal(await calls(), 0);
-  const locate = page.getByRole("button", { name: "Use my location", exact: true });
-  await locate.click();
-  assert.equal(await calls(), 1);
-  await page.getByText("Nearest listed beach: Playa Dominical.", { exact: true }).waitFor();
-  assert.equal(await page.locator(".landing-map").getAttribute("data-centered-beach"), "dominical");
-  assert.ok(await active(locate));
-  assert.equal(await video(page).count(), 0);
-  assert.equal(await panel(page).getByRole("link", { name: "Open clip" }).count(), 0);
-  assert.ok(!requests.some(({ url }) => url.endsWith(source(id)) || new URL(url).searchParams.has("beach")));
-  const playing = await sawStatus(page, "Playing · Playa Dominical");
-  await panel(page).getByRole("button", { name: "Play clip", exact: true }).click();
-  await clipIs(page, "Playa Dominical", id);
-  await playing();
+  const uvita = await fixtures.publish("uvita", "Synthetic Uvita match clip", 1);
+  for (const [viewport, phone] of [[DESKTOP, false], [PHONE, true]] as const) {
+    const page = phone ? await newMobilePage(browser, viewport) : await browser.newPage({ viewport, locale: "en-US" });
+    page.setDefaultTimeout(8_000);
+    await fakeGoogle(page);
+    const near = { latitude: 9.251234567, longitude: -83.864321987, accuracy: 25 };
+    const far = { latitude: 48.862345671, longitude: 2.352345679, accuracy: 25 };
+    const location = await locationFixture(page, near, far);
+    const requests: { url: string; method: string; content: string }[] = [];
+    const readings = new Set([...Object.values(near), ...Object.values(far)].filter((value) => value !== 25).map(String));
+    page.on("request", (request) => requests.push({ url: request.url(), method: request.method(), content: JSON.stringify([request.headers(), request.postData()]) }));
+    await page.goto(app, { waitUntil: "networkidle" });
+    await settled(page);
+    const locate = page.getByRole("button", { name: "Use my location", exact: true });
+    await question(page).getByRole("button", { name: "Allow location check" }).click();
+    await bar(page).filter({ hasText: "Showing Playa Dominical and Playa Chamon, near you." }).waitFor();
+    assert.equal(await location.calls(), 1);
+    assert.equal(await question(page).count(), 0);
+    assert.ok(await active(locate), "focus on Use my location");
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("beachhero.location-question")), "1");
+    await settled(page);
+    assert.equal(await mapFrame(page).getAttribute("data-map-view"), "area");
+    assert.equal(await mapFrame(page).getAttribute("data-centered-beach"), "dominical");
+    await assertReachable(page, ["dominical", "uvita"], `near, ${viewport.width}px`);
+    assert.deepEqual(await page.locator("[data-nearby]").evaluateAll((cards) => cards.map((card) => card.getAttribute("data-nearby"))), ["dominical", "uvita"]);
+    assert.match(await pin(page, "dominical").getAttribute("aria-label") ?? "", /Near you/);
+    // D1: no clip until a tap.
+    assert.equal(await videos(page).count(), 0);
+    assert.ok(!requests.some(({ url }) => url.includes("/api/landing-clip/") || new URL(url).searchParams.has("beach")));
+    if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/near-${viewport.width}.png` });
+    // A card's Play clip opens that beach's player on its pin; each neighbour stays reachable.
+    const playing = await sawState(page, "playing");
+    await page.locator("[data-nearby='dominical']").getByRole("button", { name: "Play clip", exact: true }).click();
+    await miniIs(page, "Playa Dominical", id);
+    await playing();
+    await assertPlayerClear(page, "dominical", `near, ${viewport.width}px`);
+    // AC-46 at both sizes: the neighbour stays directly reachable while the player is open (on a phone the
+    // result bar steps aside, and the map moves once if it must), and a tap on it switches straight over.
+    await assertReachable(page, ["uvita"], `with Dominical open, ${viewport.width}px`);
+    if (phone) {
+      assert.equal(await page.locator(".landing-bar").getAttribute("data-aside"), "true", "on a phone the result bar makes room");
+      await pin(page, "uvita").tap();
+    } else await pin(page, "uvita").click();
+    await miniIs(page, "Playa Chamon", uvita);
+    await assertPlayerClear(page, "uvita", `near, ${viewport.width}px`);
+    await assertReachable(page, ["dominical"], `with Uvita open, ${viewport.width}px`);
+    if (phone) {
+      // Back from Uvita to Dominical directly, then the bar and the map are as they were once it closes.
+      await pin(page, "dominical").tap();
+      await miniIs(page, "Playa Dominical", id);
+      await assertPlayerClear(page, "dominical", `near again, ${viewport.width}px`);
+      await assertReachable(page, ["uvita"], `with Dominical open again, ${viewport.width}px`);
+    }
+    // Escape closes the player first, then the message, back to the world.
+    await page.keyboard.press("Escape");
+    await mini(page).waitFor({ state: "detached" });
+    // The bar is back, and the map with it: both beaches clear of it again.
+    assert.equal(await page.locator(".landing-bar[data-aside]").count(), 0);
+    await settled(page);
+    await assertReachable(page, ["dominical", "uvita"], `after the player closed, ${viewport.width}px`);
+    await page.keyboard.press("Escape");
+    await bar(page).filter({ hasText: /near you/ }).waitFor({ state: "detached" });
+    await settled(page);
+    assert.equal(await mapFrame(page).getAttribute("data-map-view"), "world");
+    assert.equal(await cluster(page).count(), 1);
 
-  for (const [index, [mode, expected]] of Object.entries({ far: /No supported beach/, denied: /access denied/,
-    timeout: /request timed out/, unavailable: /Location is unavailable/, imprecise: /too imprecise/ }).entries()) {
-    await page.evaluate((next) => { (window as unknown as { locationFixture: { mode: string } }).locationFixture.mode = next; }, mode);
+    // Far: straight to the Osa coast with its message; "Show all beaches" returns to the marker.
+    await location.mode("far");
     await locate.click();
-    await page.locator(".landing-location [role='status']").filter({ hasText: expected }).waitFor();
-    assert.equal(await calls(), index + 2);
-    assert.equal(await page.locator(".landing-map button[aria-pressed='true']").count(), 0);
-    // The map refits the whole coast after a failed lookup, and the labels return with it.
-    await page.waitForFunction(() => document.querySelectorAll(".landing-map-pin").length === 5);
-    assert.equal(await video(page).count(), 0);
+    await bar(page).filter({ hasText: "No BeachHero beach within 50 km of you yet. Showing the Osa coast, Costa Rica." }).waitFor();
+    await settled(page);
+    assert.equal(await mapFrame(page).getAttribute("data-map-view"), "osa");
+    await assertReachable(page, ["dominical", "uvita"], `Osa coast, ${viewport.width}px`);
+    assert.equal(await page.locator("[data-nearby]").count(), 0);
+    if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/far-osa-${viewport.width}.png` });
+    const showAll = page.getByRole("button", { name: "Show all beaches", exact: true });
+    const target = (await showAll.boundingBox())!;
+    assert.ok(target.height >= 44 && target.width >= 44);
+    await showAll.click();
+    await page.waitForFunction(() => document.activeElement?.matches("button.landing-cluster"));
+    assert.equal(await mapFrame(page).getAttribute("data-map-view"), "world");
+    assert.equal(await bar(page).textContent(), "");
+
+    // Failures stay on the world view with their message; no beach is chosen, no clip loads.
+    for (const [index, [mode, expected]] of Object.entries({ denied: /blocked for this site/, timeout: /took too long/,
+      unavailable: /location is unavailable/, imprecise: /too imprecise/ }).entries()) {
+      await location.mode(mode);
+      await locate.click();
+      await bar(page).filter({ hasText: expected }).waitFor();
+      assert.equal(await page.locator(".landing-bar").getAttribute("data-tone"), "failure");
+      assert.equal(await location.calls(), index + 3);
+      assert.equal(await mapFrame(page).getAttribute("data-map-view"), "world");
+      assert.equal(await videos(page).count(), 0);
+    }
+    // Coordinates never leave the device: no request or storage carries them.
+    assert.ok(requests.every(({ url, method }) => (new URL(url).origin === app || new URL(url).origin === "https://maps.googleapis.com") && method === "GET"));
+    assert.equal(await page.evaluate(async () => (await indexedDB.databases()).length), 0);
+    const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.cookie]));
+    for (const reading of readings) assert.ok(!storage.includes(reading) && !requests.some(({ url, content }) => url.includes(reading) || content.includes(reading)),
+      "Coordinates must stay on the device");
+    // The answer lasts for the tab: no card after a reload, and no location call.
+    await page.reload({ waitUntil: "networkidle" });
+    await settled(page);
+    assert.equal(await question(page).count(), 0);
+    assert.equal(await location.calls(), 0);
+    await page.close();
   }
-  await page.evaluate(() => { (window as unknown as { locationFixture: { mode: string } }).locationFixture.mode = "pending"; });
+});
+
+// With a player open on a narrow map, the result bar may hide its message, never "Show all beaches" or its
+// dismiss button: both visible, on top at their middle, and clear of the player (AC-04c, AC-46).
+async function assertBarButtons(page: Page, locale: "en" | "es-CR", id: string, where: string) {
+  const showAll = page.locator(".landing-bar .landing-show-all");
+  const dismiss = page.locator(".landing-bar .landing-bar-dismiss");
+  // (A page scrolled past the top of the map hides them the ordinary way: scrolled back, they are there.)
+  await page.locator(".landing-bar").scrollIntoViewIfNeeded();
+  await assertPlayerClear(page, id, `${where}, bar in view`);
+  assert.equal(await showAll.textContent(), locale === "en" ? "Show all beaches" : "Ver todas las playas");
+  const player = (await mini(page).boundingBox())!;
+  for (const [label, button] of [["Show all beaches", showAll], ["dismiss", dismiss]] as const) {
+    const box = (await button.boundingBox())!;
+    const state = await button.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return { visible: getComputedStyle(element).visibility === "visible", top: element.contains(hit),
+        detail: `y ${Math.round(rect.y)} of ${innerHeight}, hit ${hit?.className ?? "none"}` };
+    });
+    assert.ok(state.visible && state.top, `${label} visible and on top with the player open, ${where}: ${state.detail}`);
+    assert.ok(box.width >= 44 && box.height >= 44, `${label} keeps a 44 px target, ${where}`);
+    assert.ok(!(box.x < player.x + player.width && player.x < box.x + box.width && box.y < player.y + player.height && player.y < box.y + box.height),
+      `the player does not cover ${label}, ${where}`);
+  }
+}
+
+test("map-world: near Dominical on a narrow phone, in either language, each beach found keeps its own button and its player", { timeout: 150_000 }, async (t) => {
+  // Real Google at 390 px (a 339 px map beside a classic scrollbar) showed Dominical and Uvita as one marker
+  // and the card's Play opened nothing: Spanish "Cerca de usted" tags left Uvita's label no room. The near
+  // view's beaches now never merge; crowded tags leave the map's labels (cards and names keep them).
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic narrow near clip", 30);
+  const uvita = await fixtures.publish("uvita", "Synthetic narrow Uvita clip", 1);
+  const touch = await launchTestBrowser(t);
+  const classic = await launchTestBrowser(t, { scrollbars: true });
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const [browser, width, phone] of [[touch, 390, true], [classic, 390, false], [touch, 360, true], [touch, 320, true]] as const) {
+      const context = await browser.newContext({ viewport: { width, height: 844 }, locale: "en-US", isMobile: phone, hasTouch: phone });
+      if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await fakeGoogle(page);
+      await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+      const clips = clipRequests(page);
+      await page.goto(app, { waitUntil: "networkidle" });
+      await settled(page);
+      await page.locator(".landing-ask").getByRole("button", { name: locale === "en" ? "Allow location check" : "Permitir la verificación de ubicación" }).click();
+      // At the near view's zoom, not still on the world view the flight starts from.
+      await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "area"
+        && Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+      await settled(page);
+      const where = `${locale} ${width}px${phone ? "" : " with a scrollbar"} (map ${Math.round((await mapFrame(page).boundingBox())!.width)} px)`;
+      assert.equal(await page.locator(".landing-map .landing-cluster").count(), 0, `no marker groups the beaches found, ${where}`);
+      await assertReachable(page, ["dominical", "uvita"], `near, ${where}`);
+      assert.match(await pin(page, "uvita").getAttribute("aria-label") ?? "", locale === "en" ? /Near you/ : /Cerca de usted/);
+      assert.deepEqual(clips, [], "no clip before a choice");
+      const press = (id: string) => phone ? pin(page, id).tap() : pin(page, id).click();
+      await page.locator("[data-nearby='dominical']").getByRole("button", { name: locale === "en" ? "Play clip" : "Reproducir video", exact: true }).click();
+      await miniIs(page, "Playa Dominical", dominical);
+      await assertPlayerClear(page, "dominical", where);
+      await assertReachable(page, ["uvita"], `with Dominical open, ${where}`);
+      await assertBarButtons(page, locale, "dominical", where);
+      await press("uvita");
+      await miniIs(page, "Playa Chamon", uvita);
+      await assertPlayerClear(page, "uvita", where);
+      await assertBarButtons(page, locale, "uvita", where);
+      if (width >= 339) {
+        // AC-46 (set at 390 px): each neighbour stays reachable while the other's player is open.
+        await assertReachable(page, ["dominical"], `with Uvita open, ${where}`);
+        // Back to Dominical with the top of the map scrolled away: the map comes into view again for it.
+        await mapFrame(page).evaluate((frame) => window.scrollBy({ top: frame.getBoundingClientRect().top + 150, behavior: "instant" }));
+        await press("dominical");
+        await miniIs(page, "Playa Dominical", dominical);
+        await assertReachable(page, ["uvita"], `with Dominical open again, ${where}`);
+        await assertBarButtons(page, locale, "dominical", where);
+      } else {
+        // 320 px: the map may move Dominical out for Uvita's player (AC-04b exempts it); closing brings both back.
+        await page.keyboard.press("Escape");
+        await mini(page).waitFor({ state: "detached" });
+        await settled(page);
+        await assertReachable(page, ["dominical", "uvita"], `after closing, ${where}`);
+        await press("dominical");
+        await miniIs(page, "Playa Dominical", dominical);
+      }
+      // Both keyboard reachable with the player open: focus goes to each, and it stays visible.
+      for (const button of await page.locator(".landing-bar button").all()) {
+        await button.focus();
+        assert.ok(await button.evaluate((element) => document.activeElement === element && getComputedStyle(element).visibility === "visible"), `bar button focusable, ${where}`);
+      }
+      t.diagnostic(`near ${where}: two buttons, card Play, Uvita and back${width >= 339 ? "" : " (after closing)"}, bar buttons kept`);
+      if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/near-${locale}-${width}${phone ? "" : "-scrollbar"}.png` });
+      await context.close();
+    }
+  }
+});
+
+test("map-world: keyboard focus after Allow, dismiss and closing a player stays on screen and on its beach", { timeout: 240_000 }, async (t) => {
+  // WCAG 2.4.7 and 2.4.3, AC-11, AC-25, AC-33: the control the keyboard lands on is in view once the layout
+  // has changed, and closing a player gives focus back to its beach even when the map re-lays out.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic focus clip", 30);
+  const browser = await launchTestBrowser(t);
+  const inView = (page: Page) => page.evaluate(() => {
+    const element = document.activeElement as HTMLElement | null;
+    const box = element?.getBoundingClientRect();
+    // (Scrolled into view "nearest", its edge lands on the viewport's: a fractional pixel either way.)
+    return { name: element?.textContent?.trim() ?? "", visible: Boolean(box && box.top >= -1 && box.bottom <= innerHeight + 1 && box.height > 0),
+      box: box ? `${Math.round(box.top)}..${Math.round(box.bottom)} of ${innerHeight}` : "" };
+  });
+  for (const locale of ["en", "es-CR"] as const) for (const width of [320, 390]) for (const motion of ["reduce", "no-preference"] as const) {
+    const where = `${locale} ${width}px ${motion}`;
+    const words = locale === "en" ? { locate: "Use my location", allow: "Allow location check" }
+      : { locate: "Usar mi ubicación", allow: "Permitir la verificación de ubicación" };
+    for (const mode of ["near", "far"] as const) {
+      const context = await browser.newContext({ viewport: { width, height: width === 320 ? 640 : 844 }, locale: "en-US", isMobile: true, hasTouch: true, reducedMotion: motion });
+      if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await fakeGoogle(page);
+      const location = await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+      await page.goto(app, { waitUntil: "networkidle" });
+      await location.mode(mode);
+      await settled(page);
+      // Allow from the keyboard: focus lands on "Use my location" (AC-11), in view once the result is laid out.
+      await page.locator(".landing-ask").getByRole("button", { name: words.allow }).focus();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction((view) => document.querySelector(".landing-map")?.getAttribute("data-map-view") === view, mode === "near" ? "area" : "osa");
+      await settled(page);
+      await delay(300);
+      let focus = await inView(page);
+      assert.equal(focus.name, words.locate, `focus on Use my location after Allow, ${mode}, ${where}`);
+      assert.ok(focus.visible, `Use my location in view after Allow, ${mode}, ${where}: ${focus.box}`);
+      if (mode === "far") {
+        // Osa: Dominical's player from the keyboard, then Escape: focus back on Dominical, which stays closed.
+        await pin(page, "dominical").focus();
+        await page.keyboard.press("Enter");
+        await miniIs(page, "Playa Dominical", dominical);
+        await page.keyboard.press("Escape");
+        await mini(page).waitFor({ state: "detached" });
+        await settled(page);
+        await delay(800);
+        assert.ok(await pin(page, "dominical").evaluate((button) => document.activeElement === button), `focus back on Playa Dominical, ${where}`);
+        assert.equal(await mini(page).count(), 0, `the player does not reopen, ${where}`);
+      }
+      // Dismissing the location message from the keyboard: focus on "Use my location", in view.
+      await page.locator(".landing-bar-dismiss").focus();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "world");
+      await settled(page);
+      await delay(300);
+      focus = await inView(page);
+      assert.equal(focus.name, words.locate, `focus on Use my location after dismiss, ${mode}, ${where}`);
+      assert.ok(focus.visible, `Use my location in view after dismiss, ${mode}, ${where}: ${focus.box}`);
+      await context.close();
+    }
+    t.diagnostic(`focus ${where}: Allow (near, far), Osa close, dismiss`);
+  }
+});
+
+test("map-world: closing a beach's player or preview from the keyboard brings its beach back into view", { timeout: 300_000 }, async (t) => {
+  // The main 3d6d330 accessibility run (evidence/main-3d6d330/a11y): on a phone, Enter on Playa Dominical,
+  // then Close (or Escape) gave focus back to the beach while it sat above the viewport (WCAG 2.4.7, 2.4.11).
+  // Focus returns without scrolling while the layout changes, then the beach is scrolled into view once.
+  // At 320 x 568 the same run found Enter on Playa Dominical opening nothing: the map's one move for the
+  // player pushed Dominical's dot off the map, so its button and the player closed and focus fell to the page.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic return clip", 30);
+  const browser = await launchTestBrowser(t);
+  const look = (element: Locator) => element.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return { focused: document.activeElement === node, visible: box.top >= -1 && box.bottom <= innerHeight + 1 && box.height > 0,
+      hit: Boolean(hit && node.contains(hit)), box: `${Math.round(box.top)}..${Math.round(box.bottom)} of ${innerHeight}, scrolled ${Math.round(scrollY)}` };
+  });
+  const failures: string[] = [];
+  for (const locale of ["en", "es-CR"] as const) for (const [width, height] of [[320, 568], [390, 844]] as const) for (const motion of ["reduce", "no-preference"] as const) {
+    const where = `${locale} ${width}x${height} ${motion}`;
+    const words = locale === "en" ? { notNow: "Not now", list: "List", close: "Close beach preview" }
+      : { notNow: "Ahora no", list: "Lista", close: "Cerrar la vista previa de la playa" };
+    const context = await browser.newContext({ viewport: { width, height }, locale: "en-US", isMobile: true, hasTouch: true, reducedMotion: motion });
+    if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    try {
+      await fakeGoogle(page);
+      await page.goto(app, { waitUntil: "networkidle" });
+      await question(page, locale === "en" ? undefined : "¿Mostrar videos cerca de usted?").getByRole("button", { name: words.notNow }).click();
+      await expand(page, "keyboard");
+      await showBeach(page, "dominical", "click");
+      const back = async (element: Locator, how: string) => {
+        await settled(page);
+        await delay(800);
+        const state = await look(element);
+        assert.ok(state.focused, `focus back on Playa Dominical after ${how}, ${where}`);
+        assert.ok(state.visible && state.hit, `Playa Dominical in view and on top after ${how}, ${where}: ${state.box}`);
+        assert.equal(await mini(page).count(), 0, `nothing reopens after ${how}, ${where}`);
+      };
+      // The map: Enter on the beach opens its player; Close, or Escape from the player's link, closes it.
+      for (const how of ["Close", "Escape"] as const) {
+        await pin(page, "dominical").focus();
+        await page.keyboard.press("Enter");
+        await miniIs(page, "Playa Dominical", dominical);
+        await mini(page).locator(how === "Close" ? ".landing-mini-close" : ".landing-mini-open").focus();
+        await page.keyboard.press(how === "Close" ? "Enter" : "Escape");
+        await mini(page).waitFor({ state: "detached" });
+        await back(pin(page, "dominical"), `the player's ${how}`);
+      }
+      // The list: Enter on the beach opens its preview below the list; Close, or Escape from a preview link.
+      await page.getByRole("button", { name: words.list, exact: true }).click();
+      for (const how of ["Close", "Escape"] as const) {
+        await listBeach(page, "dominical").focus();
+        await page.keyboard.press("Enter");
+        await name(page).filter({ hasText: "Playa Dominical" }).waitFor();
+        if (how === "Close") await panel(page).getByRole("button", { name: words.close }).focus();
+        else await panel(page).locator(".landing-preview-links a").first().focus();
+        await page.keyboard.press(how === "Close" ? "Enter" : "Escape");
+        await panel(page).getByRole("button", { name: words.close }).waitFor({ state: "detached" });
+        await delay(800);
+        const state = await look(listBeach(page, "dominical"));
+        assert.ok(state.focused, `focus back on the list's Playa Dominical after the preview's ${how}, ${where}`);
+        assert.ok(state.visible && state.hit, `the list's Playa Dominical in view after the preview's ${how}, ${where}: ${state.box}`);
+      }
+      t.diagnostic(`return ${where}: player Close and Escape, preview Close and Escape`);
+    } catch (error) {
+      failures.push(`${where}: ${(error as Error).message.split("\n")[0]}`);
+      if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/return-${where.replace(/\W+/g, "-")}.png` });
+    }
+    await context.close();
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("map-world: switching straight back to a beach whose player moved the map, it may move the map again", { timeout: 90_000 }, async (t) => {
+  // Found by the evidence run on 139a6f6/2d0e5a8 (Playwright's default headless shell, 390 px with a scrollbar,
+  // the map's top 186 px down): Dominical's player moved the map once, Uvita's needed no move, and back on
+  // Dominical the move counted as used, so the player went below Dominical, over Uvita's button. That run
+  // sat on a 1 px boundary this harness's Chromium does not reach; this test keeps the flow covered.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic switch-back clip", 30);
+  const uvita = await fixtures.publish("uvita", "Synthetic switch-back Uvita clip", 1);
+  const browser = await launchTestBrowser(t, { scrollbars: true });
+  for (const locale of ["en", "es-CR"] as const) {
+    const context = await browser.newContext({ viewport: PHONE, locale: "en-US" });
+    if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    await fakeGoogle(page);
+    await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+    await page.goto(app, { waitUntil: "networkidle" });
+    await settled(page);
+    await page.locator(".landing-ask button").first().click();
+    await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "area"
+      && Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+    await settled(page);
+    await mapFrame(page).evaluate((frame) => window.scrollBy({ top: frame.getBoundingClientRect().top - 186, behavior: "instant" }));
+    const where = `${locale} 390px with a scrollbar`;
+    // As a visitor (and the evidence run) does: a moment with each player, the beach section in view.
+    const rest = async () => { await delay(1_200); await page.locator(".landing-beaches").scrollIntoViewIfNeeded(); await delay(300); };
+    await rest();
+    await page.locator("[data-nearby='dominical'] .landing-nearby-actions button").first().click();
+    await miniIs(page, "Playa Dominical", dominical);
+    await assertPlayerClear(page, "dominical", where);
+    await rest();
+    await pin(page, "uvita").click();
+    await miniIs(page, "Playa Chamon", uvita);
+    await assertPlayerClear(page, "uvita", where);
+    await rest();
+    await pin(page, "dominical").click();
+    await miniIs(page, "Playa Dominical", dominical);
+    await assertPlayerClear(page, "dominical", `${where}, back again`);
+    await assertReachable(page, ["uvita"], `with Dominical open again, ${where}`);
+    await context.close();
+  }
+});
+
+test("map-world: a card's Play after a pan or a zoom-out reframes the beaches found; a pending scroll belongs to one player", { timeout: 120_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic reframe clip", 30);
+  const uvita = await fixtures.publish("uvita", "Synthetic reframe Uvita clip", 1);
+  const browser = await launchTestBrowser(t);
+  const open = async (viewport: { width: number; height: number }, phone: boolean) => {
+    const context = await browser.newContext({ viewport, locale: "en-US", isMobile: phone, hasTouch: phone });
+    // Each step of the page's own scroll (it scrolls frame by frame with window.scrollTo), so a scroll left
+    // running after its player went away shows up.
+    await context.addInitScript(() => {
+      const record = window as unknown as { __ownScrolls: number[] };
+      record.__ownScrolls = [];
+      const scroll = window.scrollTo.bind(window);
+      window.scrollTo = ((...args: Parameters<typeof window.scrollTo>) => { record.__ownScrolls.push(performance.now()); return scroll(...args); }) as typeof window.scrollTo;
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    await fakeGoogle(page);
+    const location = await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+    const clips = clipRequests(page);
+    await page.goto(app, { waitUntil: "networkidle" });
+    await settled(page);
+    await question(page).getByRole("button", { name: "Allow location check" }).click();
+    await nearView(page);
+    return { context, page, clips, location };
+  };
+  // At the near view's zoom, not still on the world view the flight starts from.
+  async function nearView(page: Page) {
+    await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "area"
+      && Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+    await settled(page);
+  }
+  const ownScrolls = (page: Page) => page.evaluate(() => (window as unknown as { __ownScrolls: number[] }).__ownScrolls.length);
+  const play = (page: Page, id: string) => page.locator(`[data-nearby='${id}']`).getByRole("button", { name: "Play clip", exact: true }).click();
+
+  for (const [viewport, phone] of [[DESKTOP, false], [PHONE, true]] as const) {
+    const { context, page, clips, location } = await open(viewport, phone);
+    const where = `${viewport.width}px`;
+    const pan = async () => {
+      await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+      await settled(page);
+    };
+    // A Play waiting for its pin is cancelled by "Show all beaches" before the map gets there: nothing plays
+    // later, in the map or in the List view.
+    await pan();
+    await play(page, "dominical");
+    await page.getByRole("button", { name: "Show all beaches", exact: true }).click();
+    await delay(3_000);
+    assert.equal(await mapFrame(page).getAttribute("data-map-view"), "world", `Show all wins over a pending Play, ${where}`);
+    assert.equal(await page.locator(".landing-map-frame").getAttribute("data-view"), "map", "no switch to the List view");
+    assert.equal(await mini(page).count(), 0);
+    assert.equal(await videos(page).count(), 0);
+    assert.deepEqual(clips, [], "a cancelled Play loads no clip");
+    await page.getByRole("button", { name: "Use my location", exact: true }).click();
+    await nearView(page);
+    // A new location check while a Play still waits for its pin (the reply held back) replaces that Play:
+    // past the 2.5 s fallback the check is still running, nothing plays and no clip is requested.
+    await pan();
+    await play(page, "dominical");
+    await location.mode("pending");
+    await page.getByRole("button", { name: "Use my location", exact: true }).click();
+    await delay(3_000);
+    assert.match(await bar(page).textContent() ?? "", /Locating/, `the newer location check is still running, ${where}`);
+    assert.equal(await page.locator(".landing-map-frame").getAttribute("data-view"), "map");
+    assert.equal(await mini(page).count(), 0);
+    assert.equal(await videos(page).count(), 0);
+    assert.deepEqual(clips, [], "the replaced Play loads no clip");
+    await location.mode("near");
+    await location.finish();
+    await delay(1_200);
+    await nearView(page);
+    assert.equal(await mini(page).count(), 0, "a location answer opens no player");
+    assert.deepEqual(clips, [], "nor loads a clip");
+    // Panned until Dominical's pin leaves the map: its card's Play brings the beaches found back and opens it there.
+    await pan();
+    assert.equal(await pin(page, "dominical").count(), 0, `Dominical panned off the map, ${where}`);
+    assert.deepEqual(clips, [], "panning loads no clip");
+    await play(page, "dominical");
+    await miniIs(page, "Playa Dominical", dominical);
+    await assertPlayerClear(page, "dominical", `after a pan, ${where}`);
+    assert.equal(await mapFrame(page).getAttribute("data-map-view"), "area");
+    assert.equal(await page.locator(".landing-map-frame").getAttribute("data-view"), "map", "still the Map view");
+    await page.keyboard.press("Escape");
+    await mini(page).waitFor({ state: "detached" });
+    await settled(page);
+    // Zoomed far out until both beaches share one marker: the same.
+    const zoom = Number(await mapFrame(page).getAttribute("data-map-zoom"));
+    await page.evaluate(() => (window as unknown as { __fakeMap: { setZoom(zoom: number): void } }).__fakeMap.setZoom(4));
+    await settled(page);
+    assert.equal(await pin(page, "dominical").count(), 0, `Dominical inside a marker after zooming out, ${where}`);
+    await play(page, "uvita");
+    await miniIs(page, "Playa Chamon", uvita);
+    await assertPlayerClear(page, "uvita", `after a zoom-out, ${where}`);
+    assert.ok(Number(await mapFrame(page).getAttribute("data-map-zoom")) >= zoom - 0.01, "back at the near view's zoom");
+    await assertReachable(page, ["dominical"], `with Uvita open after a zoom-out, ${where}`);
+    t.diagnostic(`reframe ${where}: Play after pan and after zoom-out opened the pin's player`);
+    await context.close();
+  }
+
+  // 320 px: Play from a card below the map scrolls the map into view first. Switching beaches or closing while
+  // that scroll is pending leaves nothing running, and only the current player is placed once it settles.
+  {
+    const { context, page } = await open({ width: 320, height: 640 }, true);
+    await play(page, "dominical");
+    await play(page, "uvita");
+    await miniIs(page, "Playa Chamon", uvita);
+    await assertPlayerClear(page, "uvita", "320px after a switch during the scroll");
+    const scrolled = await ownScrolls(page);
+    assert.ok(scrolled >= 1, "the map was scrolled into view for the player");
+    await delay(1_500);
+    assert.equal(await ownScrolls(page), scrolled, "no scroll left running after switching");
+    assert.equal(await miniTitle(page).textContent(), "Playa Chamon");
+    await page.keyboard.press("Escape");
+    await mini(page).waitFor({ state: "detached" });
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await play(page, "dominical");
+    await page.keyboard.press("Escape");
+    const closedAt = await ownScrolls(page);
+    const stoppedAt = await page.evaluate(() => scrollY);
+    await delay(1_500);
+    assert.equal(await ownScrolls(page), closedAt, "no scroll left running after closing during the scroll");
+    assert.equal(await page.evaluate(() => scrollY), stoppedAt, "the page stays where closing left it");
+    assert.equal(await mini(page).count(), 0, "a closed player stays closed");
+    await context.close();
+  }
+});
+
+test("map-world: right after a card's Play, a finger scroll and a tap reach Show all beaches and Use my location", { timeout: 480_000 }, async (t) => {
+  // QA on 86dece8 (320 and 390 px, both languages, reduced motion): after an offscreen Dominical's Play, the tap
+  // on "Show all beaches" closed the player as the finger lifted, the result bar came back from aside and moved
+  // the button from under the click; a page scroll made after the player was shown had the page scroll the
+  // map back into view by itself, under the tap meant for "Use my location". Here with trusted touch input
+  // (a finger scroll that Chromium's own touch handling turns into a page scroll, then a touchscreen tap), at
+  // once after the Play or the moment its player shows, with either motion preference: the tap
+  // reaches its button and does its job, a Play still waiting is dropped at the first touch (no clip request
+  // at all), and a player already shown (its clip requested before that touch) is closed by the tap, with the
+  // result bar's buttons where the finger found them.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  await fixtures.publish("dominical", "Synthetic rapid touch clip", 2);
+  await fixtures.publish("uvita", "Synthetic rapid touch Uvita clip", 1);
+  const browser = await launchTestBrowser(t);
+  const words = {
+    en: { allow: "Allow location check", play: "Play clip", reset: "Show all beaches", locate: "Use my location", locating: "Locating…" },
+    "es-CR": { allow: "Permitir la verificación de ubicación", play: "Reproducir video", reset: "Ver todas las playas", locate: "Usar mi ubicación", locating: "Buscando su ubicación…" },
+  } as const;
+  type TouchLog = { inputs: { type: string; t: number }[]; clicks: string[]; videos: number[] };
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const [width, height] of [[320, 640], [390, 844]] as const) {
+      for (const motion of ["reduce", "no-preference"] as const) {
+        for (const [action, phase] of [["reset", "waiting"], ["locate", "waiting"], ["reset", "shown"], ["locate", "shown"]] as const) {
+          const where = `${locale} ${width}px ${motion === "reduce" ? "reduced motion" : "default motion"} ${action} (Play ${phase})`;
+          const context = await browser.newContext({ viewport: { width, height }, locale: "en-US", isMobile: true, hasTouch: true, reducedMotion: motion });
+          await t.test(where, async () => {
+            try {
+              if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+              // What reached the page: each press, the button each click landed on, and when the page gave a video
+              // its clip (the page's own clip request; the network request follows a moment later).
+              await context.addInitScript(() => {
+                const record: TouchLog = { inputs: [], clicks: [], videos: [] };
+                const seen = new WeakSet<Element>();
+                new MutationObserver(() => {
+                  for (const video of document.querySelectorAll("video[src]")) if (!seen.has(video)) { seen.add(video); record.videos.push(performance.now()); }
+                }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
+                Object.assign(window, { __touch: record });
+                for (const type of ["pointerdown", "pointercancel", "click"]) addEventListener(type, () => record.inputs.push({ type, t: performance.now() }), { capture: true, passive: true });
+                addEventListener("click", (event) => {
+                  const button = event.target instanceof Element ? event.target.closest("button") : null;
+                  record.clicks.push(button?.textContent?.trim() || button?.getAttribute("aria-label") || "none");
+                }, { capture: true, passive: true });
+              });
+              const page = await context.newPage();
+              page.setDefaultTimeout(8_000);
+              await fakeGoogle(page);
+              const location = await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+              const clips = clipRequests(page);
+              await page.goto(app, { waitUntil: "networkidle" });
+              await settled(page);
+              const said = words[locale];
+              await page.locator(".landing-ask").getByRole("button", { name: said.allow }).tap();
+              await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "area"
+                && Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+              await settled(page);
+              await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+              await settled(page);
+              assert.equal(await pin(page, "dominical").count(), 0, `Dominical panned off the map, ${where}`);
+              if (action === "locate") await location.mode("pending");
+              const control = page.getByRole("button", { name: said[action], exact: true });
+              const session = await context.newCDPSession(page);
+              await page.locator("[data-nearby='dominical']").getByRole("button", { name: said.play, exact: true }).tap();
+              // "shown": the finger comes back the moment Dominical's player is on screen.
+              if (phase === "shown") await mini(page).waitFor({ state: "visible" });
+              const played = await page.evaluate(() => performance.now());
+              // At once: a finger scroll (from the page's left margin, held still before lifting, so no fling) until
+              // the control is well inside the screen. Chromium's own touch handling scrolls the page.
+              const swipe = async (from: number, by: number) => {
+                await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 6, y: from }] });
+                for (let i = 1; i <= 8; i++) {
+                  await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 6, y: from - (by * i) / 8 }] });
+                  await delay(16);
+                }
+                await delay(120);
+                await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+              };
+              for (let step = 0; step < 6; step++) {
+                const edge = await control.evaluate((element) => { const box = element.getBoundingClientRect(); return { top: box.top, bottom: box.bottom }; });
+                if (edge.top >= 16 && edge.bottom <= height - 16) break;
+                const distance = (edge.top + edge.bottom) / 2 - height * 0.55;
+                const span = Math.sign(distance) * Math.min(Math.abs(distance), height - 120);
+                await swipe(span > 0 ? height - 40 : 40, span);
+              }
+              // ... and a tap on its centre, which is checked to be the control right before the finger comes down.
+              const box = (await control.boundingBox())!;
+              const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+              const under = await control.evaluate((element, { x, y }) => {
+                const hit = document.elementFromPoint(x, y);
+                return { ok: element.contains(hit), hit: `${hit?.tagName}.${hit?.className}`, y, scroll: scrollY, inner: innerHeight };
+              }, centre);
+              assert.ok(under.ok, `the control is under the finger, ${where}: ${JSON.stringify(under)}`);
+              await page.touchscreen.tap(centre.x, centre.y);
+              await delay(3_100);
+              const record = await page.evaluate(() => (window as unknown as { __touch: TouchLog }).__touch);
+              const touched = record.inputs.find((input) => input.type === "pointerdown" && input.t > played)?.t;
+              assert.ok(touched !== undefined, `the finger reached the page after the Play, ${where}`);
+              // When each clip request started, on the page's clock (the video's own request).
+              const requested = await page.evaluate(() => performance.getEntriesByType("resource")
+                .filter((entry) => new URL(entry.name).pathname.startsWith("/api/landing-clip/")).map((entry) => entry.startTime));
+              const state = await page.evaluate(() => ({
+                view: document.querySelector(".landing-map")?.getAttribute("data-map-view"),
+                surface: document.querySelector(".landing-map-frame")?.getAttribute("data-view"),
+                players: document.querySelectorAll("[data-mini-player], video").length,
+              }));
+              const detail = `${JSON.stringify({ ...state, clicks: record.clicks, clips: clips.length, requested, videos: record.videos, touched, played, inputs: record.inputs.slice(-8) })}`;
+              assert.equal(record.clicks.at(-1), said[action], `the tap's click reached ${said[action]}, ${where}: ${detail}`);
+              assert.equal(state.view, action === "reset" ? "world" : "area", `${action} did its job, ${where}: ${detail}`);
+              assert.equal(state.surface, "map", `no switch to the List view, ${where}`);
+              assert.equal(state.players, 0, `no player and no video, ${where}: ${detail}`);
+              // A clip only for a Play already carried out before the first touch: its video got the clip earlier.
+              assert.ok(record.videos.every((at) => at < touched), `no clip given to a video after the first touch, ${where}: ${detail}`);
+              assert.ok(clips.length <= record.videos.length && requested.length === clips.length, `no clip request without such a video, ${where}: ${detail}`);
+              // Default motion: the Play waits for the map's one-second flight, and the touch drops it first.
+              if (phase === "waiting" && motion === "no-preference") assert.deepEqual(clips, [], `a Play still waiting requests no clip, ${where}`);
+              if (phase === "shown") assert.equal(record.videos.length, 1, `the shown player had requested its clip, ${where}: ${detail}`);
+              if (action === "locate") {
+                assert.ok((await bar(page).textContent())?.endsWith(said.locating), `the new location check is running, ${where}`);
+                await location.mode("near");
+                await location.finish();
+                await settled(page);
+                await delay(400);
+                assert.equal(await page.locator("[data-mini-player], video").count(), 0, `the location answer opens no player, ${where}`);
+                assert.equal(clips.length, requested.length, `and requests no clip, ${where}`);
+              }
+              t.diagnostic(`rapid touch ${where}: tap reached ${said[action]}; ${record.videos.length ? `Play carried out ${Math.round(touched - record.videos[0])} ms before the first touch, then stopped` : "the waiting Play was dropped, no clip requested"}`);
+            } finally {
+              await context.close();
+            }
+          });
+        }
+      }
+    }
+  }
+  // A finger on the map while it flies back for a waiting Play: the flight stops where it is (the visitor's own
+  // pan wins), and the Play is dropped: no clip, no List view after the fallback time.
+  {
+    const context = await browser.newContext({ viewport: PHONE, locale: "en-US", isMobile: true, hasTouch: true });
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await fakeGoogle(page);
+      await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+      const clips = clipRequests(page);
+      await page.goto(app, { waitUntil: "networkidle" });
+      await settled(page);
+      await page.locator(".landing-ask").getByRole("button", { name: "Allow location check" }).tap();
+      await page.waitForFunction(() => Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+      await settled(page);
+      await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+      await settled(page);
+      await page.locator("[data-nearby='dominical']").getByRole("button", { name: "Play clip", exact: true }).tap();
+      const frame = (await mapFrame(page).boundingBox())!;
+      await mapFrame(page).evaluate((element) => element.scrollIntoView({ block: "center", behavior: "instant" }));
+      assert.equal(await mapFrame(page).getAttribute("data-moving"), "true", "the map is flying back for the Play");
+      const box = (await mapFrame(page).boundingBox())!;
+      const session = await context.newCDPSession(page);
+      const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+      const camera = await page.evaluate(() => JSON.stringify((window as unknown as { __maps: { cameras: unknown[] } }).__maps.cameras.at(-1)));
+      await delay(300);
+      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      assert.equal(await mapFrame(page).getAttribute("data-moving"), null, "the flight stopped at the touch");
+      assert.equal(await page.evaluate(() => JSON.stringify((window as unknown as { __maps: { cameras: unknown[] } }).__maps.cameras.at(-1))), camera, "no later flight frame moved the map");
+      await delay(3_000);
+      assert.equal(await page.locator(".landing-map-frame").getAttribute("data-view"), "map", "no List view after the fallback time");
+      assert.equal(await page.locator("[data-mini-player], video").count(), 0);
+      assert.deepEqual(clips, [], "the dropped Play requested no clip");
+      t.diagnostic(`rapid touch 390px default motion: a finger on the flying map (${Math.round(frame.width)} px) stopped the flight and dropped the Play`);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("map-world: Show all beaches and dismiss keep their hit areas while a player opens and closes", { timeout: 300_000 }, async (t) => {
+  // Review of f8c6f69: at 390 px with reduced motion the result bar stepped aside about 34 ms after a card's Play
+  // and moved "Show all beaches" up 64 px; the opening player then covered its old centre. A finger aimed at
+  // the button before the change landed on the player. Here the buttons' boxes are recorded every frame from
+  // before the Play until after the player closes, and a trusted touch aimed at the position measured before
+  // the Play comes down across the transition (at once, one frame later, two frames later) or once the
+  // player shows (dismiss): each one reaches its button.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  await fixtures.publish("dominical", "Synthetic stable bar clip", 2);
+  await fixtures.publish("uvita", "Synthetic stable bar Uvita clip", 1);
+  const browser = await launchTestBrowser(t);
+  const words = {
+    en: { allow: "Allow location check", play: "Play clip" },
+    "es-CR": { allow: "Permitir la verificación de ubicación", play: "Reproducir video" },
+  } as const;
+  type Frames = { boxes: string[]; videos: number[]; downs: { t: number; on: string }[]; clicks: string[] };
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const [width, height] of [[320, 640], [390, 844]] as const) {
+      for (const motion of ["reduce", "no-preference"] as const) {
+        for (const aim of [0, 16, 34, "dismiss"] as const) {
+          const where = `${locale} ${width}px ${motion === "reduce" ? "reduced motion" : "default motion"} ${aim === "dismiss" ? "dismiss once the player shows" : `Show all +${aim} ms`}`;
+          await t.test(where, async () => {
+            const context = await browser.newContext({ viewport: { width, height }, locale: "en-US", isMobile: true, hasTouch: true, reducedMotion: motion });
+            try {
+              if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+              await context.addInitScript(() => {
+                const record: Frames = { boxes: [], videos: [], downs: [], clicks: [] };
+                Object.assign(window, { __bar: record });
+                // Each distinct layout of the bar's two buttons on screen (where a finger finds them), frame by frame.
+                const frame = () => {
+                  const box = [...document.querySelectorAll(".landing-bar button")].map((button) => {
+                    const rect = button.getBoundingClientRect();
+                    return `${button.className.includes("show-all") ? "all" : "x"}:${Math.round(rect.left)},${Math.round(rect.top)},${Math.round(rect.width)}x${Math.round(rect.height)}`;
+                  }).join(" ");
+                  if (box && record.boxes.at(-1) !== box) record.boxes.push(box);
+                  requestAnimationFrame(frame);
+                };
+                requestAnimationFrame(frame);
+                const seen = new WeakSet<Element>();
+                new MutationObserver(() => {
+                  for (const video of document.querySelectorAll("video[src]")) if (!seen.has(video)) { seen.add(video); record.videos.push(performance.now()); }
+                }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
+                const name = (event: Event) => {
+                  const button = event.target instanceof Element ? event.target.closest("button") : null;
+                  return button?.className.includes("show-all") ? "all" : button?.className.includes("bar-dismiss") ? "x" : button ? button.className : "none";
+                };
+                addEventListener("pointerdown", (event) => record.downs.push({ t: performance.now(), on: name(event) }), { capture: true, passive: true });
+                addEventListener("click", (event) => record.clicks.push(name(event)), { capture: true, passive: true });
+              });
+              const page = await context.newPage();
+              page.setDefaultTimeout(8_000);
+              await fakeGoogle(page);
+              await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+              await page.goto(app, { waitUntil: "networkidle" });
+              await settled(page);
+              const said = words[locale];
+              await page.locator(".landing-ask").getByRole("button", { name: said.allow }).tap();
+              await page.waitForFunction(() => Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+              await settled(page);
+              await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+              await settled(page);
+              // The bar and the card's Play both on screen, as a visitor would have them.
+              await page.evaluate(() => {
+                const reset = document.querySelector(".landing-show-all")!.getBoundingClientRect();
+                const play = document.querySelector("[data-nearby='dominical'] button")!.getBoundingClientRect();
+                window.scrollBy({ top: (reset.top + reset.bottom + play.top + play.bottom) / 4 - innerHeight / 2, behavior: "instant" });
+              });
+              await settled(page);
+              const target = page.locator(aim === "dismiss" ? ".landing-bar .landing-bar-dismiss" : ".landing-bar .landing-show-all");
+              const box = (await target.boundingBox())!;
+              const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+              assert.ok(await target.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), centre), `the button is on screen before the Play, ${where}`);
+              const before = await page.evaluate(() => (window as unknown as { __bar: Frames }).__bar.boxes.at(-1));
+              const session = await context.newCDPSession(page);
+              await page.locator("[data-nearby='dominical']").getByRole("button", { name: said.play, exact: true }).tap();
+              if (aim === "dismiss") await mini(page).waitFor({ state: "visible" });
+              else if (aim) await delay(aim);
+              await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [centre] });
+              await delay(40);
+              await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+              await delay(motion === "reduce" ? 600 : 1_500);
+              const record = await page.evaluate(() => (window as unknown as { __bar: Frames }).__bar);
+              const down = record.downs.at(-1)!;
+              const state = await page.evaluate(() => ({
+                view: document.querySelector(".landing-map")?.getAttribute("data-map-view"),
+                players: document.querySelectorAll("[data-mini-player], video").length,
+                bar: document.querySelector(".landing-bar [role=status]")?.textContent ?? "",
+              }));
+              const detail = JSON.stringify({ ...state, before, boxes: record.boxes.slice(-6), downs: record.downs.slice(-2), clicks: record.clicks.slice(-2), videos: record.videos });
+              // From before the Play until the tap removed the bar, its buttons never moved.
+              const moved = record.boxes.slice(record.boxes.lastIndexOf(before!)).filter((boxes) => boxes !== before);
+              assert.deepEqual(moved, [], `the bar's buttons kept their boxes, ${where}: ${detail}`);
+              assert.equal(down.on, aim === "dismiss" ? "x" : "all", `the finger came down on the button, ${where}: ${detail}`);
+              assert.equal(record.clicks.at(-1), aim === "dismiss" ? "x" : "all", `the click reached it, ${where}: ${detail}`);
+              assert.equal(state.view, "world", `the map went back to the world, ${where}: ${detail}`);
+              assert.equal(state.players, 0, `no player left, ${where}: ${detail}`);
+              assert.equal(state.bar, "", `the location result is closed, ${where}`);
+              assert.ok(record.videos.every((at) => at < down.t), `no clip given to a video after the touch, ${where}: ${detail}`);
+              if (aim === "dismiss") assert.equal(record.videos.length, 1, `the shown player had its clip, ${where}`);
+              t.diagnostic(`stable bar ${where}: ${aim === "dismiss" ? "dismiss" : "Show all"} reached at the position measured before the Play; ${record.videos.length ? "a clip already requested before the touch" : "no clip requested"}`);
+            } finally {
+              await context.close();
+            }
+          });
+        }
+      }
+    }
+  }
+  // The same boxes with the player opened and closed again (outside tap), at 390 px in either language.
+  for (const locale of ["en", "es-CR"] as const) {
+    const context = await browser.newContext({ viewport: PHONE, locale: "en-US", isMobile: true, hasTouch: true, reducedMotion: "reduce" });
+    try {
+      if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await fakeGoogle(page);
+      await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+      await page.goto(app, { waitUntil: "networkidle" });
+      await settled(page);
+      await page.locator(".landing-ask .landing-ask-allow").tap();
+      await page.waitForFunction(() => Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+      await settled(page);
+      const boxes = () => page.locator(".landing-bar button").evaluateAll((buttons) => buttons.map((button) => {
+        const rect = button.getBoundingClientRect();
+        return [Math.round(rect.left), Math.round(rect.top + scrollY), Math.round(rect.width), Math.round(rect.height)].join(",");
+      }).join(" "));
+      const closed = await boxes();
+      await page.locator("[data-nearby='dominical'] button").first().tap();
+      await mini(page).waitFor({ state: "visible" });
+      assert.equal(await page.locator(".landing-bar[data-aside]").count(), 1, `the bar stepped aside for the player, ${locale}`);
+      assert.equal(await boxes(), closed, `opening the player moved no bar button, ${locale}`);
+      const frame = (await mapFrame(page).boundingBox())!;
+      await page.touchscreen.tap(frame.x + frame.width - 20, frame.y + frame.height - 70);
+      await mini(page).waitFor({ state: "detached" });
+      assert.equal(await page.locator(".landing-bar[data-aside]").count(), 0, `the bar is back, ${locale}`);
+      assert.equal(await boxes(), closed, `closing the player moved no bar button, ${locale}`);
+      t.diagnostic(`stable bar 390px ${locale}: open and close kept both buttons' boxes (${closed})`);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("map-world: a press stops the page's own smooth scroll where it is; the visitor's scroll goes on", { timeout: 90_000 }, async (t) => {
+  // Review of f8c6f69: a press during the smooth scroll that brings the map into view for a player dropped the
+  // player but the browser went on scrolling 385 px under the held button. A held press, no drag, no wheel.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  await fixtures.publish("dominical", "Synthetic smooth scroll clip", 2);
+  const browser = await launchTestBrowser(t);
+  for (const viewport of [PHONE, { width: 320, height: 640 }]) {
+    const where = `${viewport.width}px`;
+    const context = await browser.newContext({ viewport, locale: "en-US", reducedMotion: "no-preference" });
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await fakeGoogle(page);
+      await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+      const clips = clipRequests(page);
+      await page.goto(app, { waitUntil: "networkidle" });
+      await settled(page);
+      await question(page).getByRole("button", { name: "Allow location check" }).click();
+      await page.waitForFunction(() => Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+      await settled(page);
+      // Only the bottom of the map in view, Dominical's pin on the map but above the screen.
+      const play = page.locator("[data-nearby='dominical']").getByRole("button", { name: "Play clip", exact: true });
+      await mapFrame(page).evaluate((frame) => window.scrollBy({ top: frame.getBoundingClientRect().bottom - 110, behavior: "instant" }));
+      await play.scrollIntoViewIfNeeded();
+      await settled(page);
+      assert.ok(await pin(page, "dominical").count(), `Dominical's pin is on the map, ${where}`);
+      const start = await page.evaluate(() => scrollY);
+      await play.click();
+      // The page's smooth scroll has started; a press then comes down on the page's margin and stays down.
+      await page.waitForFunction((from) => Math.abs(scrollY - from) > 30, start, { polling: "raf" });
+      await page.mouse.move(3, viewport.height / 2);
+      await page.evaluate(() => {
+        const record = window as unknown as { __pressedAt: number[] };
+        record.__pressedAt = [];
+        addEventListener("pointerdown", () => record.__pressedAt.push(scrollY), { capture: true, once: true });
+      });
+      await page.mouse.down();
+      await delay(800);
+      const held = await page.evaluate(() => ({ at: (window as unknown as { __pressedAt: number[] }).__pressedAt[0], now: scrollY }));
+      await page.mouse.up();
+      assert.ok(held.at !== undefined, `the press reached the page, ${where}`);
+      assert.ok(Math.abs(held.now - held.at) <= 1, `the page stopped at the press: ${JSON.stringify({ start, ...held })}, ${where}`);
+      assert.equal(await mini(page).count(), 0, `the player waiting for that scroll was dropped, ${where}`);
+      assert.deepEqual(clips, [], `and requested no clip, ${where}`);
+      await delay(400);
+      assert.ok(Math.abs(await page.evaluate(() => scrollY) - held.at) <= 1, `nothing scrolls the page later, ${where}`);
+      // The visitor's own scroll still works.
+      await page.mouse.move(viewport.width / 2, viewport.height - 40);
+      await page.mouse.wheel(0, -200);
+      await page.waitForFunction((from) => Math.abs(scrollY - from) > 50, held.at);
+      t.diagnostic(`smooth scroll ${where}: started ${Math.round(Math.abs(held.at - start))} px into it, the held press stopped it; a wheel then scrolled`);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("map-world: keyboard navigation during the page's own scroll for a Play wins; Play alone still opens", { timeout: 180_000 }, async (t) => {
+  // Review of c864642: at 320 × 640, default motion, Enter on a card's Play with only the map's bottom in view
+  // started the page's reveal scroll; Tab reached the map credit link at y 550 and the scroll carried it to
+  // y 813, below the screen; End during that scroll was overridden too, and the player then took focus.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic keyboard reveal clip", 2);
+  const browser = await launchTestBrowser(t);
+  const allow = { en: "Allow location check", "es-CR": "Permitir la verificación de ubicación" } as const;
+  const playName = { en: "Play clip", "es-CR": "Reproducir video" } as const;
+  const viewport = { width: 320, height: 640 };
+  const keys = { "Tab ×4": ["Tab", "Tab", "Tab", "Tab"], "Shift+Tab ×2": ["Shift+Tab", "Shift+Tab"], End: ["End"] } as const;
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const scenario of ["Play alone", "Tab ×4", "Shift+Tab ×2", "End", "End during the camera flight"] as const) {
+      const where = `${locale} 320px ${scenario}`;
+      const context = await browser.newContext({ viewport, locale: "en-US", reducedMotion: "no-preference" });
+      try {
+        if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+        const page = await context.newPage();
+        page.setDefaultTimeout(8_000);
+        await fakeGoogle(page);
+        await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+        const clips = clipRequests(page);
+        await page.goto(app, { waitUntil: "networkidle" });
+        await settled(page);
+        await page.getByRole("button", { name: allow[locale], exact: true }).click();
+        await page.waitForFunction(() => Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+        await settled(page);
+        const flight = scenario === "End during the camera flight";
+        if (flight) {
+          await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+          await settled(page);
+        }
+        // Only the bottom of the map in view; the card's Play on screen and focused, as Tab would leave it.
+        const play = page.locator("[data-nearby='dominical']").getByRole("button", { name: playName[locale], exact: true });
+        await mapFrame(page).evaluate((frame) => window.scrollBy({ top: frame.getBoundingClientRect().bottom - 110, behavior: "instant" }));
+        await play.scrollIntoViewIfNeeded();
+        await settled(page);
+        await play.focus();
+        if (!flight) assert.ok(await pin(page, "dominical").count(), `Dominical's pin is on the map, ${where}`);
+        await page.evaluate(() => {
+          const record = window as unknown as { __keyAt: number[] };
+          record.__keyAt = [];
+          addEventListener("keydown", (event) => { if (event.key !== "Enter" && event.key !== "Shift") record.__keyAt.push(scrollY); }, { capture: true });
+        });
+        const start = await page.evaluate(() => scrollY);
+        await page.keyboard.press("Enter");
+        if (scenario === "Play alone") {
+          // Uninterrupted: the map comes into view, the player opens there and takes focus.
+          await miniIs(page, "Playa Dominical", dominical);
+          await page.waitForFunction(() => document.activeElement?.id === "landing-mini-title");
+          const frame = await mapFrame(page).evaluate((element) => { const box = element.getBoundingClientRect(); return { top: box.top, bottom: box.bottom }; });
+          assert.ok(frame.top >= -1 && frame.top < viewport.height, `the map came into view, ${where}: ${JSON.stringify(frame)}`);
+          t.diagnostic(`keyboard reveal ${where}: the page scrolled ${Math.round(Math.abs((await page.evaluate(() => scrollY)) - start))} px, the player opened with focus on its heading`);
+          continue;
+        }
+        if (flight) {
+          // The camera is still flying to the pin: the page has not moved yet.
+          assert.equal(await page.locator(".landing-map").getAttribute("data-moving"), "true", `the camera is in flight, ${where}`);
+        } else {
+          // The page's own scroll has really started.
+          await page.waitForFunction((from) => Math.abs(scrollY - from) > 30, start, { polling: "raf" });
+        }
+        const pressed = flight ? ["End"] : [...keys[scenario as keyof typeof keys]];
+        for (const key of pressed) await page.keyboard.press(key);
+        const bottom = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+        if (pressed[0] === "End") {
+          // The native End scroll goes all the way, and stays there.
+          await page.waitForFunction((end) => scrollY >= end - 1, bottom, { timeout: 4_000 }).catch(() => undefined);
+          const at = await page.evaluate(() => scrollY);
+          assert.ok(at >= bottom - 1, `End reached the end of the page, ${where}: ${JSON.stringify({ start, at, bottom })}`);
+          if (flight) await page.waitForFunction(() => !document.querySelector(".landing-map")?.hasAttribute("data-moving"));
+          await delay(700);
+          assert.ok(await page.evaluate((end) => scrollY >= end - 1, bottom), `nothing scrolled the page back, ${where}`);
+        } else {
+          await delay(700);
+          const focus = await page.evaluate(() => {
+            const element = document.activeElement as HTMLElement | null;
+            const box = element?.getBoundingClientRect();
+            return { what: element?.outerHTML.slice(0, 60), top: box?.top ?? -1, bottom: box?.bottom ?? -1, y: scrollY };
+          });
+          assert.ok(focus.top >= -1 && focus.bottom <= viewport.height + 1, `the element ${pressed.length} keys reached is on screen, ${where}: ${JSON.stringify(focus)}`);
+          await delay(500);
+          const later = await page.evaluate(() => ({ what: document.activeElement?.outerHTML.slice(0, 60), y: scrollY }));
+          assert.deepEqual(later, { what: focus.what, y: focus.y }, `focus and page stayed there, ${where}`);
+        }
+        const keyAt = await page.evaluate(() => (window as unknown as { __keyAt: number[] }).__keyAt[0]);
+        assert.notEqual(await page.evaluate(() => document.activeElement?.id), "landing-mini-title", `the player took no focus, ${where}`);
+        const shown = await page.evaluate(() => ({ focus: document.activeElement?.outerHTML.slice(0, 90), player: document.querySelector("#landing-mini")?.getAttribute("data-mini-player") ?? null,
+          visible: Boolean(document.querySelector<HTMLElement>("#landing-mini")?.checkVisibility()),
+          onPin: document.activeElement?.closest(".landing-map-pin")?.getAttribute("data-beach") ?? null }));
+        if (shown.onPin) {
+          // Shift+Tab came to rest on a pin: its own focus preview is the ordinary result, not the Play's player.
+          assert.ok(!shown.visible || shown.player === shown.onPin, `only the focused pin's own preview, ${where}: ${JSON.stringify(shown)}`);
+        } else {
+          assert.equal(shown.visible, false, `no player came over the visitor's place, ${where}: ${JSON.stringify(shown)}`);
+          assert.deepEqual(clips, [], `and no clip was requested, ${where}`);
+        }
+        t.diagnostic(`keyboard reveal ${where}: ${flight ? "during the flight" : `${Math.round(Math.abs(keyAt - start))} px into the page's scroll`}, ${pressed.join(" ")} won; ${shown.onPin ? `focus rests on the ${shown.onPin} pin (its own preview ${shown.visible ? "shown" : "not shown"})` : "no player, no clip"}`);
+      } finally {
+        await context.close();
+      }
+    }
+  }
+});
+
+test("map-world: a Play waiting past the List fallback gives way to keyboard navigation; alone it still falls back", { timeout: 150_000 }, async (t) => {
+  // Review of 1a68200: Dominical panned away, Enter on its card's Play, the map's next drawing held back past
+  // the 2.5 s fallback, End during the flight: the page reached its end, then the fallback still switched to
+  // the List, requested a clip and focused its video 638 px above the screen.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  await fixtures.publish("dominical", "Synthetic delayed projection clip", 2);
+  const browser = await launchTestBrowser(t);
+  const allow = { en: "Allow location check", "es-CR": "Permitir la verificación de ubicación" } as const;
+  const playName = { en: "Play clip", "es-CR": "Reproducir video" } as const;
+  const viewport = { width: 320, height: 640 };
+  const view = (page: Page) => page.locator(".landing-map-frame").getAttribute("data-view");
+  const focused = (page: Page) => page.evaluate(() => {
+    const element = document.activeElement as HTMLElement | null;
+    const box = element?.getBoundingClientRect();
+    return { what: element?.outerHTML.slice(0, 70), tag: element?.tagName, top: Math.round(box?.top ?? 0), bottom: Math.round(box?.bottom ?? 0) };
+  });
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const scenario of ["End", "Tab", "no key"] as const) {
+      const where = `${locale} 320px ${scenario}`;
+      const context = await browser.newContext({ viewport, locale: "en-US", reducedMotion: "no-preference" });
+      try {
+        if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+        const page = await context.newPage();
+        page.setDefaultTimeout(8_000);
+        await fakeGoogle(page);
+        await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+        const clips = clipRequests(page);
+        await page.goto(app, { waitUntil: "networkidle" });
+        await settled(page);
+        await page.getByRole("button", { name: allow[locale], exact: true }).click();
+        await page.waitForFunction(() => Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+        await settled(page);
+        await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+        await settled(page);
+        const play = page.locator("[data-nearby='dominical']").getByRole("button", { name: playName[locale], exact: true });
+        await mapFrame(page).evaluate((frame) => window.scrollBy({ top: frame.getBoundingClientRect().bottom - 110, behavior: "instant" }));
+        await play.scrollIntoViewIfNeeded();
+        await settled(page);
+        await play.focus();
+        // The map's next drawings are held back, as a slow device or network might, past the fallback time.
+        await page.evaluate(() => { (window as unknown as { __mapsNoDraw: boolean }).__mapsNoDraw = true; });
+        await page.keyboard.press("Enter");
+        assert.equal(await page.locator(".landing-map").getAttribute("data-moving"), "true", `the camera is in flight, ${where}`);
+        if (scenario === "no key") {
+          // Uninterrupted: after 2.5 s the List view plays it, with focus in its player.
+          await page.waitForFunction(() => document.querySelector(".landing-map-frame")?.getAttribute("data-view") === "list", undefined, { timeout: 5_000 });
+          await page.waitForFunction(() => document.activeElement?.tagName === "VIDEO");
+          assert.ok(clips.length >= 1, `the List's player requested its clip, ${where}`);
+          t.diagnostic(`delayed projection ${where}: the fallback opened the List with focus in its player`);
+          continue;
+        }
+        await page.keyboard.press(scenario);
+        const bottom = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+        const after = await focused(page);
+        // The same element keeps focus; after Tab it also keeps its place on screen (End's own scroll moves it).
+        const kept = async () => { const now = await focused(page); return scenario === "End" ? { ...now, top: 0, bottom: 0 } : now; };
+        const expected = scenario === "End" ? { ...after, top: 0, bottom: 0 } : after;
+        await delay(3_000);
+        assert.equal(await view(page), "map", `no List view after the fallback time, ${where}`);
+        assert.deepEqual(await kept(), expected, `focus stayed where the visitor took it, ${where}`);
+        if (scenario === "Tab") assert.ok(after.top >= 0 && after.bottom <= viewport.height, `the control Tab reached is on screen, ${where}: ${JSON.stringify(after)}`);
+        else assert.ok(await page.evaluate((end) => scrollY >= end - 1, bottom), `End reached the end of the page and stayed, ${where}`);
+        assert.deepEqual(clips, [], `no clip requested, ${where}`);
+        // The map draws again and the camera arrives: still nothing comes back for the Play.
+        await page.evaluate(() => {
+          (window as unknown as { __mapsNoDraw: boolean }).__mapsNoDraw = false;
+          (window as unknown as { __fakeMap: { redraw(): void } }).__fakeMap.redraw();
+        });
+        await page.waitForFunction(() => !document.querySelector(".landing-map")?.hasAttribute("data-moving"));
+        await delay(700);
+        assert.equal(await view(page), "map", `still the map, ${where}`);
+        assert.deepEqual(await kept(), expected, `focus still there, ${where}`);
+        assert.equal(await mini(page).isVisible().catch(() => false), false, `no player for the dropped Play, ${where}`);
+        assert.deepEqual(clips, [], `and still no clip, ${where}`);
+        if (scenario === "End") assert.ok(await page.evaluate((end) => scrollY >= end - 1, bottom), `the page is still at its end, ${where}`);
+        t.diagnostic(`delayed projection ${where}: ${scenario} during the flight won past the fallback and after the map drew; map view, focus kept, no clip`);
+      } finally {
+        await context.close();
+      }
+    }
+  }
+});
+
+test("map-world: Enter on a focused pin whose preview had no room opens it; focus that moved on stays", { timeout: 120_000 }, async (t) => {
+  // Accessibility review of f8c6f69 (AC-32): at 320 × 640 with reduced motion and the pin near the bottom of the
+  // screen, the focus rest opened a preview with no room; Enter then did nothing. And a player arriving after
+  // a card's Play took focus even when the visitor had tabbed on meanwhile.
+  const app = localUrl("APP_URL");
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const dominical = await fixtures.publish("dominical", "Synthetic keyboard dwell clip", 30);
+  await fixtures.publish("uvita", "Synthetic keyboard dwell Uvita clip", 1);
+  const browser = await launchTestBrowser(t);
+  const allow = { en: "Allow location check", "es-CR": "Permitir la verificación de ubicación" } as const;
+  const playName = { en: "Play clip", "es-CR": "Reproducir video" } as const;
+  async function reach(page: Page, target: Locator, key: string) {
+    for (let n = 0; n < 30 && !(await active(target)); n++) await page.keyboard.press(key);
+    assert.ok(await active(target), `reached with ${key}`);
+  }
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const scenario of ["rest, then Enter", "Enter at once"] as const) {
+      const where = `${locale} 320px ${scenario}`;
+      const context = await browser.newContext({ viewport: { width: 320, height: 640 }, locale: "en-US", isMobile: true, hasTouch: true, reducedMotion: "reduce" });
+      try {
+        if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+        const page = await context.newPage();
+        page.setDefaultTimeout(8_000);
+        await fakeGoogle(page);
+        await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+        const clips = clipRequests(page);
+        await page.goto(app, { waitUntil: "networkidle" });
+        await settled(page);
+        await reach(page, page.getByRole("button", { name: allow[locale], exact: true }), "Tab");
+        await page.keyboard.press("Enter");
+        await page.waitForFunction(() => document.querySelector(".landing-map")?.getAttribute("data-map-view") === "area");
+        await settled(page);
+        const target = pin(page, "dominical");
+        await reach(page, target, "Shift+Tab");
+        // The top of the map in view, the focused pin whole on screen 8 px above its bottom edge.
+        await target.evaluate((node) => window.scrollBy({ top: node.getBoundingClientRect().bottom - innerHeight + 8, behavior: "instant" }));
+        if (scenario === "rest, then Enter") {
+          await delay(475);
+          assert.equal(await mini(page).isVisible().catch(() => false), false, `the rest's preview found no room, ${where}`);
+        }
+        assert.deepEqual(clips, [], `no clip before Enter, ${where}`);
+        await page.keyboard.press("Enter");
+        await miniIs(page, "Playa Dominical", dominical);
+        await page.waitForFunction(() => document.activeElement?.id === "landing-mini-title");
+        const heading = await page.locator("#landing-mini-title").evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return { top: box.top, bottom: box.bottom, height: innerHeight };
+        });
+        assert.ok(heading.top >= -1 && heading.bottom <= heading.height + 1, `the focused heading is on screen, ${where}: ${JSON.stringify(heading)}`);
+        assert.equal(await mini(page).locator("video").evaluate((video: HTMLVideoElement) => video.paused && !video.autoplay), true, `the clip waits paused (reduced motion), ${where}`);
+        t.diagnostic(`keyboard ${where}: the preview opened, focus on its heading, paused`);
+      } finally {
+        await context.close();
+      }
+    }
+  }
+  // Default motion, Dominical panned away: Enter on its card's Play, then Tab on before the map arrives. The
+  // player opens, but focus stays where the visitor took it.
+  for (const locale of ["en", "es-CR"] as const) {
+    const context = await browser.newContext({ viewport: PHONE, locale: "en-US", reducedMotion: "no-preference" });
+    try {
+      if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await fakeGoogle(page);
+      await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 40.4, longitude: -3.7, accuracy: 25 });
+      await page.goto(app, { waitUntil: "networkidle" });
+      await settled(page);
+      await page.getByRole("button", { name: allow[locale], exact: true }).click();
+      await page.waitForFunction(() => Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 10);
+      await settled(page);
+      await page.evaluate(() => (window as unknown as { __fakeMap: { dragBy(dx: number, dy: number): void } }).__fakeMap.dragBy(-900, 0));
+      await settled(page);
+      const play = page.locator("[data-nearby='dominical']").getByRole("button", { name: playName[locale], exact: true });
+      await play.focus();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Tab");
+      const moved = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80));
+      await miniIs(page, "Playa Dominical", dominical);
+      await delay(300);
+      assert.equal(await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80)), moved, `focus stayed where Tab took it, ${locale}`);
+      assert.notEqual(await page.evaluate(() => document.activeElement?.id), "landing-mini-title");
+      t.diagnostic(`keyboard ${locale} 390px: Enter on the card's Play, then Tab: the player opened and focus stayed on the next control`);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("HERO-9: a pending location never overrides the visitor, and the weekly read can fail safely", { timeout: 65_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  const uvita = await fixtures.publish("uvita", "Synthetic pending clip", 1);
+  const page = await browser.newPage({ viewport: DESKTOP, locale: "en-US" });
+  page.setDefaultTimeout(8_000);
+  await fakeGoogle(page);
+  const location = await locationFixture(page, { latitude: 9.2512, longitude: -83.8643, accuracy: 25 }, { latitude: 48.86, longitude: 2.35, accuracy: 25 });
+  await page.goto(app, { waitUntil: "networkidle" });
+  await notNow(page);
+  await expand(page);
+  const locate = page.getByRole("button", { name: "Use my location", exact: true });
+  // A beach chosen while Locating… wins over the late answer.
+  await location.mode("pending");
   await locate.click();
+  await bar(page).filter({ hasText: "Locating…" }).waitFor();
   await pin(page, "uvita").click();
-  await page.evaluate(() => (window as unknown as { locationFixture: { finish: () => void } }).locationFixture.finish());
-  await name(page).filter({ hasText: "Playa Chamon" }).waitFor();
-  assert.equal(await calls(), 7);
+  await miniIs(page, "Playa Chamon", uvita);
+  await location.finish();
+  await delay(300);
+  await miniIs(page, "Playa Chamon", uvita);
+  assert.equal(await mapFrame(page).getAttribute("data-map-view"), "world");
+  assert.equal(await bar(page).textContent(), "");
+  await page.keyboard.press("Escape");
+  await mini(page).waitFor({ state: "detached" });
+  // Hiding the tab or leaving the page cancels a lookup.
   for (const [index, event] of ["visibilitychange", "pagehide"].entries()) {
     await locate.click();
-    await page.getByText("Locating…", { exact: true }).waitFor();
+    await bar(page).filter({ hasText: "Locating…" }).waitFor();
     await page.evaluate((hideEvent) => {
       const controls = (window as unknown as { locationFixture: { hidden: boolean; finish: () => void } }).locationFixture;
       controls.hidden = true;
@@ -430,65 +1737,39 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
       controls.hidden = false;
       controls.finish();
     }, event);
-    await page.getByText("Locating…", { exact: true }).waitFor({ state: "hidden" });
+    await bar(page).filter({ hasText: "Locating…" }).waitFor({ state: "detached" });
     assert.equal(await locate.getAttribute("aria-disabled"), null);
-    assert.equal(await calls(), 8 + index);
-    assert.equal(await name(page).textContent(), "Playa Chamon");
-    assert.equal(await video(page).count(), 0);
+    assert.equal(await location.calls(), 2 + index);
+    assert.equal(await mapFrame(page).getAttribute("data-map-view"), "world");
   }
-  const clipReads = () => requests.filter(({ url }) => url.endsWith(source(id))).length;
-  const beforeMatch = clipReads();
-  await page.evaluate(() => { (window as unknown as { locationFixture: { mode: string } }).locationFixture.mode = "near"; });
+  // Escape cancels Locating….
   await locate.click();
-  await page.getByText("Nearest listed beach: Playa Dominical.", { exact: true }).waitFor();
-  assert.equal(await calls(), 10);
-  assert.equal(await video(page).count(), 0);
-  assert.equal(clipReads(), beforeMatch);
-  const replaying = await sawStatus(page, "Playing · Playa Dominical");
-  await pin(page, "dominical").click();
-  await clipIs(page, "Playa Dominical", id);
-  await replaying();
-  // Playback can reuse bytes from the earlier explicit Play in this document.
-  assert.equal(new URL(page.url()).search, "");
-  assert.ok(beforeMatch > 0, "The clip is requested after explicit Play");
-  // Everything stays on the app except the one Maps script request, which carries no coordinates.
-  assert.ok(requests.every(({ url, method }) => (new URL(url).origin === app || new URL(url).origin === "https://maps.googleapis.com") && method === "GET"));
-  assert.equal(await page.evaluate(async () => (await indexedDB.databases()).length), 0);
-  const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.cookie]));
-  for (const reading of readings) assert.ok(!storage.includes(reading) &&
-    !requests.some(({ url, content }) => url.includes(reading) || content.includes(reading)), "Coordinates must stay on the device");
-  await page.reload();
-  assert.equal(await calls(), 0);
-  assert.equal(await page.locator(".landing-map button[aria-pressed='true']").count(), 0);
-  await page.evaluate(() => { (window as unknown as { locationFixture: { mode: string } }).locationFixture.mode = "pending"; });
-  await locate.click();
-  await page.getByText("Locating…", { exact: true }).waitFor();
+  await bar(page).filter({ hasText: "Locating…" }).waitFor();
   await page.keyboard.press("Escape");
-  await page.getByText("Locating…", { exact: true }).waitFor({ state: "hidden" });
-  await page.evaluate(() => (window as unknown as { locationFixture: { finish: () => void } }).locationFixture.finish());
-  assert.equal(await calls(), 1);
-  assert.equal(await page.locator(".landing-map button[aria-pressed='true']").count(), 0);
-  assert.equal(await video(page).count(), 0);
+  await bar(page).filter({ hasText: "Locating…" }).waitFor({ state: "detached" });
+  await location.finish();
+  assert.equal(await mapFrame(page).getAttribute("data-map-view"), "world");
 
   const fault = process.env.BEACHHERO_TEST_SHAKA_FAULT;
   assert.ok(fault, "Use the disposable launcher fault fixture");
   await writeFile(fault, JSON.stringify({ weekly: true }));
   try {
-    await page.reload();
+    await page.reload({ waitUntil: "networkidle" });
     await panel(page).getByRole("alert").waitFor();
-    await pin(page, "dominical").waitFor();
-    assert.equal(await page.locator(".landing-map-pin").count(), 5);
+    await expand(page);
     await pin(page, "dominical").click();
-    assert.equal(await video(page).count(), 0);
-    assert.equal(await panel(page).getByRole("link", { name: "Find footage here" }).getAttribute("href"), "/gallery?edit=1&beach=dominical");
+    await miniTitle(page).filter({ hasText: "Playa Dominical" }).waitFor();
+    assert.equal(await mini(page).getAttribute("data-state"), "error");
+    assert.equal(await videos(page).count(), 0);
+    assert.equal(await mini(page).getByRole("link", { name: "Open this beach" }).getAttribute("href"), "/gallery?edit=1&beach=dominical");
   } finally {
     await writeFile(fault, "null");
   }
-  await panel(page).getByRole("button", { name: "Try again" }).click();
-  await pin(page, "dominical").getByText("Playa Dominical", { exact: true }).waitFor();
-  assert.match(await pin(page, "dominical").getAttribute("aria-label") ?? "", /1 Shaka this week/);
+  await mini(page).getByRole("button", { name: "Try again" }).click();
+  await page.waitForLoadState("networkidle");
+  await expand(page);
+  assert.match(await pin(page, "uvita").getAttribute("aria-label") ?? "", /1 Shaka this week/);
 });
-
 
 test("HERO-9: switching beaches aborts a pending lookup or Storage read", { timeout: 40_000 }, async (t) => {
   const app = localUrl("APP_URL");
@@ -499,10 +1780,12 @@ test("HERO-9: switching beaches aborts a pending lookup or Storage read", { time
   const renditionPath = fixtures.renditionPath(clip);
   const fault = process.env.BEACHHERO_TEST_SHAKA_FAULT;
   assert.ok(fault, "Use the disposable launcher fault fixture");
-  const page = await browser.newPage({ viewport: DESKTOP });
+  const page = await browser.newPage({ viewport: DESKTOP, locale: "en-US" });
   await fakeGoogle(page);
   page.setDefaultTimeout(5_000);
-  await page.goto(app);
+  await page.goto(app, { waitUntil: "networkidle" });
+  await notNow(page);
+  await expand(page);
 
   async function waitForLog(entry: string, timeout: number) {
     const cutoff = performance.now() + timeout;
@@ -518,70 +1801,16 @@ test("HERO-9: switching beaches aborts a pending lookup or Storage read", { time
     for (const phase of ["lookup", "storage"]) {
       await writeFile(fault, JSON.stringify({ landingCancel: { phase, id: clip, renditionPath } }));
       await pin(page, "dominical").click();
-      await clipIs(page, "Playa Dominical", clip);
+      await miniIs(page, "Playa Dominical", clip);
       await waitForLog(`landing-${phase}-started`, 2_500);
       await pin(page, "tamarindo").click();
       await waitForLog(`landing-${phase}-aborted`, 2_500);
-      assert.equal(await video(page).count(), 0);
-      assert.equal(await name(page).textContent(), "Tamarindo");
+      assert.equal(await videos(page).count(), 0);
+      await miniTitle(page).filter({ hasText: "Tamarindo" }).waitFor();
     }
   } finally {
     await writeFile(fault, "null");
   }
-});
-
-const UNAVAILABLE = "The map is not available right now. Choose a beach from the list; everything else still works.";
-
-test("HERO-10: the homepage map is a styled Google map of the surf beaches only", { timeout: 60_000 }, async (t) => {
-  const app = localUrl("APP_URL");
-  const browser = await launchTestBrowser(t);
-  const page = await newMobilePage(browser, PHONE);
-  const requests: URL[] = [];
-  await fakeGoogle(page, requests);
-  const artwork: string[] = [];
-  page.on("request", (request) => { if (request.url().includes("costa-rica-coast")) artwork.push(request.url()); });
-  await page.goto(app, { waitUntil: "networkidle" });
-
-  // One real Maps script, loaded once, with the page's language and the browser key.
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].searchParams.get("key"), "synthetic-maps-test-key");
-  assert.equal(requests[0].searchParams.get("language"), "en");
-  assert.equal(requests[0].searchParams.get("loading"), "async");
-  assert.deepEqual(artwork, [], "the drawn coastline is gone");
-  assert.equal(await page.locator(".landing-map-art, .landing-map-dock-line").count(), 0);
-
-  // Only the five surf beaches are marked; the base map hides everything else and cannot leave the coast.
-  const region = page.getByRole("region", { name: "Map of beaches" });
-  await region.waitFor();
-  assert.deepEqual(await page.locator(".landing-map-pin").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach"))),
-    [...LANDING_BEACH_IDS]);
-  const state = await mapsState(page);
-  assert.equal(state.options.length, 1);
-  const options = state.options[0] as { mapId?: string; gestureHandling: string; disableDefaultUI: boolean; minZoom: number; maxZoom: number;
-    restriction: { latLngBounds: { north: number; south: number } }; styles: { featureType?: string; stylers: { visibility?: string }[] }[] };
-  assert.equal(options.mapId, undefined, "cloud styling is not required");
-  assert.equal(options.gestureHandling, "cooperative", "a phone can still scroll past the map");
-  assert.ok(options.restriction.latLngBounds.north < 12 && options.restriction.latLngBounds.south > 7);
-  for (const feature of ["poi", "transit", "road", "administrative.locality", "administrative.neighborhood"]) {
-    assert.ok(options.styles.some((rule) => rule.featureType === feature && rule.stylers.some((style) => style.visibility === "off")), `${feature} is hidden`);
-  }
-  assert.equal(state.overlays, 1);
-
-  // Keyboard: a beach button has a visible focus ring and opens its preview.
-  await page.locator("#landing-beaches-heading").focus();
-  for (let tabs = 0; tabs < 12 && !(await active(pin(page, "tamarindo"))); tabs++) await page.keyboard.press("Tab");
-  assert.ok(await active(pin(page, "tamarindo")));
-  assert.notEqual(await pin(page, "tamarindo").evaluate((button) => getComputedStyle(button).outlineStyle), "none");
-  await page.keyboard.press("Enter");
-  await name(page).filter({ hasText: "Tamarindo" }).waitFor();
-  assert.equal(await pin(page, "tamarindo").getAttribute("aria-pressed"), "true");
-  await assertNoOverflow(page);
-
-  // Spanish keeps the same map and renames it.
-  await page.getByRole("button", { name: "Español", exact: true }).click();
-  await page.getByRole("region", { name: "Mapa de playas" }).waitFor();
-  assert.equal((await mapsState(page)).options.length, 1);
-  assert.equal(requests.length, 1);
 });
 
 test("HERO-10: the beach list replaces the map, with a message, if Google is blocked or refuses the key", { timeout: 60_000 }, async (t) => {
@@ -590,6 +1819,10 @@ test("HERO-10: the beach list replaces the map, with a message, if Google is blo
   const fixtures = await weeklyClipFixtures(fx);
   t.after(fixtures.cleanup);
   const dominical = await fixtures.publish("dominical", "Synthetic fallback clip", 3);
+  const clipIs = async (page: Page) => {
+    await name(page).filter({ hasText: "Playa Dominical" }).waitFor();
+    assert.equal(await panel(page).locator("video").getAttribute("src"), source(dominical));
+  };
 
   const blocked = await newMobilePage(browser, { width: 320, height: 640 });
   await blocked.route("https://maps.googleapis.com/**", (route) => route.abort());
@@ -598,55 +1831,57 @@ test("HERO-10: the beach list replaces the map, with a message, if Google is blo
   assert.equal(await blocked.locator(".landing-map-list button").count(), 5);
   assert.equal(await blocked.locator(".landing-map, .gm-style").count(), 0);
   assert.equal(await blocked.getByRole("group", { name: "Beach selector view" }).count(), 0, "no map toggle without a map");
+  assert.equal(await question(blocked).count(), 0, "no question card without a map");
   await assertNoOverflow(blocked);
   await listBeach(blocked, "dominical").tap();
-  await clipIs(blocked, "Playa Dominical", dominical);
+  await clipIs(blocked);
 
   const refused = await newMobilePage(browser, PHONE);
   await fakeGoogle(refused);
   await refused.goto(app, { waitUntil: "networkidle" });
-  await pin(refused, "uvita").waitFor();
+  await cluster(refused).waitFor();
+  // The list takes the map's place without moving the gallery on screen, so a tap on its way keeps its target.
+  await refused.locator("#latest-heading").evaluate((heading) => window.scrollTo({ top: heading.getBoundingClientRect().top + scrollY - 300, behavior: "instant" }));
+  const gallery = () => refused.locator("#latest-heading").evaluate((heading) => Math.round(heading.getBoundingClientRect().top));
+  const before = await gallery();
   await refused.evaluate(() => window.gm_authFailure?.());
   await refused.getByText(UNAVAILABLE, { exact: true }).waitFor();
+  const after = await gallery();
+  assert.ok(Math.abs(after - before) <= 1, `the gallery stays where it was on screen when the map fails (${before} → ${after})`);
   assert.equal(await refused.locator(".landing-map-list button").count(), 5);
   assert.equal(await refused.locator(".landing-map").count(), 0);
+  assert.equal(await question(refused).count(), 0);
   await listBeach(refused, "dominical").tap();
-  await clipIs(refused, "Playa Dominical", dominical);
+  await clipIs(refused);
   await assertNoOverflow(refused);
 });
 
-test("HERO-10: after the map zooms, no hidden beach takes focus and the map never scrolls", { timeout: 60_000 }, async (t) => {
+test("HERO-10: zoomed in on the beaches found, no hidden beach takes focus and the map never scrolls", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
   const dominical = BEACH_PLACES.dominical.position;
   for (const viewport of [DESKTOP, PHONE]) {
-    const page = await browser.newPage({ viewport, permissions: ["geolocation"], geolocation: { latitude: dominical.lat, longitude: dominical.lng, accuracy: 20 } });
+    const page = await browser.newPage({ viewport, locale: "en-US", permissions: ["geolocation"], geolocation: { latitude: dominical.lat, longitude: dominical.lng, accuracy: 20 } });
     await fakeGoogle(page);
     await page.goto(app, { waitUntil: "networkidle" });
     await page.getByRole("button", { name: "Use my location", exact: true }).click();
-    await page.getByText("Nearest listed beach: Playa Dominical.", { exact: true }).waitFor();
-    assert.equal(await page.locator(".landing-map").getAttribute("data-centered-beach"), "dominical");
-    await pin(page, "dominical").waitFor();
-    assert.ok((await mapsState(page)).zooms.some((zoom) => zoom >= 10), "the map zoomed in on the beach");
+    await bar(page).filter({ hasText: "Showing Playa Dominical and Playa Chamon, near you." }).waitFor();
+    // The bar can show a frame before the camera starts its flight, so wait for where the flight ends.
+    await page.waitForFunction(() => Number(document.querySelector<HTMLElement>(".landing-map")?.dataset.mapZoom) >= 10, undefined, { timeout: 8_000 })
+      .catch(() => assert.fail("the map zoomed in on the beaches"));
+    await settled(page);
     // Zoomed in, the far beaches are out of sight: they have no button, not an invisible one that can take focus.
-    await page.waitForFunction(() => document.querySelectorAll(".landing-map-pin").length < 5, undefined, { timeout: 5_000 })
-      .catch(() => { throw new Error("beaches out of sight have no button"); });
+    assert.deepEqual(await pins(page).evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach")).sort()), ["dominical", "uvita"]);
     const checkFrame = async () => {
-      const frame = await page.locator(".landing-map").evaluate((element) => ({ left: element.scrollLeft, top: element.scrollTop,
+      const frame = await mapFrame(page).evaluate((element) => ({ left: element.scrollLeft, top: element.scrollTop,
         body: document.querySelector(".landing-map-body")?.scrollTop ?? 0 }));
       assert.deepEqual(frame, { left: 0, top: 0, body: 0 }, `the map does not scroll at ${viewport.width}px`);
     };
     const checkFocus = async () => {
-      const where = await page.evaluate(() => {
-        const focused = document.activeElement;
-        if (!focused?.matches(".landing-map-pin")) return null;
-        const map = document.querySelector(".landing-map")!.getBoundingClientRect();
-        const card = document.querySelector("#landing-beach-preview")!.getBoundingClientRect();
-        const box = focused.getBoundingClientRect();
-        return { inside: box.left >= map.left - 1 && box.top >= map.top - 1 && box.right <= map.right + 1 && box.bottom <= map.bottom + 1,
-          underCard: box.left < card.right && box.right > card.left && box.top < card.bottom && box.bottom > card.top };
-      });
-      if (where) assert.deepEqual(where, { inside: true, underCard: false }, "a focused beach is fully visible and not covered");
+      if (await page.evaluate(() => document.activeElement?.matches(".landing-map-pin"))) {
+        const id = await page.evaluate(() => (document.activeElement as HTMLElement).dataset.beach!);
+        await assertReachable(page, [id], `focused at ${viewport.width}px`);
+      }
     };
     await page.locator("#landing-beaches-heading").focus();
     for (let tabs = 0; tabs < 14; tabs++) { await page.keyboard.press("Tab"); await checkFocus(); await checkFrame(); }
@@ -668,13 +1903,16 @@ test("HERO-10: a map that never loads or never draws shows the list, and focus d
     await page.getByText(UNAVAILABLE, { exact: true }).waitFor({ timeout: 15_000 });
     assert.equal(await page.locator(".landing-map-list button").count(), 5, `${stall}: the list takes over`);
     assert.equal(await page.getByText("Loading the map", { exact: false }).count(), 0);
+    assert.equal(await question(page).count(), 0);
     await page.close();
   }
 
-  // Google refuses the key while a beach button has focus: focus moves to the heading above the list.
+  // Google refuses the key while the map has focus: focus moves to the heading above the list.
   const page = await newMobilePage(browser, PHONE);
   await fakeGoogle(page);
   await page.goto(app, { waitUntil: "networkidle" });
+  await expand(page, "tap");
+  await showBeach(page, "uvita", "tap");
   await pin(page, "uvita").focus();
   assert.ok(await active(pin(page, "uvita")));
   await page.evaluate(() => window.gm_authFailure?.());
@@ -694,10 +1932,9 @@ test("HERO-10: a map opened in a background tab still loads when the visitor swi
   // No animation frame runs while hidden, so the first draw cannot happen: 12 s hidden must not count against it.
   await page.waitForTimeout(12_000);
   assert.equal(await page.getByText(UNAVAILABLE, { exact: true }).count(), 0, "a hidden tab is not a failed map");
-  assert.equal(await page.locator(".landing-map-pin").count(), 0);
+  assert.equal(await cluster(page).count(), 0);
   await showTab(page);
-  await page.waitForFunction(() => document.querySelectorAll(".landing-map-pin").length === 5, undefined, { timeout: 8_000 })
-    .catch(() => { throw new Error("the five beaches appear once the tab is shown"); });
+  await cluster(page).waitFor({ timeout: 8_000 }).catch(() => { throw new Error("the Costa Rica marker appears once the tab is shown"); });
   assert.equal(await page.getByText(UNAVAILABLE, { exact: true }).count(), 0);
   assert.equal(await page.locator(".landing-map-list").count(), 0);
 });
@@ -719,7 +1956,7 @@ function settledBoxes(page: Page) {
   }));
 }
 
-test("HERO-9: on a phone a tap puts the beach name and its status in view, above the player", { timeout: 60_000 }, async (t) => {
+test("HERO-9: in the List view on a phone a tap puts the beach name and its status in view, above the player", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
   const fixtures = await weeklyClipFixtures(fx);
@@ -728,7 +1965,7 @@ test("HERO-9: on a phone a tap puts the beach name and its status in view, above
   const page = await newMobilePage(browser, PHONE);
   await fakeGoogle(page);
   await page.goto(app, { waitUntil: "networkidle" });
-  await pinsStill(page);
+  await page.getByRole("button", { name: "List", exact: true }).tap();
   // The tap starts a smooth scroll: the name and status are on screen once it has run (within a pixel of rounding).
   const inView = async (locator: Locator, what: string) => {
     const handle = await locator.elementHandle();
@@ -742,8 +1979,10 @@ test("HERO-9: on a phone a tap puts the beach name and its status in view, above
     return (await locator.boundingBox())!;
   };
 
-  await pin(page, "dominical").tap();
-  await clipIs(page, "Playa Dominical", id);
+  await listBeach(page, "dominical").tap();
+  await name(page).filter({ hasText: "Playa Dominical" }).waitFor();
+  assert.equal(await panel(page).locator("video").getAttribute("src"), source(id));
+  assert.equal(await mini(page).count(), 0, "the popover is map-only");
   await inView(name(page), "The beach name");
   await inView(panel(page).getByRole("status"), "The playback status");
   // The order is read in one frame once the smooth scroll has stopped. Read one box at a time while the page
@@ -753,96 +1992,8 @@ test("HERO-9: on a phone a tap puts the beach name and its status in view, above
   assert.ok(boxes.heading < boxes.player && boxes.status < boxes.player, `The name and status sit above the player: ${JSON.stringify(boxes)}`);
 
   // A beach with no clip: the explanation is what the tap is for.
-  await pin(page, "tamarindo").tap();
+  await listBeach(page, "tamarindo").tap();
   await panel(page).getByText(/No clips at this beach received Shakas/).waitFor();
   await inView(name(page), "The empty beach's name");
   await inView(panel(page).getByRole("status"), "The empty beach's message");
-});
-
-// HERO-17 review (main 3d6d330): a keyboard close gave focus back to the pin with the page still scrolled down to
-// the preview, so the focused pin sat above the screen on small phones. Once the preview has closed and the layout
-// has settled, the pin must be on screen, visibly focused, not covered, and the preview must stay closed.
-test("HERO-17: a keyboard close leaves the beach pin focused and on screen; a tap close does not scroll", { timeout: 150_000 }, async (t) => {
-  const app = localUrl("APP_URL");
-  const browser = await launchTestBrowser(t);
-  const fixtures = await weeklyClipFixtures(fx);
-  t.after(fixtures.cleanup);
-  await fixtures.publish("dominical", "Synthetic keyboard close clip", 30);
-  const failures: string[] = [];
-  const pinState = (page: Page) => pin(page, "dominical").evaluate((element) => {
-    const box = element.getBoundingClientRect();
-    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-    return {
-      focused: document.activeElement === element, visible: element.matches(":focus-visible"),
-      onScreen: box.top >= -1 && box.bottom <= innerHeight + 1 && box.left >= -1 && box.right <= innerWidth + 1,
-      hit: Boolean(hit && (hit === element || element.contains(hit))), pressed: element.getAttribute("aria-pressed"),
-      top: Math.round(box.top), bottom: Math.round(box.bottom), height: innerHeight, scrollY: Math.round(scrollY),
-    };
-  });
-  for (const locale of ["en", "es-CR"] as const) {
-    for (const viewport of [{ width: 320, height: 568 }, PHONE]) {
-      for (const close of ["Escape from Open clip", "Enter on Close"] as const) {
-        const where = `${locale} ${viewport.width}x${viewport.height} ${close}`;
-        const context = await browser.newContext({ viewport, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
-        await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
-        const page = await context.newPage();
-        await fakeGoogle(page);
-        page.setDefaultTimeout(8_000);
-        try {
-          await page.goto(app, { waitUntil: "networkidle" });
-          await pinsStill(page);
-          for (let presses = 0; presses < 25 && !await active(pin(page, "dominical")); presses++) await page.keyboard.press("Tab");
-          assert.ok(await active(pin(page, "dominical")), "Tab reaches the Dominical pin");
-          await page.keyboard.press("Enter");
-          await video(page).waitFor();
-          const target = close === "Escape from Open clip"
-            ? panel(page).getByRole("link", { name: locale === "en" ? "Open clip" : "Abrir video" })
-            : panel(page).locator("button.landing-preview-dismiss");
-          for (let presses = 0; presses < 15 && !await active(target); presses++) await page.keyboard.press("Tab");
-          assert.ok(await active(target), `Tab reaches ${close}`);
-          await page.keyboard.press(close === "Escape from Open clip" ? "Escape" : "Enter");
-          await video(page).waitFor({ state: "detached" });
-          await delay(400);
-          const settled = await pinState(page);
-          await delay(800);
-          const later = await pinState(page);
-          for (const [when, state] of [["after 400 ms", settled], ["after 1.2 s", later]] as const) {
-            if (!state.focused || !state.visible || !state.onScreen || !state.hit || state.pressed !== "false") failures.push(`${where} ${when}: ${JSON.stringify(state)}`);
-          }
-          if (await video(page).count() !== 0) failures.push(`${where}: the preview opened again`);
-        } catch (error) {
-          failures.push(`${where}: ${(error as Error).message.split("\n")[0]}`);
-        }
-        if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/hero17-close-${where.replace(/\W+/g, "-")}.png` });
-        await context.close();
-      }
-    }
-  }
-
-  // Ordinary pointer navigation: a tap on Close closes the preview where the visitor is, without a scroll jump,
-  // and focus coming back to the pin does not open the preview again.
-  for (const viewport of [{ width: 320, height: 568 }, PHONE]) {
-    const where = `tap ${viewport.width}x${viewport.height}`;
-    const page = await newMobilePage(browser, viewport);
-    await fakeGoogle(page);
-    page.setDefaultTimeout(8_000);
-    try {
-      await page.goto(app, { waitUntil: "networkidle" });
-      await pinsStill(page);
-      await pin(page, "dominical").tap();
-      await video(page).waitFor();
-      await settledBoxes(page);
-      const before = await page.evaluate(() => Math.round(scrollY));
-      await panel(page).locator("button.landing-preview-dismiss").tap();
-      await video(page).waitFor({ state: "detached" });
-      await delay(600);
-      const state = await pinState(page);
-      if (Math.abs(state.scrollY - before) > 1) failures.push(`${where}: the page scrolled from ${before} to ${state.scrollY}`);
-      if (state.pressed !== "false" || await video(page).count() !== 0) failures.push(`${where}: the preview opened again ${JSON.stringify(state)}`);
-    } catch (error) {
-      failures.push(`${where}: ${(error as Error).message.split("\n")[0]}`);
-    }
-    await page.close();
-  }
-  assert.deepEqual(failures, []);
 });
