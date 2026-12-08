@@ -1197,3 +1197,4 @@ rollback;
 \ir profile_activity.sql
 \ir profile_pins.sql
 \ir profile_release_fixes.sql
+\ir draft_retry_details.sql

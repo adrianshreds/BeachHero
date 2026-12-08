@@ -28,7 +28,8 @@ export type DraftInput = {
 };
 
 export type DraftResult =
-  | { ok: true; path: string; status: "draft" | "published" }
+  // earlierDetails: a retry found the item already published with other details, which were kept.
+  | { ok: true; path: string; status: "draft" | "published"; earlierDetails?: boolean }
   | { ok: false; error: MessageKey };
 
 export async function createDraftAction(input: DraftInput): Promise<DraftResult> {
@@ -44,13 +45,14 @@ export async function createDraftAction(input: DraftInput): Promise<DraftResult>
   if (!check.ok) return { ok: false, error: check.message };
 
   const path = storagePathFor(user.id, input.id, check.ext);
+  const caption = normalizeCaption(input.caption);
   // No new draft while the disk is short; a retry of an existing draft is answered below.
   const room = await mediaRoom(input.size);
   const { error } = room.ok
     ? await db.query(
       `insert into public.media (id, beach_id, captured_on, kind, content_type, storage_path, caption)
        values ($1, $2, $3, $4, $5, $6, $7)`,
-      [input.id, input.beachId, capturedOn, check.kind, input.contentType, path, normalizeCaption(input.caption)])
+      [input.id, input.beachId, capturedOn, check.kind, input.contentType, path, caption])
     : { error: { code: "NO_ROOM" } };
 
   if (error) {
@@ -65,7 +67,22 @@ export async function createDraftAction(input: DraftInput): Promise<DraftResult>
         existing.status !== "hidden" &&
         existing.deleting_at === null
       ) {
-        return { ok: true, path, status: existing.status as "draft" | "published" };
+        // The owner may have corrected the beach, date or caption before Try again: those details
+        // win on a draft. A published item keeps what it was published with, and the owner is told.
+        const applied = await db.rpc("update_own_draft_details", {
+          p_media_id: input.id, p_beach_id: input.beachId, p_captured_on: capturedOn, p_caption: caption,
+        });
+        if (applied.error) {
+          if (applied.error.code === "23503") return { ok: false, error: "beachFromList" };
+          if (applied.error.code === "22023") return { ok: false, error: "uploadDateInvalid" };
+          if (applied.error.code === "28000") return { ok: false, error: "uploadSignIn" };
+          return { ok: false, error: "uploadStartFailed" };
+        }
+        if (applied.data === "updated") return { ok: true, path, status: "draft" };
+        if (applied.data === "unchanged") return { ok: true, path, status: "published" };
+        if (applied.data === "published") return { ok: true, path, status: "published", earlierDetails: true };
+        if (applied.data === "deleting") return { ok: false, error: "publishDeleting" };
+        if (applied.data === "hidden") return { ok: false, error: "publishHidden" };
       }
     }
     if (error.code === "NO_ROOM") return { ok: false, error: "uploadNoRoom" };
