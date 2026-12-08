@@ -3,6 +3,7 @@
 // draft once. Real connection and server failures keep their own retry message, and a guest opening Upload is still
 // sent to sign-in with Upload as the return page. Synthetic accounts and the local fixture inbox only.
 import assert from "node:assert/strict";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import type { BrowserContext, Page } from "playwright";
@@ -177,6 +178,115 @@ test("HERO-30: lost connection and a busy server at Publish keep their own retry
         await submit.click();
         await status.getByRole("link", { name: tr("viewPublished") }).waitFor();
         assert.equal((await ownerRows(owner)).filter(({ status }) => status === "published").length, 1);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+/** Makes the app's next check for an active account behind a sign-in fail once (the fixture fault, see db-fault.mjs). */
+async function verifierUnavailableOnce() {
+  await writeFile(fx.faultPath + ".log", "", { mode: 0o600 });
+  await writeFile(fx.faultPath + ".next", JSON.stringify({ accountCheck: true }), { mode: 0o600 });
+  await rename(fx.faultPath + ".next", fx.faultPath);
+}
+const verifierFailures = async () =>
+  (await readFile(fx.faultPath + ".log", "utf8").catch(() => "")).split("\n").filter((line) => line === "account-check").length;
+
+test("HERO-30: when the sign-in cannot be checked at Publish, that submission ends retryable and only an explicit Try again publishes", { timeout: 200_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  for (const locale of ["en", "es-CR"] as const) {
+    await t.test(`${locale}, session verifier unavailable once`, async () => {
+      const tr = translations(locale);
+      const owner = await fx.account("hero30-verifier");
+      t.after(() => fx.cleanup(owner));
+      await fx.published(owner, { caption: "Earlier capture" });
+      const context = await fx.signedInContext(browser, owner, { viewport: { width: 1280, height: 820 } });
+      try {
+        const puts: { id: string; status: number }[] = [];
+        const answers: { method: string; path: string; status: number; location: string | null; cache: string | null; retryAfter: string | null }[] = [];
+        let posts = 0;
+        await context.route("**/*", async (route) => {
+          const request = route.request();
+          const url = new URL(request.url());
+          if (url.origin !== fx.origin) return route.abort();
+          if (request.method() === "POST" && url.pathname === "/upload") posts++;
+          const upload = /^\/api\/upload\/([^/]+)$/.exec(url.pathname);
+          if (request.method() !== "PUT" || !upload) return route.continue();
+          const response = await route.fetch({ maxRedirects: 0 });
+          puts.push({ id: upload[1], status: response.status() });
+          // The file is in; the session check behind the Publish request is unavailable once.
+          if (puts.length === 1 && response.status() === 204) await verifierUnavailableOnce();
+          await route.fulfill({ response });
+        });
+        const { page, input, caption, submit, status } = await openUpload(context, locale, tr);
+        page.on("response", (response) => {
+          const request = response.request();
+          if (request.method() === "GET" && !request.isNavigationRequest()) return;
+          const headers = response.headers();
+          answers.push({ method: request.method(), path: new URL(response.url()).pathname, status: response.status(),
+            location: headers.location ?? null, cache: headers["cache-control"] ?? null, retryAfter: headers["retry-after"] ?? null });
+        });
+        await submit.focus();
+        await page.keyboard.press("Enter");
+
+        await status.getByText(tr("uploadUnreachable"), { exact: true }).waitFor().catch(async (error) => {
+          throw new Error("No retryable answer under Publish: " + JSON.stringify({
+            page: new URL(page.url()).pathname, status: (await status.innerText().catch(() => "(form gone)")).trim(),
+            rows: await ownerRows(owner), guestStatus: puts[0] && (await fetch(fx.origin + "/api/media/" + puts[0].id)).status,
+            verifierFailures: await verifierFailures(), posts, answers,
+          }), { cause: error });
+        });
+        await page.waitForFunction(() => !document.querySelector("#upload-status progress"));
+        assert.equal(await verifierFailures(), 1, "the verifier failed for exactly this submission");
+        assert.equal(await status.getByRole("link").count(), 0, "not reported as a definite sign-out");
+        assert.equal(await submit.textContent(), tr("tryAgain"));
+        // The Publish request ended where it was refused: no redirect, nothing sent on to sign-in.
+        // Server Actions of this attempt: the draft is created (200), then Publish is refused (503).
+        const publish = answers.filter(({ method, path }) => method === "POST" && path === "/upload");
+        assert.deepEqual(publish.map(({ status, location, retryAfter }) => ({ status, location, retryAfter })),
+          [{ status: 200, location: null, retryAfter: null }, { status: 503, location: null, retryAfter: "5" }], JSON.stringify(answers));
+        assert.equal(publish[1].cache, "no-store");
+        assert.equal(answers.filter(({ status }) => status >= 300 && status < 400).length, 0, JSON.stringify(answers));
+        assert.equal(answers.filter(({ path }) => path === "/login").length, 0, JSON.stringify(answers));
+        assert.equal(new URL(page.url()).pathname, "/upload");
+        assert.equal(posts, 2);
+        assert.deepEqual(puts.map(({ status }) => status), [204]);
+        const id = puts[0].id;
+        assert.equal(await input.evaluate((node: HTMLInputElement) => node.files?.[0]?.name), "synthetic-photo.jpg");
+        assert.equal(await caption.inputValue(), "Session retry " + locale);
+        // Sessions work again; without a new press nothing changes on its own.
+        await page.waitForTimeout(2_000);
+        assert.deepEqual(await ownerRows(owner), [{ id, status: "draft", caption: "Session retry " + locale }]);
+        assert.equal((await fetch(fx.origin + "/api/media/" + id)).status, 404, "the draft stays private");
+        assert.equal(posts, 2);
+
+        await submit.focus();
+        await page.keyboard.press("Enter");
+        const view = status.getByRole("link", { name: tr("viewPublished") });
+        await view.waitFor();
+        assert.equal(await view.getAttribute("href"), "/media/" + id);
+        assert.deepEqual(puts, [{ id, status: 204 }, { id, status: 409 }]);
+        assert.deepEqual(await ownerRows(owner), [{ id, status: "published", caption: "Session retry " + locale }]);
+        assert.equal((await fetch(fx.origin + "/api/media/" + id)).status, 200);
+        assert.equal(await verifierFailures(), 1);
+        t.diagnostic(JSON.stringify({ locale, publishAnswers: publish, retryPosts: posts }));
+
+        // A page visit while sessions cannot be checked still goes to sign-in. The finished form's tab is closed first
+        // so nothing else in the browser can meet the one failure.
+        await page.close();
+        await verifierUnavailableOnce();
+        // (Sessions work again by the time sign-in loads, so it sends the signed-in owner back to Upload.)
+        const visit = await context.newPage();
+        const arrived = await visit.goto(fx.origin + "/upload");
+        assert.equal(await verifierFailures(), 1);
+        const chain: string[] = [];
+        for (let hop = arrived?.request() ?? null; hop; hop = hop.redirectedFrom()) {
+          const { pathname, search } = new URL(hop.url());
+          chain.unshift(pathname + search);
+        }
+        assert.deepEqual(chain.slice(0, 2), ["/upload", "/login?next=%2Fupload"], JSON.stringify(chain));
       } finally {
         await context.close();
       }

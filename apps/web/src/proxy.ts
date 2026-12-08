@@ -15,7 +15,14 @@ export async function proxy(request: NextRequest) {
     if (session?.user.emailVerified && await betterAccount(session.user.id)) return NextResponse.next();
     signedOut = true;
   } catch {
-    // Signed-in pages fail closed if sessions cannot be verified.
+    // Signed-in pages fail closed if sessions cannot be verified. A submission ends here, retryable: a redirect
+    // would carry it (a 307 keeps the method and body) to sign-in and run it there once sessions recover, without
+    // the owner asking again (HERO-30). Page visits still go to sign-in.
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new NextResponse("Could not check your sign-in. Nothing was changed; try again.", {
+        status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "5", "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
   }
   // The open Upload form's Server Actions check the session themselves and answer "sign in again". Redirected, that
   // answer reaches the form as an unreadable page, read as a connection failure (HERO-30). They go through without the
