@@ -518,18 +518,18 @@ check "production: no BASH_ENV file ran, no imported function or hostile binary 
 
 echo "== runbook candidates: order of the interlock"
 D=$ROOT/deploy/recovery/runbook/60-deploy.sh
-ln_of() { grep -nF -- "$1" "$D" | head -1 | cut -d: -f1; }
+ln_of() { { grep -nF -- "$1" "$D" || true; } | head -1 | cut -d: -f1; }
 a=$(ln_of 'if [ -e "$BH_MARKER" ]'); b=$(ln_of 'maint_lock deploy'); p1=$(ln_of 'pgbr_config_adopt ||'); p2=$(ln_of '"$REL_PROOF" pin ||'); p3=$(ln_of '"$REL_PROOF" preflight ||'); p4=$(ln_of 'systemctl stop $EXP.timer')
 p5=$(ln_of 'preflight refused after the expiry stop: SAFE ABORT')
-c=$(ln_of 'install -m0755 -o root -g root "$REL_PROOF"'); d=$(ln_of 'if ! $BH_PROOF gate-check; then'); e=$(ln_of '"$HERE/migrate.sh"'); f=$(ln_of 'cmp -s "$REL_PROOF"'); g=$(ln_of 'systemctl restart beachhero || rollback')
-[ -n "$a$g$p1$p2$p3$p4$p5" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$p1" ] && [ "$p1" -lt "$p2" ] && [ "$p2" -lt "$p3" ] && [ "$p3" -lt "$p4" ] && [ "$p4" -lt "$p5" ] && [ "$p5" -lt "$c" ] && [ "$c" -lt "$d" ] && [ "$d" -lt "$e" ] && [ "$e" -lt "$f" ] && [ "$f" -lt "$g" ] \
-  && ok "60-deploy.sh: marker refusal (also without the tool) -> lock (deploy mode) -> pgBackRest config adopted -> pin -> release preflight -> expiry timer stopped -> preflight again -> install guard and hooks -> gate -> migrate -> candidate check -> restart" || bad "60-deploy.sh order: $a $b $p1 $p2 $p3 $p4 $p5 $c $d $e $f $g"
+c=$(ln_of 'install -m0755 -o root -g root "$REL_PROOF"'); d=$(ln_of 'if ! $BH_PROOF gate-check; then'); e=$(ln_of '"$HERE/migrate.sh"'); f=$(ln_of 'cmp -s "$REL_PROOF"'); g=$(ln_of 'link_release "$REL" || rollback'); g2=$(ln_of 'if ! start_release')
+[ -n "$a" ] && [ -n "$b" ] && [ -n "$g" ] && [ -n "$g2" ] && [ -n "$p1$p2$p3$p4$p5" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$p1" ] && [ "$p1" -lt "$p2" ] && [ "$p2" -lt "$p3" ] && [ "$p3" -lt "$p4" ] && [ "$p4" -lt "$p5" ] && [ "$p5" -lt "$c" ] && [ "$c" -lt "$d" ] && [ "$d" -lt "$e" ] && [ "$e" -lt "$f" ] && [ "$f" -lt "$g" ] && [ "$g" -lt "$g2" ] \
+  && ok "60-deploy.sh: marker refusal (also without the tool) -> lock (deploy mode) -> pgBackRest config adopted -> pin -> release preflight -> expiry timer stopped -> preflight again -> install guard and hooks -> gate -> migrate -> candidate check -> verified switch -> restart under the release success contract" || bad "60-deploy.sh order: $a $b $p1 $p2 $p3 $p4 $p5 $c $d $e $f $g $g2"
 for s in migrate.sh rollback.sh delete-account.sh; do grep -q 'need_root; maint_lock$' "$ROOT/deploy/recovery/runbook/$s" && ok "$s takes the lock with the gate" || bad "$s has no maint_lock"; done
 grep -q 'maint_lock$' <(sed -n '/apply)/,/;;/p' "$ROOT/deploy/recovery/runbook/media-expiry-mode.sh") && grep -q 'reopened_epoch' "$ROOT/deploy/recovery/runbook/media-expiry-mode.sh" && grep -q 'dry run inventory complete' "$ROOT/deploy/recovery/runbook/media-expiry-mode.sh" \
   && ok "media-expiry-mode.sh apply: lock + gate, and a completed dry-run inventory after the last complete reopening" || bad "media-expiry-mode.sh apply"
 RG=$ROOT/deploy/recovery/runbook/restore-guard.sh
 OFF=$(sed -n '/^  off)/,/;;/p' "$RG"); ON=$(sed -n '/^  on)/,/;;/p' "$RG")
-lo() { grep -nF -- "$2" <<<"$1" | head -1 | cut -d: -f1; }
+lo() { { grep -nF -- "$2" <<<"$1" || true; } | head -1 | cut -d: -f1; }
 a=$(lo "$ON" 'maint_lock open'); a2=$(lo "$ON" '$BH_PROOF check-candidate'); b=$(lo "$ON" '$BH_PROOF begin'); c=$(lo "$ON" 'force_dry_run'); c2=$(lo "$ON" 'systemctl stop'); c3=$(lo "$ON" '$BH_PROOF quiesced')
 [ -n "$a$a2$b$c$c2$c3" ] && [ "$a" -lt "$a2" ] && [ "$a2" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$c2" ] && [ "$c2" -lt "$c3" ] \
   && ok "restore-guard.sh on: lock -> candidate pairing (before anything stops) -> recovery session (marker) -> expiry forced to dry-run -> stop -> quiesced verified" || bad "restore-guard.sh on order: $a $a2 $b $c $c2 $c3"
