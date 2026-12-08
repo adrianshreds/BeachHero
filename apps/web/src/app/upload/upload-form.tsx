@@ -14,7 +14,13 @@ type Phase =
   | { step: "error"; message: MessageKey }
   | { step: "done"; id: string; already: boolean; earlierDetails: boolean };
 
-const FILE_MESSAGES: ReadonlySet<MessageKey> = new Set<MessageKey>(["choosePhotoClip", "uploadType", "uploadEmpty", "uploadPhotoSize", "uploadClipSize", "clipTooLong", "clipUnreadable"]);
+// The outcomes whose remedy is choosing a different file, wherever they are found (on choice, by the page, by the
+// server's decoder at Publish). Connection, service, sign-in and draft problems are not here: they stay under Publish
+// with Try again (uploadTypeMismatch too: its remedy is uploading the same file again).
+const FILE_MESSAGES: ReadonlySet<MessageKey> = new Set<MessageKey>([
+  "choosePhotoClip", "uploadType", "uploadEmpty", "uploadPhotoSize", "uploadClipSize", "clipTooLong", "clipUnreadable",
+  "photoPublishUnreadable", "photoPublishResolution", "storedUploadSize",
+]);
 
 function clipSeconds(file: File): Promise<number> {
   return new Promise((resolve) => {

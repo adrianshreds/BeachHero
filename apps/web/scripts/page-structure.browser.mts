@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright";
+import sharp from "sharp";
 import { mailLink, requestLink } from "./lib/browser-email-auth.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
@@ -253,6 +254,8 @@ test("HERO-26: an unsupported file is said beside the file field; connection fai
 // file field once it is enabled again, with its label, the field and the whole message on screen and nothing fixed
 // over them, on short screens, at doubled text and in forced colours, by keyboard and by (emulated) touch, in both
 // languages. The field still clears on a good file. Settings' avatar field keeps its own border and scrolling.
+// HERO-26 (recheck of c2c8720): a photo the server's real decoder cannot open (a truncated JPEG) or will not open (more
+// than 64 megapixels) is the same kind of file problem, while a connection failure after a good file stays under Publish.
 test("HERO-26: a file problem found after Publish brings back the field with its whole message in view", { timeout: 420_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const touch = await launchTestBrowser(t);
@@ -261,8 +264,13 @@ test("HERO-26: a file problem found after Publish brings back the field with its
   t.after(() => rm(directory, { recursive: true, force: true }));
   // A synthetic 21-second clip: past the 20-second limit by more than any browser rounding, so the page refuses it.
   const longClip = fixtureMediaTools ? clipFixture(directory, { name: "long", ext: "mp4", seconds: 21 }) : null;
-  type Problem = "clipTooLong" | "clipUnreadable" | "uploadPhotoSize" | "uploadType";
-  type Case = { problem: Problem; width: number; height: number; input: "keyboard" | "touch"; double?: boolean; palette?: "light" | "dark" };
+  // A real JPEG cut after its first 24 bytes: its type and size pass the page, then the server's decoder refuses it.
+  const truncated = { name: "truncated.jpg", mimeType: "image/jpeg", buffer: readFileSync(PHOTO).subarray(0, 24) };
+  // A small, genuine 64.8-megapixel JPEG: past the decoder's 64-megapixel limit.
+  const tooManyPixels = { name: "too-many-pixels.jpg", mimeType: "image/jpeg",
+    buffer: await sharp({ create: { width: 9000, height: 7200, channels: 3, background: "navy" } }).jpeg().toBuffer() };
+  type Problem = "clipTooLong" | "clipUnreadable" | "uploadPhotoSize" | "uploadType" | "photoPublishUnreadable" | "photoPublishResolution";
+  type Case = { problem: Problem; width: number; height: number; input: "keyboard" | "touch"; double?: boolean; palette?: "light" | "dark"; retry?: boolean };
   const cases: Case[] = [];
   for (const [width, height, input] of [[360, 740, "keyboard"], [360, 568, "touch"], [390, 500, "touch"]] as const) {
     cases.push({ problem: "clipTooLong", width, height, input }, { problem: "clipUnreadable", width, height, input });
@@ -272,6 +280,10 @@ test("HERO-26: a file problem found after Publish brings back the field with its
     cases.push({ problem: "uploadType", width: 320, height: 568, input: "keyboard", double: true, palette },
       { problem: "uploadType", width: 390, height: 500, input: "touch", double: true, palette });
   }
+  cases.push({ problem: "photoPublishUnreadable", width: 360, height: 740, input: "keyboard", retry: true },
+    { problem: "photoPublishUnreadable", width: 360, height: 740, input: "touch" },
+    { problem: "photoPublishUnreadable", width: 390, height: 500, input: "touch", double: true, palette: "dark", retry: true },
+    { problem: "photoPublishResolution", width: 360, height: 740, input: "keyboard" });
   const failures: string[] = [];
   const check = (ok: boolean, message: string) => { if (!ok) failures.push(message); };
   let ran = 0;
@@ -296,6 +308,8 @@ test("HERO-26: a file problem found after Publish brings back the field with its
       await input.setInputFiles(c.problem === "clipTooLong" ? longClip!
         : c.problem === "clipUnreadable" ? { name: "unreadable.mp4", mimeType: "video/mp4", buffer: Buffer.from("Synthetic, unreadable test clip") }
         : c.problem === "uploadPhotoSize" ? PHOTO
+        : c.problem === "photoPublishUnreadable" ? truncated
+        : c.problem === "photoPublishResolution" ? tooManyPixels
         : { name: "clip.avi", mimeType: "video/x-msvideo", buffer: Buffer.from("Synthetic unsupported clip") });
       await page.getByRole("combobox", { name: copy("beach"), exact: true }).selectOption("pavones");
       await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); scrollTo(0, document.documentElement.scrollHeight); });
@@ -347,6 +361,20 @@ test("HERO-26: a file problem found after Publish brings back the field with its
         return { copies: document.querySelectorAll("#upload-error").length, invalid: field.getAttribute("aria-invalid"), described: field.getAttribute("aria-describedby") };
       });
       check(cleared.copies === 0 && cleared.invalid === null && cleared.described === null, `${where}: a good file clears the message (${JSON.stringify(cleared)})`);
+      if (c.retry) {
+        // With the good file, a connection failure is not about the file: it stays under Publish, with Try again.
+        await page.route((url) => url.pathname === "/upload", (route) => route.request().method() === "POST" ? route.abort("connectionrefused") : route.continue());
+        if (phone) await submit.tap(); else { await submit.focus(); await page.keyboard.press("Enter"); }
+        await page.locator("#upload-status").getByText(copy("uploadUnreachable"), { exact: true }).waitFor({ timeout: 15_000 });
+        const status = await page.evaluate(() => {
+          const field = document.querySelector("input[type=file][name=file]")!;
+          return { copies: document.querySelectorAll("#upload-error").length, invalid: field.getAttribute("aria-invalid"),
+            described: field.getAttribute("aria-describedby"), button: field.closest("form")!.querySelector("button[type=submit]")!.textContent };
+        });
+        t.diagnostic(`${where} connection: ${JSON.stringify(status)}`);
+        check(status.copies === 0 && status.invalid === null && status.described === null && status.button === copy("tryAgain"),
+          `${where}: a connection failure stays under Publish with Try again, field not invalid (${JSON.stringify(status)})`);
+      }
     } catch (error) {
       failures.push(`${where}: ${(error as Error).message.split("\n")[0]}`);
     } finally {
