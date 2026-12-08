@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { useLocale, useTranslations } from "@/lib/i18n/client";
 import { formatList, messageParts, plural, type MessageKey } from "@/lib/i18n/messages";
 import { locationView, nearbyLandingBeaches, OSA_BEACH_IDS, type LocationOutcome, type MapView } from "@/lib/landing-beach";
@@ -330,13 +330,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // screen the page scrolls by that much, so a tap on its way to the gallery keeps its target. The browser's
   // own scroll anchoring may already have done it: only what is still off is made up.
   const lastHeight = useRef(0);
-  const lastScroll = useRef(0);
-  useEffect(() => {
-    const read = () => { lastScroll.current = window.scrollY; };
-    read();
-    window.addEventListener("scroll", read, { passive: true });
-    return () => window.removeEventListener("scroll", read);
-  }, []);
+  // The scroll position when the map failed, read while rendering that change, before React touches the page:
+  // the scroll event for a scroll made just before the failure may not have arrived yet.
+  const scrollAtFailure = useMemo(() => (unavailable && typeof window !== "undefined" ? window.scrollY : 0), [unavailable]);
   useLayoutEffect(() => {
     if (!unavailable && section.current) lastHeight.current = section.current.getBoundingClientRect().height;
   });
@@ -348,12 +344,12 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       return;
     }
     element.style.minHeight = `${lastHeight.current}px`;
-    const anchored = window.scrollY - lastScroll.current;
+    const anchored = window.scrollY - scrollAtFailure;
     const box = element.getBoundingClientRect();
     const moved = box.height - lastHeight.current - anchored;
     const bottomBefore = box.top + anchored + lastHeight.current;
     if (Math.abs(moved) >= 0.5 && bottomBefore < window.innerHeight) window.scrollBy({ top: moved, behavior: "instant" });
-  }, [unavailable]);
+  }, [unavailable, scrollAtFailure]);
 
   useEffect(() => {
     const element = video.current;
