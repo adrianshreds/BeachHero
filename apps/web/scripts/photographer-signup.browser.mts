@@ -71,16 +71,15 @@ async function fillPassword(page: Page, value: string, button: string) {
   await form.getByRole("button", { name: button }).tap();
 }
 
-async function followContextSignIn(page: Page, app: string, destination: string, entry: "account" | "profile") {
+// The header's one Sign in returns to the page it was chosen on; the menu's Publish (HERO-21) always returns to Upload.
+async function followContextSignIn(page: Page, app: string, destination: string) {
   await page.goto(app + destination);
-  const profile = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Sign in", exact: true });
+  const publish = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Publish", exact: true });
   const account = page.getByRole("link", { name: "BeachHero account sign in", exact: true });
-  for (const control of [profile, account]) {
-    const href = await control.getAttribute("href");
-    assert.ok(href);
-    assert.equal(new URL(href, app).searchParams.get("next"), destination);
-  }
-  await (entry === "profile" ? profile : account).click();
+  const next = async (control: typeof account) => new URL((await control.getAttribute("href")) ?? "", app).searchParams.get("next");
+  assert.equal(await next(publish), "/upload");
+  assert.equal(await next(account), destination);
+  await account.click();
   await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === destination);
 }
 
@@ -277,7 +276,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   const { mediaId, owner } = await publishedDownloadFixture(t);
   const publicCapture = `/media/${mediaId}`;
   await page.setViewportSize({ width: 1440, height: 900 });
-  await followContextSignIn(page, app, publicCapture, "account");
+  await followContextSignIn(page, app, publicCapture);
   // Exercise the real Shaka return using the same sign-in request. The local
   // browser suite shares a single client mail allowance.
   await page.goto(app + publicCapture);
@@ -353,7 +352,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
 
   const filtered = "/gallery?beach=pavones&date=2000-03-02";
   await page.setViewportSize({ width: 320, height: 568 });
-  await followContextSignIn(page, app, filtered, "profile");
+  await followContextSignIn(page, app, filtered);
   assert.equal(await requestLink(page, email), notice);
   const returning = await mailLink(mail, app, email, first.id);
   await redeem(page, returning.link, filtered);

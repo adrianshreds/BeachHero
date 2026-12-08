@@ -51,8 +51,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 </>
               ) : (
                 <>
-                  <Link href="/upload" className="site-landing-publish" prefetch={false}>{t("publishCapture")}</Link>
-                  <Link href={loginPath("/gallery")}>{t("navSignIn")}</Link>
+                  {/* Shown on the landing only (landing.css): a guest signs in first and comes back to Upload. */}
+                  <Link href={loginPath("/upload")} className="site-landing-publish" prefetch={false}>{t("publish")}</Link>
+                  <Link href={loginPath("/gallery")} className="site-sign-in">{t("navSignIn")}</Link>
                 </>
               )}
             </nav>

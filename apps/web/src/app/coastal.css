@@ -49,12 +49,20 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
 }
 .coastal-account span { display: none; }
 
+/* At a large text size the language buttons and Sign in wrap under the logo instead of widening the page
+   (a 320 px screen with a classic scrollbar leaves 305 px). */
+.coastal-header-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; min-width: 0; max-width: 100%; }
+.coastal-header .language-options { flex-wrap: wrap; justify-content: flex-end; }
+
+/* The guest menu: Home, Footage, Beaches and Publish. Phone: a bar fixed to the bottom of the screen; tablet: a row of
+   tabs; desktop: a side rail. Labels are in rem so that they grow with the visitor's text size. */
 .coastal-navigation {
+  container: coastal-nav / inline-size;
   position: fixed;
   z-index: 2;
   inset: auto 0 0;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 12px 16px max(20px, env(safe-area-inset-bottom));
   border-radius: 24px 24px 0 0;
@@ -65,20 +73,28 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
 
 .coastal-navigation a {
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 4px;
+  min-width: 0;
   min-height: 56px;
-  padding: 0 8px;
+  padding: 2px 4px;
   border: 1px solid transparent;
   border-radius: var(--coastal-radius);
   color: var(--coastal-ink);
+  text-align: center;
   text-decoration: none;
-  font-size: 12px;
+  font-size: .75rem;
   font-weight: 500;
-  line-height: 18px;
+  line-height: 1.5;
 }
+.coastal-navigation a > span:last-child { min-width: 0; max-width: 100%; }
+/* Icons follow the label colour: slate at rest, ink on the current tab. 30 px tall, like Publish's disc. */
+.coastal-navigation svg { display: block; flex: none; width: 21px; height: 21px; color: var(--coastal-slate); }
+.coastal-navigation a > svg { margin-block: 4.5px; }
+.coastal-navigation a[aria-current] svg { color: var(--coastal-ink); }
 
 .coastal-navigation a[aria-current] {
   border-color: var(--coastal-link);
@@ -90,6 +106,35 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
   text-decoration: underline;
   text-decoration-thickness: 2px;
   text-underline-offset: 3px;
+}
+
+/* Publish: seafoam with an ink outline, never coral (the landing's one coral action is Find my footage). */
+.coastal-navigation .coastal-publish { font-weight: 650; }
+.coastal-publish-disc {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--coastal-ink);
+  border-radius: 50%;
+  background: var(--coastal-seafoam);
+  box-shadow: var(--coastal-shadow);
+}
+.coastal-publish-disc svg { width: 18px; height: 18px; color: var(--coastal-ink); }
+.coastal-navigation .coastal-publish:hover .coastal-publish-disc { background: color-mix(in srgb, var(--coastal-seafoam) 80%, var(--coastal-teal)); }
+
+/* When four labels no longer fit side by side (a large text size on a phone), the bar takes two rows of two
+   labels without icons, and Publish keeps its seafoam fill. The width is in em of the bar's text, so it moves with
+   the text size: at the standard size four columns fit from 272 px, which a 320 px screen with a classic scrollbar
+   still gives. */
+@media (max-width: 699.98px) {
+  @container coastal-nav (width < 17em) {
+    .coastal-navigation a { flex: 1 1 calc(50% - 3px); min-height: 48px; padding-inline: 8px; line-height: 1.25; }
+    .coastal-navigation a > svg, .coastal-publish-disc { display: none; }
+    .coastal-navigation .coastal-publish { border-color: var(--coastal-ink); background: var(--coastal-seafoam); }
+    .coastal-navigation .coastal-publish:hover { background: color-mix(in srgb, var(--coastal-seafoam) 80%, var(--coastal-teal)); }
+  }
 }
 
 .coastal-content {
@@ -107,11 +152,12 @@ main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
 /* The phone navigation is fixed to the bottom of the screen and the site footer comes after the content,
    so the footer carries the room for it: scrolled to the end, its link sits above the bar. */
 body:has(> main > .coastal[data-guest]) > footer.site-footer {
-  padding-bottom: calc(112px + env(safe-area-inset-bottom));
+  padding-bottom: calc(8rem + env(safe-area-inset-bottom));
 }
-/* Keyboard focus scrolls an item clear of the fixed bar too. */
+/* Keyboard focus scrolls an item clear of the fixed bar too. 8rem holds the tallest bar with its 6 px focus ring
+   (Spanish at 320 px: 109 px at the standard text size, 153 px at 200%). */
 @media (max-width: 699.98px) {
-  html:has(.coastal[data-guest]) { scroll-padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  html:has(.coastal[data-guest]) { scroll-padding-bottom: calc(8rem + env(safe-area-inset-bottom)); }
 }
 
 .coastal-heading,
@@ -241,27 +287,34 @@ body:has(> main > .coastal[data-guest]) > footer.site-footer {
   .coastal[data-guest] {
     display: grid;
     grid-template-areas: "header" "navigation" "content";
-    grid-template-rows: 72px 72px 1fr;
+    grid-template-rows: minmax(72px, auto) minmax(72px, auto) 1fr;
   }
   .coastal-header { grid-area: header; padding-inline: 32px; }
   .coastal-brand img { width: 164px; }
   .coastal-account { width: auto; padding-inline: 16px; font-weight: 600; box-shadow: none; border-radius: 12px; }
-  .coastal-account span { display: block; }
+  .coastal-account span { display: block; font-size: .875rem; line-height: 1.25; }
   .coastal-account img { display: none; }
   .coastal-navigation {
     grid-area: navigation;
     position: static;
-    display: flex;
-    gap: 32px;
     align-items: center;
-    padding: 0 32px;
+    align-content: center;
+    gap: 8px 24px;
+    padding: 8px 32px;
     border: 0;
     border-radius: 0;
     box-shadow: none;
   }
-  .coastal-navigation a { flex-direction: row; padding-inline: 14px; font-size: .875rem; }
-  .coastal-navigation img,
+  .coastal-navigation a { flex: 0 1 auto; flex-direction: row; gap: 8px; min-height: 52px; padding-inline: 14px;
+    font-size: .875rem; line-height: 1.25; text-align: start; }
+  .coastal-navigation a > svg { margin-block: 0; }
   .coastal-navigation a[aria-current] { box-shadow: none; }
+  /* Publish is the raised seafoam tab at the end of the row. */
+  .coastal-navigation .coastal-publish { margin-inline-start: auto; border-color: var(--coastal-ink); background: var(--coastal-seafoam);
+    box-shadow: var(--coastal-shadow); }
+  .coastal-navigation .coastal-publish:hover { background: color-mix(in srgb, var(--coastal-seafoam) 80%, var(--coastal-teal)); }
+  .coastal-publish-disc, .coastal-navigation .coastal-publish:hover .coastal-publish-disc { width: 24px; height: 24px; border: 0;
+    background: transparent; box-shadow: none; }
   .coastal[data-guest] .coastal-content { grid-area: content; padding: 32px; }
   body:has(> main > .coastal[data-guest]) > footer.site-footer { padding-bottom: 2rem; }
   .coastal-heading { margin-bottom: 28px; }
@@ -276,26 +329,30 @@ body:has(> main > .coastal[data-guest]) > footer.site-footer {
   .coastal[data-guest] {
     grid-template-areas: "navigation header" "navigation content";
     grid-template-columns: 208px minmax(0, 1fr);
-    grid-template-rows: 72px 1fr;
+    grid-template-rows: minmax(72px, auto) 1fr;
   }
   .coastal-navigation {
     flex-direction: column;
+    flex-wrap: nowrap;
     align-items: stretch;
+    align-content: stretch;
     gap: 8px;
     padding: 72px 20px 24px;
     border-right: 1px solid var(--coastal-line);
   }
   .coastal-navigation a {
-    display: flex;
+    flex: none;
     min-height: 50px;
     justify-content: flex-start;
     padding-inline: 14px;
     border-radius: 12px;
   }
+  .coastal-navigation .coastal-publish { margin-inline-start: 0; margin-top: 12px; }
   .coastal-columns { grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); }
 }
 
 @media (forced-colors: active) {
   .coastal-navigation a { border-color: Canvas; }
-  .coastal-navigation a[aria-current] { border-color: LinkText; }
+  .coastal-navigation a[aria-current], .coastal-navigation .coastal-publish { border-color: LinkText; }
+  .coastal-publish-disc { border-color: CanvasText; }
 }

@@ -126,17 +126,19 @@ async function sweep(browser: Browser, account: Account | null, path: string, lo
   return layouts;
 }
 
+// phone: the link columns at 320 px and at 390 px.
 const CASES: { name: string; who: "guest" | "member" | "moderator"; path: string; links: number;
-  wide: Mode; at1000: Mode }[] = [
-  { name: "guest home", who: "guest", path: "/", links: 3, wide: "row", at1000: "row" },
-  { name: "guest sign-in page", who: "guest", path: "/login", links: 3, wide: "row", at1000: "row" },
-  { name: "member home", who: "member", path: "/", links: 6, wide: "row", at1000: "line" },
-  { name: "member map", who: "member", path: "/map", links: 6, wide: "row", at1000: "line" },
-  { name: "member settings", who: "member", path: "/settings", links: 6, wide: "row", at1000: "line" },
+  wide: Mode; at1000: Mode; phone: [number, number] }[] = [
+  // HERO-21: the landing guest's four links (with Publish) pair up on a phone and need 922 px beside the brand in Spanish.
+  { name: "guest home", who: "guest", path: "/", links: 4, wide: "row", at1000: "line", phone: [2, 2] },
+  { name: "guest sign-in page", who: "guest", path: "/login", links: 3, wide: "row", at1000: "row", phone: [3, 3] },
+  { name: "member home", who: "member", path: "/", links: 6, wide: "row", at1000: "line", phone: [2, 3] },
+  { name: "member map", who: "member", path: "/map", links: 6, wide: "row", at1000: "line", phone: [2, 3] },
+  { name: "member settings", who: "member", path: "/settings", links: 6, wide: "row", at1000: "line", phone: [2, 3] },
   // Seven Spanish links never fit beside the brand within the landing's 1240 px, so the moderator keeps two rows there.
-  { name: "moderator home", who: "moderator", path: "/", links: 7, wide: "line", at1000: "grid" },
-  { name: "moderator map", who: "moderator", path: "/map", links: 7, wide: "row", at1000: "line" },
-  { name: "moderator settings", who: "moderator", path: "/settings", links: 7, wide: "row", at1000: "line" },
+  { name: "moderator home", who: "moderator", path: "/", links: 7, wide: "line", at1000: "grid", phone: [2, 3] },
+  { name: "moderator map", who: "moderator", path: "/map", links: 7, wide: "row", at1000: "line", phone: [2, 3] },
+  { name: "moderator settings", who: "moderator", path: "/settings", links: 7, wide: "row", at1000: "line", phone: [2, 3] },
 ];
 
 test("HERO-7: the shared header places English and Spanish alike at every width", { timeout: 600_000 }, async (t) => {
@@ -162,10 +164,11 @@ test("HERO-7: the shared header places English and Spanish alike at every width"
     assert.equal(english.get(1000)!.mode, item.at1000, `${item.name} at 1000px`);
     for (const width of [1920, 2560]) assert.equal(english.get(width)!.mode, item.wide, `${item.name} at ${width}px`);
     for (const width of [320, 390]) assert.equal(english.get(width)!.mode, "grid", `${item.name} at ${width}px`);
-    // Phones: signed-in links in two columns at 320 px and three at 390 px; a guest's three links share one row.
+    // Phones: signed-in links in two columns at 320 px and three at 390 px; the sign-in page's three guest links share
+    // one row, and the landing guest's four make two pairs.
     const columns = (layout: Layout) => new Set(layout.items.map(({ left }) => left)).size;
-    assert.equal(columns(english.get(320)!), 2 + Number(item.who === "guest"), `${item.name} columns at 320px`);
-    assert.equal(columns(english.get(390)!), 3, `${item.name} columns at 390px`);
+    assert.equal(columns(english.get(320)!), item.phone[0], `${item.name} columns at 320px`);
+    assert.equal(columns(english.get(390)!), item.phone[1], `${item.name} columns at 390px`);
     // Every mode shows up in the sweep, so each is compared in both languages.
     const modes = new Set([...english.values()].map(({ mode }) => mode));
     assert.deepEqual([...modes].sort(), item.wide === "row" ? ["grid", "line", "row"] : ["grid", "line"], `${item.name} layouts`);

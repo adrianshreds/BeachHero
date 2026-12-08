@@ -49,9 +49,11 @@ export async function assertNoOverflow(page: Page) {
   );
 }
 
+// A guest sees a header Sign in: the root header's link, or the guest shell's account link (HERO-21: its menu's
+// fourth tab is Publish, no longer a second Sign in).
 export async function assertGuest(page: Page) {
   const nav = page.getByRole("navigation", { name: "Main" });
-  await nav.getByRole("link", { name: "Sign in", exact: true }).waitFor();
+  await page.getByRole("link", { name: /^(Sign in|BeachHero account sign in)$/ }).first().waitFor();
   assert.equal(await nav.getByRole("link", { name: /^(Publish a capture|My uploads|Settings|Reports)$/ }).count(), 0);
 }
 
