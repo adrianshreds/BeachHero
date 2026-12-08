@@ -29,8 +29,8 @@ export type MapArea = { kind: "world" } | { kind: "beaches"; ids: string[]; maxZ
 // "fly" animates (unless the visitor asked for less motion); "jump" goes straight there.
 export type Motion = "fly" | "jump";
 
-type Controls = { panTo(id: string): void; zoomTo(id: string): void; reset(): void; show(area: MapArea, motion: Motion): void; refresh(): void; nudge(dx: number, dy: number): void };
-const NO_CONTROLS: Controls = { panTo: () => undefined, zoomTo: () => undefined, reset: () => undefined, show: () => undefined, refresh: () => undefined, nudge: () => undefined };
+type Controls = { panTo(id: string): void; zoomTo(id: string): void; reset(): void; show(area: MapArea, motion: Motion): void; refresh(): void; nudge(dx: number, dy: number): void; zoomAt(position: Position, zoom: number): void };
+const NO_CONTROLS: Controls = { panTo: () => undefined, zoomTo: () => undefined, reset: () => undefined, show: () => undefined, refresh: () => undefined, nudge: () => undefined, zoomAt: () => undefined };
 const FLIGHT_MS = 1_000;
 // The whole world, for the home map. Not strict: a narrow phone shows the world once with sea above and below.
 const WORLD_BOUNDS = { north: 85, south: -85, west: -180, east: 180 };
@@ -58,7 +58,12 @@ function gestures() {
 //
 // `world` (the home page) opens on the whole world instead of the coast, lets the visitor go anywhere,
 // and frames areas with `show`. Without it (the /map page) nothing changes: coast-fitted and restricted.
-export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: string | null; pins: SurfPin[]; inset?: (width: number) => Inset; world?: boolean }) {
+//
+// `spots` (optional, a fixed list) are other places drawn by the page, such as surf beaches with no clips:
+// they are only projected (`spotPositions`), never framed, fitted or merged with the pins.
+export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: { apiKey: string | null; pins: SurfPin[]; inset?: (width: number) => Inset; world?: boolean; spots?: SurfPin[] }) {
+  const spotList = useRef(spots);
+  spotList.current = spots;
   const coverage = useRef(inset);
   coverage.current = inset;
   // The Maps script takes its language on its first load. The page's labels may change
@@ -68,6 +73,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
   const controls = useRef<Controls>(NO_CONTROLS);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [positions, setPositions] = useState<Record<string, Point>>({});
+  const [spotPositions, setSpotPositions] = useState<Record<string, Point>>({});
   const [size, setSize] = useState<PinArea>({ w: 0, h: 0 });
   const [zoom, setZoom] = useState<number | null>(null);
   const [moving, setMoving] = useState(false);
@@ -212,11 +218,15 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
           const point = latest.fromLatLngToContainerPixel(position);
           if (point) next[id] = { x: Math.round(point.x * 10) / 10, y: Math.round(point.y * 10) / 10 };
         }
-        setPositions((current) => {
-          const same = Object.keys(next).length === Object.keys(current).length
-            && Object.entries(next).every(([id, point]) => current[id]?.x === point.x && current[id]?.y === point.y);
-          return same ? current : next;
-        });
+        const same = (a: Record<string, Point>, b: Record<string, Point>) => Object.keys(a).length === Object.keys(b).length
+          && Object.entries(a).every(([id, point]) => b[id]?.x === point.x && b[id]?.y === point.y);
+        setPositions((current) => same(next, current) ? current : next);
+        const spotsNext: Record<string, Point> = {};
+        for (const { id, position } of spotList.current) {
+          const point = latest.fromLatLngToContainerPixel(position);
+          if (point) spotsNext[id] = { x: Math.round(point.x * 10) / 10, y: Math.round(point.y * 10) / 10 };
+        }
+        setSpotPositions((current) => same(spotsNext, current) ? current : spotsNext);
       };
       class Projector extends OverlayView {
         onAdd() {}
@@ -242,6 +252,14 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
           map.panTo(centerFor(position, zoom, covered()));
         },
         reset: () => { zoomed = false; if (world) show(area, "jump"); else fitAll(); },
+        // Closer in on a place that is not a pin (a group of spots), as the visitor's own zoom would be.
+        zoomAt: (position, zoom) => {
+          cancelAnimationFrame(flight);
+          flight = 0;
+          setMoving(false);
+          zoomed = true;
+          place({ center: position, zoom: Math.min(13, zoom) });
+        },
         show,
         refresh: () => undefined,
         // Moves the picture right (dx > 0) and down (dy > 0) by that many pixels at once, at the same zoom: an
@@ -307,8 +325,10 @@ export function useSurfMap({ apiKey, pins, inset, world = false }: { apiKey: str
   const refresh = useCallback(() => controls.current.refresh(), []);
   const nudge = useCallback((dx: number, dy: number) => controls.current.nudge(dx, dy), []);
   const status: MapStatus = !apiKey ? "off" : state;
+  const zoomAt = useCallback((position: Position, zoom: number) => controls.current.zoomAt(position, zoom), []);
   return {
-    container, status, positions, size, zoom, moving,
+    container, status, positions, spotPositions, size, zoom, moving,
+    zoomAt,
     show, refresh,
     panTo: (id: string) => controls.current.panTo(id),
     zoomTo: (id: string) => controls.current.zoomTo(id),

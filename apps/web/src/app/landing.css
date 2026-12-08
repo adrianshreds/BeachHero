@@ -464,6 +464,89 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
 .landing-cluster:focus-visible { outline: 3px solid var(--coastal-focus); outline-offset: 4px; border-radius: 12px; }
 .landing-cluster:active .landing-cluster-count { transform: scale(.97); }
 
+/* Surf beaches with no clips (src/data/surf-spots): quiet hollow dots under the beach labels, 44 px to tap. */
+.landing-spot-slot { position: absolute; width: 0; height: 0; }
+.landing-spot, .landing-spot-cluster {
+  position: absolute;
+  left: -22px;
+  top: -22px;
+  display: grid;
+  place-content: center;
+  width: 44px;
+  min-height: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  pointer-events: auto;
+}
+.landing-spot:hover:not(:disabled), .landing-spot-cluster:hover:not(:disabled) { background: none; }
+.landing-spot > span {
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 2px solid var(--coastal-ink);
+  border-radius: 50%;
+  background: var(--map-paper);
+}
+.landing-spot:hover > span, .landing-spot[data-selected] > span { background: var(--coastal-seafoam); box-shadow: 0 0 0 2px var(--map-paper); }
+.landing-spot-cluster > span {
+  display: grid;
+  place-content: center;
+  min-width: 26px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  border: 1.5px solid var(--coastal-ink);
+  border-radius: 13px;
+  background: var(--map-paper);
+  color: var(--coastal-ink);
+  font: 650 13px/1 Geist, system-ui, sans-serif;
+}
+.landing-spot-cluster:hover > span { background: var(--coastal-surface); }
+.landing-spot-card {
+  position: absolute;
+  z-index: 5;
+  left: 12px;
+  bottom: 48px;
+  display: grid;
+  gap: 4px;
+  box-sizing: border-box;
+  width: min(300px, calc(100% - 88px));
+  padding: 12px 52px 12px 14px;
+  border: 1.5px solid var(--coastal-ink);
+  border-radius: 12px;
+  background: var(--map-paper);
+  color: var(--coastal-ink);
+  box-shadow: 0 8px 24px rgb(31 50 59 / 24%);
+  pointer-events: auto;
+}
+.landing-spot-card h3 { margin: 0; font-size: 1rem; }
+.landing-spot-card p { margin: 0; font-size: .875rem; }
+.landing-spot-card .landing-spot-source { font-size: .8125rem; }
+.landing-spot-card .landing-spot-source a { text-underline-offset: 2px; }
+.landing-spot-close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--coastal-slate);
+  border-radius: 50%;
+  background: var(--map-paper);
+  font-size: 1.4rem;
+  line-height: 1;
+}
+.landing-spot-close:hover:not(:disabled) { background: var(--coastal-surface); }
+.landing-spot-list { display: grid; gap: 6px; margin-top: 12px; }
+.landing-spot-list h3 { margin: 0; font-size: 1rem; }
+.landing-spot-list p { margin: 0; font-size: .875rem; }
+.landing-spot-list ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.landing-spot-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; padding: 6px 0; border-bottom: 1px solid var(--landing-line); }
+.landing-spot-list li span:last-child { font-size: .875rem; color: var(--landing-slate); }
+
 /* The mini player on a beach: placed by src/lib/maps/popover-place.ts, inside the beach's slot. */
 .landing-mini {
   position: absolute;

@@ -12,6 +12,7 @@ import { placePopover, type Box, type PopoverPlacement } from "@/lib/maps/popove
 import { ATTRIBUTION_BAND, columnWidth, homeInset, zoomBox } from "@/lib/maps/preview-inset";
 import { useSurfMap, type MapArea, type Motion } from "@/lib/maps/use-surf-map";
 import { worldStage } from "@/lib/maps/camera";
+import { clusterSpots, SPOT_ZOOM, SURF_SPOTS } from "@/lib/maps/surf-spots";
 import { PinSlot, SurfMapFrame, pinClass, useRescueFocus } from "./surf-map";
 
 // Hover intent (HERO-9); how long the pointer may be off both pin and player before a hovered player
@@ -89,6 +90,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [brokenClip, setBrokenClip] = useState<string | null>(null);
   const [view, setView] = useState<"map" | "list">(apiKey ? "map" : "list");
+  // The surf beach (no clips) whose card is open on the map.
+  const [openSpot, setOpenSpot] = useState<string | null>(null);
   const [playback, setPlayback] = useState<Playback>("landingClipManual");
   const [muted, setMuted] = useState(true);
   const [checking, setChecking] = useState(false);
@@ -251,7 +254,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     const covered = homeInset(width, reservedTop.current);
     return staged.current ? { ...covered, right: 0 } : covered;
   }, []);
-  const map = useSurfMap({ apiKey, pins: beaches, inset, world: true });
+  const map = useSurfMap({ apiKey, pins: beaches, inset, world: true, spots: SURF_SPOTS });
   const unavailable = map.status === "off" || map.status === "failed";
   const shownView = unavailable ? "list" : view;
   const onMap = shownView === "map";
@@ -310,6 +313,15 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   // (hidden, not answered) until the map is sent somewhere else, as it does for a player (AC-46).
   if (compact && showCard && target.expanded && !firstClean && asideFor !== target.key) setAsideFor(target.key);
   const cardAside = asideFor === target.key && Boolean(target.expanded);
+  // Surf beaches with no clips, from the coast zoom on: small markers under the beach labels, merged into a
+  // count where they crowd. Not in the Tab order (the List view names them all); a tap opens a small card.
+  const spotPoints = onMap && mapStatus === "ready" && !map.moving && map.zoom !== null && map.zoom >= SPOT_ZOOM
+    ? SURF_SPOTS.flatMap(({ id }) => {
+      const point = map.spotPositions[id];
+      return point && isUsable(point, { ...map.size, blocked: controls }) ? [{ id, x: point.x, y: point.y }] : [];
+    }) : [];
+  const spotMarkers = clusterSpots(spotPoints);
+  const spotCard = onMap && !miniId ? SURF_SPOTS.find(({ id }) => id === openSpot) : undefined;
 
   useRescueFocus(map.status === "failed", title);
 
@@ -477,6 +489,17 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     }
     if (focus === "cluster") focusAfterMove.current = "cluster";
   }, [cancelLocation, clearSelection, frameTo, stopPendingPlay]);
+
+  useEffect(() => {
+    if (!spotCard) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      setOpenSpot(null);
+    };
+    document.addEventListener("keydown", close, true);
+    return () => document.removeEventListener("keydown", close, true);
+  }, [spotCard]);
 
   useEffect(() => {
     function escape(event: KeyboardEvent) {
@@ -1288,6 +1311,28 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
               data-moving={map.moving || undefined} data-stage={stage ? "world" : undefined}
               style={stage ? { left: stage.left, width: stage.width } : undefined}>
               {map.status === "loading" ? <p className="landing-map-note" role="status">{t("mapLoading")}</p> : null}
+              {spotMarkers.map((marker) => {
+                if (marker.kind === "spot") {
+                  const spot = SURF_SPOTS.find(({ id }) => id === marker.id)!;
+                  return (
+                    <div key={marker.id} className="landing-spot-slot" style={{ left: marker.x, top: marker.y }}>
+                      <button type="button" className="landing-spot" tabIndex={-1} data-spot={marker.id} data-selected={openSpot === marker.id || undefined}
+                        aria-label={t("spotName", { name: spot.name })} onClick={() => setOpenSpot(marker.id)}><span aria-hidden="true" /></button>
+                    </div>
+                  );
+                }
+                const members = SURF_SPOTS.filter(({ id }) => marker.ids.includes(id));
+                const middle = { lat: members.reduce((sum, { position }) => sum + position.lat, 0) / members.length,
+                  lng: members.reduce((sum, { position }) => sum + position.lng, 0) / members.length };
+                return (
+                  <div key={marker.ids.join(" ")} className="landing-spot-slot" style={{ left: marker.x, top: marker.y }}>
+                    <button type="button" className="landing-spot-cluster" tabIndex={-1} data-spots={marker.ids.join(" ")}
+                      aria-label={t("spotGroupName", { count: String(marker.ids.length) })}
+                      onClick={() => map.zoomAt(middle, Math.max(SPOT_ZOOM, map.zoom ?? SPOT_ZOOM) + 2)}>
+                      <span aria-hidden="true">{marker.ids.length}</span></button>
+                  </div>
+                );
+              })}
               {grouping.groups.map((cluster) => {
                 const { label, name } = clusterNames(cluster.ids, cluster.sub);
                 return (
@@ -1320,6 +1365,18 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                   {miniId === beach.id && !miniDeferred ? renderMini(beach) : null}
                 </PinSlot>
               ))}
+              {spotCard ? (
+                <div className="landing-spot-card" role="group" aria-labelledby="landing-spot-title" data-spot={spotCard.id}>
+                  <h3 id="landing-spot-title">{spotCard.name}</h3>
+                  <p>{spotCard.area}, {spotCard.province}</p>
+                  <p>{t("spotNoClips")}</p>
+                  <p className="landing-spot-source">{messageParts(t("spotSource"), {
+                    source: <a key="source" href="https://www.openstreetmap.org/copyright">{t("mapCreditLink")}</a>,
+                  })}</p>
+                  <button type="button" className="landing-spot-close" aria-label={t("spotClose", { name: spotCard.name })}
+                    onClick={() => setOpenSpot(null)}><span aria-hidden="true">×</span></button>
+                </div>
+              ) : null}
               {/* The player's own polite status: "Preview of …" once per opening. */}
               <p className="visually-hidden" role="status">{onMap ? announcement : ""}</p>
             </SurfMapFrame>
@@ -1333,7 +1390,15 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                 {matched.includes(beach.id) ? <span className="landing-near-tag" aria-hidden="true">{t("landingNearYou")}</span> : null}</span>
               <span>{beachStatus(beach)}</span>
             </button>
-          </li>)}</ul> : null}
+          </li>)}
+            <li className="landing-spot-list">
+              <h3 id="landing-spot-list-title">{t("spotListTitle")}</h3>
+              <p>{t("spotListNote")}</p>
+              <ul aria-labelledby="landing-spot-list-title">{SURF_SPOTS.map((spot) => (
+                <li key={spot.id} data-spot={spot.id}><span>{spot.name}</span> <span>{spot.area}, {spot.province}</span></li>
+              ))}</ul>
+            </li>
+          </ul> : null}
           <div className="landing-side" ref={side}>
             {nearbyCards.length > 0 ? (
               <ul className="landing-nearby" aria-label={t("landingNearYou")}>{nearbyCards.map((beach) => (
@@ -1373,6 +1438,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
         </div>
         <p className="landing-map-credit">{messageParts(t("mapCredit"), {
           source: <a key="source" href="https://www.openstreetmap.org/copyright">{t("mapCreditLink")}</a>,
+        })} {messageParts(t("spotCredit"), {
+          source: <a key="source" href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>,
+          licence: <a key="licence" href="https://opendatacommons.org/licenses/odbl/1-0/">{t("spotLicence")}</a>,
         })}</p>
       </div>
       <div className="landing-map-options">

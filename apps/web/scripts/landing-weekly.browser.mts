@@ -6,6 +6,7 @@ import type { Locator, Page } from "playwright";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
 import { toScreen, WORLD_LAT } from "../src/lib/maps/camera.ts";
+import { SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
 import { assertNoOverflow, launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { backgroundTab, fakeGoogle, mapsState, showTab } from "./lib/fake-google-maps.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
@@ -625,6 +626,77 @@ test("map-world: Allow near the Osa coast frames the beaches found, with cards a
   }
 });
 
+// The surf beaches with no clips (src/data/surf-spots): drawn by the page from its own bundle, quiet markers
+// under the beach labels from the coast zoom on, a tap opens an honest card, and the List view names them all.
+test("map-world: surf beaches without clips show from the coast zoom, open an honest card, and are all in the list", { timeout: 90_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const spots = (page: Page) => page.locator(".landing-spot, .landing-spot-cluster");
+  const card = (page: Page) => page.locator(".landing-spot-card");
+  const camera = (page: Page, center: { lat: number; lng: number }, zoom: number) => page.evaluate(([at, level]) =>
+    (window as unknown as { __fakeMap: { moveCamera(camera: unknown): void } }).__fakeMap.moveCamera({ center: at, zoom: level }), [center, zoom] as const);
+  const esterillos = SURF_SPOTS.find(({ id }) => id === "playa-esterillos-oeste-w1086829186")!;
+  for (const [viewport, phone] of [[DESKTOP, false], [PHONE, true]] as const) {
+    const page = phone ? await newMobilePage(browser, viewport) : await browser.newPage({ viewport, locale: "en-US" });
+    page.setDefaultTimeout(8_000);
+    await fakeGoogle(page);
+    const clips = clipRequests(page);
+    await page.goto(app, { waitUntil: "networkidle" });
+    await settled(page);
+    const where = `${viewport.width}px`;
+    // The whole world: no spot markers, only the one Costa Rica marker.
+    assert.equal(await spots(page).count(), 0, `${where}: no spots at world zoom`);
+    const sent: string[] = [];
+    page.on("request", (request) => { if (new URL(request.url()).origin === new URL(app).origin) sent.push(request.url()); });
+
+    // Close in on a surf beach: its own marker, out of the Tab order, a 44 px target with a full name.
+    await camera(page, esterillos.position, 12);
+    const dot = page.locator(`button.landing-spot[data-spot="${esterillos.id}"]`);
+    await dot.waitFor();
+    assert.equal(await dot.getAttribute("tabindex"), "-1");
+    assert.equal(await dot.getAttribute("aria-label"), "Playa Esterillos Oeste, surf beach, no BeachHero clips yet");
+    const box = (await dot.boundingBox())!;
+    assert.ok(box.width >= 44 && box.height >= 44, `${where}: 44 px target`);
+    if (phone) await dot.tap(); else await dot.click();
+    await card(page).waitFor();
+    assert.equal(await card(page).getByRole("heading", { level: 3 }).textContent(), "Playa Esterillos Oeste");
+    const text = await card(page).textContent() ?? "";
+    assert.match(text, /Parrita, Puntarenas/);
+    assert.match(text, /No BeachHero clips here yet\./);
+    assert.match(text, /Approximate position from © OpenStreetMap contributors/);
+    // Honest: nothing to play, rate or upload here.
+    assert.equal(await card(page).locator("video, a[href*='gallery'], a[href*='media']").count(), 0);
+    assert.deepEqual(await card(page).getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label"))), ["Close Playa Esterillos Oeste"]);
+    await page.keyboard.press("Escape");
+    await card(page).waitFor({ state: "detached" });
+    if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/spots-${where}.png` });
+
+    // Farther out they crowd: counted groups, each spot in one marker, and a group zooms in.
+    await camera(page, { lat: 9.7, lng: -84.9 }, 7);
+    await page.locator(".landing-spot-cluster").first().waitFor();
+    const shown = await spots(page).evaluateAll((elements) => elements.flatMap((element) => (element.getAttribute("data-spots") ?? element.getAttribute("data-spot") ?? "").split(" ")));
+    assert.equal(new Set(shown).size, shown.length, `${where}: no spot twice`);
+    assert.ok(shown.every((id) => SURF_SPOTS.some((spot) => spot.id === id)));
+    const group = page.locator(".landing-spot-cluster").first();
+    const count = Number(await group.textContent());
+    assert.match(await group.getAttribute("aria-label") ?? "", new RegExp(`^${count} surf beaches with no BeachHero clips yet: zoom in$`));
+    if (phone) await group.tap(); else await group.click();
+    await page.waitForFunction(() => Number(document.querySelector(".landing-map")?.getAttribute("data-map-zoom")) >= 9);
+
+    // The list names every one, with its canton and province; the five beach buttons are unchanged.
+    await page.getByRole("button", { name: "List", exact: true }).click();
+    assert.equal(await page.locator(".landing-map-list button").count(), 5);
+    assert.deepEqual(await page.locator(".landing-spot-list li[data-spot]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-spot"))), SURF_SPOTS.map(({ id }) => id));
+    assert.match(await page.locator(".landing-spot-list").textContent() ?? "", /Playa Esterillos Oeste Parrita, Puntarenas/);
+    assert.equal(await page.locator(".landing-map-credit a[href='https://opendatacommons.org/licenses/odbl/1-0/']").textContent(), "Open Database License");
+    await assertNoOverflow(page);
+    // Showing spots asked the server for nothing and loaded no clip.
+    assert.deepEqual(sent, []);
+    assert.deepEqual(clips, []);
+    await page.close();
+  }
+});
+
 // With a player open on a narrow map, the result bar may hide its message, never "Show all beaches" or its
 // dismiss button: both visible, on top at their middle, and clear of the player (AC-04c, AC-46).
 async function assertBarButtons(page: Page, locale: "en" | "es-CR", id: string, where: string) {
@@ -862,7 +934,7 @@ test("map-world: closing a beach's player or preview from the keyboard brings it
   assert.deepEqual(failures, []);
 });
 
-test("map-world: switching straight back to a beach whose player moved the map, it may move the map again", { timeout: 90_000 }, async (t) => {
+test("map-world: switching straight back to a beach whose player moved the map, it may move the map again",{ timeout: 90_000 }, async (t) => {
   // Found by the evidence run on 139a6f6/2d0e5a8 (Playwright's default headless shell, 390 px with a scrollbar,
   // the map's top 186 px down): Dominical's player moved the map once, Uvita's needed no move, and back on
   // Dominical the move counted as used, so the player went below Dominical, over Uvita's button. That run
