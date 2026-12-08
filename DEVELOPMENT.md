@@ -76,7 +76,7 @@ and `startApp` runs the production build against it. Use synthetic data only.
 ## Operator tools (run on the VPS as the database owner)
 
 ```sh
-npm run delete-account -- <account-uuid>   # needs BEACHHERO_OPERATOR_DB_URL and BEACHHERO_MEDIA_ROOT
+npm run delete-account -- <account-uuid>   # needs BEACHHERO_OPERATOR_DB_URL and BEACHHERO_MEDIA_ROOT; on the VPS use the runbook wrapper delete-account.sh <uuid> (maintenance lock, refused during a restore)
 BEACHHERO_ADMIN_DB_URL=... npm run migrate            # applies db/migrations in order; --status lists them (npm run migrate -- --status)
 npm run auth-schema                                    # creates the sign-in tables in the better_auth schema; run once after the migrations and the logins, safe to repeat (BEACHHERO_AUTH_DB_URL, APP_ORIGIN, BETTER_AUTH_SECRET)
 npm run sweep-media -- --apply                         # removes files no registry row names (older than one hour); BEACHHERO_SWEEP_DB_URL
