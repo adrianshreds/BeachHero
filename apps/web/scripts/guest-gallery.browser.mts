@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
-import type { ElementHandle, Locator, Page } from "playwright";
+import { fileURLToPath } from "node:url";
+import { chromium, type ElementHandle, type Locator, type Page } from "playwright";
 import { formatDate } from "../src/lib/beaches.ts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { fakeGoogle } from "./lib/fake-google-maps.mts";
@@ -311,6 +315,66 @@ test("HERO-24: a signed-out clip page offers one Back to results, above the play
       assert.equal(await main.locator("select[name=beach]").inputValue(), beach.id);
       assert.equal(await main.locator("input[name=date]").inputValue(), date);
       await context.close();
+    }
+  }
+});
+
+// Browser zoom lays the page out at fractional CSS widths that viewport emulation (whole pixels) never produces.
+// Near 125% zoom on an 875 px window Chromium matched both `max-width: 699.98px` and `min-width: 700px`, and
+// two complementary-looking rules then hid both links (review of 690a7ad).
+test("HERO-24: Back to results stays available at fractional widths around the 700 px switch", { timeout: 90_000 }, async (t) => {
+  const appUrl = localUrl("APP_URL");
+  const owner = await fx.account("hero-24-zoom");
+  t.after(() => fx.cleanup(owner));
+  const beach = "dominical";
+  const date = "2000-03-03";
+  const clip = await fx.published(owner, { kind: "clip", beach, capturedOn: date });
+  const results = `/gallery?beach=${beach}&date=${date}`;
+  const extension = fileURLToPath(new URL("./fixtures/zoom-extension", import.meta.url));
+  const profile = mkdtempSync(join(tmpdir(), "hero24-zoom-"));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const context = await chromium.launchPersistentContext(profile, {
+    channel: "chromium", viewport: null,
+    env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !/(SECRET|PASSWORD|TOKEN|_KEY|DB_URL|DATABASE_URL)/i.test(name))),
+    args: ["--lang=en-US", "--window-size=875,700", `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+  });
+  t.after(() => context.close());
+  await context.route("**/*", (route) => route.request().url().startsWith(`${appUrl}/`) ? route.continue() : route.abort());
+  const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+  const page = context.pages()[0] ?? await context.newPage();
+  page.setDefaultTimeout(8_000);
+  type ZoomApi = { chrome: { tabs: {
+    query(filter: { active: boolean }): Promise<{ id?: number }[]>;
+    setZoom(tabId: number, factor: number): Promise<void>;
+  } } };
+  const setZoom = (factor: number) => worker.evaluate(async (factor) => {
+    const { tabs } = (globalThis as unknown as ZoomApi).chrome;
+    const [tab] = await tabs.query({ active: true });
+    await tabs.setZoom(tab.id!, factor);
+  }, factor);
+
+  for (const [locale, name] of [["en", "Back to results"], ["es-CR", "Volver a los resultados"]] as const) {
+    await context.addCookies([{ name: "bh-locale", value: locale, url: appUrl }]);
+    await setZoom(1);
+    await page.goto(`${appUrl}/media/${clip.id}`);
+    await page.locator("main video[controls]").waitFor();
+    const width = await page.evaluate(() => innerWidth);
+    for (const target of [699, 699.97, 699.985, 699.995, 700, 701]) {
+      await setZoom(width / target);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const where = `${locale} at ${target} CSS px (${await page.evaluate(() => JSON.stringify({
+        small: matchMedia("(max-width: 699.98px)").matches, wide: matchMedia("(min-width: 700px)").matches,
+      }))})`;
+      const back = page.getByRole("main").getByRole("link", { name, exact: true });
+      assert.equal(await back.count(), 1, `${where}: exactly one exposed Back to results`);
+      assert.equal(await page.locator(`main a[href="${results}"]`).filter({ visible: true }).count(), 1, `${where}: one visible link`);
+      assert.equal(await back.getAttribute("href"), results, `${where}: same beach and date`);
+      await back.focus();
+      assert.ok(await back.evaluate((link) => link === document.activeElement), `${where}: focusable`);
+      const phone = target < 700;
+      const inSideColumn = await back.evaluate((link) => Boolean(link.closest(".coastal-side-stack")));
+      // Between 699.98 and 700 either placement is acceptable; outside it each width keeps its own.
+      if (target <= 699.97 || target >= 700) assert.equal(inSideColumn, !phone, `${where}: placement`);
     }
   }
 });
