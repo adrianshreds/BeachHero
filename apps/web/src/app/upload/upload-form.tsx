@@ -12,7 +12,7 @@ type Phase =
   | { step: "idle" }
   | { step: "working"; label: MessageKey }
   | { step: "error"; message: MessageKey }
-  | { step: "done"; id: string; already: boolean };
+  | { step: "done"; id: string; already: boolean; earlierDetails: boolean };
 
 const FILE_MESSAGES: ReadonlySet<MessageKey> = new Set<MessageKey>(["choosePhotoClip", "uploadType", "uploadEmpty", "uploadPhotoSize", "uploadClipSize", "clipTooLong", "clipUnreadable"]);
 
@@ -145,7 +145,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
     }
     pendingId.current = null;
     form.reset();
-    setPhase({ step: "done", id, already: published.result === "already_published" });
+    setPhase({ step: "done", id, already: published.result === "already_published", earlierDetails: draft.earlierDetails === true });
   }
 
   const busy = phase.step === "working";
@@ -216,7 +216,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
         {phase.step === "error" ? <p className="error" id="upload-error">{t(phase.message, { seconds: MAX_CLIP_SECONDS })}</p> : null}
         {phase.step === "done" ? (
           <p className="ok">
-            {phase.already ? t("alreadyPublished") : t("publishedNotice")} <Link href={`/media/${phase.id}`}>{t("viewPublished")}</Link>
+            {phase.earlierDetails ? t("alreadyPublishedEarlierDetails") : phase.already ? t("alreadyPublished") : t("publishedNotice")} <Link href={`/media/${phase.id}`}>{t("viewPublished")}</Link>
           </p>
         ) : null}
       </div>
