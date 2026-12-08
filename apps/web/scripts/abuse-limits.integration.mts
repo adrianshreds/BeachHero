@@ -84,45 +84,50 @@ test("a second PUT to a finished draft is refused before its body is read", asyn
 });
 
 // HERO-18: the registry row commits on the real database, then the answer is lost on the way back (a
-// synthetic stand-in for a dropped connection after COMMIT). The bytes stay for that row, a retry is told
+// synthetic stand-in for a dropped connection after COMMIT, or PostgreSQL's 40003 "completion unknown"). The bytes stay for that row, a retry is told
 // the file is already saved (409, which the upload form treats as done), the hourly sweep keeps the file
 // once it is old, and the draft publishes from it. A definite refusal still leaves no file.
 test("HERO-18: a lost acknowledgement after the upload commits keeps the saved file until it is reconciled", async () => {
   const owner = await stack.signIn("ack-loss");
-  const id = await draft(owner.id);
-  const path = `${owner.id}/${id}.jpg`;
-  const real = stack.db.account(owner.id, { upload_path: path });
-  const lostAck: Db = {
-    rpc: (fn, args) => real.rpc(fn, args),
-    query: async (text, params, options) => {
-      const committed = await real.query(text, params, options);
-      assert.equal(committed.error, null, committed.error?.message);
-      return { data: null, error: { message: "Connection terminated unexpectedly" } };
-    },
-  };
-  const before = files("originals").length;
-  const stored = await putAndRegister({
-    store: stack.store, db: lostAck, kind: "original", path, owner: owner.id, contentType: "image/jpeg",
-    body: new Blob([new Uint8Array(photo)]).stream(), maxBytes: 150_000_000, expectedSize: photo.length,
-  });
-  assert.equal(!stored.ok && stored.reason, "failed", "answered as a temporary failure (502), not a refusal");
-  const { rows: [row] } = await stack.operator.query<{ id: string }>("select id::text from storage.objects where name = $1", [path]);
-  assert.ok(row, "the registry row committed");
-  assert.equal(files("originals").length, before + 1);
-  assert.deepEqual(await stack.store.stat("original", row.id), { size: photo.length }, "the saved bytes are still on disk");
+  // A dropped connection after COMMIT, and PostgreSQL's own "outcome unknown" (40003, statement_completion_unknown).
+  let id = "";
+  for (const lost of [{ message: "Connection terminated unexpectedly" }, { code: "40003", message: "statement completion unknown" }]) {
+    id = await draft(owner.id);
+    const label = lost.code ?? lost.message;
+    const path = `${owner.id}/${id}.jpg`;
+    const real = stack.db.account(owner.id, { upload_path: path });
+    const lostAck: Db = {
+      rpc: (fn, args) => real.rpc(fn, args),
+      query: async (text, params, options) => {
+        const committed = await real.query(text, params, options);
+        assert.equal(committed.error, null, committed.error?.message);
+        return { data: null, error: lost };
+      },
+    };
+    const before = files("originals").length;
+    const stored = await putAndRegister({
+      store: stack.store, db: lostAck, kind: "original", path, owner: owner.id, contentType: "image/jpeg",
+      body: new Blob([new Uint8Array(photo)]).stream(), maxBytes: 150_000_000, expectedSize: photo.length,
+    });
+    assert.equal(!stored.ok && stored.reason, "failed", `${label}: answered as a temporary failure (502), not a refusal`);
+    const { rows: [row] } = await stack.operator.query<{ id: string }>("select id::text from storage.objects where name = $1", [path]);
+    assert.ok(row, `${label}: the registry row committed`);
+    assert.equal(files("originals").length, before + 1, label);
+    assert.deepEqual(await stack.store.stat("original", row.id), { size: photo.length }, `${label}: the saved bytes are still on disk`);
 
-  // The person's retry: the route answers before reading the body that the file is already there.
-  assert.equal((await put(owner.cookie, id, photo)).status, 409);
+    // The person's retry: the route answers before reading the body that the file is already there.
+    assert.equal((await put(owner.cookie, id, photo)).status, 409, label);
 
-  // Reconciliation: the hourly sweep (bh_sweep login) keeps a file whose row exists, also once it is old.
-  const old = new Date(Date.now() - 3 * 3_600_000);
-  utimesSync(join(stack.mediaRoot, "originals", row.id.slice(0, 2), row.id), old, old);
-  const sweep = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/media-sweep.mts", "--apply"], {
-    cwd: new URL("..", import.meta.url).pathname, encoding: "utf8",
-    env: { PATH: process.env.PATH, BEACHHERO_MEDIA_ROOT: stack.mediaRoot, BEACHHERO_SWEEP_DB_URL: stack.sweepUrl },
-  });
-  assert.equal(sweep.status, 0, sweep.stderr);
-  assert.deepEqual(await stack.store.stat("original", row.id), { size: photo.length }, "kept by the sweep");
+    // Reconciliation: the hourly sweep (bh_sweep login) keeps a file whose row exists, also once it is old.
+    const old = new Date(Date.now() - 3 * 3_600_000);
+    utimesSync(join(stack.mediaRoot, "originals", row.id.slice(0, 2), row.id), old, old);
+    const sweep = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/media-sweep.mts", "--apply"], {
+      cwd: new URL("..", import.meta.url).pathname, encoding: "utf8",
+      env: { PATH: process.env.PATH, BEACHHERO_MEDIA_ROOT: stack.mediaRoot, BEACHHERO_SWEEP_DB_URL: stack.sweepUrl },
+    });
+    assert.equal(sweep.status, 0, sweep.stderr);
+    assert.deepEqual(await stack.store.stat("original", row.id), { size: photo.length }, `${label}: kept by the sweep`);
+  }
 
   // The draft publishes from the kept bytes.
   assert.equal((await stack.db.account(owner.id).rpc("publish_media", { p_media_id: id })).error?.code, "BH001");

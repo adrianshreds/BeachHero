@@ -49,11 +49,13 @@ export async function putAndRegister(args: {
  * True only when PostgreSQL itself answered the statement or its commit with an error, which rolls
  * the transaction back. Anything else leaves the outcome unknown: no SQLSTATE or a Node error code
  * (a dropped socket, a timeout, EPIPE, the client's own ABORT), a connection exception (class 08),
- * an operator intervention such as a shutdown or cancel (57), a system error (58) or an internal
- * error (XX).
+ * an operator intervention such as a shutdown or cancel (57), a system error (58), an internal
+ * error (XX), or 40003 statement_completion_unknown, which PostgreSQL itself uses to say it cannot
+ * tell whether the commit happened.
  */
 export function definitelyNotCommitted(error: DbError): boolean {
   const code = error.code ?? "";
   if (!/^(?:[0-9]{2}|F0|HV|P0)[0-9A-Z]{3}$/.test(code)) return false;
+  if (code === "40003") return false;
   return !["08", "57", "58"].includes(code.slice(0, 2));
 }

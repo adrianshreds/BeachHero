@@ -324,6 +324,7 @@ test("HERO-18: a lost answer after the registry commit keeps the stored file for
       { code: "57P01", message: "terminating connection due to administrator command" },
       { code: "57014", message: "canceling statement due to user request" },
       { code: "XX000", message: "internal error" },
+      { code: "40003", message: "statement completion unknown" },
     ]) {
       const { db, rows } = registry(() => ({ commit: true, error }));
       const stored = await upload(store, db);
@@ -380,7 +381,7 @@ test("HERO-18: only a PostgreSQL answer counts as a definite rollback", () => {
   for (const code of ["23505", "53400", "42501", "P0001", "40001", "F0000", "HV000", "22P02"]) {
     assert.equal(definitelyNotCommitted({ code, message: "" }), true, code);
   }
-  for (const code of [undefined, "", "ABORT", "EPIPE", "EPERM", "ECONNRESET", "ETIMEDOUT", "08000", "08006", "08P01", "57P01", "57014", "58030", "XX000", "PGRST116"]) {
+  for (const code of [undefined, "", "ABORT", "EPIPE", "EPERM", "ECONNRESET", "ETIMEDOUT", "08000", "08006", "08P01", "57P01", "57014", "58030", "XX000", "40003", "PGRST116"]) {
     assert.equal(definitelyNotCommitted({ code, message: "" }), false, String(code));
   }
 });
