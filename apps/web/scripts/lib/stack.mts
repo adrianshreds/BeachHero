@@ -23,8 +23,9 @@ const provisioning = fileURLToPath(new URL("../../../../db/provision-roles.sql",
 
 export type Stack = Awaited<ReturnType<typeof startStack>>;
 
-export async function startStack({ authSchema = true }: { authSchema?: boolean } = {}) {
-  const postgres = await startPostgres();
+/** `migrations`: a directory (trailing slash) to apply only its migrations, as an older release would have. */
+export async function startStack({ authSchema = true, migrations }: { authSchema?: boolean; migrations?: string } = {}) {
+  const postgres = await startPostgres(migrations ? { migrations } : {});
   const appPassword = randomBytes(18).toString("base64url");
   const authPassword = randomBytes(18).toString("base64url");
   const sweepPassword = randomBytes(18).toString("base64url");

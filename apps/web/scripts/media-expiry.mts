@@ -105,6 +105,14 @@ try {
     }
     if (report.overdue > 0) console.error(overdueMessage(report.overdue));
     if (report.refused || report.failed || report.overdue > 0) process.exitCode = 1;
+    // The proof that a dry-run inventory finished (media-expiry-mode.sh apply requires it, from this unit's own journal
+    // entries after the last complete reopening). Printed last, only when the whole due list was read; warnings included.
+    if (!apply) {
+      const invocation = /^[0-9a-f]{32}$/.test(process.env.INVOCATION_ID ?? "") ? process.env.INVOCATION_ID : "none";
+      console.log(`Media expiry dry run inventory complete (invocation ${invocation}): due ${report.due} of ${report.total}, ` +
+        `would expire ${report.listed}${report.refused ? `, refused (${report.refused})` : ""}` +
+        `${report.overdue > 0 ? `, ${report.overdue} overdue` : ""}. Nothing was deleted.`);
+    }
   }
 } finally {
   await pool.end();

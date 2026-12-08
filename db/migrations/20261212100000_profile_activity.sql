@@ -8,7 +8,7 @@
 -- it is read from live rows and nothing is stored for it.
 --
 -- One rule decides what counts toward Lifetime Shakas: a published capture that had a verified
--- public copy, not hidden, and not being deleted by its owner (an item the expiry job has marked
+-- public copy, not hidden, and not being deleted (an item the expiry job itself has marked while due
 -- still counts until the job removes it, and its count is then archived in the same transaction).
 --   * unlike, or a reacting account being deleted, lowers the total while the capture is live;
 --   * a repeated Shaka or publication adds nothing (one row per account and capture; published_at
@@ -19,6 +19,22 @@
 --   * deleting the account removes its archived total at once (and the account row cascades);
 --   * a hidden profile keeps its total, like its captures, but public_profile answers nothing.
 -- History deleted before this migration is not reconstructed: the archive starts empty.
+--
+-- Why an item is being deleted is stored here too, in the same transaction that first enables the
+-- archive step, so no expiry run (the previous release's worker included, which calls these same
+-- functions) can ever archive an owner-deleted capture: `deleting_at` alone cannot tell an owner's
+-- deletion from the expiry job's claim, and an owner-deleted capture whose expiry date passed while its
+-- cleanup was pending would otherwise count again and be archived for good. The cause is written with
+-- the same locked row transition that sets `deleting_at`:
+--   * the expiry job records 'expiry' only when it is the one that marks the item;
+--   * the owner's request records 'owner', also over a pending expiry claim (the owner's choice wins);
+--   * an account deletion, a draft expiry, or any mark made before this migration has no cause.
+-- Only a published item that is not being deleted, or one claimed by expiry while due, counts and is
+-- archived. No cause means it does not count (conservative; an owner deletion is never resurrected).
+-- Retries change nothing: neither function rewrites the cause of an item it did not mark, and
+-- finish_media_deletion / expire_media_finish delete the row, which cascades to its cause. The table
+-- travels with every database backup, so a restore brings back each item with its cause. The deploy
+-- stops and verifies the expiry timer and service before migrating, so no claim is in flight.
 
 create table beachhero_private.profile_shaka_archive (
   account_id uuid primary key references beachhero_private.accounts(id) on delete cascade,
@@ -34,14 +50,84 @@ returns date language sql stable set search_path = '' as $$
 $$;
 revoke all on function beachhero_private.activity_day(timestamptz) from public, anon, authenticated, beachhero_media_reader;
 
+create table beachhero_private.media_deletion_causes (
+  media_id uuid primary key references public.media (id) on delete cascade,
+  cause text not null check (cause in ('expiry', 'owner'))
+);
+alter table beachhero_private.media_deletion_causes enable row level security;
+revoke all on beachhero_private.media_deletion_causes
+  from public, anon, authenticated, beachhero_media_reader, beachhero_sweeper;
+
+-- Same as 20261210050000, plus the cause when this call is the one that marks the item.
+create or replace function beachhero_private.expire_media_begin(p_media_id uuid)
+returns text language plpgsql volatile security definer set search_path = '' as $$
+declare
+  v_owner uuid;
+  v_media public.media%rowtype;
+begin
+  select m.owner_id into v_owner from public.media m where m.id = p_media_id;
+  if not found then return 'gone'; end if;
+  perform pg_catalog.pg_advisory_xact_lock_shared(public.media_owner_lock_key(v_owner));
+  select * into v_media from public.media where id = p_media_id for update;
+  if not found then return 'gone'; end if;
+  if not beachhero_private.media_expiry_due(v_media.status, v_media.published_at, v_media.expires_at) then
+    return 'skip';
+  end if;
+  if v_media.deleting_at is null then
+    update public.media set deleting_at = pg_catalog.now() where id = p_media_id;
+    -- The row was live, so any older cause is stale.
+    insert into beachhero_private.media_deletion_causes as c (media_id, cause) values (p_media_id, 'expiry')
+    on conflict (media_id) do update set cause = 'expiry';
+  end if;
+  return 'marked';
+end;
+$$;
+
+-- Same as 20261203100400, plus the owner cause, recorded on every request (also a retry, and also over a
+-- pending expiry claim) while the row is locked.
+create or replace function public.begin_media_deletion(p_media_id uuid)
+returns text language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := auth.uid();
+  v_media public.media%rowtype;
+begin
+  if v_uid is null then
+    raise exception 'sign in required' using errcode = '28000';
+  end if;
+  perform pg_catalog.pg_advisory_xact_lock_shared(public.media_owner_lock_key(v_uid));
+  if not beachhero_private.account_active(v_uid) then
+    raise exception 'active account required' using errcode = '42501';
+  end if;
+  select * into v_media from public.media where id = p_media_id for update;
+  if not found or v_media.owner_id <> v_uid then
+    raise exception 'media not found' using errcode = 'P0002';
+  end if;
+  if v_media.deleting_at is null then
+    update public.media set deleting_at = now() where id = p_media_id;
+  end if;
+  insert into beachhero_private.media_deletion_causes as c (media_id, cause) values (p_media_id, 'owner')
+  on conflict (media_id) do update set cause = 'owner';
+  if v_media.quarantine_path is not null and exists (
+    select 1 from storage.objects o where o.bucket_id = 'media' and o.name = v_media.quarantine_path
+  ) then
+    return v_media.quarantine_path;
+  end if;
+  return v_media.storage_path;
+end;
+$$;
+
 -- The counting rule above, for one row. A verified public copy is a rendition row with an object;
--- the file itself may already be gone while the expiry job is removing the item.
+-- the file itself may already be gone while the expiry job is removing the item. A marked item counts
+-- only while due and claimed by the expiry job (cause 'expiry'); no cause means it does not count.
 create function beachhero_private.media_counts_toward_activity(
   p_status text, p_deleting timestamptz, p_published timestamptz, p_expires timestamptz, p_media_id uuid
 )
 returns boolean language sql stable security definer set search_path = '' as $$
   select p_status = 'published'
-    and (p_deleting is null or beachhero_private.media_expiry_due(p_status, p_published, p_expires))
+    and (p_deleting is null
+      or (beachhero_private.media_expiry_due(p_status, p_published, p_expires)
+          and exists (select 1 from beachhero_private.media_deletion_causes c
+                       where c.media_id = p_media_id and c.cause = 'expiry')))
     and exists (select 1 from beachhero_private.media_renditions r
                  where r.media_id = p_media_id and r.object_id is not null);
 $$;

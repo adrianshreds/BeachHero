@@ -535,9 +535,12 @@ button.clip-activity-day:focus-visible { outline: 3px solid var(--coastal-focus)
 .clip-activity-clips a span { color: var(--coastal-slate); font-size: .875rem; }
 .clip-activity-selected .clip-activity-pages { display: flex; flex-wrap: wrap; gap: 0 20px; }
 .clip-activity-pages a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
+/* Forced colours drop box-shadows, so the selected day draws its 2px Highlight ring as a border on the button edge, and keyboard
+   focus is a separate 3px CanvasText outline 2px outside it: on the selected day (where Tab lands) both stay visible. */
 @media (forced-colors: active) {
   .clip-activity-dot { forced-color-adjust: none; border: 1px solid CanvasText; }
-  button.clip-activity-day[aria-pressed="true"] { outline: 2px solid Highlight; }
+  button.clip-activity-day[aria-pressed="true"] { border: 2px solid Highlight; }
+  button.clip-activity-day:focus-visible { outline: 3px solid CanvasText; outline-offset: 2px; }
 }
 
 footer.site-footer {

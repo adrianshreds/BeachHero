@@ -185,6 +185,7 @@ test("a dry run that cannot reach the database fails without printing the login 
       BEACHHERO_SWEEP_DB_URL: "postgresql://bh_sweep:Secret-Sweep-Word@127.0.0.1:1/beachhero" });
     assert.notEqual(run.status, 0);
     assert.doesNotMatch(run.output, /Secret-Sweep-Word/);
+    assert.doesNotMatch(run.output, /inventory complete/, "a dry run that fails never claims a completed inventory");
     assert.notEqual(cli({ BEACHHERO_MEDIA_EXPIRY: "dry-run", BEACHHERO_MEDIA_ROOT: root, BEACHHERO_SWEEP_DB_URL: "x" }, ["--accept-due=0"]).status, 0,
       "--accept-due must be a positive whole number");
   } finally {

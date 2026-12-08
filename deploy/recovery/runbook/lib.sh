@@ -23,14 +23,18 @@ BH_REOPEN=/var/lib/beachhero-recovery/reopen-pending      # written by "$BH_PROO
 BH_STATE=/var/lib/beachhero-recovery                      # restore-proof.sh records (root 0700)
 BH_PGBR_CONF=/etc/pgbackrest/pgbackrest.conf
 # <<< recovery interlock constants (END)
-# maint_lock [nogate|open]: the ONE maintenance interlock, taken by every entry point that can write the database or start the
+# maint_lock [nogate|deploy|open]: the ONE maintenance interlock, taken by every entry point that can write the database or start the
 # app (60-deploy.sh, migrate.sh, rollback.sh, delete-account.sh, media-expiry-mode.sh apply, restore-guard.sh). One exclusive
 # lock that never waits (also held by restore-proof.sh, which inherits it on fd 9 from these scripts), then:
 #   default  refuse while the restore marker exists, and require the startup gate (restore-proof.sh gate-check);
-#   nogate   refuse while the marker exists, gate checked by the caller later (60-deploy.sh installs the gate first);
+#   nogate   refuse while the marker exists, gate checked by the caller later;
+#   deploy   60-deploy.sh only: as nogate, and a pin without the proof tool is allowed (BH_RESUME_FIRST_INSTALL=1) so an
+#            interrupted first install can be resumed; the deploy validates that pin with the release's own preflight,
+#            never rewrites it, and installs the proof and the hooks before anything else may run;
 #   open     lock only (restore-guard.sh: it drives the recovery session itself).
-# Default and nogate also refuse while a release is still bringing the timers back ($BH_REOPEN: restore-guard.sh off did not finish).
-# A host that has a recovery pin but no proof tool is refused: the pin means HERO-16 was installed.
+# Default, nogate and deploy also refuse while a release is still bringing the timers back ($BH_REOPEN: restore-guard.sh off did not finish).
+# Every mode but deploy refuses a host that has a recovery pin but no proof tool: the pin means HERO-16 was installed (an
+# interrupted first install, or a removed tool) and only 60-deploy.sh may put the proof back.
 maint_lock() {
   if [ "$(readlink "/proc/$$/fd/9" 2>/dev/null)" != "$BH_LOCK" ]; then exec 9>>"$BH_LOCK"; fi
   flock -n -x 9 || { echo "REFUSED: another maintenance task holds $BH_LOCK (deploy, migration, rollback, account deletion or a restore step); nothing was changed" >&2; exit 1; }
@@ -41,11 +45,15 @@ maint_lock() {
   if [ -e "$BH_REOPEN" ] || [ -L "$BH_REOPEN" ]; then
     echo "REFUSED: a restore release has not finished: the timers are not verified back ($BH_REOPEN). Run restore-guard.sh off again (it retries them under this lock); nothing was changed" >&2; exit 1
   fi
+  BH_RESUME_FIRST_INSTALL=0
   if [ ! -x "$BH_PROOF" ]; then
-    [ ! -e "$BH_PIN" ] || { echo "REFUSED: $BH_PIN exists but $BH_PROOF is missing (HERO-16 was installed here): reinstall it with 60-deploy.sh; nothing was changed" >&2; exit 1; }
+    if [ -e "$BH_PIN" ] || [ -L "$BH_PIN" ]; then
+      [ "${1:-}" = deploy ] || { echo "REFUSED: $BH_PIN exists but $BH_PROOF is missing (HERO-16 was installed here, or a first install was interrupted): rerun 60-deploy.sh with the HERO-16 artifact; nothing was changed" >&2; exit 1; }
+      BH_RESUME_FIRST_INSTALL=1
+    fi
     return 0
   fi
-  [ "${1:-}" = nogate ] && return 0
+  case "${1:-}" in nogate|deploy) return 0;; esac
   "$BH_PROOF" gate-check >/dev/null || { echo "REFUSED: the startup gate is closed ($BH_PROOF gate-check above); nothing was changed" >&2; exit 1; }
 }
 

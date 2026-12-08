@@ -222,12 +222,16 @@ test("the job: off and dry run touch nothing; apply removes files, registry rows
   assert.equal(off.status, 0, off.output);
   assert.match(off.stdout, /disabled/);
   assert.doesNotMatch(off.stdout, /Would expire/);
+  assert.doesNotMatch(off.output, /inventory complete/, "an off run is never a dry-run inventory");
   // Two days past the date: overdue. Every mode that deletes nothing now fails (the unit alerts).
   await stack.operator.query("update public.media set expires_at = now() - interval '2 days' where id = $1", [photoId]);
   for (const mode of ["off", "dry-run", undefined]) {
     const late = job(mode, "--apply");
     assert.equal(late.status, 1, `${mode}: ${late.output}`);
     assert.match(late.stderr, /Overdue: 1 item\(s\) are more than 36 hours past their expiry date and still stored/);
+    if (mode === "off") assert.doesNotMatch(late.output, /inventory complete/);
+    else assert.match(late.stdout, /^Media expiry dry run inventory complete \(invocation none\): due 3 of \d+, would expire 3, 1 overdue\. Nothing was deleted\.$/m,
+      "a completed inventory with an overdue warning still says it completed");
   }
   assert.ok(objects.every(onDisk), "the alarm deletes nothing");
   await backdate([photoId]);
@@ -236,6 +240,17 @@ test("the job: off and dry run touch nothing; apply removes files, registry rows
   assert.match(unset.stdout, /dry run/);
   for (const id of due) assert.match(unset.stdout, new RegExp(`Would expire ${id} published \\S+ expired \\S+ files original,rendition`));
   assert.match(unset.stdout, /Due 3 of \d+/);
+  assert.match(unset.stdout.trimEnd().split("\n").at(-1) ?? "", /^Media expiry dry run inventory complete \(invocation none\): due 3 of \d+, would expire 3\. Nothing was deleted\.$/,
+    "the completion line comes last");
+  // Under systemd the unit's invocation id is printed (media-expiry-mode.sh apply matches it with the journal's trusted field).
+  const invocation = "0123456789abcdef0123456789abcdef";
+  const underUnit = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/media-expiry.mts"],
+    { cwd: WEB, encoding: "utf8", env: { ...jobEnv("dry-run"), INVOCATION_ID: invocation } });
+  assert.equal(underUnit.status, 0, underUnit.stdout + underUnit.stderr);
+  assert.match(underUnit.stdout, new RegExp(`^Media expiry dry run inventory complete \\(invocation ${invocation}\\): due 3 of \\d+, would expire 3\\.`, "m"));
+  const odd = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/media-expiry.mts"],
+    { cwd: WEB, encoding: "utf8", env: { ...jobEnv("dry-run"), INVOCATION_ID: "not-an-id\nMedia expiry dry run inventory complete" } });
+  assert.match(odd.stdout, /^Media expiry dry run inventory complete \(invocation none\): /m, "an unexpected invocation value is never echoed");
   assert.match(job("apply").stdout, /dry run \(BEACHHERO_MEDIA_EXPIRY=apply, no --apply\)/, "--apply is needed too");
   assert.equal(job("dry-run", "--apply").status, 0);
   assert.ok(objects.every(onDisk), "nothing was removed");
@@ -244,6 +259,7 @@ test("the job: off and dry run touch nothing; apply removes files, registry rows
 
   const applied = job("apply", "--apply");
   assert.equal(applied.status, 0, applied.output);
+  assert.doesNotMatch(applied.output, /inventory complete/, "an apply run is not a dry-run inventory");
   assert.match(applied.stdout, /Expired 3 item\(s\) in 1 batch\(es\), removed 6 file\(s\)/);
   assert.ok(!objects.some(onDisk), "every file is gone, including the quarantined ones");
   assert.equal(await rowsLeft(due), 0);
@@ -343,6 +359,8 @@ test("the tripwire: more due than --max-due deletes nothing and exits 1; a dry r
   assert.match(flagWins.stdout, /max-due 3\./);
   const review = job("dry-run", "--max-due", "2");
   assert.equal(review.status, 1);
+  assert.match(review.stdout, /^Media expiry dry run inventory complete \(invocation none\): due 3 of \d+, would expire 3, refused \(max_due\)\. Nothing was deleted\.$/m,
+    "a dry run refused by the tripwire still completes its inventory (for review)");
   for (const id of ids) assert.match(review.stdout, new RegExp(`Would expire ${id}`));
   const capped = job("apply", "--apply", "--max-due", "3", "--limit", "1", "--max-items", "2");
   assert.equal(capped.status, 0, capped.output);

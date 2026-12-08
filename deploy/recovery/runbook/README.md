@@ -8,12 +8,12 @@ Launch adopts these after the independent rechecks. `runbook.patch` in the evide
 | --- | --- |
 | `lib.sh` | Fixed interlock paths (one block, never from the environment), `maint_lock` (the one maintenance lock; it also refuses while a release is still bringing the timers back) and `pgbr_config_adopt`. |
 | `50-backup.sh` (changed) | Writes the pgBackRest configuration root-managed: `root:postgres 0640` in a `root:root 0755` `/etc/pgbackrest` without `conf.d`, `cipher.pass` `root:root 0600`; ends with `pgbr_config_adopt` as a check. The live script writes `postgres:postgres 0640`: re-running the live one after HERO-16 closes the startup gate, so Launch adopts this one together with the rest. |
-| `60-deploy.sh` | Refuses under the restore marker before anything, also on a first install without the proof tool; takes the lock; **before it stops a timer or installs anything** it makes the pgBackRest configuration root-managed (`pgbr_config_adopt`), pins on first install and runs the release's own `preflight`; then installs this release's proof and the four unit hooks; requires `gate-check` before migrating; checks the installed proof and hooks are byte-identical to this release before switching; the expiry timer stays stopped while the gate is closed; a rollback reinstalls the previous release's proof, or warns and names the repair when the previous release predates HERO-16. The release pruning no longer fails a first deploy (below). The dry run lists the new order. |
+| `60-deploy.sh` | Refuses under the restore marker before anything, also on a first install without the proof tool; takes the lock; **before it stops a timer or installs anything** it makes the pgBackRest configuration root-managed (`pgbr_config_adopt`), pins on first install (or resumes an interrupted first install: validates the existing pin and never rewrites it) and runs the release's own `preflight`; stops the expiry timer, waits for a run in flight and verifies both stopped; runs `preflight` again; then installs this release's proof and the four unit hooks (the previous ones kept aside); requires `gate-check` before migrating; a refusal up to the hooks is a SAFE ABORT, a gate that closes for a safety reason after them is an intentional HOLD (below); checks the installed proof and hooks are byte-identical to this release before switching; the expiry timer stays stopped while the gate is closed; a rollback reinstalls the previous release's proof, or warns and names the repair when the previous release predates HERO-16. The release pruning no longer fails a first deploy (below). The dry run lists the new order. |
 | `migrate.sh`, `rollback.sh` | Take the lock with the gate. `rollback.sh` refuses a target whose proof is not the installed one once a pin exists. |
 | `delete-account.sh` (new) | The supported operator account deletion: lock with the gate, then `delete-account.mts` with a clean environment. The script itself also refuses under the marker. |
-| `media-expiry-mode.sh` | `apply` takes the lock with the gate and needs an expiry dry run logged after the last restore release. |
+| `media-expiry-mode.sh` | `apply` takes the lock with the gate and needs a **completed** dry-run inventory (the job's `Media expiry dry run inventory complete (invocation …)` line and its start banner, in the same `_SYSTEMD_INVOCATION_ID` of the expiry unit) after the last complete reopening, or in the last 7 days when no restore release is recorded. Empty history, off-mode runs, a banner without completion and evidence from before the reopening refuse; a release without its reopening record refuses. A completed inventory with tripwire or overdue warnings is accepted and shown for review. |
 | `media-expiry-mode.sh` (zero records) | The first approved activation works with no restore release recorded (no record directory or an empty one); every other check still applies. |
-| `restore-guard.sh` | `on`, `capture`, `restore`, `off`, `status`, all driving `beachhero-restore-proof` under the same lock. `on` checks the release pair first (`check-candidate`), disables and verifies instead of masking, and is completed by running it again; `off` keeps "reopen pending" until every timer is verified back. |
+| `restore-guard.sh` | `on`, `capture`, `restore`, `off`, `status`, all driving `beachhero-restore-proof` under the same lock. `on` checks the release pair first (`check-candidate`), disables and verifies instead of masking, and is completed by running it again; `off` keeps "reopen pending" until every timer is verified back, then writes the reopening record (`/var/lib/beachhero-recovery/reopened.<session>`, root 0400: format, session, epoch) before it clears it. |
 | `restore-drill.sh` (guard check) | While a restore marker exists it asks the installed proof (`quiesced`) instead of expecting `masked`, so a correct guard passes and an incomplete one fails. |
 
 ## The flow
@@ -28,8 +28,10 @@ restore-guard.sh restore   expiry quiesced, stop the fenced source, pgBackRest r
 restore-guard.sh off       release: proof again, installed proof and hooks = this release, expiry quiesced, pin moved, database
                            reopened, "reopen pending" written, marker removed; then the three timers come back in DRY RUN and
                            each is verified enabled and active; only then is "reopen pending" removed. A timer that does not
-                           come back: off fails, reopen pending stays (every other runbook entry refuses), run off again
-                           review the next dry run, then media-expiry-mode.sh apply
+                           come back: off fails, reopen pending stays (every other runbook entry refuses), run off again.
+                           The reopening record is written last
+systemctl start beachhero-media-expiry.service
+                           a dry run that completes its inventory after the reopening; review it, then media-expiry-mode.sh apply
 ```
 
 - **One interlock.** `/run/beachhero-maintenance.lock`, taken without waiting by `60-deploy.sh`, `migrate.sh`, `rollback.sh`,
@@ -70,6 +72,22 @@ restore-guard.sh off       release: proof again, installed proof and hooks = thi
   under `set -euo pipefail`. On a first deploy only the current release exists, `grep` matches nothing and exits 1, so the
   script fails after the app is already healthy and never prints "deployed and healthy". **This affects the live runbook.**
   The candidate tolerates the empty match; the runbook rehearsal's first install covers it.
+- **Deploy before the switch: safe abort, resume, hold.** Everything up to the hooks is a SAFE ABORT: the timer stop failing,
+  an expiry run that does not finish within `BH_EXPIRY_WAIT` (default 300 s; never killed half-way), the release `preflight`
+  refusing a second time after expiry stopped (a condition that changed meanwhile, e.g. the configuration owner), or the
+  proof and hooks failing to install (the previous ones are put back). The running release, its hooks and its restart stay as
+  they were and the expiry timer comes back on exit. On a first install the pin is already written then: `lib.sh` refuses
+  every entry point except `60-deploy.sh` (`maint_lock deploy`) while the pin exists without the proof, and the rerun resumes:
+  the existing pin is validated by the release preflight and must stay byte-identical (it is never rewritten). If the gate
+  refuses right after the hooks and the preflight also refuses, the gate is closed for a real safety reason: **HOLD**. The
+  proof and hooks stay installed on purpose, the app keeps serving but guarded units do not (re)start and the expiry timer
+  stays stopped. Do not reboot, restart the app or roll back. Supported recovery: fix the cause named, check `gate-check` says
+  "gate open", rerun the same `60-deploy.sh` command. If only the new hooks are refused (preflight passes), they are put back
+  (safe abort).
+- **No expiry run between migrations.** The deploy migrates only after the expiry timer and service are verified stopped. The
+  owner-deletion rule (`media_deletion_causes`) also ships in the first migration that can archive Lifetime Shakas
+  (`20261212100000`), so even an expiry run of the previous release between two migration commits never archives an
+  owner-deleted clip.
 - **Production constants.** The proof hard-codes its paths, cluster, roles, owner and repository in one block and runs as
   `#!/bin/bash -p`. The rehearsal replaces only that block and checks the rest is byte-identical.
 
@@ -107,7 +125,9 @@ ever used, keep the site offline and treat it as a manual decision for Adrian.
 - `deploy/recovery/runbook.rehearsal.sh [evidence-dir]` (Docker only): these runbook scripts, unchanged, driving the unchanged
   production proof as root on throwaway PostgreSQL 17 containers with stateful stand-ins for systemd, journald, curl and
   pgBackRest (`migrate.sh` is a stub with the same lock and gate). First install, upgrade from the live layout, refused
-  layouts, rollback to a pre-HERO-16 release and its repair, interrupted Guard On, a timer that does not come back, and the
-  first expiry activation with zero records.
+  layouts, rollback to a pre-HERO-16 release and its repair, interrupted Guard On, a timer that does not come back, the
+  completed-inventory rule for expiry activation (first activation and after a reopening), and an abort host: every safe
+  abort before the switch (with old-release restart, hooks, timer and pin checked), the resumed first install, Launch's
+  checkpoint A as a safe abort, and the intentional HOLD with its recovery and successful rerun.
 
 See `apps/web/scripts/TESTING.md`.

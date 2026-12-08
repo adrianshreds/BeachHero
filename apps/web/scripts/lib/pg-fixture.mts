@@ -34,7 +34,8 @@ export type PostgresFixture = {
   stop(): void;
 };
 
-export async function startPostgres({ migrations = true, database = "beachhero" } = {}): Promise<PostgresFixture> {
+/** `migrations`: true applies every migration, false none, a directory path (with a trailing slash) only its files. */
+export async function startPostgres({ migrations = true as boolean | string, database = "beachhero" } = {}): Promise<PostgresFixture> {
   const port = await freePort();
   const password = randomBytes(18).toString("base64url");
   const name = `bhpg-${randomBytes(4).toString("hex")}`;
@@ -64,7 +65,7 @@ export async function startPostgres({ migrations = true, database = "beachhero" 
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
     }
-    if (migrations) await migrate(adminUrl);
+    if (migrations) await migrate(adminUrl, typeof migrations === "string" ? { directory: migrations } : {});
   } catch (error) {
     stop();
     throw error;

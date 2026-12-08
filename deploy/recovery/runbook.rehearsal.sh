@@ -10,7 +10,12 @@
 #                (ConditionPathExists=! skips, ExecStartPre=+ gate-check refuses, run without the caller's fd 9 like PID 1), postgresql
 #                units mapped to pg_ctl, "mask" fails with "File ... already exists" for a unit file in /etc/systemd/system (the
 #                behaviour confirmed on a real systemd 262 manager), one-shot or sticky fault injection per verb and unit
-#   journalctl   per-unit journal with real timestamps (--since, -n); timedatectl (NTP yes unless a fault file); curl (app health
+#                (stop: fault and an optional one-shot command on stop; daemon-reload: fault and an optional one-shot command, to change
+#                the host at the exact step a deploy reaches); the expiry service logs what media-expiry.mts logs, with a fresh invocation
+#                id per run as systemd's trusted _SYSTEMD_INVOCATION_ID (dry run with its completion line, off, a crash after the banner,
+#                a completed run with safeguard and overdue warnings)
+#   journalctl   per-unit journal with real timestamps (-u, _SYSTEMD_UNIT=, _SYSTEMD_INVOCATION_ID=, --since incl. @epoch, -n, -o cat);
+#                timedatectl (NTP yes unless a fault file); curl (app health
 #                from the unit state and the ingress key); sudo -> runuser; systemd-run (no-op: the bwrap check is not rehearsed)
 #   pgbackrest   reads the configuration AS THE CALLER (archive-push as postgres fails if postgres cannot read it), archive-push
 #                into the repository, stanza-create/check/backup, info text and the 2.58 "--output=json" layout
@@ -29,7 +34,17 @@
 #   guard on     interrupted on (disable fails) -> capture and off refused, nothing fenced; mode set back to apply by hand -> refused;
 #                on again completes; capture fences
 #   guard off    release with a timer that will not enable -> reopen pending visible, every runbook entry refuses; retry verifies all
-#                timers and clears it; apply needs a dry run after the release
+#                timers, writes the reopening record and clears it
+#   expiry       apply needs a dry-run inventory COMPLETED after the complete reopening (or in the last 7 days on a first activation):
+#                empty history, an off-mode run, a banner without its completion line (crash), a forged completion line outside the
+#                unit's own invocation, evidence from before the reopening and a release without its reopening record all refuse; a
+#                completed inventory with tripwire and overdue warnings is accepted and shown for review
+#   abort host   a first install that stops before the switch (pre-HERO-16 release, live backup layout): the timer stop failing, a
+#                tampered pin, an expiry run that does not finish, the configuration owner reset while expiry stops (preflight refuses
+#                again), a hook install that fails are SAFE ABORTS: old release running and restartable, old hooks, no proof, expiry
+#                timer back, the pin kept byte for byte and every other entry point refused until the deploy is rerun (resume of an
+#                interrupted first install); the owner reset after the hooks are written is an intentional HOLD (proof and hooks stay,
+#                guarded units refused, expiry stopped, migrate refused) with the printed recovery: fix, gate open, rerun -> deployed
 # Usage (repository root, Docker running): deploy/recovery/runbook.rehearsal.sh [evidence-dir]
 set -Eeuo pipefail
 trap 'echo "ERROR: line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -44,7 +59,7 @@ TAG=bhrb$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 PASS=0; FAIL=0
 cleanup() {
   if [ -n "${KEEP_REHEARSAL:-}" ]; then echo "kept $W (containers $TAG-*)"; return 0; fi
-  for c in FRESH UPG; do docker rm -f "$TAG-$c" >/dev/null 2>&1 || true; done
+  for c in FRESH UPG ABORT; do docker rm -f "$TAG-$c" >/dev/null 2>&1 || true; done
   rm -rf "$W"
 }
 trap cleanup EXIT
@@ -105,7 +120,7 @@ ispg() { case $1 in postgresql.service|postgresql@17-main.service) return 0;; es
 pgctl() { /usr/sbin/runuser -u postgres -- /usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/17/main -l /var/lib/postgresql/pg-fake.log -w -t 60 "$@"; }
 tmpl() { case $1 in *@*.service) return 0;; esac; return 1; }
 known() { [ -e "$U/$1" ] || ispg "$1" || { tmpl "$1" && [ -e "$U/${1%%@*}@.service" ]; }; }
-jlog() { echo "$(date +%s) $2" >>"$J/$1"; }
+jlog() { echo "$(date +%s) ${3:--} $2" >>"$J/$1"; }   # epoch, invocation id ("-" = none), text
 expiry_mode() {
   local m f m2 d=/run/systemd/system/beachhero-media-expiry.service.d/force-dryrun.conf
   m=$(sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env 2>/dev/null | tail -1)
@@ -134,20 +149,45 @@ do_start() {
   case $u in
     beachhero.service) touch $S/$u.active; jlog $u "Started beachhero.service";;
     beachhero-media-expiry.service)
-      m=$(expiry_mode)
-      if [ "$m" = apply ]; then jlog $u "Media expiry: apply (synthetic fixture: nothing to delete). Due 0 of 3"
-      else jlog $u "Media expiry: dry run (mode $m). Due 0 of 3; Would expire 0; nothing deleted"; fi;;
+      # the lines media-expiry.mts prints, under one invocation id per run (systemd's INVOCATION_ID / _SYSTEMD_INVOCATION_ID)
+      m=$(expiry_mode); inv=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+      if [ -e $S/expiry-crash ]; then rm -f $S/expiry-crash
+        jlog $u "Media expiry dry run (BEACHHERO_MEDIA_EXPIRY=$m): nothing will be deleted." $inv
+        jlog $u "Error: connect ECONNREFUSED 127.0.0.1:5432" $inv; echo "Job for $u failed." >&2; return 1
+      fi
+      case $m in
+        apply) jlog $u "Due 0 of 3 published or hidden item(s); batch 50, max-items 500, max-due 100." $inv
+               jlog $u "Expired 0 item(s) in 0 batch(es), removed 0 file(s)." $inv;;
+        off) jlog $u "Media expiry disabled (BEACHHERO_MEDIA_EXPIRY=off). Nothing will be deleted; checking for overdue items only." $inv
+             jlog $u "Due 0 of 3 published or hidden item(s)." $inv;;
+        *) jlog $u "Media expiry dry run (BEACHHERO_MEDIA_EXPIRY=$m): nothing will be deleted." $inv
+           if [ -e $S/expiry-warn ]; then rm -f $S/expiry-warn
+             jlog $u "Due 12 of 20 published or hidden item(s); batch 50, max-items 500, max-due 10." $inv
+             jlog $u "Refused: 12 due is more than --max-due 10. Nothing was deleted. (synthetic)" $inv
+             jlog $u "Overdue: 2 item(s) are more than 36 hours past their expiry date and still stored (synthetic)." $inv
+             jlog $u "Media expiry dry run inventory complete (invocation $inv): due 12 of 20, would expire 0, refused (max_due), 2 overdue. Nothing was deleted." $inv
+             echo "Job for $u failed because the control process exited with error code." >&2; return 1
+           fi
+           jlog $u "Due 0 of 3 published or hidden item(s); batch 50, max-items 500, max-due 100." $inv
+           jlog $u "Would expire 0 item(s) this run." $inv
+           jlog $u "Media expiry dry run inventory complete (invocation $inv): due 0 of 3, would expire 0. Nothing was deleted." $inv;;
+      esac;;
     *) jlog $u "Finished $u (synthetic oneshot)";;
   esac
 }
 do_stop() {
   local u=$1
   if ispg $u; then pgctl status >/dev/null 2>&1 && pgctl stop -m fast >/dev/null; return 0; fi
-  rm -f $S/$u.active; return 0
+  if fault stop $u; then echo "Failed to stop $u (injected fault)." >&2; return 1; fi
+  rm -f $S/$u.active
+  if [ -e $S/on-stop-$u ]; then sh $S/on-stop-$u; rm -f $S/on-stop-$u; fi   # one-shot: something else changes the host during this stop
+  return 0
 }
 rc=0
 case $verb in
-  daemon-reload) ;;
+  daemon-reload)
+    if fault daemon-reload all; then echo "Failed to reload daemon (injected fault)." >&2; exit 1; fi
+    if [ -e $S/on-daemon-reload ]; then sh $S/on-daemon-reload; rm -f $S/on-daemon-reload; fi;;
   is-active)
     u=$(norm "${a[0]}")
     if ispg $u; then if pgctl status >/dev/null 2>&1; then say active; exit 0; else say inactive; exit 3; fi; fi
@@ -194,15 +234,18 @@ exit $rc
 SC
 cat >"$S/journalctl" <<'JC'
 #!/bin/bash
-u=""; since=""; n=""
-while [ $# -gt 0 ]; do case $1 in -u) u=$2; shift 2;; --since) since=$2; shift 2;; -n) n=$2; shift 2;; *) shift;; esac; done
+# journal lines: "epoch invocation text" (invocation "-": not written by a unit invocation, e.g. a forged line)
+u=""; since=""; n=""; inv=""; cat=0
+while [ $# -gt 0 ]; do case $1 in -u) u=$2; shift 2;; --since) since=$2; shift 2;; -n) n=$2; shift 2;; -o) [ "$2" = cat ] && cat=1; shift 2;;
+  _SYSTEMD_UNIT=*) u=${1#*=}; shift;; _SYSTEMD_INVOCATION_ID=*) inv=${1#*=}; shift;; *) shift;; esac; done
 case $u in *.*) ;; *) u=$u.service;; esac
 F=/var/log/fakejournal/$u
-[ -f "$F" ] || { echo "-- No entries --"; exit 0; }
-case $since in "") s=0;; -7d) s=$(( $(date +%s) - 7 * 86400 ));; *) s=$(date -d "$since" +%s) || exit 1;; esac
-out=$(awk -v s="$s" '$1 >= s' "$F" | while read -r e rest; do echo "$(date -u -d "@$e" '+%b %d %H:%M:%S') vps $u: $rest"; done)
+[ -f "$F" ] || { [ $cat = 1 ] || echo "-- No entries --"; exit 0; }
+case $since in "") s=0;; -7d) s=$(( $(date +%s) - 7 * 86400 ));; @*) s=${since#@};; *) s=$(date -d "$since" +%s) || exit 1;; esac
+out=$(awk -v s="$s" -v i="$inv" '$1 >= s && (i == "" || $2 == i)' "$F" | while read -r e iv rest; do
+  if [ $cat = 1 ]; then printf '%s\n' "$rest"; else echo "$(date -u -d "@$e" '+%b %d %H:%M:%S') vps $u: $rest"; fi; done)
 [ -z "$n" ] || out=$(tail -n "$n" <<<"$out")
-if [ -n "$out" ]; then echo "$out"; else echo "-- No entries --"; fi
+if [ -n "$out" ]; then echo "$out"; elif [ $cat = 0 ]; then echo "-- No entries --"; fi
 JC
 cat >"$S/timedatectl" <<'TD'
 #!/bin/sh
@@ -389,8 +432,9 @@ grep -q "WARNING: .*predates HERO-16 (no restore proof)" <<<"$LAST_OUT" && grep 
 D0=$(seqline '--- deploy H1')
 STOP=$(hsh "awk 'NR>$D0 && /systemctl stop beachhero-media-expiry.timer/ {print NR; exit}' /var/log/rehearsal-seq.log")
 MIG=$(hsh "awk 'NR>$D0 && /^migrate / {print NR; exit}' /var/log/rehearsal-seq.log")
-PF=$(hsh "awk -v a=$D0 -v b=${STOP:-0} 'NR>a && NR<b && index(\$0, \"pgbackrest(postgres) --config=/etc/pgbackrest/pgbackrest.conf --stanza=main --repo1-path=/var/backups/beachhero/pgbackrest --repo=1 --output=json info\") {n++} END {print n+0}' /var/log/rehearsal-seq.log")
-[ -n "$STOP" ] && [ -n "$MIG" ] && [ "$PF" -ge 2 ] && [ "$STOP" -lt "$MIG" ] && ok "upgrade: order in the deploy: pin and preflight read the repository ($PF reads) before the expiry timer stop (seq line $STOP), migrate after it ($MIG)" || bad "upgrade: order: repository reads before stop=$PF stop=$STOP migrate=$MIG"
+repo_reads() { hsh "awk -v a=$1 -v b=$2 'NR>a && NR<b && index(\$0, \"pgbackrest(postgres) --config=/etc/pgbackrest/pgbackrest.conf --stanza=main --repo1-path=/var/backups/beachhero/pgbackrest --repo=1 --output=json info\") {n++} END {print n+0}' /var/log/rehearsal-seq.log"; }
+PF=$(repo_reads "$D0" "${STOP:-0}"); PF2=$(repo_reads "${STOP:-0}" "${MIG:-0}")
+[ -n "$STOP" ] && [ -n "$MIG" ] && [ "$PF" -ge 2 ] && [ "$PF2" -ge 2 ] && [ "$STOP" -lt "$MIG" ] && ok "upgrade: order in the deploy: pin and preflight read the repository ($PF reads) before the expiry timer stop (seq line $STOP), the second preflight and the gate-check after it ($PF2 reads), migrate last ($MIG)" || bad "upgrade: order: repository reads before stop=$PF, between stop and migrate=$PF2, stop=$STOP migrate=$MIG"
 REL1=$(hsh "ls -1d /opt/beachhero/releases/$H1-* | tail -1"); REL1N=$(basename "$REL1")
 check "upgrade: after the rollback the app runs on the old release, the expiry timer is back, the proof and hooks stay those of $H1, pin present" bash -c "
   [ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = /opt/beachhero/releases/4070f4f-20261101T000000 ] && docker exec $C systemctl is-active --quiet beachhero \
@@ -412,13 +456,21 @@ hsh 'rm -f /var/lib/fakesd/pgbr-down'
 echo "== first approved expiry activation with zero recovery records (no record directory at all)"
 check "upgrade: no recovery record directory exists" bash -c "! docker exec $C test -e /var/lib/beachhero-recovery"
 hsh 'rm -f /var/log/fakejournal/beachhero-media-expiry.service'
-expect_refused "upgrade: apply without a dry-run journal in 7 days" "no dry-run journal entries in the last 7 days" approved rb media-expiry-mode.sh apply
+NODRY="no completed expiry dry-run inventory from beachhero-media-expiry.service since the last 7 days"
+expect_refused "upgrade: apply with an empty expiry history" "$NODRY" approved rb media-expiry-mode.sh apply
+hsh "printf 'BEACHHERO_MEDIA_EXPIRY=off\n' >>/etc/beachhero/media-sweep.env; systemctl start beachhero-media-expiry.service; sed -i '/^BEACHHERO_MEDIA_EXPIRY=/d' /etc/beachhero/media-sweep.env"
+expect_refused "upgrade: apply with only an off-mode run logged" "$NODRY" approved rb media-expiry-mode.sh apply
+hsh 'touch /var/lib/fakesd/expiry-crash; systemctl start beachhero-media-expiry.service || true'
+check "upgrade: ... the crashed run logged its dry-run start banner but no completion line" bash -c "docker exec $C journalctl -u beachhero-media-expiry.service | grep -q 'Media expiry dry run (BEACHHERO_MEDIA_EXPIRY=dry-run)' && ! docker exec $C journalctl -u beachhero-media-expiry.service | grep -q 'inventory complete'"
+expect_refused "upgrade: apply with a start banner but no completed inventory (crash)" "$NODRY" approved rb media-expiry-mode.sh apply
+hsh "echo \"\$(date +%s) - Media expiry dry run inventory complete (invocation 0123456789abcdef0123456789abcdef): due 0 of 3, would expire 0. Nothing was deleted.\" >>/var/log/fakejournal/beachhero-media-expiry.service"
+expect_refused "upgrade: apply with a completion line outside any run of the unit (forged)" "$NODRY.*a completion line was found, but no unit invocation recorded both its start and its completion" approved rb media-expiry-mode.sh apply
 hsh 'systemctl start beachhero-media-expiry.service; touch /var/lib/fakesd/ntp-off'
 expect_refused "upgrade: apply with the clock not NTP-synchronised" "clock not NTP-synchronised" approved rb media-expiry-mode.sh apply
 hsh 'rm -f /var/lib/fakesd/ntp-off'
 expect_refused "upgrade: apply without the approval flag" "needs BH_MEDIA_EXPIRY_APPLY_APPROVED" rb media-expiry-mode.sh apply
 expect_ok "upgrade: first approved activation with zero records" "no restore release recorded: first activation" approved rb media-expiry-mode.sh apply
-grep -q "BEACHHERO_MEDIA_EXPIRY=apply  (600 root:root)" <<<"$LAST_OUT" && grep -q "== overview (due|total) ==" <<<"$LAST_OUT" && ok "upgrade: ... mode apply (600 root:root) after the journal and the overview were shown" || bad "upgrade: apply output $(tail -4 <<<"$LAST_OUT" | tr '\n' ' ')"
+grep -q "BEACHHERO_MEDIA_EXPIRY=apply  (600 root:root)" <<<"$LAST_OUT" && grep -q "== overview (due|total) ==" <<<"$LAST_OUT" && grep -qE "^== completed dry-run inventory to review \(invocation [0-9a-f]{32}," <<<"$LAST_OUT" && grep -q "^Media expiry dry run inventory complete (invocation" <<<"$LAST_OUT" && ok "upgrade: ... mode apply (600 root:root) after the completed inventory and the overview were shown" || bad "upgrade: apply output $(tail -4 <<<"$LAST_OUT" | tr '\n' ' ')"
 
 echo "== interrupted Guard On"
 fault disable beachhero-media-expiry.timer always
@@ -463,12 +515,102 @@ check "upgrade: ... every timer enabled and active, mode dry-run, reopen pending
 expect_ok "upgrade: the app starts through its gate-check hook" "active" bash -c "docker exec $C systemctl start beachhero && docker exec $C systemctl is-active beachhero"
 expect_ok "upgrade: off once more is a no-op" "restore guard is not on and no release is pending" rb restore-guard.sh off
 
-echo "== expiry activation after a recovery needs a dry run after the release"
-expect_refused "upgrade: apply right after the release" "no expiry dry run logged since the last restore release" approved rb media-expiry-mode.sh apply
-hsh 'sleep 1; systemctl start beachhero-media-expiry.service'
-expect_ok "upgrade: apply after a post-release dry run" "BEACHHERO_MEDIA_EXPIRY=apply" approved rb media-expiry-mode.sh apply
+echo "== expiry activation after a recovery needs a dry-run inventory completed after the complete reopening"
+SES=$(hsh 'ls /var/lib/beachhero-recovery | sed -n "s/^released\.//p"' | tail -1)
+check "upgrade: the off retry wrote the reopening record (root 0400, session $SES, epoch)" bash -c "[ \"\$(docker exec $C stat -c '%U %a' /var/lib/beachhero-recovery/reopened.$SES)\" = 'root 400' ] && docker exec $C grep -qx 'format=beachhero-reopened-v1' /var/lib/beachhero-recovery/reopened.$SES && docker exec $C grep -qx 'session=$SES' /var/lib/beachhero-recovery/reopened.$SES && docker exec $C grep -qE '^reopened_epoch=[0-9]{10}$' /var/lib/beachhero-recovery/reopened.$SES"
+check "upgrade: completed dry-run inventories exist from before the reopening" bash -c "docker exec $C journalctl -u beachhero-media-expiry.service | grep -q 'inventory complete'"
+NOPOST="no completed expiry dry-run inventory from beachhero-media-expiry.service since the last complete reopening"
+expect_refused "upgrade: apply right after the reopening (only evidence from before it)" "$NOPOST" approved rb media-expiry-mode.sh apply
+hsh "sleep 2; systemctl start beachhero-media-expiry.service; mv /var/lib/beachhero-recovery/reopened.$SES /root/reopened.aside"
+expect_refused "upgrade: apply with the reopening record missing (release not verified reopened)" "session $SES has no complete reopening record" approved rb media-expiry-mode.sh apply
+hsh "mv /root/reopened.aside /var/lib/beachhero-recovery/reopened.$SES"
+# from here on, only runs after the reopening: drop the completed one that the record check above used
+hsh "awk -v r=\$(sed -n 's/^reopened_epoch=//p' /var/lib/beachhero-recovery/reopened.$SES) '\$1 <= r' /var/log/fakejournal/beachhero-media-expiry.service >/tmp/j && cat /tmp/j >/var/log/fakejournal/beachhero-media-expiry.service"
+hsh "sed -i 's/^BEACHHERO_MEDIA_EXPIRY=.*/BEACHHERO_MEDIA_EXPIRY=off/' /etc/beachhero/media-sweep.env; systemctl start beachhero-media-expiry.service; sed -i 's/^BEACHHERO_MEDIA_EXPIRY=.*/BEACHHERO_MEDIA_EXPIRY=dry-run/' /etc/beachhero/media-sweep.env"
+expect_refused "upgrade: apply with only an off-mode run after the reopening" "$NOPOST" approved rb media-expiry-mode.sh apply
+hsh 'touch /var/lib/fakesd/expiry-crash; systemctl start beachhero-media-expiry.service || true'
+expect_refused "upgrade: apply with a crashed dry run (banner, no completion) after the reopening" "$NOPOST" approved rb media-expiry-mode.sh apply
+hsh 'touch /var/lib/fakesd/expiry-warn; systemctl start beachhero-media-expiry.service || true'
+expect_ok "upgrade: apply after a completed dry run that reports tripwire and overdue warnings (reviewed path)" "BEACHHERO_MEDIA_EXPIRY=apply" approved rb media-expiry-mode.sh apply
+grep -q "refused (max_due), 2 overdue" <<<"$LAST_OUT" && grep -q "^Refused: 12 due" <<<"$LAST_OUT" && grep -q "^Overdue: 2 item" <<<"$LAST_OUT" && ok "upgrade: ... the warnings were shown for review before apply" || bad "upgrade: warnings not shown: $(tr '\n' ' ' <<<"$LAST_OUT" | cut -c1-500)"
 expect_ok "upgrade: a normal deploy after the recovery" "deployed and healthy: $H2" deploy $H2
 grep -q "pgBackRest configuration: root:postgres 0640 (root-managed)" <<<"$LAST_OUT" && ! grep -q PINNED <<<"$LAST_OUT" && ok "upgrade: ... configuration already root-managed, the pin is not re-created" || bad "upgrade: deploy 2 output"
+
+echo "== abort host: a first install that stops before the switch: safe aborts, an intentional hold, and the supported retry"
+mkhost ABORT
+expect_ok "abort: LIVE 50-backup.sh (read-only copy) writes today's layout" "status: ok" on_host /root/live/50-backup.sh
+old_release
+OLDREL=/opt/beachhero/releases/4070f4f-20261101T000000
+OLDHOOKS=$(hsh 'for f in /etc/systemd/system/*.service.d/restore-guard.conf; do echo "$f $(sha256sum <$f)"; done')
+PINSHA() { hsh 'sha256sum </etc/beachhero/recovery-pin 2>/dev/null' || true; }
+# the running pre-HERO-16 release as it was: current link, app active and restartable through its own (old) hooks, no proof, old hooks,
+# expiry timer enabled and active
+old_intact() {   # label
+  check "abort: $1: old release current, app restarts and answers 200, no proof, old hooks unchanged, expiry timer enabled and active" bash -c "
+    [ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $OLDREL ] && docker exec $C systemctl restart beachhero && docker exec $C systemctl is-active --quiet beachhero \
+    && [ \"\$(docker exec $C curl -s -o /dev/null -w '%{http_code}' -H 'X-BeachHero-Ingress-Key: synthetic-ingress-key-not-a-secret' http://127.0.0.1:3000/)\" = 200 ] \
+    && ! docker exec $C test -e /usr/local/sbin/beachhero-restore-proof \
+    && [ \"\$(docker exec $C bash -c 'for f in /etc/systemd/system/*.service.d/restore-guard.conf; do echo \"\$f \$(sha256sum <\$f)\"; done')\" = \"$OLDHOOKS\" ] \
+    && [ \"\$(docker exec $C systemctl is-enabled beachhero-media-expiry.timer)\" = enabled ] && [ \"\$(docker exec $C systemctl is-active beachhero-media-expiry.timer)\" = active ]"
+}
+fault stop beachhero-media-expiry.timer
+expect_refused "abort: first install with a failing expiry timer stop" "could not stop beachhero-media-expiry.timer: SAFE ABORT, nothing installed or switched" deploy $H1
+grep -q "PINNED: system" <<<"$LAST_OUT" && ok "abort: ... the pin had been written before the stop (an interrupted first install)" || bad "abort: no pin line"
+old_intact "after the timer stop failure"
+PIN0=$(PINSHA)
+check "abort: pin root 0600" bash -c "[ \"\$(docker exec $C stat -c '%U %a' /etc/beachhero/recovery-pin)\" = 'root 600' ]"
+INTERRUPTED="recovery-pin exists but /usr/local/sbin/beachhero-restore-proof is missing"
+expect_refused "abort: migrate.sh on the interrupted first install" "$INTERRUPTED" rb migrate.sh "$OLDREL"
+expect_refused "abort: rollback.sh on the interrupted first install" "$INTERRUPTED" rb rollback.sh 4070f4f-20261101T000000
+expect_refused "abort: restore-guard.sh on on the interrupted first install" "$INTERRUPTED" rb restore-guard.sh on
+expect_refused "abort: media-expiry-mode.sh apply on the interrupted first install" "$INTERRUPTED" approved rb media-expiry-mode.sh apply
+[ "$(PINSHA)" = "$PIN0" ] && ! hsh 'test -e /var/lib/beachhero/RESTORE-IN-PROGRESS' && ok "abort: ... pin unchanged, no marker" || bad "abort: pin or marker changed by a refused entry point"
+
+hsh 'cp -p /etc/beachhero/recovery-pin /root/pin.good; sed -i "s/^timeline=.*/timeline=7/" /etc/beachhero/recovery-pin'; PINT=$(PINSHA)
+expect_refused "abort: resume with a pin that does not describe the running primary" "restore-proof preflight refused \(nothing stopped or switched\)" deploy $H1
+grep -q "resuming an interrupted first install" <<<"$LAST_OUT" && ! grep -q PINNED <<<"$LAST_OUT" && [ "$(PINSHA)" = "$PINT" ] && ok "abort: ... resume path taken, the pin was not rewritten (byte-identical, still the tampered one)" || bad "abort: tampered-pin resume output or pin: $(tr '\n' ' ' <<<"$LAST_OUT" | cut -c1-400)"
+old_intact "after the tampered-pin refusal"
+hsh 'cp -p /root/pin.good /etc/beachhero/recovery-pin'; [ "$(PINSHA)" = "$PIN0" ] || bad "abort: pin fixture not restored"
+
+hsh 'touch /var/lib/fakesd/beachhero-media-expiry.service.active'
+expect_refused "abort: an expiry run still in flight after BH_EXPIRY_WAIT=2s" "beachhero-media-expiry.service is still active .*SAFE ABORT, nothing installed or switched" bash -c "docker exec -e BH_DEPLOY_APPROVED=yes-adrian-approved -e BH_EXPIRY_WAIT=2 $C /root/runbook/60-deploy.sh /root/art/$H1.tar.gz $(cat "$W/$H1.sum") $H1"
+grep -q "waiting up to 2s for the media expiry run in flight to finish" <<<"$LAST_OUT" && grep -q "note: beachhero-media-expiry.timer re-enabled" <<<"$LAST_OUT" && ok "abort: ... it waited (never killed the run) and the timer came back on exit" || bad "abort: wait/timer output: $(tail -4 <<<"$LAST_OUT" | tr '\n' ' ')"
+hsh 'rm -f /var/lib/fakesd/beachhero-media-expiry.service.active'
+old_intact "after the in-flight expiry refusal"
+
+hsh 'echo "chown postgres /etc/pgbackrest/pgbackrest.conf" >/var/lib/fakesd/on-stop-beachhero-media-expiry.timer'
+expect_refused "abort: CHECKPOINT A (Launch): the configuration owner reset while expiry stops" "preflight refused after the expiry stop: SAFE ABORT, nothing installed or switched" deploy $H1
+grep -q "media-expiry: timer and service verified stopped" <<<"$LAST_OUT" && ! grep -q "^HOLD" <<<"$LAST_OUT" && ok "abort: ... refused by the second preflight after the verified stop, before any hook (safe abort, not a hold)" || bad "abort: checkpoint A output: $(tr '\n' ' ' <<<"$LAST_OUT" | cut -c1-500)"
+old_intact "after checkpoint A"
+[ "$(PINSHA)" = "$PIN0" ] && ok "abort: ... pin unchanged" || bad "abort: pin changed at checkpoint A"
+hsh 'chown root /etc/pgbackrest/pgbackrest.conf'
+
+fault daemon-reload all
+expect_refused "abort: loading the newly written hooks fails" "could not install the restore proof and hooks: SAFE ABORT, nothing switched" deploy $H1
+grep -q "the previous restore proof and hooks were put back" <<<"$LAST_OUT" && ok "abort: ... the previous (pre-HERO-16) hooks were put back and the proof removed" || bad "abort: no put-back line: $(tail -4 <<<"$LAST_OUT" | tr '\n' ' ')"
+old_intact "after the hook install failure"
+
+hsh 'echo "chown postgres /etc/pgbackrest/pgbackrest.conf" >/var/lib/fakesd/on-daemon-reload'
+expect_refused "abort: the configuration owner reset after the hooks were written (real safety condition)" "^HOLD: the startup gate closed for a safety reason" deploy $H1
+grep -q "GATE CLOSED" <<<"$LAST_OUT" && grep -q "rerun this same 60-deploy.sh command" <<<"$LAST_OUT" && grep -q "note: the startup gate is closed; beachhero-media-expiry.timer stays stopped" <<<"$LAST_OUT" && ! grep -q "SAFE ABORT" <<<"$LAST_OUT" && ok "abort: ... HOLD names the closed gate and the supported recovery, the expiry timer stays stopped on purpose" || bad "abort: hold output: $(tr '\n' ' ' <<<"$LAST_OUT" | cut -c1-600)"
+REL1=$(hsh "ls -1d /opt/beachhero/releases/$H1-* | tail -1")
+check "abort: HOLD state: old release current and still serving, proof and gate-check hooks of $H1 installed, expiry timer stopped, no migration" bash -c "
+  [ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $OLDREL ] && docker exec $C systemctl is-active --quiet beachhero \
+  && docker exec $C cmp -s /usr/local/sbin/beachhero-restore-proof $REL1/deploy/recovery/restore-proof.sh \
+  && [ \"\$(docker exec $C sh -c 'grep -l gate-check /etc/systemd/system/*.service.d/restore-guard.conf | wc -l')\" = 4 ] \
+  && [ \"\$(docker exec $C systemctl is-active beachhero-media-expiry.timer || true)\" = inactive ] && ! docker exec $C grep -q '^migrate ' /var/log/rehearsal-seq.log"
+expect_refused "abort: HOLD: a guarded unit cannot start while the gate is closed" "control process exited" on_host systemctl start beachhero-media-sweep.service
+expect_refused "abort: HOLD: migrate.sh refuses while the gate is closed" "REFUSED: the startup gate is closed" rb migrate.sh "$REL1"
+[ "$(PINSHA)" = "$PIN0" ] && ok "abort: ... pin unchanged in the hold" || bad "abort: pin changed in the hold"
+hsh 'chown root /etc/pgbackrest/pgbackrest.conf'
+expect_ok "abort: recovery step 2: the gate is open once the cause is fixed" "gate open" on_host /usr/local/sbin/beachhero-restore-proof gate-check
+expect_ok "abort: recovery step 3: the same deploy command completes" "deployed and healthy: $H1" deploy $H1
+! grep -q PINNED <<<"$LAST_OUT" && ! grep -q "resuming an interrupted first install" <<<"$LAST_OUT" && [ "$(PINSHA)" = "$PIN0" ] && ok "abort: ... the pin of the first attempt was kept byte for byte throughout" || bad "abort: pin rewritten or wrong path on the final deploy"
+check "abort: after the retry: $H1 current, app restarts, every timer enabled and active, gate open" bash -c "
+  [ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" != $OLDREL ] && docker exec $C systemctl restart beachhero && docker exec $C systemctl is-active --quiet beachhero \
+  && for t in beachhero-media-expiry beachhero-media-sweep beachhero-draft-expiry beachhero-media-space; do [ \"\$(docker exec $C systemctl is-enabled \$t.timer)\" = enabled ] && [ \"\$(docker exec $C systemctl is-active \$t.timer)\" = active ] || exit 1; done \
+  && docker exec $C /usr/local/sbin/beachhero-restore-proof gate-check >/dev/null"
+docker rm -f "$C" >/dev/null
 
 echo
 echo "runbook rehearsal: $PASS passed, $FAIL failed"

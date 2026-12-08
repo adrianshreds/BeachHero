@@ -2,7 +2,8 @@
 // Pinned clips (owner pin and unpin, stale pins gone on read), and the compact 30-day clip activity (both window
 // edges, the default day, dots by keyboard and touch, links only to clips that can be opened, a busy day paged so
 // every playable clip is reachable, and the empty states). Guests, another signed-in account and the owner; English and Costa Rican Spanish; no sideways
-// scrolling at 320, 390, 768 and 1280 px, standard and doubled root text, with a 3:1 boundary on every calendar dot. Set PROFILE_EVIDENCE_DIR to also save labelled screenshots.
+// scrolling at 320, 390, 768 and 1280 px, standard and doubled root text, with a 3:1 boundary on every calendar dot; keyboard focus on the
+// selected day (Tab and Shift+Tab in and out) distinct from its selected ring in forced and normal colours. Set PROFILE_EVIDENCE_DIR to also save labelled screenshots.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -87,6 +88,81 @@ async function assertDotBoundaries(page: Page, label: string) {
   const edge = report.dots[0].edge;
   assert.ok(report.selectedRing !== edge && report.focus !== edge && report.selectedRing !== report.focus,
     `${label}: selected ring ${report.selectedRing}, focus ${report.focus} and dot boundary ${edge} are distinct`);
+}
+
+// Keyboard focus on the calendar, with Tab and Shift+Tab: Tab lands on the selected day (the roving tab stop), the next Tab
+// leaves the calendar, Shift+Tab comes back to the same day and the next one leaves it backwards. The focused selected day
+// shows a focus indicator distinct from its selected ring, uncut by any ancestor. In forced colours: the selected ring is a 2px
+// Highlight border and focus a 3px CanvasText outline 2px outside it. In normal colours the Coastal styling is as designed:
+// 2px inset ink ring and a 3px Coastal focus outline on the edge.
+async function assertCalendarFocus(page: Page, label: string, forced: boolean) {
+  assert.equal(await page.evaluate(() => matchMedia("(forced-colors: active)").matches), forced, `${label}: forced colours ${forced}`);
+  const day = page.locator('button.clip-activity-day[aria-pressed="true"]');
+  // mark the tab stops just before and after the calendar's own (only one day is in the tab order)
+  await day.evaluate((target) => {
+    const tabbable = [...document.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, video[controls], [tabindex]")]
+      .filter((node) => node.tabIndex >= 0 && !(node as HTMLButtonElement).disabled && node.getClientRects().length > 0);
+    const index = tabbable.indexOf(target as HTMLElement);
+    tabbable[index - 1].dataset.tabBefore = "1";
+    tabbable[index + 1].dataset.tabAfter = "1";
+  });
+  const styles = () => day.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const rect = node.getBoundingClientRect();
+    const reach = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+    const clipped: string[] = [];
+    for (let up = node.parentElement; up && up !== document.body; up = up.parentElement) {
+      const box = getComputedStyle(up);
+      if (box.overflowX === "visible" && box.overflowY === "visible") continue;
+      const r = up.getBoundingClientRect();
+      if (rect.left - reach < r.left || rect.right + reach > r.right || rect.top - reach < r.top || rect.bottom + reach > r.bottom) clipped.push(up.className);
+    }
+    return {
+      focused: node === document.activeElement, focusVisible: node.matches(":focus-visible"),
+      outline: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor} offset ${style.outlineOffset}`,
+      outlineStyle: style.outlineStyle, outlineColor: style.outlineColor,
+      border: `${style.borderTopStyle} ${style.borderTopWidth} ${style.borderTopColor}`, borderColor: style.borderTopColor,
+      shadow: style.boxShadow, clipped,
+      canvasText: (() => { const probe = document.createElement("i"); probe.style.color = "CanvasText"; document.body.append(probe);
+        const color = getComputedStyle(probe).color; probe.remove(); return color; })(),
+      highlight: (() => { const probe = document.createElement("i"); probe.style.color = "Highlight"; document.body.append(probe);
+        const color = getComputedStyle(probe).color; probe.remove(); return color; })(),
+    };
+  });
+  const active = () => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset ?? {});
+  const focusedStyle = (seen: Awaited<ReturnType<typeof styles>>, how: string) => {
+    assert.ok(seen.focused && seen.focusVisible, `${label}: ${how} lands on the selected day with visible focus`);
+    assert.deepEqual(seen.clipped, [], `${label}: ${how}: no ancestor cuts the focus outline`);
+    if (forced) {
+      assert.equal(seen.outline, `solid 3px ${seen.canvasText} offset 2px`, `${label}: ${how}: 3px CanvasText focus outline 2px outside`);
+      assert.equal(seen.border, `solid 2px ${seen.highlight}`, `${label}: ${how}: the selected ring stays a 2px Highlight border`);
+      assert.notEqual(seen.outlineColor, seen.borderColor, `${label}: ${how}: focus and selection differ in colour`);
+    } else {
+      assert.equal(seen.outline, "solid 3px rgb(23, 104, 119) offset 0px", `${label}: ${how}: Coastal focus outline`);
+      assert.equal(seen.shadow, "rgb(31, 50, 59) 0px 0px 0px 2px inset", `${label}: ${how}: Coastal 2px ink selected ring`);
+    }
+  };
+  await page.locator("[data-tab-before]").focus();
+  await page.keyboard.press("Tab");
+  focusedStyle(await styles(), "Tab");
+  await page.keyboard.press("Tab");
+  assert.equal((await active()).tabAfter, "1", `${label}: the next Tab leaves the calendar (one tab stop)`);
+  await page.keyboard.press("Shift+Tab");
+  focusedStyle(await styles(), "Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal((await active()).tabBefore, "1", `${label}: the next Shift+Tab leaves the calendar backwards`);
+  const rest = await styles();
+  assert.ok(!rest.focused, `${label}: the day is no longer focused`);
+  if (forced) {
+    assert.equal(rest.outlineStyle, "none", `${label}: no focus outline once focus left`);
+    assert.equal(rest.border, `solid 2px ${rest.highlight}`, `${label}: still marked selected after focus left`);
+  } else {
+    assert.equal(rest.outlineStyle, "none", `${label}: no focus outline once focus left`);
+    assert.equal(rest.shadow, "rgb(31, 50, 59) 0px 0px 0px 2px inset", `${label}: still marked selected after focus left`);
+  }
+  await page.evaluate(() => document.querySelectorAll<HTMLElement>("[data-tab-before], [data-tab-after]").forEach((node) => {
+    delete node.dataset.tabBefore; delete node.dataset.tabAfter;
+  }));
 }
 
 test("HERO-16: Lifetime Shakas, Edit profile, Pinned clips and 30-day clip activity", { timeout: 300_000 }, async (t) => {
@@ -196,6 +272,32 @@ test("HERO-16: Lifetime Shakas, Edit profile, Pinned clips and 30-day clip activ
     await day(-29).click();
     await selected.getByRole("link", { name: /Sample first-day clip/ }).waitFor();
     await page.context().close();
+  }
+
+  // ---- keyboard focus on the selected day, forced and normal colours, both languages, the audited 320x568 and 1280x900
+  for (const forced of [true, false]) {
+    for (const locale of ["en", "es-CR"] as const) {
+      for (const [width, height] of [[320, 568], [1280, 900]] as const) {
+        for (const text of ["100%", "200%"]) {
+          const label = `focus ${forced ? "forced colours" : "Coastal"} ${width}x${height} ${locale} ${text} text`;
+          const touch = width < 900;
+          const context = await browser.newContext({ viewport: { width, height }, locale: "en-US", isMobile: touch, hasTouch: touch,
+            forcedColors: forced ? "active" : "none" });
+          await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+          const page = await context.newPage();
+          page.setDefaultTimeout(8_000);
+          await page.goto(profile, { waitUntil: "networkidle" });
+          if (text === "200%") await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+          await assertCalendarFocus(page, label, forced);
+          await assertNoOverflow(page);
+          if (locale === "en" && text === "100%") {
+            await page.locator('button.clip-activity-day[aria-pressed="true"]').focus();
+            await screenshot(page, `focus-${forced ? "forced" : "coastal"}-${width}`);
+          }
+          await context.close();
+        }
+      }
+    }
   }
 
   // ---- the owner: Edit profile directly under Lifetime Shakas, pin and unpin

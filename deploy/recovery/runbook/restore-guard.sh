@@ -77,7 +77,20 @@ timers_back() {
     [ "$(unit_state is-enabled $t)" = enabled ] && [ "$(unit_state is-active $t)" = active ] || bad="$bad $t($(unit_state is-enabled $t)/$(unit_state is-active $t))"
   done
   [ -z "$bad" ] || { echo "FAIL: timers not back:$bad. Reopen still pending ($BH_REOPEN): deploys, migrations, rollbacks, account deletion and expiry apply stay refused. Fix the cause, then ./restore-guard.sh off again"; exit 1; }
+  reopened_record || { echo "FAIL: could not write the reopening record in $BH_STATE; reopen still pending ($BH_REOPEN): ./restore-guard.sh off again"; exit 1; }
   rm -f "$BH_REOPEN"
+}
+# The reopening is complete only now (database reopened by release, every timer verified back): record when, root-only and atomically, as
+# $BH_STATE/reopened.<session>. media-expiry-mode.sh apply accepts only a dry-run inventory completed after it.
+reopened_record() {
+  local s e t
+  s=$(sed -n 's/^session=//p' "$BH_REOPEN" 2>/dev/null | head -1)
+  [[ $s =~ ^[0-9a-f]{32}$ ]] || { echo "FAIL: $BH_REOPEN names no valid session" >&2; return 1; }
+  e=$(date -u +%s); t=$(mktemp "$BH_STATE/.reopened.XXXXXX") || return 1
+  if printf 'format=beachhero-reopened-v1\nsession=%s\nreopened_epoch=%s\nreopened_at=%s\n' "$s" "$e" "$(date -u -d "@$e" +%FT%TZ)" >"$t" \
+     && chmod 0400 "$t" && mv -f "$t" "$BH_STATE/reopened.$s"; then
+    echo "reopening recorded: session $s at $(date -u -d "@$e" +%FT%TZ) (expiry apply needs a dry-run inventory completed after this)"
+  else rm -f "$t"; return 1; fi
 }
 case "${1:-status}" in
   on)

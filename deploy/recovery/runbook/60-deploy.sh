@@ -4,10 +4,13 @@
 # DRY RUN: set BH_DRY_RUN=1: verifies the artifact and prints the plan; changes nothing and starts nothing.
 # GATE: a real deploy needs BH_DEPLOY_APPROVED=yes-adrian-approved (Adrian has not approved starting the app yet).
 # HERO-16: refused while the restore marker exists (also on a first install), takes the one maintenance lock; BEFORE it stops a timer or installs
-#   anything it makes the pgBackRest configuration root-managed (adopting the 50-backup.sh layout), pins the database on first install and runs the
-#   release's own preflight; then it installs the release's restore proof and unit hooks and needs an open startup gate before migrating
+#   anything it makes the pgBackRest configuration root-managed (adopting the 50-backup.sh layout), pins the database on first install (or, when
+#   a first install was interrupted after the pin, validates that pin and never rewrites it) and runs the release's own preflight; it then stops
+#   the expiry timer, waits for any expiry run in flight and verifies both stopped, runs the preflight AGAIN (a refusal up to here is a SAFE
+#   ABORT: nothing installed, the running release and its timers as before), installs the release's restore proof and unit hooks and needs an
+#   open startup gate before migrating. A gate that closes after the hooks are installed is a HOLD on purpose, with the recovery printed
 #   (deploy/recovery/runbook/README.md).
-# Media expiry (beachhero-media-expiry): the deploy NEVER deletes published media. Its timer is stopped for the deploy, the first run is forced to dry-run, and this script never writes BEACHHERO_MEDIA_EXPIRY.
+# Media expiry (beachhero-media-expiry): the deploy NEVER deletes published media. Its timer is stopped (and any run in flight finished) for the deploy, the first run is forced to dry-run, and this script never writes BEACHHERO_MEDIA_EXPIRY.
 #   Turning deletion on is a separate step: media-expiry-mode.sh apply (own approval flag).
 # Keeps 3 releases. Any failure after the switch (app health, any media unit) rolls back to the previous release and exits non-zero.
 . "$(dirname "$0")/lib.sh"; need_root
@@ -18,7 +21,7 @@ HERE=$(dirname "$(readlink -f "$0")")
 # alongside). The startup gate itself is checked below, after the release's own gate has been installed.
 if [ "${BH_DRY_RUN:-0}" != 1 ]; then
   if [ -e "$BH_MARKER" ] || [ -L "$BH_MARKER" ]; then echo "FAILED: restore guard is on ($BH_MARKER): nothing deployed (restore-guard.sh status)"; exit 1; fi
-  maint_lock nogate
+  maint_lock deploy
 fi
 echo "$SUM  $ART" | sha256sum -c - || { echo "artifact checksum mismatch"; exit 1; }
 if [ "${BH_DRY_RUN:-0}" = 1 ]; then
@@ -26,7 +29,7 @@ if [ "${BH_DRY_RUN:-0}" = 1 ]; then
   grep -q "$SHA" $T/MANIFEST || { echo "DRY-RUN FAIL: MANIFEST does not name $SHA"; exit 1; }
   miss=0; for f in apps/web/package.json apps/web/scripts/db-migrate.mts apps/web/scripts/auth-schema.mts apps/web/scripts/http-timeouts.cjs apps/web/scripts/media-root-check.mts apps/web/node_modules/next/dist/bin/next apps/web/.next db/provision-roles.sql db/migrations deploy/media deploy/recovery/restore-proof.sh; do [ -e $T/$f ] || { echo "DRY-RUN FAIL: artifact lacks $f"; miss=1; }; done
   [ $miss = 0 ] || exit 1
-  echo "DRY-RUN OK: artifact $SHA is complete. A real run would: adopt the pgBackRest configuration as root:postgres 0640 -> pin (first install) -> release proof preflight -> stop the expiry timer -> install the restore proof + unit hooks -> gate-check -> migrate ($(ls $T/db/migrations | wc -l) files) -> provision-roles -> auth-schema -> switch symlink -> restart beachhero -> health + 403-without-key -> run each deploy/media unit once -> enable timers; rollback on any failure"
+  echo "DRY-RUN OK: artifact $SHA is complete. A real run would: adopt the pgBackRest configuration as root:postgres 0640 -> pin (first install) -> release proof preflight -> stop the expiry timer -> wait for and verify the expiry timer and service stopped -> release proof preflight again -> install the restore proof + unit hooks -> gate-check -> migrate ($(ls $T/db/migrations | wc -l) files) -> provision-roles -> auth-schema -> switch symlink -> restart beachhero -> health + 403-without-key -> run each deploy/media unit once -> enable timers; rollback on any failure"
   exit 0
 fi
 [ "${BH_DEPLOY_APPROVED:-}" = yes-adrian-approved ] || { echo "REFUSED: starting the app on the VPS is not approved yet (set BH_DEPLOY_APPROVED=yes-adrian-approved only after the Lead confirms Adrian's approval)"; exit 1; }
@@ -46,12 +49,25 @@ chown -R root:root $REL; chmod -R go-w $REL
 REL_PROOF=$REL/deploy/recovery/restore-proof.sh
 [ -f "$REL_PROOF" ] || { echo "FAILED: release has no deploy/recovery/restore-proof.sh (nothing stopped or switched)"; exit 1; }
 pgbr_config_adopt || { echo "FAILED: the pgBackRest configuration is not root-managed and could not be adopted (nothing stopped or switched)"; exit 1; }
-if [ ! -e "$BH_PIN" ]; then /bin/bash -p "$REL_PROOF" pin || { echo "FAILED: could not pin the database (nothing stopped or switched)"; exit 1; }; fi
+PIN_BEFORE=""
+if [ ! -e "$BH_PIN" ] && [ ! -L "$BH_PIN" ]; then /bin/bash -p "$REL_PROOF" pin || { echo "FAILED: could not pin the database (nothing stopped or switched)"; exit 1; }
+elif [ "${BH_RESUME_FIRST_INSTALL:-0}" = 1 ]; then
+  # An earlier first install stopped after the pin and before the proof was installed (lib.sh maint_lock deploy allowed only this entry point).
+  # The pin is kept byte for byte: this release's preflight below proves it describes the running primary, and the deploy then installs the
+  # proof and the hooks. Every other entry point stays refused until the proof is installed.
+  [ -f "$BH_PIN" ] && [ ! -L "$BH_PIN" ] || { echo "FAILED: $BH_PIN is not a regular file (nothing stopped or switched)"; exit 1; }
+  PIN_BEFORE=$(sha256sum <"$BH_PIN")
+  echo "resuming an interrupted first install: $BH_PIN exists but $BH_PROOF is missing; the existing pin is validated by this release's preflight and never rewritten"
+fi
 /bin/bash -p "$REL_PROOF" preflight || { echo "FAILED: the release's restore-proof preflight refused (nothing stopped or switched)"; exit 1; }
-# the expiry timer must not fire mid-deploy with the production mode; the deploy re-enables it only after the forced dry run passed
+pin_unchanged() { [ -z "$PIN_BEFORE" ] || [ "$(sha256sum <"$BH_PIN")" = "$PIN_BEFORE" ] || { echo "FAILED: $BH_PIN changed during the resumed first install (nothing switched); it must not be rewritten: compare it with the running primary (restore-guard.sh status)"; exit 1; }; }
+[ -z "$PIN_BEFORE" ] || { pin_unchanged; echo "existing pin validated by the release preflight (unchanged)"; }
+# The expiry timer must not fire mid-deploy with the production mode, and no expiry run may be in flight while the release migrates (a run of
+# the previous release between two migrations): stop the timer, let a running job finish (it is never killed half-way), verify both stopped,
+# and refuse otherwise. The deploy re-enables the timer only after the forced dry run passed.
 EXP=beachhero-media-expiry
+EXP_WAIT=${BH_EXPIRY_WAIT:-300}; [[ $EXP_WAIT =~ ^[0-9]{1,4}$ ]] || EXP_WAIT=300
 EXP_WAS_ENABLED=$(systemctl is-enabled $EXP.timer 2>/dev/null || true)
-systemctl stop $EXP.timer 2>/dev/null || true
 # The timer must never stay stopped after ANY exit of this script (failed migration, rollback, crash) unless a restore guard is ON or the code now
 # in place has no media-expiry script (e.g. rolled back to an older release); the overdue alarm depends on the timer.
 expiry_timer_back() {
@@ -62,6 +78,15 @@ expiry_timer_back() {
   systemctl is-active --quiet $EXP.timer || { systemctl enable --now $EXP.timer >/dev/null 2>&1 && echo "note: $EXP.timer re-enabled" || echo "WARNING: could not re-enable $EXP.timer: do it by hand"; }
 }
 trap expiry_timer_back EXIT
+unit_state() { systemctl is-active "$1" 2>/dev/null || true; }
+if [ "$EXP_WAS_ENABLED" != not-found ] && [ -n "$EXP_WAS_ENABLED" ]; then
+  systemctl stop $EXP.timer || { echo "FAILED: could not stop $EXP.timer: SAFE ABORT, nothing installed or switched"; exit 1; }
+fi
+for i in $(seq 1 "$EXP_WAIT"); do case $(unit_state $EXP.service) in inactive|failed|unknown|"") break;; esac; [ "$i" = 1 ] && echo "waiting up to ${EXP_WAIT}s for the media expiry run in flight to finish"; sleep 1; done
+for u in $EXP.timer $EXP.service; do
+  case $(unit_state $u) in inactive|failed|unknown|"") ;; *) echo "FAILED: $u is still $(unit_state $u) (an expiry run in flight did not finish within ${EXP_WAIT}s): SAFE ABORT, nothing installed or switched; the timer comes back on exit; rerun the same deploy once it has finished"; exit 1;; esac
+done
+echo "media-expiry: timer and service verified stopped (no run in flight)"
 PREV=$(readlink -f $BH_HOME/current 2>/dev/null || true); [ -d "$PREV" ] && [ "$PREV" != "$BH_HOME/current" ] || PREV=""   # first deploy: no previous release (a dangling link must never become a rollback target)
 
 rollback() {
@@ -84,15 +109,58 @@ rollback() {
   exit 1
 }
 
+# The last check before anything is installed on the running release, now that expiry is quiet: every startup condition except the hooks. A
+# refusal here (a condition that changed since the first preflight, e.g. the configuration owner) is a SAFE ABORT: no proof or hook was
+# written, so the running release restarts as before and its expiry timer comes back on exit.
+/bin/bash -p "$REL_PROOF" preflight || { echo "FAILED: the release's restore-proof preflight refused after the expiry stop: SAFE ABORT, nothing installed or switched; the running release and its hooks are unchanged and $EXP.timer comes back on exit; fix the cause above and rerun the same deploy"; exit 1; }
+pin_unchanged
+
 # HERO-16 restore guard, from THIS release, before anything writes the database: the proof tool (byte-identical, root-only) and the hooks of the
 # app, the sweep, draft expiry and media expiry: skipped while the marker exists, refused (ExecStartPre=+, as root) unless the startup gate
-# is open, so removing the marker by hand or starting a unit by hand does not reopen an unproven recovery.
-install -m0755 -o root -g root "$REL_PROOF" $BH_PROOF
-for u in beachhero beachhero-media-sweep beachhero-draft-expiry beachhero-media-expiry; do
-  install -d /etc/systemd/system/$u.service.d
-  printf '[Unit]\nConditionPathExists=!%s\n[Service]\nExecStartPre=+%s gate-check\n' "$BH_MARKER" "$BH_PROOF" >/etc/systemd/system/$u.service.d/restore-guard.conf
-done
-$BH_PROOF gate-check || { echo "FAILED: startup gate closed (unproven or unsupported recovery state): nothing switched"; exit 1; }
+# is open, so removing the marker by hand or starting a unit by hand does not reopen an unproven recovery. The previous proof and hooks are
+# kept aside first: if writing them fails, or the gate then refuses only because of them, they are put back (SAFE ABORT).
+GUARD_UNITS="beachhero beachhero-media-sweep beachhero-draft-expiry beachhero-media-expiry"
+GB=$(mktemp -d /run/beachhero-guard-before.XXXXXX)
+[ ! -e "$BH_PROOF" ] || cp -p "$BH_PROOF" "$GB/proof"
+for u in $GUARD_UNITS; do [ ! -e /etc/systemd/system/$u.service.d/restore-guard.conf ] || cp -p /etc/systemd/system/$u.service.d/restore-guard.conf "$GB/$u.conf"; done
+guard_put_back() {
+  local u ok=1
+  if [ -e "$GB/proof" ]; then cp -p "$GB/proof" "$BH_PROOF" || ok=0; else rm -f "$BH_PROOF" || ok=0; fi
+  for u in $GUARD_UNITS; do
+    if [ -e "$GB/$u.conf" ]; then cp -p "$GB/$u.conf" /etc/systemd/system/$u.service.d/restore-guard.conf || ok=0
+    else rm -f /etc/systemd/system/$u.service.d/restore-guard.conf || ok=0; fi
+  done
+  systemctl daemon-reload || ok=0
+  [ $ok = 1 ] && echo "the previous restore proof and hooks were put back (the running release restarts as before)" || echo "WARNING: could not put the previous restore proof and hooks back (kept in $GB): restore them by hand before restarting the app"
+}
+guard_install() {
+  install -m0755 -o root -g root "$REL_PROOF" $BH_PROOF || return 1
+  for u in $GUARD_UNITS; do
+    install -d /etc/systemd/system/$u.service.d || return 1
+    printf '[Unit]\nConditionPathExists=!%s\n[Service]\nExecStartPre=+%s gate-check\n' "$BH_MARKER" "$BH_PROOF" >/etc/systemd/system/$u.service.d/restore-guard.conf || return 1
+  done
+  systemctl daemon-reload
+}
+guard_install || { guard_put_back; echo "FAILED: could not install the restore proof and hooks: SAFE ABORT, nothing switched"; exit 1; }
+if ! $BH_PROOF gate-check; then
+  if /bin/bash -p "$REL_PROOF" preflight >/dev/null 2>&1; then
+    # every condition but the hooks still holds: the refusal is about what was just written, not a recovery state
+    guard_put_back
+    echo "FAILED: startup gate refused the newly installed hooks while every other condition holds: SAFE ABORT, nothing switched; $EXP.timer comes back on exit"
+    exit 1
+  fi
+  cat <<HOLD
+HOLD: the startup gate closed for a safety reason after the restore proof and hooks were installed (GATE CLOSED above). Nothing was switched or migrated.
+  The proof and hooks of $SHA stay installed ON PURPOSE: the running app keeps serving, but it, the sweep and both expiry jobs will not (re)start
+  and $EXP.timer stays stopped while the gate is closed.
+  Do NOT reboot, restart the app or run rollback.sh. Supported recovery:
+    1. fix the cause named above (restore-guard.sh status; a pin timeline or system mismatch or a restore fence is a recovery: deploy/recovery/runbook/README.md);
+    2. check that '$BH_PROOF gate-check' says "gate open";
+    3. rerun this same 60-deploy.sh command: it validates again, migrates, switches and brings $EXP.timer back.
+HOLD
+  exit 1
+fi
+rm -rf "$GB"
 "$HERE/migrate.sh" $REL || { echo "FAILED: migrate (nothing switched)"; exit 1; }
 install -m0644 $REL/deploy/media/*.service $REL/deploy/media/*.timer /etc/systemd/system/
 # The alert unit (beachhero-alert@.service) and the OnFailure= lines in the media units come from the release itself (deploy/media/*), installed above;
