@@ -119,8 +119,11 @@ export const messages = {
   viewNamedClip: ["View footage: {label} (clip)", "Ver captura: {label} (video)"],
 
   // Accounts and emails
-  continueHeading: ["Continue with BeachHero", "Continúe con BeachHero"],
-  loginHelp: ["Enter your email and we will send you a code to sign in or create an account. One account lets you download and publish captures.", "Ingrese su correo y le enviaremos un código para iniciar sesión o crear una cuenta. Con una sola cuenta puede descargar y publicar capturas."],
+  continueHeading: ["Welcome to BeachHero", "Le damos la bienvenida a BeachHero"],
+  loginHelp: ["We’ll email you a code to sign in or create an account.", "Le enviaremos un código por correo para iniciar sesión o crear una cuenta."],
+  continueWithGoogle: ["Continue with Google", "Continuar con Google"],
+  googleSignInPreview: ["Preview only. Use email to continue.", "Solo vista previa. Use su correo para continuar."],
+  signInOr: ["or", "o"],
   expiredLink: ["This link has expired or was already used. Request a new code.", "Este enlace venció o ya se usó. Solicite un código nuevo."],
   linkOtherBrowser: ["This button works only in the browser where you asked for the code, for 5 minutes.", "Este botón solo funciona en el navegador donde solicitó el código, durante 5 minutos."],
   linkOtherBrowserBack: ["Asked on another device or browser? Go back to that page and type the 8-character code from the email there.", "¿Lo solicitó en otro dispositivo o navegador? Vuelva a esa página y escriba ahí el código de 8 caracteres del correo."],

@@ -8,6 +8,7 @@ import {
 import { CodeEntry } from "../code-entry";
 import { LoadAlert } from "./load-alert";
 import styles from "../auth-forms.module.css";
+import loginStyles from "./login.module.css";
 
 const ADDRESS_KEY = "bh-code-address";
 const noSubscription = () => () => {};
@@ -35,8 +36,9 @@ const keptEmail = (raw: string) => (raw ? (JSON.parse(raw) as { email: string })
  * it comes from the code cookie alone (never from the address or from whether a code exists), so the page looks
  * the same for every address and a reload brings the person back to typing the code.
  */
-export function LoginForms({ next, awaitingCode, waitSeconds, refused }: {
+export function LoginForms({ next, awaitingCode, waitSeconds, refused, showGooglePreview }: {
   next: string; awaitingCode: boolean; waitSeconds: number;
+  showGooglePreview: boolean;
   /** Why an emailed button sent the person here: opened in another browser (or too late), or a used or expired code. */
   refused?: "browser" | "link";
 }) {
@@ -117,6 +119,17 @@ export function LoginForms({ next, awaitingCode, waitSeconds, refused }: {
           </LoadAlert>
         ) : <LoadAlert><p>{t("expiredLink")}</p></LoadAlert>
       ) : null}
+      {showGooglePreview && !inCode ? (
+        <div className={loginStyles.providers}>
+          <button type="button" className={loginStyles.googlePreview} disabled aria-describedby="google-preview-status">
+            {/* eslint-disable-next-line @next/next/no-img-element -- Google's approved mark at its fixed button size */}
+            <img src="/coastal/google-sign-in.png" width={18} height={18} alt="" />
+            {t("continueWithGoogle")}
+          </button>
+          <p id="google-preview-status" className="muted">{t("googleSignInPreview")}</p>
+          <div className={loginStyles.divider}><span>{t("signInOr")}</span></div>
+        </div>
+      ) : null}
       {inCode ? (
         <CodeEntry verify={verifyCodeAction} resend={resendCodeAction} next={asked.next ?? next} email={email || kept || undefined}
           focusOnOpen={!(refused && asked.step !== "code")}
@@ -137,14 +150,15 @@ export function LoginForms({ next, awaitingCode, waitSeconds, refused }: {
           <label>
             {t("email")}
             <input ref={emailField} type="email" name="email" autoComplete="email" maxLength={254} required value={email}
-              onChange={(event) => setEmail(event.target.value)} aria-invalid={codeError ? true : undefined} />
+              onChange={(event) => setEmail(event.target.value)} aria-invalid={codeError ? true : undefined}
+              aria-describedby={codeError ? "email-signin-error" : undefined} />
           </label>
-          {codeError ? <p key={asked.at} className="error" role="alert" ref={answer} tabIndex={-1}>{t(codeError)}</p> : null}
+          {codeError ? <p key={asked.at} id="email-signin-error" className="error" role="alert" ref={answer} tabIndex={-1}>{t(codeError)}</p> : null}
           <button type="submit" disabled={asking}>{asking ? t("sending") : t("continueWithEmail")}</button>
         </form>
       )}
 
-      <details className={styles.passwordOption}>
+      <details className={`${styles.passwordOption} ${loginStyles.passwordOption}`}>
         <summary>{t("usePassword")}</summary>
         <p className="muted">{t("passwordHelp")}</p>
         <form className={`stack ${styles.form}`} action={signInWithPassword} onSubmit={() => setLast("password")}
