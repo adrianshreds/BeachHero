@@ -18,6 +18,7 @@ import { formatDate } from "@/lib/beaches";
 import { mediaUrlError } from "@/lib/media/errors";
 import { expiryDay, formatExpiryDate } from "@/lib/media/expiry";
 import { MAX_CAPTION, REPORT_REASONS, isUuid } from "@/lib/media/rules";
+import styles from "./page.module.css";
 
 type Props = {
   params: Promise<{ id: string }>;
@@ -157,6 +158,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
         </div>
         <div className="coastal-columns">
           <section className="coastal-detail" aria-labelledby="footage-title">
+            <Link className={styles.phoneBack} href={gallery}><span aria-hidden="true">←</span>{t("backToResults")}</Link>
             {preview}
             <div>
               <h2 id="footage-title">{title}</h2>
@@ -171,7 +173,7 @@ export default async function MediaPage({ params, searchParams }: Props) {
               {t("downloadSignIn")}
             </Link>
             {until && item.status === "published" ? <p className="muted">{messageParts(t("keepGuest"), { date: until })}</p> : null}
-            <Link className="button secondary coastal-button" href={gallery}>{t("backToResults")}</Link>
+            <Link className={`button secondary coastal-button ${styles.wideBack}`} href={gallery}>{t("backToResults")}</Link>
             <section className="panel coastal-help coastal-report" aria-labelledby="guest-report-heading">
               <h2 id="guest-report-heading">{t("report")}</h2>
               {reportMsg ? (
