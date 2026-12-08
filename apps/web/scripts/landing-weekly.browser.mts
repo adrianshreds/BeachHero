@@ -1301,6 +1301,10 @@ test("map-world: right after a card's Play, a finger scroll and a tap reach Show
 // luck, no sleep). Then a finger scroll and a tap on "Use my location": no source and no clip request after the
 // touch, the tap does its job, Map stays selected and no player opens. With the player already loaded before the
 // touch, the tap closes it without reopening and only its own earlier request exists. Both languages and motions.
+// The same gap on the late fallback (review of f3a07a8): with the map not drawing (slow Maps), the pin never comes
+// back and the 2.5 s timer queues the List and its player instead. A touch before that renders used to let both go
+// on (the view switched to List and the clip was requested ~10 ms after the touch); now it cancels them, the guest
+// stays on Map and never sees List, and the location tap then completes normally.
 test("HERO-29: a touch right after a waiting Play's pin returns cancels the queued player before it requests a clip", { timeout: 300_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const fixtures = await weeklyClipFixtures(fx);
@@ -1312,16 +1316,16 @@ test("HERO-29: a touch right after a waiting Play's pin returns cancels the queu
     en: { allow: "Allow location check", play: "Play clip", locate: "Use my location", locating: "Locating…" },
     "es-CR": { allow: "Permitir la verificación de ubicación", play: "Reproducir video", locate: "Usar mi ubicación", locating: "Buscando su ubicación…" },
   } as const;
-  type Log = { downs: { t: number; src: boolean }[]; clicks: string[]; videos: number[]; marks: { name: string; t: number }[] };
+  type Log = { downs: { t: number; src: boolean; view: string | null }[]; clicks: string[]; videos: number[]; marks: { name: string; t: number }[]; lists: number[] };
   const width = 320, height = 640;
-  for (const phase of ["queued", "loaded"] as const) for (const locale of ["en", "es-CR"] as const) for (const motion of ["reduce", "no-preference"] as const) {
+  for (const phase of ["queued", "fallback", "loaded"] as const) for (const locale of ["en", "es-CR"] as const) for (const motion of ["reduce", "no-preference"] as const) {
     const where = `${phase} player, ${locale}, ${motion === "reduce" ? "reduced" : "default"} motion, ${width}px`;
     await t.test(where, async () => {
       const context = await browser.newContext({ viewport: { width, height }, locale: "en-US", isMobile: true, hasTouch: true, reducedMotion: motion });
       try {
         if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
-        await context.addInitScript((hold: boolean) => {
-          const log: Log = { downs: [], clicks: [], videos: [], marks: [] };
+        await context.addInitScript((hold: "queued" | "fallback" | "loaded") => {
+          const log: Log = { downs: [], clicks: [], videos: [], marks: [], lists: [] };
           Object.assign(window, { __hero29: log });
           const mark = (name: string) => log.marks.push({ name, t: performance.now() });
           let armed = false, back = false, held = false;
@@ -1330,9 +1334,19 @@ test("HERO-29: a touch right after a waiting Play's pin returns cancels the queu
           // Recorded first, before the held render is let go (that listener comes after this one).
           addEventListener("pointerdown", (event) => {
             // Only touches after the Play's own click (its press came before it).
-            if (event.isTrusted && armed) log.downs.push({ t: performance.now(), src: Boolean(document.querySelector("video[src]")) });
+            if (event.isTrusted && armed) log.downs.push({ t: performance.now(), src: Boolean(document.querySelector("video[src]")),
+              view: document.querySelector(".landing-map-frame")?.getAttribute("data-view") ?? null });
           }, { capture: true, passive: true });
-          if (hold) {
+          if (hold === "fallback") {
+            // The late fallback: the pin cannot come back (the map does not draw), so the page's own 2.5 s timer
+            // switches to List and calls up the player there; React renders that in its next task, held below.
+            const timeout = window.setTimeout.bind(window);
+            window.setTimeout = ((callback: TimerHandler, ms?: number, ...args: unknown[]) => {
+              if (!armed || back || ms !== 2500 || typeof callback !== "function") return timeout(callback, ms, ...args);
+              return timeout(() => { back = true; mark("fallback"); (callback as (...a: unknown[]) => void)(...args); }, ms);
+            }) as typeof window.setTimeout;
+          }
+          if (hold === "queued") {
             // The returning pin: the page looks it up after each render while the Play waits, and calls up the
             // player once it is there and the map is still. That render runs past one scheduler slice here, so
             // React renders the new choice in its next task, the one held below.
@@ -1348,6 +1362,8 @@ test("HERO-29: a touch right after a waiting Play's pin returns cancels the queu
               }
               return found;
             };
+          }
+          if (hold !== "loaded") {
             const Native = window.MessageChannel;
             window.MessageChannel = class extends Native {
               constructor() {
@@ -1371,10 +1387,15 @@ test("HERO-29: a touch right after a waiting Play's pin returns cancels the queu
             log.clicks.push(button?.textContent?.trim() || button?.getAttribute("aria-label") || "none");
           }, { capture: true, passive: true });
           const seen = new WeakSet<Element>();
+          let listed = false;
           new MutationObserver(() => {
             for (const video of document.querySelectorAll("video[src]")) if (!seen.has(video)) { seen.add(video); log.videos.push(performance.now()); }
-          }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
-        }, phase === "queued");
+            // Every time the List is put on screen after the Play.
+            const list = armed && document.querySelector(".landing-map-frame")?.getAttribute("data-view") === "list";
+            if (list && !listed) log.lists.push(performance.now());
+            listed = list;
+          }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["src", "data-view"] });
+        }, phase);
         const page = await context.newPage();
         page.setDefaultTimeout(8_000);
         await fakeGoogle(page);
@@ -1392,10 +1413,12 @@ test("HERO-29: a touch right after a waiting Play's pin returns cancels the queu
         await settled(page);
         assert.equal(await pin(page, "dominical").count(), 0, `Dominical panned off the map, ${where}`);
         await location.mode("pending");
+        // Slow Maps: nothing draws, so the pin cannot come back before the fallback.
+        if (phase === "fallback") await page.evaluate(() => { (window as unknown as { __mapsNoDraw: boolean }).__mapsNoDraw = true; });
         const played = await page.evaluate(() => performance.now());
         await page.locator("[data-nearby='dominical']").getByRole("button", { name: said.play, exact: true }).tap();
-        if (phase === "queued") {
-          // The pin is back, the player is called up, and its render waits for the first touch.
+        if (phase !== "loaded") {
+          // The pin is back (or the fallback is due), the player is called up, and its render waits for the first touch.
           await page.waitForFunction(() => (window as unknown as { __hero29: Log }).__hero29.marks.some((m) => m.name === "hold"), undefined, { timeout: 5_000 });
         } else {
           await mini(page).waitFor({ state: "visible" });
@@ -1432,6 +1455,13 @@ test("HERO-29: a touch right after a waiting Play's pin returns cancels the queu
         assert.ok((await bar(page).textContent())?.endsWith(said.locating), `a new location check is running, ${where}`);
         await location.mode("near");
         await location.finish();
+        if (phase === "fallback") {
+          await page.evaluate(() => {
+            const data = window as unknown as { __mapsNoDraw: boolean; __fakeMap: { redraw(): void } };
+            data.__mapsNoDraw = false;
+            data.__fakeMap.redraw();
+          });
+        }
         await settled(page);
         const log = await read();
         const touched = log.downs[0]?.t;
@@ -1442,7 +1472,7 @@ test("HERO-29: a touch right after a waiting Play's pin returns cancels the queu
           surface: document.querySelector(".landing-map-frame")?.getAttribute("data-view"),
           players: document.querySelectorAll("[data-mini-player], video").length,
         }));
-        const detail = JSON.stringify({ ...state, clicks: log.clicks.slice(-3), clips: clips.length, requested, videos: log.videos, touched, played, marks: log.marks, downs: log.downs.slice(0, 2) });
+        const detail = JSON.stringify({ ...state, clicks: log.clicks.slice(-3), clips: clips.length, requested, videos: log.videos, lists: log.lists, touched, played, marks: log.marks, downs: log.downs.slice(0, 2) });
         t.diagnostic(`${where}: ${detail}`);
         assert.ok(touched !== undefined && touched > played, `the finger reached the page after the Play, ${where}`);
         assert.equal(log.clicks.at(-1), said.locate, `the tap's click reached ${said.locate}, ${where}: ${detail}`);
@@ -1451,7 +1481,9 @@ test("HERO-29: a touch right after a waiting Play's pin returns cancels the queu
         assert.equal(state.players, 0, `no player and no video, ${where}: ${detail}`);
         assert.ok(log.videos.every((at) => at < touched!), `no clip given to a video after the first touch, ${where}: ${detail}`);
         assert.ok(requested.every((at) => at < touched!) && requested.length === clips.length, `no clip request after the first touch, ${where}: ${detail}`);
-        if (phase === "queued") {
+        assert.equal(log.downs[0].view, "map", `Map was on screen at the first touch, ${where}: ${detail}`);
+        assert.deepEqual(log.lists, [], `the List never came on screen after the Play, ${where}: ${detail}`);
+        if (phase !== "loaded") {
           assert.equal(log.downs[0].src, false, `no video source at the first touch, ${where}: ${detail}`);
           assert.ok(log.marks.some((m) => m.name === "release" && m.t >= touched!), `the held render ran only after the touch, ${where}: ${detail}`);
           assert.deepEqual([log.videos.length, clips.length], [0, 0], `the queued player requested no clip, ${where}: ${detail}`);

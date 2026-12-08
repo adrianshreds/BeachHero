@@ -209,7 +209,10 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const current = useRef<Selection | null>(null);
   // A choice made but not rendered yet (`current` catches up only when it is): a press in between still drops it.
   const queued = useRef<Selection | null>(null);
-  useLayoutEffect(() => { current.current = selection; queued.current = null; }, [selection]);
+  // The beach whose waiting Play fell back to the List, while that switch and its player are queued: still the
+  // Play's own request, so a press or keyboard navigation in between cancels both.
+  const fallback = useRef<string | null>(null);
+  useLayoutEffect(() => { current.current = selection; queued.current = null; fallback.current = null; }, [selection]);
   const locationRequest = useRef(0);
   const locationPending = useRef(false);
   const watchdog = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -501,6 +504,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const clearSelection = useCallback(() => {
     selectedId.current = null;
     queued.current = null;
+    fallback.current = null;
     stopHover();
     stopLeave();
     stopFocusTimer();
@@ -684,7 +688,13 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       // The choice may still be queued (a Play whose pin just came back, say): `current` then still holds the
       // earlier selection, and the queued one must not go on to place its player and request the clip.
       const choice = queued.current ?? current.current;
-      if (waiting && choice?.id === waiting && isMini(choice)) clearSelection();
+      if (waiting && fallback.current === waiting && queued.current?.id === waiting) {
+        // A Play's fallback to the List not rendered yet gives way as the waiting Play would have: no List, no
+        // clip, the Map stays (the fallback only ever leaves the Map), and focus stays where the visitor has it.
+        focusPlayer.current = false;
+        setView("map");
+        clearSelection();
+      } else if (waiting && choice?.id === waiting && isMini(choice)) clearSelection();
       else if (scrolling) setTick((value) => value + 1);
     };
     const input = () => yieldTo(true);
@@ -1022,6 +1032,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   });
 
   function activate(id: string, source: Source, explicitPlay = false) {
+    fallback.current = null;
     if (pendingPlay.current?.id !== id) stopPendingPlay();
     stopHover();
     stopLeave();
@@ -1075,6 +1086,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       if (entry.moved) return;
       setView("list");
       activate(id, "list", true);
+      fallback.current = id;
       focusPlayer.current = focusStayed(entry.from);
     }, 2500);
     pendingPlay.current = entry;
