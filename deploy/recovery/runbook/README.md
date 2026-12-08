@@ -193,7 +193,34 @@ ever used, keep the site offline and treat it as a manual decision for Adrian.
 - **A failed migration after the hooks are installed** stops with `FAILED: migrate (nothing switched)`: the running release keeps
   serving and the new proof and hooks stay installed. When the running release carries the same proof (a paired fallback), the
   pair holds and the supported recovery is to fix the cause and rerun the same deploy (migrations continue from the ledger,
-  one file per transaction). When it predates HERO-16, the pair is broken until a HERO-16 release is deployed.
+  one file per transaction). When it predates HERO-16, the deploy says so (`WARNING: … does not carry the installed restore
+  proof`) and the pair stays broken until a paired release is in place (first install, below).
+
+## First install: failure and recovery contract
+
+The live host today runs the pre-HERO-16 code with every migration of that code applied, no pin and no restore proof. The
+first HERO-16 deploy is the only one that pins. **F2** below is the paired fallback for this host: the live base commit with
+this release's `deploy/recovery` (byte-identical `restore-proof.sh`), built as an artifact. Its migrations are all already
+applied, so deploying it changes no schema, and once it is in place the candidate's own fallback and `rollback.sh` target are
+paired. Rule throughout: while recovery is not proven possible on the release in place, every recovery entry point refuses
+before it stops anything (fail closed); the site keeps serving.
+
+| Where the first install stops | What is in place | What refuses | Supported return |
+|---|---|---|---|
+| (a) before the pin (repository unreadable, preflight, layout) | nothing changed: no pin, no proof | nothing to refuse | fix the cause, rerun |
+| (b) after the pin, before the proof and hooks (expiry stop, in-flight run, second preflight) | pin (root 0600), old hooks, old release serving, timer given back | `rollback.sh`, `restore-guard.sh`, `migrate.sh`, `media-expiry-mode.sh apply`: "recovery-pin exists but … is missing" | rerun the candidate deploy, or deploy F2: either resumes with the existing pin (validated, never rewritten) |
+| (c) hooks installed, gate closed for a safety reason | HOLD: candidate proof and hooks, old release serving, expiry hold | guarded units, `migrate.sh`, `apply` | the HOLD recovery above, then rerun |
+| (d) a migration fails (partial: the files before it recorded) | old release serving on a schema ahead of it (additive), candidate proof and hooks: **pair broken** | `check-candidate`, `rollback.sh` to the old release, `restore-guard.sh on` (nothing stopped) | fix and rerun the candidate deploy (applies only the rest), or deploy F2 (applies nothing) |
+| (e) after the switch, the candidate is not verified | automatic fallback to the old release, verified under the contract, `WARNING … predates HERO-16`; all candidate migrations applied | as (d) | deploy F2, or `rollback.sh <candidate>` once it is usable |
+
+The pin stays byte-identical through every row and every return. Not covered by this runbook: a database restore during a first
+install (refused: no proof), and the schema compatibility of the live code with the candidate's migrations on real data, which
+the migrations are written for (`20261212120000` keeps the old `public_profile` arguments by name) and Launch's PostgreSQL
+rehearsal checks.
+
+**Safer order (proposal, not adopted): F-first.** Deploy F2 first: it takes the first pin with no app or schema change, and the
+candidate then deploys from a paired release, so rows (d) and (e) land on F2 (paired, recovery available) instead of the
+unpaired old release. Cost: one more deploy and artifact; the candidate's own deploy is unchanged.
 - **Refused deploys keep their extracted release directory** (as today); such a directory carries the same proof and appears in
   the repair list of `restore-guard.sh on`. Prefer the release named in the rollback warning.
 - **Reopen pending and a new incident.** While "reopen pending" exists, `restore-guard.sh on` may open a new session (a new
@@ -224,7 +251,11 @@ ever used, keep the site offline and treat it as a manual decision for Adrian.
   layouts, rollback to a pre-HERO-16 release and its repair, interrupted Guard On, a timer that does not come back, the
   completed-inventory rule for expiry activation (first activation and after a reopening), and an abort host: every safe
   abort before the switch (with old-release restart, hooks, timer and pin checked), the resumed first install, Launch's
-  checkpoint A as a safe abort, and the intentional HOLD with its recovery and successful rerun. `RB_SCOPE=rollback-health`: a paired fallback first, the automatic fallback healthy and unhealthy (exit 2), `rollback.sh` to an unhealthy target returning to the previous release, both unhealthy (exit 2), the success contract cases (`rc 1`-`rc 16`: a failed restart while the old process still answers, a restart that runs another release, a cut and a stalled response, failed `ln`/`mv` switches of the target and of the return, the same for the automatic fallback, a foreign process on the port, an unreadable listener list, each with bounded time, the observed state and a verified repair, plus healthy controls including an app that serves from a child process), the forward deploy under the same contract (`dp 1`-`dp 7`: another release running, cut, stalled, failed switch, foreign listener, a cut keyless 403, healthy control), and a failed migration after the hooks with the rerun. The expiry hold: durable at
+  checkpoint A as a safe abort, and the intentional HOLD with its recovery and successful rerun. `RB_SCOPE=rollback-health`: a paired fallback first, the automatic fallback healthy and unhealthy (exit 2), `rollback.sh` to an unhealthy target returning to the previous release, both unhealthy (exit 2), the success contract cases (`rc 1`-`rc 16`: a failed restart while the old process still answers, a restart that runs another release, a cut and a stalled response, failed `ln`/`mv` switches of the target and of the return, the same for the automatic fallback, a foreign process on the port, an unreadable listener list, each with bounded time, the observed state and a verified repair, plus healthy controls including an app that serves from a child process), the forward deploy under the same contract (`dp 1`-`dp 7`: another release running, cut, stalled, failed switch, foreign listener, a cut keyless 403, healthy control), and a failed migration after the hooks with the rerun. `RB_SCOPE=first-install`: the first-install table above
+  on fresh hosts as live today (the migrate stub keeps a ledger seeded with F2's migrations): rows (a), (b), (d) with migration 2
+  of 3 failing, (e), each with its refusals and a verified return to F2 (migrate runs and applies nothing, pin byte-identical)
+  followed by the completed candidate deploy, and the F-first order; F2 is synthetic unless `FI_F2_ART=<artifact>
+  FI_F2_SHA=<sha>` names the real one (its proof and migrations are checked against this tree). Row (c) is the abort host above. The expiry hold: durable at
   the HOLD (mode lowered, record, timer disabled), kept across a modeled boot and both retry paths, `apply` refused while held,
   resume refusals and a failed resume, an older record re-asserted; the supported pause during the deploy's stop and the late
   pause launched inside the give-back's own start, each on abort and on success (INCOMPLETE while a run is still in flight,

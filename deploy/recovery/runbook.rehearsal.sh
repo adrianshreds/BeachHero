@@ -72,6 +72,9 @@
 #                failed disable, and restore-guard.sh off reporting the hold (non-deleting mode) and the actual timer state separately
 # Usage (repository root, Docker running): deploy/recovery/runbook.rehearsal.sh [evidence-dir]
 #        scoped rerun of the pause matrix only: RB_SCOPE=pause-matrix deploy/recovery/runbook.rehearsal.sh [evidence-dir]
+#        release success contract and paired fallback: RB_SCOPE=rollback-health deploy/recovery/runbook.rehearsal.sh [evidence-dir]
+#        first-install failure and return to the live code: RB_SCOPE=first-install [FI_F2_ART=<F2 artifact> FI_F2_SHA=<sha>] \
+#          deploy/recovery/runbook.rehearsal.sh [evidence-dir]   (the full run covers neither scope; run all three)
 set -Eeuo pipefail
 trap 'echo "ERROR: line $LINENO: $BASH_COMMAND" >&2' ERR
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -376,6 +379,14 @@ cat >"$S/migrate.sh" <<'MG'
 . "$(dirname "$0")/lib.sh"; need_root; maint_lock
 REL=${1:?release dir}
 echo "migrate $REL" >>/var/log/rehearsal-seq.log
+# ledger model (db-migrate.mts): files in name order, each applied once and recorded; /var/lib/fakesd/migrate-fail-at names a file that
+# fails (its transaction rolls back: not recorded), which stops the run with the earlier files recorded
+L=/var/lib/fakesd/ledger; touch $L
+for f in $(ls "$REL/db/migrations" | sort); do
+  grep -qxF "$f" $L && continue
+  if [ "$(cat /var/lib/fakesd/migrate-fail-at 2>/dev/null)" = "$f" ]; then echo "migrate-fail $f" >>/var/log/rehearsal-seq.log; echo "Error: Migration ${f%.sql} failed: rehearsal fault" >&2; exit 1; fi
+  echo "$f" >>$L; echo "migrate-apply $f" >>/var/log/rehearsal-seq.log; echo "applying ${f%.sql}"
+done
 echo "migrations current, logins provisioned, auth schema installed (rehearsal stub)"
 MG
 chmod 0755 "$S"/*
@@ -1083,11 +1094,162 @@ rollback_health() {
   paired "rh 5: ... candidate current and paired" "$(cur)"
   docker rm -f "$C" >/dev/null
 }
+# ==== SCOPED FIRST INSTALL (RB_SCOPE=first-install deploy/recovery/runbook.rehearsal.sh [evidence-dir]) ====
+# The live host as Launch confirmed it: the pre-HERO-16 app serving, every migration of its code applied (the ledger model of the migrate
+# stub is seeded with the fallback's db/migrations), no recovery pin, no restore proof. Each case runs on a fresh disposable host and ends with
+# a verified return to the live code: F2, the live base with this candidate's deploy/recovery (same restore-proof bytes), deployed with this
+# 60-deploy.sh. F2 is synthetic by default (this tree's migrations minus the candidate's own, this tree's proof); FI_F2_ART=<artifact .tar.gz>
+# FI_F2_SHA=<sha> rehearses the real F2 artifact instead (its MANIFEST must name the sha; its proof must be this tree's, its migrations a
+# subset of this tree's). Cases: (a) refusal before the pin; (b) interrupted after the pin, before the proof (expiry stop fails); (d) migrate
+# fails part way after the proof and hooks are installed (candidate migration 2 of 3); (e) the candidate is unhealthy after the switch
+# (automatic fallback to the old unpaired release); (f) F-first order. The gate-closed HOLD after the hooks (c) is the abort host of the full run.
+first_install() {
+  local FI_NEW="20261212100000_profile_activity.sql 20261212110000_profile_pins.sql 20261212120000_profile_release_fixes.sql"
+  local CAND=hero16cccccccc3 F2=${FI_F2_SHA:-fallbackf2000002} OLDREL=/opt/beachhero/releases/4070f4f-20261101T000000 PIN0 m
+  for m in $FI_NEW; do [ -f "$ROOT/db/migrations/$m" ] || { bad "fi: this tree lacks the candidate migration $m"; return 0; }; done
+  # candidate: this tree's real migration file names; F2 (synthetic): the same set minus the candidate's own
+  mkart $CAND; rm -f "$W/art-$CAND/db/migrations/"*; cp "$ROOT"/db/migrations/*.sql "$W/art-$CAND/db/migrations/"
+  tar -czf "$W/$CAND.tar.gz" -C "$W/art-$CAND" .; sha256sum "$W/$CAND.tar.gz" | cut -d' ' -f1 >"$W/$CAND.sum"
+  if [ -n "${FI_F2_ART:-}" ]; then
+    [ -n "${FI_F2_SHA:-}" ] || { bad "fi: FI_F2_ART needs FI_F2_SHA"; return 0; }
+    cp "$FI_F2_ART" "$W/$F2.tar.gz"; sha256sum "$W/$F2.tar.gz" | cut -d' ' -f1 >"$W/$F2.sum"
+    mkdir -p "$W/art-$F2"; tar -xzf "$W/$F2.tar.gz" -C "$W/art-$F2" ./MANIFEST ./deploy/recovery/restore-proof.sh ./db/migrations 2>/dev/null \
+      || tar -xzf "$W/$F2.tar.gz" -C "$W/art-$F2" MANIFEST deploy/recovery/restore-proof.sh db/migrations
+    echo "fi: REAL F2 artifact $FI_F2_ART ($(cat "$W/$F2.sum"))"
+  else
+    mkart $F2; rm -f "$W/art-$F2/db/migrations/"*; cp "$ROOT"/db/migrations/*.sql "$W/art-$F2/db/migrations/"
+    for m in $FI_NEW; do rm -f "$W/art-$F2/db/migrations/$m"; done
+    tar -czf "$W/$F2.tar.gz" -C "$W/art-$F2" .; sha256sum "$W/$F2.tar.gz" | cut -d' ' -f1 >"$W/$F2.sum"
+  fi
+  check "fi: F2 MANIFEST names $F2" grep -q "$F2" "$W/art-$F2/MANIFEST"
+  check "fi: F2 carries this tree's restore-proof.sh byte for byte (the pair holds across F2 and the candidate)" cmp -s "$W/art-$F2/deploy/recovery/restore-proof.sh" "$PROOF"
+  check "fi: F2's migrations are this tree's minus exactly the candidate's three ($(ls "$W/art-$F2/db/migrations" | wc -l) files)" bash -c "
+    diff <(ls '$W/art-$F2/db/migrations') <(ls '$ROOT/db/migrations' | grep -vxF -e ${FI_NEW// / -e }) >/dev/null \
+    && for f in \$(ls '$W/art-$F2/db/migrations'); do cmp -s '$W/art-$F2/db/migrations/'\$f '$ROOT/db/migrations/'\$f || exit 1; done"
+
+  fdep() { docker exec -i -e BH_DEPLOY_APPROVED=yes-adrian-approved -e BH_MEDIA_EXPIRY_APPLY_APPROVED=yes-adrian-approved -e BH_HEALTH_TRIES=2 -e BH_HEALTH_TIMEOUT=3 "$C" timeout 300 /root/runbook/60-deploy.sh "/root/art/$1.tar.gz" "$(cat "$W/$1.sum")" "$1"; }
+  fcur() { hsh 'readlink -f /opt/beachhero/current'; }
+  pinsha() { hsh 'sha256sum </etc/beachhero/recovery-pin 2>/dev/null' || true; }
+  ledger() { hsh 'cat /var/lib/fakesd/ledger 2>/dev/null | tr "\n" " "' || true; }
+  napplied() { hsh 'wc -l </var/lib/fakesd/ledger'; }
+  fi_host() {   # name: a fresh host as live today, ledger = F2's migrations
+    mkhost "$1"; docker cp "$W/$CAND.tar.gz" "$C:/root/art/$CAND.tar.gz"; docker cp "$W/$F2.tar.gz" "$C:/root/art/$F2.tar.gz"
+    expect_ok "fi $1: LIVE 50-backup.sh layout" "status: ok" on_host /root/live/50-backup.sh
+    old_release
+    ls "$W/art-$F2/db/migrations" | docker exec -i "$C" sh -c 'cat >/var/lib/fakesd/ledger'
+    check "fi $1: live as Launch confirmed: old release serving, $(napplied) migrations applied, no pin, no proof" bash -c "
+      [ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $OLDREL ] && docker exec $C systemctl is-active --quiet beachhero \
+      && ! docker exec $C test -e /etc/beachhero/recovery-pin && ! docker exec $C test -e /usr/local/sbin/beachhero-restore-proof"
+    L0=$(napplied)
+  }
+  paired_on() {   # label, release dir
+    check "$1" bash -c "[ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $2 ] && docker exec $C cmp -s /usr/local/sbin/beachhero-restore-proof $2/deploy/recovery/restore-proof.sh \
+      && docker exec $C /usr/local/sbin/beachhero-restore-proof check-candidate | grep -q 'candidate paired' && docker exec $C systemctl is-active --quiet beachhero \
+      && p=\$(docker exec $C systemctl show -p MainPID --value beachhero) && [ \"\$(docker exec $C readlink -f /proc/\$p/cwd | sed 's|/apps/web\$||')\" = $2 ]"
+  }
+  unpaired_refusals() {   # label prefix: the old release serves with the candidate's proof installed: every recovery entry point refuses, nothing stopped
+    expect_refused "$1: check-candidate refuses (the release in place does not carry the installed proof)" "not paired with the release in place" on_host /usr/local/sbin/beachhero-restore-proof check-candidate
+    expect_refused "$1: rollback.sh to the old release refuses" "does not carry the installed restore proof" rb rollback.sh 4070f4f-20261101T000000
+    expect_refused "$1: restore-guard.sh on refuses before stopping anything" "restore guard NOT turned on" rb restore-guard.sh on
+    check "$1: ... no marker, app still active" bash -c "! docker exec $C test -e /var/lib/beachhero/RESTORE-IN-PROGRESS && docker exec $C systemctl is-active --quiet beachhero"
+  }
+  to_f2() {   # label: the supported return to the live code (F2), then the candidate deploy completes
+    local t=$1 l1
+    seqmark "$t F2"
+    expect_ok "$t: RETURN to the live base: deploy F2" "deployed and healthy: $F2" fdep $F2
+    RELF2=$(hsh "ls -1d /opt/beachhero/releases/$F2-* | tail -1")
+    paired_on "$t: ... F2 current, running, paired with the installed proof" "$RELF2"
+    l1=$(hsh "awk 'f && /^migrate-apply /{n++} f && /^migrate \\//{m++} index(\$0, \"--- $t F2\"){f=1} END{print n+0, m+0}' /var/log/rehearsal-seq.log")
+    [ "$l1" = "0 1" ] && ok "$t: ... F2's migrate ran once and applied nothing (every F2 migration was already applied)" || bad "$t: F2 applied $l1 migrations"
+    [ "$(pinsha)" = "$PIN0" ] && ok "$t: ... pin byte-identical" || bad "$t: pin changed"
+  }
+
+  echo "== fi a: refusal before the pin"
+  fi_host FIA
+  hsh 'touch /var/lib/fakesd/pgbr-down'
+  expect_refused "fi a: the first-install pin cannot read the repository" "could not pin the database \(nothing stopped or switched\)" fdep $CAND
+  hsh 'rm -f /var/lib/fakesd/pgbr-down'
+  check "fi a: ... no pin, no proof, old release serving, ledger unchanged" bash -c "! docker exec $C test -e /etc/beachhero/recovery-pin && ! docker exec $C test -e /usr/local/sbin/beachhero-restore-proof \
+    && [ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $OLDREL ] && docker exec $C systemctl is-active --quiet beachhero && [ \"\$(docker exec $C sh -c 'wc -l </var/lib/fakesd/ledger')\" = $L0 ]"
+  docker rm -f "$C" >/dev/null
+
+  echo "== fi b: interrupted after the pin, before the proof (the expiry timer stop fails)"
+  fi_host FIB
+  fault stop beachhero-media-expiry.timer
+  expect_refused "fi b: first install, expiry stop fails after the pin" "SAFE ABORT, nothing installed or switched" fdep $CAND
+  grep -q "PINNED: system" <<<"$LAST_OUT" && ok "fi b: ... the pin was written first" || bad "fi b: no pin line"
+  PIN0=$(pinsha)
+  local INT="recovery-pin exists but /usr/local/sbin/beachhero-restore-proof is missing"
+  expect_refused "fi b: rollback.sh refuses (interrupted first install)" "$INT" rb rollback.sh 4070f4f-20261101T000000
+  expect_refused "fi b: restore-guard.sh on refuses" "$INT" rb restore-guard.sh on
+  expect_refused "fi b: migrate.sh refuses" "$INT" rb migrate.sh "$OLDREL"
+  expect_refused "fi b: media-expiry-mode.sh apply refuses" "$INT" approved rb media-expiry-mode.sh apply
+  check "fi b: ... old release serving, nothing migrated, pin unchanged" bash -c "[ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $OLDREL ] && docker exec $C systemctl is-active --quiet beachhero && [ \"\$(docker exec $C sh -c 'wc -l </var/lib/fakesd/ledger')\" = $L0 ] && [ \"\$(docker exec $C sh -c 'sha256sum </etc/beachhero/recovery-pin')\" = '$PIN0' ]"
+  to_f2 "fi b"
+  grep -q "resuming an interrupted first install" <<<"$LAST_OUT" && grep -q "existing pin validated by the release preflight (unchanged)" <<<"$LAST_OUT" && ok "fi b: ... F2 resumed the interrupted first install with the existing pin" || bad "fi b: no resume line"
+  expect_ok "fi b: then the candidate deploy completes" "deployed and healthy: $CAND" fdep $CAND
+  paired_on "fi b: ... candidate current, running, paired" "$(fcur)"
+  [ "$(napplied)" = $((L0 + 3)) ] && [ "$(pinsha)" = "$PIN0" ] && ok "fi b: ... the candidate's 3 migrations applied once, pin byte-identical" || bad "fi b: ledger $(napplied) pin $(pinsha)"
+  docker rm -f "$C" >/dev/null
+
+  echo "== fi d: migrate fails part way after the proof and hooks are installed (candidate migration 2 of 3)"
+  fi_host FID
+  hsh 'echo 20261212110000_profile_pins.sql >/var/lib/fakesd/migrate-fail-at'
+  expect_refused "fi d: first install, migration 20261212110000 fails" "FAILED: migrate \(nothing switched\)" fdep $CAND
+  PIN0=$(pinsha); RELC=$(hsh "ls -1d /opt/beachhero/releases/$CAND-* | tail -1")
+  grep -q "WARNING: $OLDREL does not carry the installed restore proof" <<<"$LAST_OUT" && grep -q "deploy the paired fallback" <<<"$LAST_OUT" && ok "fi d: ... the failure names the broken pair and both supported returns" || bad "fi d: no pair warning: $(tail -6 <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-600)"
+  hsh 'grep -qx 20261212100000_profile_activity.sql /var/lib/fakesd/ledger && ! grep -q 20261212110000 /var/lib/fakesd/ledger && ! grep -q 20261212120000 /var/lib/fakesd/ledger' \
+    && ok "fi d: ... partial migration: 20261212100000 applied, 20261212110000 rolled back with its transaction, 20261212120000 not run" || bad "fi d: ledger $(ledger)"
+  check "fi d: ... old release current and serving, the candidate's proof and hooks installed, pin present" bash -c "[ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $OLDREL ] && docker exec $C systemctl is-active --quiet beachhero \
+    && docker exec $C cmp -s /usr/local/sbin/beachhero-restore-proof $RELC/deploy/recovery/restore-proof.sh && docker exec $C test -e /etc/beachhero/recovery-pin"
+  unpaired_refusals "fi d"
+  hsh 'rm -f /var/lib/fakesd/migrate-fail-at'
+  to_f2 "fi d"
+  hsh 'grep -qx 20261212100000_profile_activity.sql /var/lib/fakesd/ledger' && ok "fi d: ... the applied candidate migration stays recorded (the live code runs on an additive schema ahead of it)" || bad "fi d: ledger lost 20261212100000"
+  expect_ok "fi d: then the candidate deploy completes the remaining migrations" "deployed and healthy: $CAND" fdep $CAND
+  paired_on "fi d: ... candidate current, running, paired" "$(fcur)"
+  [ "$(napplied)" = $((L0 + 3)) ] && [ "$(pinsha)" = "$PIN0" ] && ok "fi d: ... all 3 candidate migrations applied exactly once, pin byte-identical" || bad "fi d: ledger $(napplied) pin"
+  docker rm -f "$C" >/dev/null
+
+  echo "== fi e: the candidate is unhealthy after the switch (automatic fallback to the old unpaired release)"
+  fi_host FIE
+  hsh "echo '/opt/beachhero/releases/$CAND-*' >/var/lib/fakesd/fail-health-at"
+  expect_rc "fi e: first install, the candidate answers 500: fallback to the old release verified, exit 1" 1 "rolled back to $OLDREL and healthy \(restart ok, running $OLDREL, complete HTTP 200\)" fdep $CAND
+  PIN0=$(pinsha); RELC=$(hsh "ls -1d /opt/beachhero/releases/$CAND-* | tail -1")
+  grep -q "WARNING: $OLDREL predates HERO-16 (no restore proof)" <<<"$LAST_OUT" && ok "fi e: ... warns that the old release is unpaired and names the repair" || bad "fi e: no unpaired warning"
+  [ "$(napplied)" = $((L0 + 3)) ] && ok "fi e: ... the candidate's migrations were applied before the switch" || bad "fi e: ledger $(napplied)"
+  unpaired_refusals "fi e"
+  hsh 'rm -f /var/lib/fakesd/fail-health-at'
+  to_f2 "fi e"
+  expect_ok "fi e: from F2, rollback.sh to the candidate release (it carries the same proof)" "rolled back and healthy \(restart ok, running $RELC, complete HTTP 200\)" rb rollback.sh "$(basename "$RELC")"
+  expect_ok "fi e: and back to F2 by name" "rolled back and healthy \(restart ok, running $RELF2, complete HTTP 200\)" rb rollback.sh "$(basename "$RELF2")"
+  [ "$(pinsha)" = "$PIN0" ] && ok "fi e: ... pin byte-identical" || bad "fi e: pin changed"
+  docker rm -f "$C" >/dev/null
+
+  echo "== fi f: F-first order (proposal): F2 takes the first pin with no app change, then the candidate falls back onto a paired release"
+  fi_host FIF
+  seqmark "fi f F2"
+  expect_ok "fi f: first install with F2" "deployed and healthy: $F2" fdep $F2
+  RELF2=$(hsh "ls -1d /opt/beachhero/releases/$F2-* | tail -1"); PIN0=$(pinsha)
+  grep -q "PINNED: system" <<<"$LAST_OUT" && [ "$(napplied)" = "$L0" ] && ok "fi f: ... F2 pinned, applied no migration" || bad "fi f: pin/ledger $(napplied)"
+  paired_on "fi f: ... F2 current, running, paired" "$RELF2"
+  hsh "echo '/opt/beachhero/releases/$CAND-*' >/var/lib/fakesd/fail-health-at"
+  expect_rc "fi f: the candidate answers 500: fallback to F2 verified, exit 1" 1 "rolled back to $RELF2 and healthy" fdep $CAND
+  grep -q "predates HERO-16" <<<"$LAST_OUT" && bad "fi f: unpaired warning on F2" || ok "fi f: ... no unpaired warning: the fallback is paired"
+  paired_on "fi f: ... F2 current, running, paired after the fallback" "$RELF2"
+  hsh 'rm -f /var/lib/fakesd/fail-health-at'
+  expect_ok "fi f: the candidate deploy completes" "deployed and healthy: $CAND" fdep $CAND
+  paired_on "fi f: ... candidate current, running, paired" "$(fcur)"
+  expect_ok "fi f: rollback.sh F2 by name" "rolled back and healthy \(restart ok, running $RELF2, complete HTTP 200\)" rb rollback.sh "$(basename "$RELF2")"
+  [ "$(pinsha)" = "$PIN0" ] && [ "$(napplied)" = $((L0 + 3)) ] && ok "fi f: ... pin byte-identical, candidate migrations applied once" || bad "fi f: pin or ledger"
+  docker rm -f "$C" >/dev/null
+}
 case "${RB_SCOPE:-}" in
   "") ;;
   pause-matrix) pause_matrix; finish; exit $?;;
   rollback-health) rollback_health; finish; exit $?;;
-  *) echo "unknown RB_SCOPE '$RB_SCOPE' (only: pause-matrix, rollback-health)" >&2; exit 2;;
+  first-install) first_install; finish; exit $?;;
+  *) echo "unknown RB_SCOPE '$RB_SCOPE' (only: pause-matrix, rollback-health, first-install)" >&2; exit 2;;
 esac
 
 echo "== fresh host: candidate 50-backup.sh first install, first deploy, first expiry activation"

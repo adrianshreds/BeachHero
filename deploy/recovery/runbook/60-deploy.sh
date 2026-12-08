@@ -292,7 +292,19 @@ fi
 # once more right before the first database write: still verifiably stopped (nobody started a run since); otherwise the hooks go back (SAFE ABORT)
 exp_verify_stopped "SAFE ABORT before migrating, nothing switched" || { guard_put_back; exit 1; }
 rm -rf "$GB"
-"$HERE/migrate.sh" $REL || { echo "FAILED: migrate (nothing switched)"; exit 1; }
+if ! "$HERE/migrate.sh" $REL; then
+  # Nothing was switched: the running release keeps serving. db-migrate.mts commits or rolls back each file as a whole and records it, so a
+  # partial migration is the files recorded so far; a rerun continues with the rest. On a first install the running release predates
+  # HERO-16 and does not carry the proof installed above: recovery stays refused (fail closed) until a paired release is in place.
+  echo "FAILED: migrate (nothing switched)"
+  echo "  ${PREV:-no release} keeps serving; each migration file is committed or rolled back as a whole, the ones recorded stay applied and are not run again"
+  if [ -n "$PREV" ] && ! cmp -s "$PREV/deploy/recovery/restore-proof.sh" $BH_PROOF 2>/dev/null; then
+    echo "WARNING: $PREV does not carry the installed restore proof (that of $SHA): restore-guard.sh on and rollback.sh refuse until the pair is repaired. Supported returns:"
+    echo "  1. fix the cause above and rerun this same 60-deploy.sh command (it applies only the migrations not yet recorded), or"
+    echo "  2. deploy the paired fallback built from the running code (its own commit with this release's deploy/recovery) with 60-deploy.sh"
+  fi
+  exit 1
+fi
 install -m0644 $REL/deploy/media/*.service $REL/deploy/media/*.timer /etc/systemd/system/
 # The alert unit (beachhero-alert@.service) and the OnFailure= lines in the media units come from the release itself (deploy/media/*), installed above;
 # this script never writes or overwrites them and never starts the template without an instance name.
