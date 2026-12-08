@@ -9,6 +9,7 @@ import { CodeEntry } from "../code-entry";
 import { LoadAlert } from "./load-alert";
 import styles from "../auth-forms.module.css";
 import loginStyles from "./login.module.css";
+import type { LoginError } from "@/lib/auth-links";
 
 const ADDRESS_KEY = "bh-code-address";
 const noSubscription = () => () => {};
@@ -36,16 +37,16 @@ const keptEmail = (raw: string) => (raw ? (JSON.parse(raw) as { email: string })
  * it comes from the code cookie alone (never from the address or from whether a code exists), so the page looks
  * the same for every address and a reload brings the person back to typing the code.
  */
-export function LoginForms({ next, awaitingCode, waitSeconds, refused, showGooglePreview }: {
+export function LoginForms({ next, awaitingCode, waitSeconds, refused, showGoogle, googleEmail }: {
   next: string; awaitingCode: boolean; waitSeconds: number;
-  showGooglePreview: boolean;
-  /** Why an emailed button sent the person here: opened in another browser (or too late), or a used or expired code. */
-  refused?: "browser" | "link";
+  showGoogle: boolean;
+  googleEmail?: string;
+  refused?: LoginError;
 }) {
   const t = useTranslations();
   const [asked, ask, asking] = useActionState<AuthState, FormData>(emailCodeAction, {});
   const [signIn, signInWithPassword, signingIn] = useActionState<AuthState, FormData>(passwordSignInAction, {});
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(googleEmail ?? "");
   const [, startTransition] = useTransition();
   const [dismissed, setDismissed] = useState<number | null>(null);
   // Which form the last answer is about, so an error shows next to the button that caused it, and only one shows.
@@ -117,16 +118,19 @@ export function LoginForms({ next, awaitingCode, waitSeconds, refused, showGoogl
               <li>{t(inCode ? "linkOtherBrowserPending" : "linkOtherBrowserFresh")}</li>
             </ul>
           </LoadAlert>
-        ) : <LoadAlert><p>{t("expiredLink")}</p></LoadAlert>
+        ) : <LoadAlert><p>{t(refused === "google" ? "googleSignInError"
+          : refused === "google-cancelled" ? "googleSignInCancelled"
+            : refused === "google-verify-email" ? "googleVerifyEmail" : "expiredLink")}</p></LoadAlert>
       ) : null}
-      {showGooglePreview && !inCode ? (
+      {showGoogle && !inCode && !googleEmail ? (
         <div className={loginStyles.providers}>
-          <button type="button" className={loginStyles.googlePreview} disabled aria-describedby="google-preview-status">
-            {/* eslint-disable-next-line @next/next/no-img-element -- Google's approved mark at its fixed button size */}
-            <img src="/coastal/google-sign-in.png" width={18} height={18} alt="" />
-            {t("continueWithGoogle")}
-          </button>
-          <p id="google-preview-status" className="muted">{t("googleSignInPreview")}</p>
+          <form action={`/auth/google?${new URLSearchParams({ next })}`} method="post">
+            <button type="submit" className={`secondary ${loginStyles.googleButton}`}>
+              {/* eslint-disable-next-line @next/next/no-img-element -- Google's approved mark at its fixed button size */}
+              <img src="/coastal/google-sign-in.png" width={18} height={18} alt="" />
+              {t("continueWithGoogle")}
+            </button>
+          </form>
           <div className={loginStyles.divider}><span>{t("signInOr")}</span></div>
         </div>
       ) : null}

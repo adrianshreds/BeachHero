@@ -28,9 +28,12 @@ export default async function PrivacyPage() {
           <h2>{t(heading)}</h2>
           <p>{t(body, { days: DRAFT_RETENTION_DAYS, publishedDays: PUBLISHED_RETENTION_DAYS, backupDays: BACKUP_RETENTION_DAYS, email: CONTACT_EMAIL })}</p>
           {heading === "privacyServicesHeading" && (
-            <p>
-              <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">{t("privacyGoogleLink")}</a>
-            </p>
+            <>
+              <p>{t("privacyGoogleSignIn")}</p>
+              <p>
+                <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">{t("privacyGoogleLink")}</a>
+              </p>
+            </>
           )}
           {heading === "privacyContactHeading" && (
             <p>

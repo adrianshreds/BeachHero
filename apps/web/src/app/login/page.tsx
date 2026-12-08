@@ -2,12 +2,15 @@ import { pageTitle } from "@/lib/i18n/page-title";
 import { getTranslations } from "@/lib/i18n/server";
 import { redirect } from "next/navigation";
 import { getViewer } from "@/lib/auth";
-import { authReturnPath } from "@/lib/auth-links";
+import { authReturnPath, type LoginError } from "@/lib/auth-links";
 import { codeProgress } from "@/lib/better-auth/sign-in-code";
+import { googleConfig, googleCookie, readGoogleLink } from "@/lib/better-auth/google-intent";
+import { cookies } from "next/headers";
 import { LoginForms } from "./login-forms";
 import styles from "./login.module.css";
 
 type Props = { searchParams: Promise<{ next?: string; error?: string }> };
+const loginErrors: readonly LoginError[] = ["browser", "link", "google", "google-cancelled", "google-verify-email"];
 
 export default async function LoginPage({ searchParams }: Props) {
   const t = await getTranslations();
@@ -17,6 +20,10 @@ export default async function LoginPage({ searchParams }: Props) {
   if (user) redirect(next);
   // Whether to show the code step comes from this browser's own cookie, never from a code row or an address.
   const { awaiting, waitSeconds } = await codeProgress("sign-in");
+  const googleLink = params.error === "google-verify-email"
+    ? await readGoogleLink((await cookies()).get(googleCookie("link").name)?.value)
+    : null;
+  const refused = loginErrors.find((error) => error === params.error);
   return (
     <section className={styles.stage} aria-labelledby="login-heading">
       <div className={`panel ${styles.card}`}>
@@ -29,8 +36,8 @@ export default async function LoginPage({ searchParams }: Props) {
           <p className="muted">{t("loginHelp")}</p>
         </div>
         <LoginForms next={next} awaitingCode={awaiting} waitSeconds={waitSeconds}
-          showGooglePreview={process.env.BEACHHERO_DEPLOYMENT === "local"}
-          refused={params.error === "browser" || params.error === "link" ? params.error : undefined} />
+          showGoogle={!!googleConfig()} googleEmail={googleLink?.email}
+          refused={refused === "google-verify-email" && !googleLink ? "google" : refused} />
       </div>
     </section>
   );

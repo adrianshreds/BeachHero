@@ -68,10 +68,13 @@ and `startApp` runs the production build against it. Use synthetic data only.
 | `BEACHHERO_REQUEST_TIMEOUT_SECONDS` | Optional, read by `scripts/http-timeouts.cjs`: how long Node lets one request take to arrive (default 1920, 60 to 7200) |
 | `BEACHHERO_MEDIA_RESERVE_PERCENT`, `BEACHHERO_UPLOAD_SLOTS` | Optional: share of the media filesystem kept free (default 20, 5-90) and uploads at a time overall (default 3, 1-8) |
 | `BETTER_AUTH_SECRET`, `BEACHHERO_INGRESS_KEY` | Random secrets (the ingress key is 32 random bytes in hex, shared with the reverse proxy) |
+| `BEACHHERO_GOOGLE_CLIENT_ID`, `BEACHHERO_GOOGLE_CLIENT_SECRET` | Optional Google web client for sign-in. The button appears when both are set. Keep the secret in the server environment. |
 | `BEACHHERO_MAIL_MODE=smtp`, `BEACHHERO_SMTP_HOST/PORT/USER/PASS`, `BEACHHERO_MAIL_FROM` | Sign-in email |
 | `BEACHHERO_SMTP_CA_FILE` | Optional: PEM file with the CA that signed the SMTP server's certificate |
 | `BEACHHERO_MAIL_ALLOWED_RECIPIENTS` | Comma-separated exact addresses; while it is set only these addresses receive email (a staging allow-list). Public sign-up leaves it unset |
 | `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | Optional browser key for the beach map, read at request time (restrict it by HTTP referrer in Google Cloud); without it the map shows the fallback |
+
+For Google sign-in, register the exact redirect URI `APP_ORIGIN/auth/callback/google` on the Google web client. Use a separate testing client for the loopback preview. BeachHero asks for `openid email` only and keeps the Google account identifier alongside the existing BeachHero account. Google accounts using a third-party address need a BeachHero email code when first connected. Keep auth callback query strings out of proxy access logs.
 
 ## Operator tools (run on the VPS as the database owner)
 

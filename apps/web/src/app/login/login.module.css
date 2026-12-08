@@ -50,22 +50,25 @@
   gap: 8px;
 }
 
-.providers .googlePreview:disabled {
+.providers .googleButton {
+  width: 100%;
   gap: 10px;
   min-width: 0;
   border-color: var(--coastal-control);
   background: var(--coastal-paper);
-  color: var(--coastal-slate);
-  cursor: default;
+  color: var(--coastal-ink);
   overflow-wrap: anywhere;
 }
 
-.googlePreview img {
+.providers .googleButton:hover {
+  background: var(--coastal-surface);
+}
+
+.googleButton img {
   flex: none;
   object-fit: contain;
 }
 
-.providers p,
 .divider {
   color: var(--coastal-slate);
   font-size: .875rem;

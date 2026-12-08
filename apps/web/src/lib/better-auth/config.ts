@@ -10,6 +10,7 @@ import { renderLoginEmail } from "../email/login-email.ts";
 import { classifyMailFailure, createMailer, logMailFailure, mayReceive, parseMailConfig, senderFor } from "./mail.ts";
 import { CODE_TTL_SECONDS, generateCode } from "./sign-in-code-core.ts";
 import { storeCode } from "./sign-in-code-store.ts";
+import { googleSessionPlugin } from "./google-session.ts";
 
 export { isPreviewMailbox } from "./mail.ts";
 
@@ -79,6 +80,7 @@ export function buildConfig({ schemaOnly = false }: { schemaOnly?: boolean } = {
       },
     },
     plugins: [
+      googleSessionPlugin,
       magicLink({
         // The link and the code are one thing with one lifetime: the code is stored beside the link's own
         // token (sign-in-code-store.ts), so neither can outlive the other.

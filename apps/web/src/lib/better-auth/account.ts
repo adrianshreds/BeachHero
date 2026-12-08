@@ -1,11 +1,11 @@
 import "server-only";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { identityDatabaseOptions } from "../runtime-policy";
 import { betterAuthRuntime, IDENTITY_REALM, requiredEnv } from "./config";
 
 let locks: Pool | undefined;
 
-export async function withActiveMailbox<T>(email: string, work: () => Promise<T>): Promise<T | null> {
+export async function withActiveMailbox<T>(email: string, work: (db: PoolClient) => Promise<T>): Promise<T | null> {
   // Keep lock waiters separate from the SDK connections used inside the lock.
   locks ??= new Pool({
     ...identityDatabaseOptions(requiredEnv("BEACHHERO_AUTH_DB_URL")),
@@ -20,7 +20,7 @@ export async function withActiveMailbox<T>(email: string, work: () => Promise<T>
     const { rows: [{ pending }] } = await db.query<{ pending: boolean }>(
       "select beachhero_private.mailbox_deletion_pending($1) as pending", [email],
     );
-    return pending ? null : await work();
+    return pending ? null : await work(db);
   } finally {
     await db.query("rollback").then(() => db.release(), () => db.release(true));
   }

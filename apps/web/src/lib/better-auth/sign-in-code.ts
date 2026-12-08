@@ -8,6 +8,8 @@ import {
 } from "./sign-in-code-core";
 import type { CodeStore } from "./sign-in-code-store";
 import { issueSettingsProof } from "./settings-proof";
+import { linkGoogleAfterEmail } from "./google-account";
+import { googleCookie, readGoogleLink } from "./google-intent";
 
 export type CodeKind = "sign-in" | "settings";
 
@@ -99,7 +101,8 @@ export async function redeemSignIn(input: {
   let made: string | undefined;
   let outcome: Redeemed | null;
   try {
-    outcome = await withActiveMailbox(input.email, async () => {
+    const googleLink = input.subject ? null : await readGoogleLink((await cookies()).get(googleCookie("link").name)?.value);
+    outcome = await withActiveMailbox(input.email, async (db) => {
       if (input.subject) {
         const current = await auth.api.getSession({ headers: input.headers, query: { disableCookieCache: true } });
         if (current?.user.id !== input.subject || !await betterAccount(input.subject)) return null;
@@ -115,9 +118,14 @@ export async function redeemSignIn(input: {
       }
       const state = input.subject ? "ready" : await prepareEmailSignIn(result.user.id);
       if (state === "blocked" || state === "prove") return null;
+      const settingsGrant = await issueSettingsProof(result.user.id, result.token);
+      if (googleLink?.email === input.email) {
+        // The email sign-in still succeeds if a Google binding cannot be added.
+        await linkGoogleAfterEmail(db, googleLink, result.user.id).catch(() => undefined);
+      }
       return {
         userId: String(result.user.id), sessionCookies: verified.headers.getSetCookie(),
-        settingsGrant: await issueSettingsProof(result.user.id, result.token),
+        settingsGrant,
       };
     });
   } catch (error) {

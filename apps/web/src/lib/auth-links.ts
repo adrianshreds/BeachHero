@@ -25,7 +25,7 @@ export function appOrigin(): string {
 }
 
 // "link": the link is expired, used or invalid. "browser": it was opened somewhere other than the browser that asked for it.
-export type LoginError = "link" | "browser";
+export type LoginError = "link" | "browser" | "google" | "google-cancelled" | "google-verify-email";
 
 export function loginPath(next: string, error?: LoginError) {
   const params = new URLSearchParams({ next: authReturnPath(next) });

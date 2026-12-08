@@ -6,6 +6,7 @@ import { linkRefusalLine, refusalError, type LinkRefusal } from "@/lib/better-au
 import { SETTINGS_PROOF_COOKIE } from "@/lib/better-auth/settings-proof";
 import { clearedCodeCookies, codeStore, redeemSignIn } from "@/lib/better-auth/sign-in-code";
 import { takeLink } from "@/lib/better-auth/sign-in-code-store";
+import { googleCookie } from "@/lib/better-auth/google-intent";
 
 function finish(location: string) {
   return new NextResponse(null, {
@@ -56,6 +57,8 @@ export async function GET(request: Request) {
     const options = { httpOnly: true, secure: appOrigin().startsWith("https:"), sameSite: "lax" as const };
     response.cookies.set("bh-link-intent", "", { path: "/auth/callback", maxAge: 0 });
     response.cookies.set(AUTH_RETURN_COOKIE, "", { path: "/auth/callback", maxAge: 0 });
+    const googleLink = googleCookie("link");
+    if (!subject && store.has(googleLink.name)) response.cookies.set(googleLink.name, "", { ...googleLink.options, maxAge: 0 });
     response.cookies.set(SETTINGS_PROOF_COOKIE, redeemed.settingsGrant, { ...options, path: "/", maxAge: settingsGrantSeconds });
     for (const cookie of clearedCodeCookies()) response.headers.append("Set-Cookie", cookie);
     for (const cookie of redeemed.sessionCookies) response.headers.append("Set-Cookie", cookie);

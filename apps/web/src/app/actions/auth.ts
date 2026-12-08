@@ -16,6 +16,7 @@ import { authSession, currentAccount } from "@/lib/better-auth/viewer";
 import { betterAccount, withActiveMailbox } from "@/lib/better-auth/account";
 import { takeAuthBudget } from "@/lib/better-auth/throttle";
 import { SETTINGS_PROOF_COOKIE, checkSettingsProof } from "@/lib/better-auth/settings-proof";
+import { googleCookie } from "@/lib/better-auth/google-intent";
 
 // `at` marks each answer (so the same error twice is announced twice); `sent` is true when a new code was asked
 // for (whether or not one could be sent: the page says the same either way), false during the resend pause.
@@ -123,6 +124,8 @@ async function checkCode(kind: CodeKind, formData: FormData, subject?: string): 
     httpOnly: true, secure: appOrigin().startsWith("https:"), sameSite: "lax", path: "/", maxAge: settingsGrantSeconds,
   });
   await clearCode(kind);
+  const googleLink = googleCookie("link");
+  if (kind === "sign-in" && store.has(googleLink.name)) store.set(googleLink.name, "", { ...googleLink.options, maxAge: 0 });
   store.set("bh-link-intent", "", { path: "/auth/callback", maxAge: 0 });
   store.set(AUTH_RETURN_COOKIE, "", { path: "/auth/callback", maxAge: 0 });
   return "ok";
