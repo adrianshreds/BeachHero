@@ -51,12 +51,12 @@ const verificationCount = async (token: string) => Number((await stack.operator.
   "select count(*) n from better_auth.verification where identifier = $1", [core.magicLinkIdentifier(token)])).rows[0].n);
 
 /** Asks for a code the way the sign-in page does, through the real configuration, and reads the email that comes. */
-async function request(email: string, { cookieKey = randomUUID(), purpose, browser = Buffer.from(JSON.stringify([randomUUID(), email])).toString("base64url") }:
-  { cookieKey?: string; purpose?: string; browser?: string } = {}) {
+async function request(email: string, { cookieKey = randomUUID(), purpose, browser = Buffer.from(JSON.stringify([randomUUID(), email])).toString("base64url"), next }:
+  { cookieKey?: string; purpose?: string; browser?: string; next?: string } = {}) {
   const before = inbox.to(email).length;
   await config.auth.api.signInMagicLink({
     headers: new Headers(),
-    body: { email, metadata: { browser, locale: "en", cookieKey, settingsSubject: purpose } },
+    body: { email, metadata: { browser, locale: "en", cookieKey, settingsSubject: purpose, ...(next === undefined ? {} : { next }) } },
   });
   const message = await inbox.waitFor(email, before);
   const code = message.text.match(/^[A-HJKMNP-Z2-9]{8}$/m)?.[0];
@@ -319,4 +319,100 @@ test("passwords: an account is tried six times in 15 minutes and 25 times a day"
     }
   }
   assert.equal(allowed, 25, "the day's allowance for one account");
+});
+
+// HERO-22. The sign-in uses a code or button up only once it holds the mailbox lock (redeemSignIn calls `spend`
+// inside it), so a lock that stays busy past its timeout leaves both working. The lock itself, the pages and the
+// session are covered by sign-in-retry.browser.mts; here, the store's half of the bargain.
+test("HERO-22: a matched code is used up only by spend, once; a passing fault gives its try back, so four misses still leave the right code", async () => {
+  const sent = await request(`retry-${randomUUID().slice(0, 8)}@example.test`);
+  for (let miss = 0; miss < 4; miss++) {
+    assert.deepEqual(await store.tryCode(codeStore(), sent.cookieKey, wrongCode(sent.code), "sign-in"), { status: "failed" });
+  }
+  const { rows: [{ id }] } = await stack.operator.query("select id from better_auth.sign_in_code order by created_at desc limit 1");
+  const attempts = async () => (await stack.operator.query("select attempts from better_auth.sign_in_code where id = $1", [id])).rows[0]?.attempts;
+  const matched = await store.matchCode(codeStore(), sent.cookieKey, sent.code, "sign-in");
+  assert.equal(matched.status, "ok");
+  if (matched.status !== "ok") return;
+  assert.deepEqual({ token: matched.token, email: matched.email }, { token: sent.token, email: sent.email });
+  assert.equal(await attempts(), 5, "the right try was counted like any other");
+  // The sign-in stopped before `spend` (the lock was busy): nothing is used and the try is given back.
+  await matched.uncount();
+  assert.equal(await attempts(), 4, "the retry is not a miss");
+  assert.equal(await verificationCount(sent.token), 1, "Better Auth's own link is untouched");
+  assert.ok(await store.matchLink(codeStore(), sent.browser, sent.token, "sign-in"), "the button still matches");
+  // The same code again: one more right try, and this time it is used up.
+  const again = await store.matchCode(codeStore(), sent.cookieKey, sent.code, "sign-in");
+  assert.equal(again.status, "ok");
+  if (again.status !== "ok") return;
+  assert.equal(await again.spend(), true);
+  assert.equal(await again.spend(), false, "once");
+  assert.equal(await matched.spend(), false, "an earlier match cannot use it again");
+  await again.uncount();
+  assert.equal(await attempts(), undefined, "giving a try back cannot bring a used code back");
+  assert.equal(await store.takeLink(codeStore(), sent.browser, sent.token, "sign-in"), null, "its button is spent with it");
+  assert.deepEqual(await store.tryCode(codeStore(), sent.cookieKey, sent.code, "sign-in"), { status: "failed" }, "and the code");
+});
+
+test("HERO-22: one code and its button, matched in parallel by several submissions: exactly one spend wins", async () => {
+  for (let round = 0; round < 5; round++) {
+    const sent = await request(`race-${randomUUID().slice(0, 8)}@example.test`);
+    const codes = await Promise.all(Array.from({ length: 3 }, () => store.matchCode(codeStore(), sent.cookieKey, sent.code, "sign-in")));
+    const links = await Promise.all(Array.from({ length: 3 }, () => store.matchLink(codeStore(), sent.browser, sent.token, "sign-in")));
+    const spends = [...codes.map((match) => (match.status === "ok" ? match.spend() : Promise.resolve(false))),
+      ...links.map((match) => match?.spend() ?? Promise.resolve(false))];
+    assert.equal((await Promise.all(spends)).filter(Boolean).length, 1, `round ${round}`);
+  }
+});
+
+test("HERO-22: a match made in time cannot be spent once the code has expired", async () => {
+  const sent = await request(`late-${randomUUID().slice(0, 8)}@example.test`);
+  const matched = await store.matchLink(codeStore(), sent.browser, sent.token, "sign-in");
+  assert.ok(matched);
+  await stack.operator.query("update better_auth.sign_in_code set expires_at = now() - interval '1 second' where expires_at > now() - interval '1 second' and id = (select id from better_auth.sign_in_code order by created_at desc limit 1)");
+  assert.equal(await matched.spend(), false);
+});
+
+test("HERO-22: each request seals its own destination; a failed resend gives back the first request's, a sent resend replaces it", async () => {
+  const unreachable = await new Promise<number>((resolve) => {
+    import("node:net").then(({ createServer }) => {
+      const server = createServer().listen(0, "127.0.0.1", () => {
+        const { port } = server.address() as { port: number };
+        server.close(() => resolve(port));
+      });
+    });
+  });
+  const keep = process.env.BEACHHERO_TEST_SMTP_PORT;
+  process.env.BEACHHERO_TEST_SMTP_PORT = String(unreachable);
+  const { buildConfig } = await import("../src/lib/better-auth/config.ts");
+  const broken = buildConfig();
+  process.env.BEACHHERO_TEST_SMTP_PORT = keep;
+  try {
+    const email = `dest-${randomUUID().slice(0, 8)}@example.test`;
+    const first = await request(email, { next: "/upload" });
+    assert.equal((await store.matchLink(codeStore(), first.browser, first.token, "sign-in"))?.next, "/upload");
+    // Another tab of the same browser asks for Settings and that email fails: the first email keeps its destination,
+    // for the button and for the code (whose try is given back here, as the sign-in does after a passing fault).
+    await assert.rejects(broken.auth.api.signInMagicLink({
+      headers: new Headers(), body: { email, metadata: { browser: first.browser, locale: "en", cookieKey: first.cookieKey, next: "/settings" } },
+    }));
+    assert.equal((await store.matchLink(codeStore(), first.browser, first.token, "sign-in"))?.next, "/upload", "the button");
+    const code = await store.matchCode(codeStore(), first.cookieKey, first.code, "sign-in");
+    assert.equal(code.status === "ok" ? code.next : null, "/upload", "the code");
+    if (code.status === "ok") await code.uncount();
+    // A resend that is sent replaces the code, its button and its destination.
+    const second = await request(email, { cookieKey: first.cookieKey, browser: first.browser, next: "/settings" });
+    assert.equal(await store.matchLink(codeStore(), first.browser, first.token, "sign-in"), null, "the first button is gone");
+    assert.equal((await store.matchLink(codeStore(), second.browser, second.token, "sign-in"))?.next, "/settings");
+    // No destination in the request (or one too long to keep): none is sealed, and the callback uses the return cookie.
+    const plain = await request(`dest-none-${randomUUID().slice(0, 8)}@example.test`);
+    assert.equal(Object.hasOwn((await store.matchLink(codeStore(), plain.browser, plain.token, "sign-in"))!, "next"), false);
+    const long = await request(`dest-long-${randomUUID().slice(0, 8)}@example.test`, { next: `/upload?${"x".repeat(2100)}` });
+    assert.equal(Object.hasOwn((await store.matchLink(codeStore(), long.browser, long.token, "sign-in"))!, "next"), false);
+    // The row still holds nothing readable: the destination is sealed with the token.
+    const { rows } = await stack.operator.query("select * from better_auth.sign_in_code");
+    assert.equal(JSON.stringify(rows).includes("/settings"), false);
+  } finally {
+    await broken.pool.end();
+  }
 });

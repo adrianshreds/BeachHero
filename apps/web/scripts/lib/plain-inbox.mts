@@ -7,6 +7,8 @@ import { parseMessage, type Received } from "./synthetic-smtp.mts";
 export type Inbox = {
   port: number;
   messages: Received[];
+  /** Addresses (lower case) this inbox turns away at RCPT with a 550, the way a failing mail server would. */
+  refuse: Set<string>;
   /** Every message addressed to this exact address, oldest first. */
   to(email: string): Received[];
   /** The next message to `email` after the first `skip` ones. Polls up to ten seconds. */
@@ -16,6 +18,7 @@ export type Inbox = {
 
 export async function startPlainInbox(): Promise<Inbox> {
   const messages: Received[] = [];
+  const refuse = new Set<string>();
   const sockets = new Set<Socket>();
   const server: Server = createServer((socket) => {
     sockets.add(socket);
@@ -42,7 +45,13 @@ export async function startPlainInbox(): Promise<Inbox> {
         switch (command.toUpperCase()) {
           case "EHLO": case "HELO": say("250-inbox"); say("250 8BITMIME"); break;
           case "MAIL": from = /<([^>]*)>/.exec(rest.join(" "))?.[1] ?? ""; to = []; say("250 ok"); break;
-          case "RCPT": to.push(/<([^>]*)>/.exec(rest.join(" "))?.[1] ?? ""); say("250 ok"); break;
+          case "RCPT": {
+            const address = /<([^>]*)>/.exec(rest.join(" "))?.[1] ?? "";
+            if (refuse.has(address.toLowerCase())) { say("550 mailbox unavailable"); break; }
+            to.push(address);
+            say("250 ok");
+            break;
+          }
           case "DATA": data = []; say("354 go ahead"); break;
           case "RSET": case "NOOP": say("250 ok"); break;
           case "QUIT": say("221 bye"); socket.end(); break;
@@ -55,7 +64,7 @@ export async function startPlainInbox(): Promise<Inbox> {
   const port = (server.address() as { port: number }).port;
   const forAddress = (email: string) => messages.filter((message) => message.to.some((to) => to.toLowerCase() === email.toLowerCase()));
   return {
-    port, messages,
+    port, messages, refuse,
     to: forAddress,
     async waitFor(email, skip = 0) {
       for (let attempt = 0; attempt < 40; attempt++) {

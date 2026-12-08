@@ -78,10 +78,18 @@ export async function discardSession(token: string | undefined, provisional = to
 }
 
 export type Redeemed = { userId: string; sessionCookies: string[]; settingsGrant: string };
+/**
+ * "busy": a passing fault (the mailbox lock stayed busy past its timeout, or its connection could not be made)
+ * stopped the sign-in BEFORE the credential was used, so the same code or button can be tried again. "refused":
+ * the credential is spent or not accepted, as before.
+ */
+export type Redemption = ({ status: "ok" } & Redeemed) | { status: "refused" } | { status: "busy" };
 
 /**
- * The one way a sign-in link or a typed code becomes a session. The caller has already used up the code row (so
- * it works once) and passes what the row held. Everything that can refuse refuses here, the same for both:
+ * The one way a sign-in link or a typed code becomes a session. The caller has matched the code or button to this
+ * browser's live row and passes what the row held, with `spend`, which uses it up. `spend` runs only once the mailbox
+ * lock is held, so it works once (one caller deletes the row) and a fault before that leaves it usable. Everything
+ * that can refuse refuses here, the same for both:
  *  - the token must belong to the sealed address, and the mailbox must be active (not being deleted);
  *  - there are no native accounts to link: only a ready account signs in;
  *  - for settings (`subject` set): the person who signs in must be that subject AND must be the one signed in
@@ -90,16 +98,21 @@ export type Redeemed = { userId: string; sessionCookies: string[]; settingsGrant
  * proving the mailbox by email counts as the settings re-verification, so one code does both.
  */
 export async function redeemSignIn(input: {
-  token: string; email: string; subject?: string; headers: Headers;
-}): Promise<Redeemed | null> {
+  token: string; email: string; subject?: string; headers: Headers; spend: () => Promise<boolean>;
+}): Promise<Redemption> {
   const { auth, pool } = betterAuthRuntime();
   // Whether Better Auth has made a session (and queued its cookie) yet, and its token once known. A refusal before
   // that (a link for someone other than the signed-in person) leaves the browser's own session alone.
   let provisional = false;
   let made: string | undefined;
-  let outcome: Redeemed | null;
+  let used = false;
+  let outcome: Redeemed | "spent" | null;
   try {
     outcome = await withActiveMailbox(input.email, async () => {
+      // Spent here, inside the lock: a second submission of the same code or button waits for the lock and then
+      // finds the row gone.
+      if (!await input.spend()) return "spent" as const;
+      used = true;
       if (input.subject) {
         const current = await auth.api.getSession({ headers: input.headers, query: { disableCookieCache: true } });
         if (current?.user.id !== input.subject || !await betterAccount(input.subject)) return null;
@@ -123,12 +136,21 @@ export async function redeemSignIn(input: {
   } catch (error) {
     // A fault after the session was made (an account check, the settings proof) must not leave it usable.
     await discardSession(made, provisional);
+    if (!used) {
+      // Nothing was spent: the person may try the same code or button again. The operator sees a category only.
+      console.error("[auth] sign-in kept for a retry: temporary failure before the code was used");
+      return { status: "busy" };
+    }
     throw error;
   }
+  // Another submission of the same code or button got there first; it made the session (or was refused) itself.
+  if (outcome === "spent") return { status: "refused" };
   if (!outcome) {
+    // A mailbox that is being deleted is refused for good: its code and button are spent, as any refusal spends them.
+    if (!used) await input.spend().catch(() => false);
     await discardSession(made, provisional);
     await pool.query("delete from verification where identifier = $1", [magicLinkIdentifier(input.token)]);
-    return null;
+    return { status: "refused" };
   }
-  return { userId: outcome.userId, sessionCookies: outcome.sessionCookies, settingsGrant: outcome.settingsGrant };
+  return { status: "ok", userId: outcome.userId, sessionCookies: outcome.sessionCookies, settingsGrant: outcome.settingsGrant };
 }

@@ -5,7 +5,7 @@ import { proofSignature, settingsGrantSeconds, validSignature } from "@/lib/bett
 import { linkRefusalLine, refusalError, type LinkRefusal } from "@/lib/better-auth/link-diagnostics";
 import { SETTINGS_PROOF_COOKIE } from "@/lib/better-auth/settings-proof";
 import { clearedCodeCookies, codeStore, redeemSignIn } from "@/lib/better-auth/sign-in-code";
-import { takeLink } from "@/lib/better-auth/sign-in-code-store";
+import { matchLink } from "@/lib/better-auth/sign-in-code-store";
 
 function finish(location: string) {
   return new NextResponse(null, {
@@ -17,6 +17,7 @@ function finish(location: string) {
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const store = await cookies();
+  // Only for a refusal, which knows nothing about the code: an accepted button goes where its own request said.
   const next = authReturnPath(store.get(AUTH_RETURN_COOKIE)?.value);
   const token = params.get("token");
   const browser = store.get("bh-link-intent")?.value;
@@ -44,15 +45,22 @@ export async function GET(request: Request) {
 
   try {
     // The checks above need no database and say nothing about the token, so a scanner or a mail app's own
-    // browser (which has no cookie) is turned away before anything is used up. Only now is the code row taken:
-    // the link works for the token this browser's live row holds, for its purpose, and once. The address is the
-    // one sealed in that row.
-    const taken = await takeLink(codeStore(), browser, token, purpose);
+    // browser (which has no cookie) is turned away before anything is used up. Only now is the code row looked up:
+    // the link works for the token this browser's live row holds, for its purpose, and once (it is used up inside
+    // the sign-in, under the mailbox lock). The address and the destination are the ones sealed in that row; a row
+    // from before destinations were sealed falls back to the return cookie.
+    const taken = await matchLink(codeStore(), browser, token, purpose);
     if (!taken) return refuse("not-accepted");
-    const redeemed = await redeemSignIn({ token: taken.token, email: taken.email, subject: subject ?? undefined, headers: request.headers });
-    if (!redeemed) return refuse("not-accepted");
+    const destination = subject ? "/settings" : authReturnPath(taken.next ?? next);
+    const redeemed = await redeemSignIn({
+      token: taken.token, email: taken.email, subject: subject ?? undefined, headers: request.headers, spend: taken.spend,
+    });
+    // A passing fault before the code was used: the same button (or the code) works in a moment. No session, no
+    // email; the sign-in page says so, and keeps this request's destination.
+    if (redeemed.status === "busy") return finish(loginPath(destination, "busy"));
+    if (redeemed.status !== "ok") return refuse("not-accepted");
 
-    const response = finish(subject ? "/settings" : next);
+    const response = finish(destination);
     const options = { httpOnly: true, secure: appOrigin().startsWith("https:"), sameSite: "lax" as const };
     response.cookies.set("bh-link-intent", "", { path: "/auth/callback", maxAge: 0 });
     response.cookies.set(AUTH_RETURN_COOKIE, "", { path: "/auth/callback", maxAge: 0 });

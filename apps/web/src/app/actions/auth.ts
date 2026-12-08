@@ -10,7 +10,7 @@ import { betterAuthRuntime, proofSignature, replacePassword, settingsGrantSecond
 import { logMailFailure, mayReceive } from "@/lib/better-auth/mail";
 import { parseSetCookieHeader, toCookieOptions } from "better-auth/cookies";
 import { LINK_BINDING_SECONDS, RESEND_COOLDOWN_SECONDS, normalizeCode, withinResendPause } from "@/lib/better-auth/sign-in-code-core";
-import { forgetCode, liveEmail, liveFor, tryCode } from "@/lib/better-auth/sign-in-code-store";
+import { forgetCode, liveEmail, liveFor, matchCode } from "@/lib/better-auth/sign-in-code-store";
 import { clearCode, codeStore, discardSession, readCode, redeemSignIn, writeCode, type CodeKind } from "@/lib/better-auth/sign-in-code";
 import { authSession, currentAccount } from "@/lib/better-auth/viewer";
 import { betterAccount, withActiveMailbox } from "@/lib/better-auth/account";
@@ -54,6 +54,9 @@ async function sendCode(kind: CodeKind, email: string | null, next: string, sett
   // These two outlive the code (LINK_BINDING_SECONDS): a button pressed late in this same browser then reaches the
   // code check and is told the code expired, with its destination kept, instead of being told it is the wrong
   // browser. They grant nothing once the code is gone: the link still needs this browser's live code row.
+  // The return cookie is only where a refused button sends the person back to: a button that is accepted goes to
+  // the destination sealed with its own code (below, `next` in the metadata), so this cookie, shared by every tab
+  // of the browser and set again by a later request whose email may fail, never decides where an email leads.
   const cookieOptions = { httpOnly: true, secure: appOrigin().startsWith("https:"),
     sameSite: "lax" as const, path: "/auth/callback", maxAge: LINK_BINDING_SECONDS };
   store.set("bh-link-intent", browser, cookieOptions);
@@ -74,7 +77,7 @@ async function sendCode(kind: CodeKind, email: string | null, next: string, sett
       await withActiveMailbox(email, async () => {
         await auth.api.signInMagicLink({
           headers: await headers(),
-          body: { email, metadata: { browser, settingsSubject, locale, cookieKey } },
+          body: { email, metadata: { browser, settingsSubject, locale, cookieKey, next } },
         });
       });
     }
@@ -103,17 +106,25 @@ export async function resendCodeAction(_prev: AuthState, formData: FormData): Pr
   return sendCode("sign-in", sealed ?? emailAddress(formData), authReturnPath(formData.get("next")));
 }
 
-/** Types a code on the page that asked for it. Every way to fail says the same thing. */
+/**
+ * Types a code on the page that asked for it. Every way to fail says the same thing. The one other answer, "try
+ * again in a moment", comes only after the right code for this browser's live row, when a passing fault stopped
+ * the sign-in before the code was used: the code still works, and that try does not count as a miss.
+ */
 async function checkCode(kind: CodeKind, formData: FormData, subject?: string): Promise<AuthState | "ok"> {
   const failed: AuthState = { step: "code", error: "codeWrong", at: Date.now() };
   const code = normalizeCode(formData.get("code"));
   const cookie = await readCode(kind);
   // Something that cannot be a code (wrong length or characters) is not a try: it never reaches the code row.
   if (!code || !cookie) return failed;
-  const taken = await tryCode(codeStore(), cookie.cookieKey, code, subject ?? "sign-in");
+  const taken = await matchCode(codeStore(), cookie.cookieKey, code, subject ?? "sign-in");
   if (taken.status !== "ok") return failed;
-  const redeemed = await redeemSignIn({ token: taken.token, email: taken.email, subject, headers: await headers() });
-  if (!redeemed) return failed;
+  const redeemed = await redeemSignIn({ token: taken.token, email: taken.email, subject, headers: await headers(), spend: taken.spend });
+  if (redeemed.status === "busy") {
+    await taken.uncount().catch(() => undefined);
+    return { step: "code", error: "signInBusy", at: Date.now() };
+  }
+  if (redeemed.status !== "ok") return failed;
 
   const store = await cookies();
   for (const [name, parsed] of parseSetCookieHeader(redeemed.sessionCookies.join(", "))) {

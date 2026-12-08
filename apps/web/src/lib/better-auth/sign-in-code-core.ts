@@ -65,7 +65,12 @@ export function sameHash(actual: string, expected: string) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-export type Sealed = { token: string; email: string };
+/**
+ * `next` is the validated destination of the request this code was issued for. It travels with the code (and comes
+ * back with it when a failed resend restores the earlier code), so the emailed button lands where its own request
+ * said, whatever a later request in the same browser asked for. Codes stored before it existed have none.
+ */
+export type Sealed = { token: string; email: string; next?: string };
 const VERSION = 1;
 
 /**
@@ -89,7 +94,8 @@ export function open(secret: string, bind: { id: string; purpose: string; expire
     decipher.setAAD(Buffer.from(JSON.stringify([bind.id, bind.purpose, bind.expiresMs])));
     decipher.setAuthTag(bytes.subarray(13, 29));
     const value = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(29)), decipher.final()]).toString("utf8"));
-    return typeof value?.token === "string" && typeof value?.email === "string" ? { token: value.token, email: value.email } : null;
+    if (typeof value?.token !== "string" || typeof value?.email !== "string") return null;
+    return typeof value.next === "string" ? { token: value.token, email: value.email, next: value.next } : { token: value.token, email: value.email };
   } catch {
     return null;
   }

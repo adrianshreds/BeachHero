@@ -66,6 +66,21 @@ test("the sealed token opens only for its own row, purpose, lifetime and secret,
   assert.equal(open(SECRET, bind, "not a sealed value"), null);
 });
 
+test("the sealed value carries its request's destination, hidden and bound like the token; older values have none", () => {
+  const value = { token: "magic-link-token-value", email: "person@example.test", next: "/me?tab=uploads" };
+  const sealed = seal(SECRET, bind, value);
+  assert.deepEqual(open(SECRET, bind, sealed), value);
+  assert.equal(Buffer.from(sealed, "base64url").toString("latin1").includes("/me"), false, "the destination is not in the clear");
+  assert.equal(open(SECRET, { ...bind, id: "22222222-2222-4222-8222-222222222222" }, sealed), null, "another row");
+  // A value sealed before destinations were added opens with no `next` (the callback then uses the return cookie).
+  const before = open(SECRET, bind, seal(SECRET, bind, { token: value.token, email: value.email }));
+  assert.deepEqual(before, { token: value.token, email: value.email });
+  assert.equal(Object.hasOwn(before!, "next"), false);
+  // Something that is not a string is never handed on as a destination.
+  const odd = open(SECRET, bind, seal(SECRET, bind, { ...value, next: 42 } as unknown as typeof value));
+  assert.deepEqual(odd, { token: value.token, email: value.email });
+});
+
 test("the magic-link identifier matches how Better Auth files a hashed token", () => {
   assert.match(magicLinkIdentifier("token"), /^magic-link:[A-Za-z0-9_-]{43}$/);
   assert.notEqual(magicLinkIdentifier("token"), magicLinkIdentifier("token2"));

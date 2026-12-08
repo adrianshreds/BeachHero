@@ -139,6 +139,7 @@ export const messages = {
   codeHint: ["The 8 characters from the email. Capitals or small letters both work.", "Los 8 caracteres del correo. Sirven mayúsculas o minúsculas."],
   codeSubmit: ["Sign in", "Ingresar"],
   codeWrong: ["That code did not work. Check it and try again, or ask for a new code.", "Ese código no funcionó. Revíselo e inténtelo de nuevo, o pida un código nuevo."],
+  signInBusy: ["Sign-in is temporarily unavailable. Try again in a moment.", "El inicio de sesión no está disponible por el momento. Inténtelo de nuevo en unos instantes."],
   codeResend: ["Send a new code", "Enviar un código nuevo"],
   codeResendIn: ["You can ask for a new code in {seconds} seconds.", "Podrá pedir un código nuevo en {seconds} segundos."],
   codeResendReady: ["You can ask for a new code now.", "Ya puede pedir un código nuevo."],

@@ -37,8 +37,11 @@ const keptEmail = (raw: string) => (raw ? (JSON.parse(raw) as { email: string })
  */
 export function LoginForms({ next, awaitingCode, waitSeconds, refused }: {
   next: string; awaitingCode: boolean; waitSeconds: number;
-  /** Why an emailed button sent the person here: opened in another browser (or too late), or a used or expired code. */
-  refused?: "browser" | "link";
+  /**
+   * Why an emailed button sent the person here: opened in another browser (or too late), a used or expired code, or
+   * sign-in failing for a moment before the button was used ("busy": the same button or code works again).
+   */
+  refused?: "browser" | "link" | "busy";
 }) {
   const t = useTranslations();
   const [asked, ask, asking] = useActionState<AuthState, FormData>(emailCodeAction, {});
@@ -100,8 +103,8 @@ export function LoginForms({ next, awaitingCode, waitSeconds, refused }: {
   const passwordError = last === "password" ? signIn.error : undefined;
   return (
     <>
-      {/* The button was refused before anything was looked up or used: say how to go on, with no address and no
-          email sent, for the step this browser is on. On the address form, the form sends a new code for this
+      {/* The button was refused (or, "busy", stopped for a moment before it was used): say how to go on, with no
+          address and no email sent, for the step this browser is on. On the address form, the form sends a new code for this
           browser when the person asks (the usual limits). If this browser is waiting for a code of its own, that
           code stays: type it, or start over with "Use a different email" (which drops it, by choice). The message
           goes once a request made here has moved on to typing a code. One alert element throughout, so it is
@@ -115,7 +118,7 @@ export function LoginForms({ next, awaitingCode, waitSeconds, refused }: {
               <li>{t(inCode ? "linkOtherBrowserPending" : "linkOtherBrowserFresh")}</li>
             </ul>
           </LoadAlert>
-        ) : <LoadAlert><p>{t("expiredLink")}</p></LoadAlert>
+        ) : <LoadAlert><p>{t(refused === "busy" ? "signInBusy" : "expiredLink")}</p></LoadAlert>
       ) : null}
       {inCode ? (
         <CodeEntry verify={verifyCodeAction} resend={resendCodeAction} next={asked.next ?? next} email={email || kept || undefined}

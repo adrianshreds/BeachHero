@@ -23,7 +23,7 @@ export default async function LoginPage({ searchParams }: Props) {
         <p className="muted">{t("loginHelp")}</p>
       </div>
       <LoginForms next={next} awaitingCode={awaiting} waitSeconds={waitSeconds}
-        refused={params.error === "browser" || params.error === "link" ? params.error : undefined} />
+        refused={params.error === "browser" || params.error === "link" || params.error === "busy" ? params.error : undefined} />
     </section>
   );
 }

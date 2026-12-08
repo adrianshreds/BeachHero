@@ -57,6 +57,8 @@ export function CodeEntry({ verify, resend, next, email, initialWait, different,
   const Heading = level === 2 ? "h2" : "h3";
   // A wrong-code message belongs to the code it was about: a new code clears it.
   const error = typed.error && (typed.at ?? 0) > (again.sent ? again.at ?? 0 : 0) ? typed.error : undefined;
+  // "Try again in a moment" is about the server, not the code typed: the field is not marked wrong.
+  const invalid = error !== undefined && error !== "signInBusy";
   // Focus lands on the field when the step opens and again after a wrong code, so a keyboard or screen-reader
   // person is back where they type, with the error read out as an alert.
   // (Not when the page opens with a message above the step, which takes focus itself; after an answer, always.)
@@ -79,7 +81,7 @@ export function CodeEntry({ verify, resend, next, email, initialWait, different,
           <input ref={input} name="code" className={styles.code} type="text" inputMode="text" autoComplete="one-time-code"
             autoCapitalize="characters" autoCorrect="off" spellCheck={false} maxLength={24} required
             aria-describedby={error ? "code-notice code-hint code-error" : "code-notice code-hint"}
-            aria-invalid={error ? true : undefined} />
+            aria-invalid={invalid || undefined} />
         </label>
         <p className={`muted ${styles.hint}`} id="code-hint">{t("codeHint")}</p>
         {/* A new element for every answer, so the same message twice is announced twice. */}

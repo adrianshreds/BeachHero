@@ -25,7 +25,8 @@ export function appOrigin(): string {
 }
 
 // "link": the link is expired, used or invalid. "browser": it was opened somewhere other than the browser that asked for it.
-export type LoginError = "link" | "browser";
+// "busy": sign-in failed for a moment before the link was used, so the same button (or code) can be tried again.
+export type LoginError = "link" | "browser" | "busy";
 
 export function loginPath(next: string, error?: LoginError) {
   const params = new URLSearchParams({ next: authReturnPath(next) });

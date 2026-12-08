@@ -10,6 +10,14 @@ import {
 
 export type CodeStore = { pool: Pick<Pool, "query">; secret: string };
 export type CodeTry = ({ status: "ok" } & Sealed) | { status: "failed" };
+/**
+ * A code or button that matched this browser's live row but is not used up yet. `spend` deletes the row and is true
+ * for the one caller that deleted it: the sign-in calls it only once the mailbox lock is held, so a lock that is
+ * busy for a moment leaves the code and its button working (see redeemSignIn).
+ */
+export type Matched = Sealed & { spend: () => Promise<boolean> };
+/** `uncount` gives back the try that found the right code, when a passing fault stopped it before `spend`. */
+export type CodeMatch = ({ status: "ok" } & Matched & { uncount: () => Promise<void> }) | { status: "failed" };
 
 type Row = { id: string; code_hash: string; sealed: string; purpose: string; attempts: number; expires_ms: string };
 const bind = (row: Row) => ({ id: row.id, purpose: row.purpose, expiresMs: Number(row.expires_ms) });
@@ -26,6 +34,8 @@ const bind = (row: Row) => ({ id: row.id, purpose: row.purpose, expiresMs: Numbe
  */
 export async function storeCode(store: CodeStore, parts: {
   cookieKey: string; linkIntent: string; purpose: string; code: string; token: string; email: string; ttlSeconds: number;
+  /** The validated destination of this request (sealed with the token; see Sealed). */
+  next?: string;
 }): Promise<() => Promise<void>> {
   const id = randomUUID();
   const intent = intentHash(store.secret, parts.cookieKey);
@@ -46,7 +56,7 @@ export async function storeCode(store: CodeStore, parts: {
        earlier.expires_at, earlier.created_at from earlier, stored`,
     [id, intent, linkHash(store.secret, parts.linkIntent),
       codeHash(store.secret, id, parts.purpose, parts.code),
-      seal(store.secret, { id, purpose: parts.purpose, expiresMs }, { token: parts.token, email: parts.email }),
+      seal(store.secret, { id, purpose: parts.purpose, expiresMs }, { token: parts.token, email: parts.email, ...(parts.next ? { next: parts.next } : {}) }),
       parts.purpose, expiresMs],
   );
   return async () => {
@@ -92,13 +102,17 @@ export async function liveFor(store: CodeStore, cookieKey: string, email: string
   return await liveEmail(store, cookieKey, purpose) === email;
 }
 
+/** Deletes the row: true only for the one caller that deleted it, and only while the code is still in time. */
+const spendRow = (store: CodeStore, row: Row) => async () =>
+  (await store.pool.query("delete from sign_in_code where id = $1 and expires_at > now() returning id", [row.id])).rowCount === 1;
+
 /**
  * One typed code against this browser's row, for one purpose. The try is counted FIRST, in the one statement
  * that finds the row, so parallel tries cannot share an attempt; the fifth miss ends the code and its link. A
- * right code is used once: the row is deleted and only the request that deleted it receives the token. Every way
- * to fail looks the same ("failed"), including having no row, which still does one comparison's work.
+ * right code is not used up here: `spend` does that (once, for one caller). Every way to fail looks the same
+ * ("failed"), including having no row, which still does one comparison's work.
  */
-export async function tryCode(store: CodeStore, cookieKey: string, code: string, purpose: string): Promise<CodeTry> {
+export async function matchCode(store: CodeStore, cookieKey: string, code: string, purpose: string): Promise<CodeMatch> {
   const { rows } = await store.pool.query<Row>(
     `update sign_in_code set attempts = attempts + 1
       where intent_hash = $1 and expires_at > now() and attempts < $2
@@ -112,22 +126,43 @@ export async function tryCode(store: CodeStore, cookieKey: string, code: string,
     if (row.attempts >= MAX_CODE_ATTEMPTS) await kill(store, row);
     return { status: "failed" };
   }
-  const used = await store.pool.query("delete from sign_in_code where id = $1 returning id", [row.id]);
-  const sealed = used.rowCount === 1 ? open(store.secret, bind(row), row.sealed) : null;
-  return sealed ? { status: "ok", ...sealed } : { status: "failed" };
+  const sealed = open(store.secret, bind(row), row.sealed);
+  if (!sealed) return { status: "failed" };
+  return {
+    status: "ok", ...sealed, spend: spendRow(store, row),
+    // Only the right code reaches this, and only for the row it counted against (a resend's row has another id).
+    uncount: async () => {
+      await store.pool.query("update sign_in_code set attempts = attempts - 1 where id = $1 and attempts > 0", [row.id]);
+    },
+  };
+}
+
+/** A typed code checked and used up in one step, for callers that need no lock in between. */
+export async function tryCode(store: CodeStore, cookieKey: string, code: string, purpose: string): Promise<CodeTry> {
+  const matched = await matchCode(store, cookieKey, code, purpose);
+  if (matched.status !== "ok") return matched;
+  const { token, email, next } = matched;
+  return await matched.spend() ? { status: "ok", token, email, ...(next === undefined ? {} : { next }) } : { status: "failed" };
 }
 
 /**
- * The emailed button. It works only for the token this browser's live row holds, for the purpose it was made
- * for, and once. A link whose code was replaced, used up or killed by wrong tries finds nothing.
+ * The emailed button. It matches only the token this browser's live row holds, for the purpose it was made for;
+ * `spend` spends it once. A link whose code was replaced, used up or killed by wrong tries finds nothing.
  */
-export async function takeLink(store: CodeStore, linkIntent: string, token: string, purpose: string): Promise<Sealed | null> {
+export async function matchLink(store: CodeStore, linkIntent: string, token: string, purpose: string): Promise<Matched | null> {
   const { rows } = await store.pool.query<Row>(
     `select id, code_hash, sealed, purpose, attempts, floor(extract(epoch from expires_at) * 1000)::bigint::text as expires_ms from sign_in_code where link_hash = $1 and expires_at > now() and attempts < $2 and purpose = $3`,
     [linkHash(store.secret, linkIntent), MAX_CODE_ATTEMPTS, purpose]);
   const row = rows[0];
   const sealed = row ? open(store.secret, bind(row), row.sealed) : null;
   if (!row || !sealed || !sameHash(sealed.token, token)) return null;
-  const used = await store.pool.query("delete from sign_in_code where id = $1 returning id", [row.id]);
-  return used.rowCount === 1 ? sealed : null;
+  return { ...sealed, spend: spendRow(store, row) };
+}
+
+/** The emailed button matched and used up in one step, for callers that need no lock in between. */
+export async function takeLink(store: CodeStore, linkIntent: string, token: string, purpose: string): Promise<Sealed | null> {
+  const matched = await matchLink(store, linkIntent, token, purpose);
+  if (!matched) return null;
+  const { spend, ...sealed } = matched;
+  return await spend() ? sealed : null;
 }
