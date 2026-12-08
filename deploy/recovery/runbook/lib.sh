@@ -23,11 +23,65 @@ BH_REOPEN=/var/lib/beachhero-recovery/reopen-pending      # written by "$BH_PROO
 BH_STATE=/var/lib/beachhero-recovery                      # restore-proof.sh records (root 0700)
 BH_PGBR_CONF=/etc/pgbackrest/pgbackrest.conf
 # <<< recovery interlock constants (END)
-# A deploy that keeps the expiry timer stopped on purpose (HOLD, restore guard, release without the script) disables it and records the
-# enablement it had here (root 0600). History for the operator only: no deploy reads it as permission; media-expiry-mode.sh resume uses it.
+# HERO-16 expiry hold. A deploy safety HOLD (startup gate closed, restore guard on, release without the expiry script) and the operator's
+# 'media-expiry-mode.sh pause' write the hold record (root 0600; prior enablement and mode) and keep it until a verified
+# 'media-expiry-mode.sh resume'. While it exists: deleting runs are blocked at the one point every scheduled run reads fresh (the mode in
+# $BH_EXP_ENV is lowered from apply to dry-run and verified; dry-run still writes the nondeleting inventory), 'apply' refuses, no deploy
+# or restore release starts or enables the expiry timer, and a deploy re-asserts the hold before it stops anything. The record is never
+# permission to start anything.
 BH_EXP_HELD=/var/lib/beachhero-deploy/expiry-timer-held
+BH_EXP_ENV=/etc/beachhero/media-sweep.env
+# The expiry coordination lock (fd 8, separate from the maintenance lock so that a pause works while a deploy, HOLD or restore holds that
+# one): 'media-expiry-mode.sh pause|resume|apply' and every automatic give-back of the expiry timer (60-deploy.sh on exit and on success,
+# restore-guard.sh off) decide and act inside it, so a pause is either seen by the give-back or applied after it.
+BH_EXP_LOCK=/run/beachhero-expiry.lock
+exp_lock() {
+  local w=${BH_EXP_LOCK_WAIT:-60}; [[ $w =~ ^[0-9]{1,3}$ ]] || w=60
+  exec 8>>"$BH_EXP_LOCK" || return 1
+  flock -w "$w" -x 8 || { exec 8>&-; return 1; }
+}
+exp_unlock() { exec 8>&-; }
+exp_held() { [ -e "$BH_EXP_HELD" ] || [ -L "$BH_EXP_HELD" ]; }
+exp_mode() { sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' "$BH_EXP_ENV" 2>/dev/null | tail -1; }
+# exp_hold_enforce WHO REASON PRIOR-ENABLEMENT: put the expiry hold in place (call with exp_lock held) and print what was OBSERVED.
+# Returns 0 only when the hold is durable: the record is in place and the mode is verified non-deleting. The timer is disabled and
+# stopped as well when systemd allows it; a failed disable is reported, and deletion stays blocked by the mode while the record exists.
+exp_hold_enforce() {
+  local who=$1 why=$2 pe=${3:-unreadable} t=beachhero-media-expiry.timer rec=1 m m2 e a now
+  now=$(date -u +%FT%TZ); m=$(exp_mode)
+  if [ -f "$BH_EXP_HELD" ] && [ ! -L "$BH_EXP_HELD" ]; then
+    # the first hold's prior enablement counts; a record written by hand is made root 0600 again, never discarded
+    { chown root:root "$BH_EXP_HELD" && chmod 0600 "$BH_EXP_HELD" && printf 'also held by %s at %s: %s\n' "$who" "$now" "$why" >>"$BH_EXP_HELD"; } 2>/dev/null || rec=0
+  elif exp_held; then rec=0
+  else
+    { install -d -m 0700 -o root -g root "${BH_EXP_HELD%/*}" \
+      && (umask 077; printf 'held by %s at %s: %s\nprior_enablement=%s\nprior_mode=%s\n' "$who" "$now" "$why" "$pe" "${m:-unset}" >"$BH_EXP_HELD.new") \
+      && mv -f "$BH_EXP_HELD.new" "$BH_EXP_HELD"; } 2>/dev/null || rec=0
+  fi
+  [ $rec = 1 ] && [ -f "$BH_EXP_HELD" ] && [ ! -L "$BH_EXP_HELD" ] && [ "$(stat -c '%U %a' "$BH_EXP_HELD")" = "root 600" ] && grep -q '^prior_enablement=' "$BH_EXP_HELD" || rec=0
+  # the enforcement point: every expiry run reads the mode fresh; apply becomes dry-run (the nondeleting inventory still runs)
+  [ "$m" != apply ] || sed -i 's/^BEACHHERO_MEDIA_EXPIRY=.*/BEACHHERO_MEDIA_EXPIRY=dry-run/' "$BH_EXP_ENV" 2>/dev/null || true
+  if [ -e "$BH_EXP_ENV" ]; then m2=$(sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' "$BH_EXP_ENV" 2>/dev/null | tail -1; exit "${PIPESTATUS[0]}") || m2=unreadable; else m2=""; fi
+  systemctl disable --now $t >/dev/null 2>&1 || true
+  e=$(systemctl is-enabled $t 2>/dev/null || true); a=$(systemctl is-active $t 2>/dev/null || true)
+  case "$e/$a" in
+    disabled/inactive|disabled/failed) echo "expiry hold: $t disabled and inactive (verified; no boot starts it; it was $pe)";;
+    not-found/*) echo "expiry hold: $t is not installed (systemd: not-found)";;
+    *) echo "expiry hold: WARNING: $t could NOT be verified disabled and stopped (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}): a reboot or a later start may run it, but only as a dry run (nondeleting) while the hold holds";;
+  esac
+  case "$m2" in
+    apply|unreadable)
+      echo "expiry hold: FAILED: deleting runs are NOT verified blocked ($BH_EXP_ENV mode reads '${m2}'). This is NOT a durable hold. Do not repair the startup gate, reboot or rerun a deploy until 'media-expiry-mode.sh dry-run' succeeds (then 'media-expiry-mode.sh pause')"
+      return 1;;
+  esac
+  if [ $rec = 0 ]; then
+    echo "expiry hold: FAILED: the hold record $BH_EXP_HELD could not be written or verified (root 0600). This is NOT a durable hold: deleting runs are blocked now only by the mode (${m2:-unset = dry-run}), which 'apply' could turn back without a resume. Fix the cause, then run 'media-expiry-mode.sh pause'"
+    return 1
+  fi
+  echo "expiry hold: durable: deleting runs are blocked (mode ${m2:-unset = dry-run}$([ "$m" = apply ] && echo ", lowered from apply"), verified; the nondeleting dry-run inventory still runs) and the hold record $BH_EXP_HELD is in place. Only a verified 'media-expiry-mode.sh resume' clears it; deletion then needs 'media-expiry-mode.sh apply' with its own approval"
+}
 # maint_lock [nogate|deploy|open]: the ONE maintenance interlock, taken by every entry point that can write the database or start the
-# app (60-deploy.sh, migrate.sh, rollback.sh, delete-account.sh, media-expiry-mode.sh apply, restore-guard.sh). One exclusive
+# app (60-deploy.sh, migrate.sh, rollback.sh, delete-account.sh, media-expiry-mode.sh apply|resume, restore-guard.sh). One exclusive
 # lock that never waits (also held by restore-proof.sh, which inherits it on fd 9 from these scripts), then:
 #   default  refuse while the restore marker exists, and require the startup gate (restore-proof.sh gate-check);
 #   nogate   refuse while the marker exists, gate checked by the caller later;

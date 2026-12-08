@@ -45,14 +45,21 @@
 #                timer back, the pin kept byte for byte and every other entry point refused until the deploy is rerun (resume of an
 #                interrupted first install); the owner reset after the hooks are written is an intentional HOLD (proof and hooks stay,
 #                guarded units refused, expiry stopped, migrate refused) with the printed recovery: fix, gate open, rerun -> deployed;
-#                the HOLD disables the expiry timer it stopped and records its prior enablement (root 0600, history only); a modeled
-#                boot after the gate reopens (mode apply) leaves it disabled and inactive while the other enabled timers start (a
-#                control shows the same model starts an enabled timer); an aborted and a successful retry keep it disabled; resume
-#                (media-expiry-mode.sh resume) is refused in apply mode, with the gate closed and under another lock holder, then
-#                restores the recorded enablement and removes the record; an attempt that stops the running timer and aborts starts
-#                it again and drops a stale record; stop races (operator disable --now while the deploy's stop is in flight, mode
-#                apply): a refused stop, a stop then abort and a stop then successful deploy never start or enable it; unreadable
-#                enablement at give-back is not restored; active-but-disabled comes back with start only; pause/resume locked
+#                the HOLD puts the EXPIRY HOLD in place: record (prior enablement and mode, root 0600), mode lowered from apply to
+#                dry-run and verified (the enforcement point every expiry run reads), timer disabled; a modeled boot after the gate
+#                reopens leaves it disabled and inactive while the other enabled timers start (a control shows the same model starts an
+#                enabled timer); apply is refused while held; an aborted and a successful retry re-assert the hold first and keep it;
+#                resume (media-expiry-mode.sh resume) is refused in apply mode, with the gate closed and under either lock holder, a
+#                failed resume puts the timer back to held and keeps the record, a verified one restores the recorded enablement and
+#                removes the record; an older hold record (loose permissions) is re-asserted, never dropped; stop races with a RAW
+#                operator disable --now (best effort, documented as unsupported): a refused stop, a stop then abort and a stop then
+#                successful deploy never start or enable it; unreadable enablement at give-back is not restored; active-but-disabled
+#                comes back with start only; the supported pause during the deploy's stop (abort and success) and the LATE pause
+#                launched inside the give-back's own start (abort and success) both end paused (the late one waits for the expiry lock
+#                and lands after the give-back); pause works under the maintenance lock and refuses under the expiry lock; a HOLD whose
+#                timer disable fails once (gate repair, modeled boot = dry run only, retry disables, boot does not start it) or always
+#                (retry completes, boot runs dry runs only), and a HOLD whose mode write fails (NOT durable reported, retry SAFE ABORTs
+#                until dry-run succeeds)
 # Usage (repository root, Docker running): deploy/recovery/runbook.rehearsal.sh [evidence-dir]
 set -Eeuo pipefail
 trap 'echo "ERROR: line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -114,7 +121,7 @@ S=$W/stubs; mkdir -p "$S"
 cat >"$S/systemctl" <<'SC'
 #!/bin/bash
 # fake systemd for the runbook rehearsal (state in /var/lib/fakesd, journal in /var/log/fakejournal)
-exec 9>&-
+exec 8>&- 9>&-   # systemd never hands a unit or a client the caller's lock descriptors
 S=/var/lib/fakesd; U=/etc/systemd/system; J=/var/log/fakejournal
 mkdir -p $S $J
 echo "systemctl $*" >>/var/log/rehearsal-seq.log
@@ -140,6 +147,8 @@ do_start() {
   if ispg $u; then pgctl status >/dev/null 2>&1 || pgctl start >/dev/null; return; fi
   known $u || { echo "Failed to start $u: Unit $u not found." >&2; return 5; }
   [ ! -e $S/$u.masked ] || { echo "Failed to start $u: Unit $u is masked." >&2; return 1; }
+  # one-shot: another actor acts while this start is in flight (moved aside first, so the hook may call systemctl itself)
+  if [ -e $S/before-start-$u ]; then mv -f $S/before-start-$u $S/.hook-start.$$; sh $S/.hook-start.$$; rm -f $S/.hook-start.$$; fi
   if fault start $u; then jlog $u "Failed to start $u (injected fault)"; echo "Job for $u failed (injected fault)." >&2; return 1; fi
   if tmpl $u; then jlog $u "synthetic alert (no mail sent)"; return 0; fi
   case $u in *.timer) touch $S/$u.active; return 0;; esac
@@ -654,12 +663,24 @@ expect_refused "abort: loading the newly written hooks fails" "could not install
 grep -q "the previous restore proof and hooks were put back" <<<"$LAST_OUT" && ok "abort: ... the previous (pre-HERO-16) hooks were put back and the proof removed" || bad "abort: no put-back line: $(tail -4 <<<"$LAST_OUT" | tr '\n' ' ')"
 old_intact "after the hook install failure"
 
+# helpers for the expiry hold cases below
+EXPHELD=/var/lib/beachhero-deploy/expiry-timer-held
+held_rec() { hsh "test -f $EXPHELD"; }
+mode_is() { [ "$(hsh "sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env | tail -1")" = "$1" ]; }
+tstate() { echo "$(hsh 'systemctl is-enabled beachhero-media-expiry.timer' || true)/$(hsh 'systemctl is-active beachhero-media-expiry.timer' || true)"; }
+setapply() { hsh "sed -i '/^BEACHHERO_MEDIA_EXPIRY=/d' /etc/beachhero/media-sweep.env; printf 'BEACHHERO_MEDIA_EXPIRY=apply\n' >>/etc/beachhero/media-sweep.env"; }   # synthetic: deletion selected
+expired_runs() { hsh 'grep -c " Expired " /var/log/fakejournal/beachhero-media-expiry.service || true'; }
+nostart_since() { local n; n=$(seqline "--- $1" tail); ! hsh "awk 'NR>$n' /var/log/rehearsal-seq.log | grep -Eq '^systemctl (start|enable|restart|reenable)( --now)? beachhero-media-expiry.timer'"; }
+deploy_wait2() { bash -c "docker exec -e BH_DEPLOY_APPROVED=yes-adrian-approved -e BH_EXPIRY_WAIT=2 $C /root/runbook/60-deploy.sh /root/art/$H1.tar.gz $(cat "$W/$H1.sum") $H1"; }
+setapply
 hsh 'echo "chown postgres /etc/pgbackrest/pgbackrest.conf" >/var/lib/fakesd/on-daemon-reload'
-expect_refused "abort: the configuration owner reset after the hooks were written (real safety condition)" "^HOLD: the startup gate closed for a safety reason" deploy $H1
-grep -q "GATE CLOSED" <<<"$LAST_OUT" && grep -q "rerun this same 60-deploy.sh command" <<<"$LAST_OUT" && grep -q "note: the startup gate is closed; beachhero-media-expiry.timer stays stopped" <<<"$LAST_OUT" && ! grep -q "SAFE ABORT" <<<"$LAST_OUT" && ok "abort: ... HOLD names the closed gate and the supported recovery, the expiry timer stays stopped on purpose" || bad "abort: hold output: $(tr '\n' ' ' <<<"$LAST_OUT" | cut -c1-600)"
+expect_refused "abort: the configuration owner reset after the hooks were written (real safety condition, mode apply)" "^HOLD: the startup gate closed for a safety reason" deploy $H1
+grep -q "GATE CLOSED" <<<"$LAST_OUT" && grep -q "rerun this same 60-deploy.sh command" <<<"$LAST_OUT" && grep -q "note: the startup gate is closed (deploy HOLD): the expiry hold is put in place" <<<"$LAST_OUT" && ! grep -q "SAFE ABORT, nothing" <<<"$LAST_OUT" && ok "abort: ... HOLD names the closed gate and the supported recovery, and puts the expiry hold in place" || bad "abort: hold output: $(tr '\n' ' ' <<<"$LAST_OUT" | cut -c1-600)"
 REL1=$(hsh "ls -1d /opt/beachhero/releases/$H1-* | tail -1")
-hsh 'grep -q "held by the deploy of '"$H1"'.*the startup gate is closed" /var/lib/beachhero-deploy/expiry-timer-held && grep -qx "prior_enablement=enabled" /var/lib/beachhero-deploy/expiry-timer-held && [ "$(stat -c "%U %a" /var/lib/beachhero-deploy/expiry-timer-held)" = "root 600" ]' && ok "abort: ... the hold is recorded for the operator with the prior enablement (enabled), root 0600" || bad "abort: no expiry-timer-held record with prior_enablement"
-grep -q "stays stopped and disabled (no boot starts it; it was enabled)" <<<"$LAST_OUT" && [ "$(hsh 'systemctl is-enabled beachhero-media-expiry.timer' || true)" = disabled ] && ok "abort: ... SECURITY e92f05e: the HOLD disabled the timer it stopped (durable across reboot)" || bad "abort: HOLD did not disable the expiry timer: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-500)"
+hsh 'f='"$EXPHELD"'; grep -q "^held by the deploy of '"$H1"' at .*the startup gate is closed" $f && grep -qx "prior_enablement=enabled" $f && grep -qx "prior_mode=apply" $f && [ "$(stat -c "%U %a" $f)" = "root 600" ]' && ok "abort: ... the hold record names the deploy, the prior enablement (enabled) and mode (apply), root 0600" || bad "abort: hold record: $(hsh "cat $EXPHELD; stat -c '%U %a' $EXPHELD" 2>&1 | tr '\n' ' ')"
+grep -q "expiry hold: beachhero-media-expiry.timer disabled and inactive (verified; no boot starts it; it was enabled)" <<<"$LAST_OUT" && grep -q "expiry hold: durable: deleting runs are blocked (mode dry-run, lowered from apply, verified" <<<"$LAST_OUT" \
+  && grep -q "deleting expiry runs are blocked across a reboot and a gate reopen" <<<"$LAST_OUT" && [ "$(tstate)" = disabled/inactive ] && mode_is dry-run \
+  && ok "abort: ... 47e6320 (2): durable hold: mode lowered from apply to dry-run and verified (the enforcement point every run reads), timer disabled and inactive" || bad "abort: HOLD expiry hold: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-700) state $(tstate)"
 check "abort: HOLD state: old release current and still serving, proof and gate-check hooks of $H1 installed, expiry timer stopped, no migration" bash -c "
   [ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" = $OLDREL ] && docker exec $C systemctl is-active --quiet beachhero \
   && docker exec $C cmp -s /usr/local/sbin/beachhero-restore-proof $REL1/deploy/recovery/restore-proof.sh \
@@ -670,50 +691,48 @@ expect_refused "abort: HOLD: migrate.sh refuses while the gate is closed" "REFUS
 [ "$(PINSHA)" = "$PIN0" ] && ok "abort: ... pin unchanged in the hold" || bad "abort: pin changed in the hold"
 hsh 'chown root /etc/pgbackrest/pgbackrest.conf'
 expect_ok "abort: recovery step 2: the gate is open once the cause is fixed" "gate open" on_host /usr/local/sbin/beachhero-restore-proof gate-check
-# SECURITY e92f05e: an ordinary reboot after the gate reopened, with deletion selected (synthetic mode apply), before any explicit resume.
-# Boot is MODELED: every timer stops, then each enabled timer starts (WantedBy=timers.target); no real reboot, no calendar catch-up, and the
-# expiry stand-in never deletes anything (it only logs lines). The final control below shows the same model does start an enabled timer.
+# SECURITY e92f05e / 47e6320: an ordinary reboot after the gate reopened, before any explicit resume. Boot is MODELED: every timer stops,
+# then each enabled timer starts (WantedBy=timers.target); no real reboot, no calendar catch-up, and the expiry stand-in never deletes
+# anything (it only logs lines). The final control below shows the same model does start an enabled timer.
 fakeboot() { hsh 'echo "--- boot (modeled)" >>/var/log/rehearsal-seq.log; rm -f /var/lib/fakesd/*.timer.active; for f in /var/lib/fakesd/*.timer.enabled; do [ -e "$f" ] || continue; t=${f##*/}; systemctl start "${t%.enabled}"; done'; }
-hsh "printf 'BEACHHERO_MEDIA_EXPIRY=apply\n' >>/etc/beachhero/media-sweep.env"; seqmark BOOT1
+seqmark BOOT1
 fakeboot
-check "abort: boot after HOLD + reopened gate (mode apply): expiry timer stays disabled and inactive, never started; the other enabled timers start" bash -c "
+check "abort: boot after HOLD + reopened gate: expiry timer stays disabled and inactive, never started, mode still dry-run; the other enabled timers start" bash -c "
   [ \"\$(docker exec $C systemctl is-enabled beachhero-media-expiry.timer || true)\" = disabled ] && [ \"\$(docker exec $C systemctl is-active beachhero-media-expiry.timer || true)\" = inactive ] \
-  && [ \"\$(docker exec $C sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env | tail -1)\" = apply ] \
+  && [ \"\$(docker exec $C sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env | tail -1)\" = dry-run ] \
   && ! docker exec $C sh -c \"awk 'NR>$(seqline '--- BOOT1' tail)' /var/log/rehearsal-seq.log | grep -q 'start beachhero-media-expiry.timer'\" \
   && n=0 && for t in beachhero-media-sweep beachhero-draft-expiry beachhero-media-space; do if docker exec $C test -e /var/lib/fakesd/\$t.timer.enabled; then n=\$((n+1)); [ \"\$(docker exec $C systemctl is-active \$t.timer)\" = active ] || exit 1; fi; done && [ \$n -ge 1 ] \
   && docker exec $C /usr/local/sbin/beachhero-restore-proof gate-check >/dev/null"
-# REVIEW/SECURITY f715357: the hold record is history, never permission. During the hold the operator deliberately turns expiry off
-# (disable --now) while the synthetic mode is apply (as for an already approved setup). Both retry paths must keep that decision.
-hsh "systemctl disable --now beachhero-media-expiry.timer"
-check "abort: hold + operator disable: timer disabled and inactive, mode apply, hold record present" bash -c "
-  [ \"\$(docker exec $C systemctl is-enabled beachhero-media-expiry.timer || true)\" = disabled ] && [ \"\$(docker exec $C systemctl is-active beachhero-media-expiry.timer || true)\" = inactive ] \
-  && [ \"\$(docker exec $C sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env | tail -1)\" = apply ] && docker exec $C test -f /var/lib/beachhero-deploy/expiry-timer-held"
-expiry_kept_off() {   # label seqmark: the operator's disable survived (disabled, inactive, never started or enabled by the deploy, mode still apply)
-  local n; n=$(seqline "--- $2" tail)
-  [ "$(hsh 'systemctl is-enabled beachhero-media-expiry.timer' || true)" = disabled ] && [ "$(hsh 'systemctl is-active beachhero-media-expiry.timer' || true)" = inactive ] \
-    && [ "$(hsh "sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env | tail -1")" = apply ] \
+expect_refused "abort: HOLD: approved media-expiry-mode.sh apply is refused while the expiry hold is in place (separate apply approval kept)" "REFUSED: the expiry hold is in place" approved rb media-expiry-mode.sh apply
+mode_is dry-run && held_rec && ok "abort: ... nothing changed (mode dry-run, record kept)" || bad "abort: refused apply changed the mode or the record"
+expiry_kept_off() {   # label seqmark [mode]: the expiry timer stayed off (disabled, inactive, never started or enabled since the mark, mode as given)
+  local n m=${3:-apply}; n=$(seqline "--- $2" tail)
+  [ "$(tstate)" = disabled/inactive ] && mode_is "$m" \
     && ! hsh "awk 'NR>$n' /var/log/rehearsal-seq.log | grep -Eq '^systemctl (start|enable|restart|reenable)( --now)? beachhero-media-expiry.timer'" \
-    && ok "abort: $1: expiry timer still disabled and inactive, never started or enabled by the deploy, mode still apply" \
-    || bad "abort: $1: operator's disable not kept: $(hsh 'systemctl is-enabled beachhero-media-expiry.timer; systemctl is-active beachhero-media-expiry.timer' | tr '\n' ' ')"
+    && ok "abort: $1: expiry timer still disabled and inactive, never started or enabled by the deploy, mode $m" \
+    || bad "abort: $1: expiry timer not kept off: $(tstate), mode $(hsh "sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env | tail -1")"
 }
+# REVIEW/SECURITY 47e6320: the hold is enforced, not history: both retry paths re-assert it before anything is stopped and keep it.
 # path 1: the retry aborts before migrating (the configuration owner resets while expiry stops)
 hsh 'echo "chown postgres /etc/pgbackrest/pgbackrest.conf" >/var/lib/fakesd/on-stop-beachhero-media-expiry.timer'; seqmark R1
-expect_refused "abort: hold + operator disable: a retry that aborts before migrating" "preflight refused after the expiry stop: SAFE ABORT, nothing installed or switched" deploy $H1
-grep -q "media-expiry before the deploy: timer disabled/inactive" <<<"$LAST_OUT" && grep -q "an earlier deploy recorded a hold .*history only: the timer stays paused" <<<"$LAST_OUT" && ! grep -q "started again" <<<"$LAST_OUT" && nomigrate_since R1 \
-  && ok "abort: ... the record was reported as history, not used; no migration" || bad "abort: aborted retry output: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-500)"
-expiry_kept_off "after the aborted retry" R1
+expect_refused "abort: retry while held that aborts before migrating" "preflight refused after the expiry stop: SAFE ABORT, nothing installed or switched" deploy $H1
+grep -q "note: the expiry hold is in place (held by the deploy of $H1 .*re-asserting it" <<<"$LAST_OUT" && grep -q "expiry hold: durable" <<<"$LAST_OUT" && grep -q "beachhero-media-expiry.timer stays held, also when this deploy succeeds" <<<"$LAST_OUT" \
+  && ! grep -q "beachhero-media-expiry.timer started again" <<<"$LAST_OUT" && nomigrate_since R1 \
+  && ok "abort: ... the hold was re-asserted (durable) before the stop and kept; no restart, no migration" || bad "abort: aborted retry output: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-700)"
+expiry_kept_off "after the aborted retry" R1 dry-run
 hsh 'chown root /etc/pgbackrest/pgbackrest.conf'
 # path 2: the retry succeeds
 seqmark R2
 expect_ok "abort: recovery step 3: the same deploy command completes" "deployed and healthy: $H1" deploy $H1
-grep -q "an earlier deploy recorded a hold .*history only" <<<"$LAST_OUT" && grep -q "beachhero-media-expiry.timer stays paused as found before the deploy (disabled/inactive, enablement untouched)" <<<"$LAST_OUT" \
-  && grep -q "WARNINGS: .*beachhero-media-expiry.timer left paused as found" <<<"$LAST_OUT" && hsh 'test -f /var/lib/beachhero-deploy/expiry-timer-held' \
-  && ok "abort: ... the successful retry kept the operator's disable and named it in WARNINGS; the hold record stays as history" || bad "abort: successful retry output: $(grep -iE 'expiry|WARNINGS' <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-600)"
-expiry_kept_off "after the successful retry" R2
+grep -q "re-asserting it" <<<"$LAST_OUT" && grep -q "note: beachhero-media-expiry.timer stays stopped: the expiry hold is in place (held by the deploy of $H1" <<<"$LAST_OUT" \
+  && grep -q "WARNINGS: .*beachhero-media-expiry.timer held" <<<"$LAST_OUT" && hsh "grep -qx 'prior_enablement=enabled' $EXPHELD && [ \$(grep -c '^also held by the deploy of $H1 .*re-asserted at the start of a deploy' $EXPHELD) -ge 2 ]" \
+  && ok "abort: ... the successful retry kept the hold and named it in WARNINGS; the record keeps the first prior enablement and lists each re-assertion" || bad "abort: successful retry output: $(grep -iE 'expiry|WARNINGS' <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-700)"
+expiry_kept_off "after the successful retry" R2 dry-run
 ! grep -q PINNED <<<"$LAST_OUT" && ! grep -q "resuming an interrupted first install" <<<"$LAST_OUT" && [ "$(PINSHA)" = "$PIN0" ] && ok "abort: ... the pin of the first attempt was kept byte for byte throughout" || bad "abort: pin rewritten or wrong path on the final deploy"
-# the explicit resume (runbook README, "Pause and resume the expiry timer"): media-expiry-mode.sh resume, under the lock and the gate,
-# refused while deletion is selected; it restores the enablement the HOLD recorded and only then removes the record
+# the explicit resume (runbook README, "Pause and resume the expiry timer"): media-expiry-mode.sh resume, under both locks and the gate,
+# refused while deletion is selected; it restores the enablement the hold recorded, verifies it, and only then removes the record
 seqmark RS
+setapply   # an out-of-band edit (unsupported): resume must still refuse while deletion is selected
 expect_refused "abort: resume refused while the mode is apply (deletion selected)" "REFUSED: the mode is apply" rb media-expiry-mode.sh resume
 expect_ok "abort: resume step 1: gate open" "gate open" on_host /usr/local/sbin/beachhero-restore-proof gate-check
 expect_ok "abort: resume step 2: the operator sets dry-run before resuming" "BEACHHERO_MEDIA_EXPIRY=dry-run" rb media-expiry-mode.sh dry-run
@@ -721,23 +740,30 @@ hsh 'chown postgres /etc/pgbackrest/pgbackrest.conf'
 expect_refused "abort: resume refused while the startup gate is closed" "REFUSED: the startup gate is closed" rb media-expiry-mode.sh resume
 hsh 'chown root /etc/pgbackrest/pgbackrest.conf'
 expect_refused "abort: resume refused while another maintenance task holds the lock" "another maintenance task holds" on_host flock /run/beachhero-maintenance.lock /root/runbook/media-expiry-mode.sh resume
+expect_refused "abort: resume refused while another expiry change holds the expiry lock" "REFUSED: another expiry change holds" on_host env BH_EXP_LOCK_WAIT=1 flock /run/beachhero-expiry.lock /root/runbook/media-expiry-mode.sh resume
 check "abort: ... the refused resumes changed nothing: timer disabled and inactive, hold record kept, no start or enable" bash -c "
   [ \"\$(docker exec $C systemctl is-enabled beachhero-media-expiry.timer || true)\" = disabled ] && [ \"\$(docker exec $C systemctl is-active beachhero-media-expiry.timer || true)\" = inactive ] \
-  && docker exec $C test -f /var/lib/beachhero-deploy/expiry-timer-held \
+  && docker exec $C test -f $EXPHELD \
   && ! docker exec $C sh -c \"awk 'NR>$(seqline '--- RS' tail)' /var/log/rehearsal-seq.log | grep -Eq '^systemctl (start|enable)( --now)? beachhero-media-expiry.timer'\""
+fault start beachhero-media-expiry.timer
+expect_refused "abort: a resume whose timer start fails" "FAIL: could not enable and start beachhero-media-expiry.timer; the hold record stays" rb media-expiry-mode.sh resume
+grep -q "put back to held: disabled/inactive" <<<"$LAST_OUT" && held_rec && [ "$(tstate)" = disabled/inactive ] && ok "abort: ... not verified, so not cleared: the record stays and the timer is put back to disabled and inactive" || bad "abort: failed resume: $(tr '\n' ' ' <<<"$LAST_OUT" | cut -c1-400) $(tstate)"
 expect_ok "abort: resume step 3: media-expiry-mode.sh resume restores the recorded enablement" "resumed \(enabled/active, mode dry-run\); the hold record is removed" rb media-expiry-mode.sh resume
 check "abort: ... timer enabled and active, mode dry-run, hold record removed" bash -c "
   [ \"\$(docker exec $C systemctl is-enabled beachhero-media-expiry.timer)\" = enabled ] && [ \"\$(docker exec $C systemctl is-active beachhero-media-expiry.timer)\" = active ] \
-  && [ \"\$(docker exec $C sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env | tail -1)\" = dry-run ] && ! docker exec $C test -e /var/lib/beachhero-deploy/expiry-timer-held"
-# the same attempt stops the running timer and aborts (an expiry run that does not finish in time; the gate stays open): it gives back
-# exactly that (active), and drops the stale hold record. A fault that also closes the gate keeps the timer stopped and records a new hold.
-hsh 'printf "held by the deploy of 0000000 at 2026-01-01T00:00:00Z: the startup gate is closed (synthetic stale record)\nprior_enablement=enabled\n" >/var/lib/beachhero-deploy/expiry-timer-held'
+  && [ \"\$(docker exec $C sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env | tail -1)\" = dry-run ] && ! docker exec $C test -e $EXPHELD"
+# a hold record this attempt did not write (an older deploy's, written by hand with loose permissions) is never dropped by a deploy: it is
+# re-asserted (made root 0600 again, appended to) and the timer the attempt found running stays held when the attempt aborts
+hsh 'printf "held by the deploy of 0000000 at 2026-01-01T00:00:00Z: the startup gate is closed (synthetic older record)\nprior_enablement=enabled\n" >'"$EXPHELD"'; chmod 0644 '"$EXPHELD"
 hsh 'echo "touch /var/lib/fakesd/beachhero-media-expiry.service.active" >/var/lib/fakesd/on-stop-beachhero-media-expiry.timer'; seqmark R3
-expect_refused "abort: an attempt that stops the running timer and aborts before migrating" "beachhero-media-expiry.service is active .*SAFE ABORT, nothing installed or switched" bash -c "docker exec -e BH_DEPLOY_APPROVED=yes-adrian-approved -e BH_EXPIRY_WAIT=2 $C /root/runbook/60-deploy.sh /root/art/$H1.tar.gz $(cat "$W/$H1.sum") $H1"
-grep -q "media-expiry before the deploy: timer enabled/active" <<<"$LAST_OUT" && grep -q "removed the stale hold record" <<<"$LAST_OUT" && grep -q "note: beachhero-media-expiry.timer started again (this attempt stopped it while it was active)" <<<"$LAST_OUT" \
-  && nomigrate_since R3 && ! hsh 'test -e /var/lib/beachhero-deploy/expiry-timer-held' && ok "abort: ... the timer this attempt stopped is started again, the stale record is gone, no migration" || bad "abort: same-attempt restore output: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-900)"
+expect_refused "abort: an attempt that finds an older hold record and aborts before migrating" "beachhero-media-expiry.service is active .*SAFE ABORT, nothing installed or switched" deploy_wait2
+grep -q "media-expiry before the deploy: timer enabled/active" <<<"$LAST_OUT" && grep -q "re-asserting it" <<<"$LAST_OUT" && grep -q "expiry hold: durable" <<<"$LAST_OUT" && ! grep -q "beachhero-media-expiry.timer started again" <<<"$LAST_OUT" \
+  && nomigrate_since R3 && hsh "[ \"\$(stat -c '%U %a' $EXPHELD)\" = 'root 600' ] && grep -q '^held by the deploy of 0000000' $EXPHELD && grep -q '^also held by the deploy of $H1' $EXPHELD" && [ "$(tstate)" = disabled/inactive ] \
+  && ok "abort: ... the older record was kept (root 0600 again, appended), the timer stays held and disabled, no migration" || bad "abort: older-record output: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-900) $(tstate)"
 hsh 'rm -f /var/lib/fakesd/beachhero-media-expiry.service.active'
-# REVIEW e92f05e: the operator disables expiry (disable --now) while the deploy's own stop is in flight, with deletion selected (mode apply).
+expect_ok "abort: ... the explicit resume brings it back" "resumed \(enabled/active, mode dry-run\)" rb media-expiry-mode.sh resume
+# REVIEW e92f05e: the operator disables expiry with a RAW 'systemctl disable --now' (not the supported pause, so not coordinated by the
+# expiry lock; the enablement re-read is best effort, see the runbook README) while the deploy's own stop is in flight, mode apply.
 # Only a stop this attempt made succeed may be given back, and only while the enablement still reads as found: neither a refused stop nor a
 # successful deploy may start the timer or undo the newer disable. The operator action is a one-shot before-stop hook of the systemd stand-in.
 op_disable_during_stop() { hsh 'cat >/var/lib/fakesd/before-stop-beachhero-media-expiry.timer' <<'EOF'
@@ -783,12 +809,143 @@ expect_ok "abort: successful deploy with the timer active but not enabled" "depl
 grep -q "beachhero-media-expiry.timer started again with its enablement as found (disabled)" <<<"$LAST_OUT" && [ "$(hsh 'systemctl is-active beachhero-media-expiry.timer')" = active ] && [ "$(hsh 'systemctl is-enabled beachhero-media-expiry.timer' || true)" = disabled ] \
   && ! hsh "awk 'NR>$(seqline '--- S5' tail)' /var/log/rehearsal-seq.log | grep -Eq '^systemctl enable( --now)? beachhero-media-expiry.timer'" \
   && ok "abort: ... active again and still disabled (no enable)" || bad "abort: active-not-enabled success output: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-500)"
-# the supported durable pause and resume without a hold record
-expect_refused "abort: pause refused while another maintenance task holds the lock" "another maintenance task holds" on_host flock /run/beachhero-maintenance.lock /root/runbook/media-expiry-mode.sh pause
-expect_ok "abort: media-expiry-mode.sh pause stops and disables the timer" "paused: disabled and inactive" rb media-expiry-mode.sh pause
+# 47e6320 (1): the supported operator pause ('media-expiry-mode.sh pause', which takes only the expiry lock, never the maintenance lock)
+# during a deploy, before its give-back decides. The timer is active but not enabled, so the enablement check alone would give it back:
+# only the hold record, read under the same expiry lock, keeps it stopped. The pause runs from a one-shot hook of the systemd stand-in.
+op_pause_during_stop() { hsh 'cat >/var/lib/fakesd/on-stop-beachhero-media-expiry.timer' <<EOF
+rm -f /var/lib/fakesd/on-stop-beachhero-media-expiry.timer
+$1
+echo "operator: media-expiry-mode.sh pause" >>/var/log/rehearsal-seq.log
+/root/runbook/media-expiry-mode.sh pause >/var/log/mid-pause.log 2>&1
+EOF
+}
+setapply; op_pause_during_stop "touch /var/lib/fakesd/beachhero-media-expiry.service.active"; seqmark M1
+expect_refused "abort: pause 1: media-expiry-mode.sh pause during the deploy's stop, then the attempt aborts (mode apply)" "beachhero-media-expiry.service is active .*SAFE ABORT, nothing installed or switched" deploy_wait2
+grep -q "media-expiry before the deploy: timer disabled/active" <<<"$LAST_OUT" && grep -q "note: beachhero-media-expiry.timer stays stopped: the expiry hold is in place (held by the operator (media-expiry-mode.sh pause)" <<<"$LAST_OUT" \
+  && ! grep -q "beachhero-media-expiry.timer started again" <<<"$LAST_OUT" && nomigrate_since M1 && hsh 'grep -q "paused: disabled and inactive" /var/log/mid-pause.log' \
+  && ok "abort: ... the abort's give-back saw the pause under the expiry lock and kept it" || bad "abort: pause 1 output: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-700) / $(hsh 'cat /var/log/mid-pause.log' | tr '\n' ' ' | cut -c1-300)"
+expiry_kept_off "after pause 1 (aborted attempt)" M1 dry-run
+hsh 'rm -f /var/lib/fakesd/beachhero-media-expiry.service.active'
+expect_ok "abort: ... resume restores the enablement found by the pause (start only)" "resumed \(disabled/active, mode dry-run\)" rb media-expiry-mode.sh resume
+setapply; op_pause_during_stop ""; seqmark M2
+expect_ok "abort: pause 2: media-expiry-mode.sh pause during the deploy's stop, then the deploy completes (mode apply)" "deployed and healthy: $H1" deploy $H1
+grep -q "note: beachhero-media-expiry.timer stays stopped: the expiry hold is in place (held by the operator (media-expiry-mode.sh pause)" <<<"$LAST_OUT" && grep -q "WARNINGS: .*beachhero-media-expiry.timer held" <<<"$LAST_OUT" \
+  && ! grep -q "beachhero-media-expiry.timer started again" <<<"$LAST_OUT" && hsh 'grep -q "paused: disabled and inactive" /var/log/mid-pause.log' \
+  && ok "abort: ... the successful deploy saw the pause under the expiry lock, kept it and named it in WARNINGS" || bad "abort: pause 2 output: $(grep -iE 'expiry|WARNINGS' <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-700)"
+expiry_kept_off "after pause 2 (successful deploy)" M2 dry-run
+expect_ok "abort: ... resume" "resumed \(disabled/active, mode dry-run\)" rb media-expiry-mode.sh resume
+# 47e6320 (1): the LATE pause: launched while the deploy is already giving the timer back (inside its start, under the expiry lock). The
+# pause waits for the lock and lands after the give-back, on abort and on success; nothing starts the timer after it.
+op_pause_during_start() { hsh 'cat >/var/lib/fakesd/before-start-beachhero-media-expiry.timer' <<'EOF'
+echo "operator: media-expiry-mode.sh pause launched" >>/var/log/rehearsal-seq.log
+: >/var/log/late-pause.log
+( exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec /root/runbook/media-expiry-mode.sh pause ) </dev/null >/var/log/late-pause.log 2>&1 &
+sleep 2
+if [ -s /var/log/late-pause.log ]; then echo "operator: pause did NOT wait" >>/var/log/rehearsal-seq.log; else echo "operator: pause waiting for the expiry lock" >>/var/log/rehearsal-seq.log; fi
+EOF
+}
+wait_pause() { local i; for i in $(seq 1 60); do hsh 'grep -qE "paused:|FAIL" /var/log/late-pause.log' && return 0; sleep 1; done; return 1; }
+late_pause_landed() {   # seqmark: the pause waited for the give-back, then disabled and stopped the timer; nothing started it afterwards
+  local n; n=$(seqline "--- $1" tail)
+  hsh "awk 'NR>$n' /var/log/rehearsal-seq.log >/tmp/seq.$1; grep -q '^operator: pause waiting for the expiry lock' /tmp/seq.$1 \
+    && s=\$(grep -nE '^systemctl (start|enable)( --now)? beachhero-media-expiry.timer' /tmp/seq.$1 | tail -1 | cut -d: -f1) \
+    && d=\$(grep -n '^systemctl disable --now beachhero-media-expiry.timer' /tmp/seq.$1 | tail -1 | cut -d: -f1) \
+    && [ -n \"\$s\" ] && [ -n \"\$d\" ] && [ \"\$s\" -lt \"\$d\" ] \
+    && grep -q 'paused: disabled and inactive' /var/log/late-pause.log && grep -q '^held by the operator (media-expiry-mode.sh pause) at .*: operator pause' $EXPHELD" \
+    && [ "$(tstate)" = disabled/inactive ] && mode_is dry-run
+}
+hsh 'systemctl enable beachhero-media-expiry.timer'; setapply
+op_pause_during_start; hsh 'echo "touch /var/lib/fakesd/beachhero-media-expiry.service.active" >/var/lib/fakesd/on-stop-beachhero-media-expiry.timer'; seqmark L1
+expect_refused "abort: late pause 1: pause launched while an aborting deploy gives the timer back (mode apply)" "beachhero-media-expiry.service is active .*SAFE ABORT, nothing installed or switched" deploy_wait2
+grep -q "note: beachhero-media-expiry.timer started again (this attempt stopped it while it was active)" <<<"$LAST_OUT" && nomigrate_since L1 && ok "abort: ... the abort gave back the timer it stopped (the pause was launched inside that start)" || bad "abort: late pause 1 output: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-600)"
+wait_pause; check "abort: ... the late pause waited for the expiry lock and landed after the give-back: disabled and inactive, mode dry-run, hold record (operator pause), no start after it" late_pause_landed L1
+hsh 'rm -f /var/lib/fakesd/beachhero-media-expiry.service.active'
+expect_ok "abort: ... resume" "resumed \(enabled/active, mode dry-run\)" rb media-expiry-mode.sh resume
+setapply; op_pause_during_start; seqmark L2
+expect_ok "abort: late pause 2: pause launched while a successful deploy gives the timer back (mode apply)" "deployed and healthy: $H1" deploy $H1
+wait_pause; check "abort: ... the late pause waited for the expiry lock and landed after the give-back: disabled and inactive, mode dry-run, hold record (operator pause), no start after it" late_pause_landed L2
+expect_ok "abort: ... resume" "resumed \(enabled/active, mode dry-run\)" rb media-expiry-mode.sh resume
+# the supported pause and its locks
+seqmark PL
+expect_refused "abort: pause refused while another expiry change holds the expiry lock" "FAIL: another expiry change holds" on_host env BH_EXP_LOCK_WAIT=1 flock /run/beachhero-expiry.lock /root/runbook/media-expiry-mode.sh pause
+! held_rec && [ "$(tstate)" = enabled/active ] && ok "abort: ... nothing changed (no record, timer enabled and active)" || bad "abort: refused pause changed something: $(tstate)"
+setapply
+expect_ok "abort: pause works while another task holds the maintenance lock (as during a deploy, HOLD or restore)" "paused: disabled and inactive, deleting runs blocked" on_host flock /run/beachhero-maintenance.lock /root/runbook/media-expiry-mode.sh pause
+grep -q "expiry hold: durable: deleting runs are blocked (mode dry-run, lowered from apply" <<<"$LAST_OUT" && held_rec && mode_is dry-run && ok "abort: ... the pause is durable: record, mode lowered from apply and verified" || bad "abort: pause output: $(tr '\n' ' ' <<<"$LAST_OUT" | cut -c1-500)"
+setapply
 expect_refused "abort: resume after a pause is refused while the mode is apply" "REFUSED: the mode is apply" rb media-expiry-mode.sh resume
 hsh "sed -i '/^BEACHHERO_MEDIA_EXPIRY=/d' /etc/beachhero/media-sweep.env"
-expect_ok "abort: resume without a hold record enables and starts the timer (mode unset = dry-run)" "resumed \(enabled/active, mode unset" rb media-expiry-mode.sh resume
+expect_ok "abort: resume after a pause enables and starts the timer (mode unset = dry-run)" "resumed \(enabled/active, mode unset" rb media-expiry-mode.sh resume
+# 47e6320 (2): a deploy HOLD whose timer disable FAILS: deleting runs stay blocked by the mode, across the gate repair, a modeled boot and
+# the retry; the retry re-asserts the hold (now disabling the timer) and a boot after it does not start the timer
+setapply; fault disable beachhero-media-expiry.timer
+hsh 'echo "chown postgres /etc/pgbackrest/pgbackrest.conf" >/var/lib/fakesd/on-daemon-reload'; seqmark F1
+expect_refused "abort: failed disable 1: HOLD with the timer disable failing once (mode apply)" "^HOLD: the startup gate closed for a safety reason" deploy $H1
+grep -q "expiry hold: WARNING: beachhero-media-expiry.timer could NOT be verified disabled and stopped (is-enabled: enabled" <<<"$LAST_OUT" && grep -q "expiry hold: durable: deleting runs are blocked (mode dry-run, lowered from apply" <<<"$LAST_OUT" \
+  && grep -q "whether or not systemd disabled the timer" <<<"$LAST_OUT" && [ "$(tstate)" = enabled/inactive ] && mode_is dry-run && held_rec \
+  && ok "abort: ... the failed disable is reported; the hold is still durable (mode lowered to dry-run and verified, record in place)" || bad "abort: failed disable 1 HOLD: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-700) $(tstate)"
+hsh 'chown root /etc/pgbackrest/pgbackrest.conf'
+expect_ok "abort: failed disable 1: gate repaired" "gate open" on_host /usr/local/sbin/beachhero-restore-proof gate-check
+X0=$(expired_runs); seqmark F1B; fakeboot
+check "abort: failed disable 1: modeled boot after the gate repair, before the retry: the still-enabled timer starts, and its run is a nondeleting dry run" bash -c "
+  [ \"\$(docker exec $C systemctl is-active beachhero-media-expiry.timer)\" = active ] && docker exec $C systemctl start beachhero-media-expiry.service \
+  && docker exec $C tail -4 /var/log/fakejournal/beachhero-media-expiry.service | grep -q 'Media expiry dry run (BEACHHERO_MEDIA_EXPIRY=dry-run)' \
+  && [ \"\$(docker exec $C sh -c 'grep -c \" Expired \" /var/log/fakejournal/beachhero-media-expiry.service || true')\" = '$X0' ]"
+expect_refused "abort: failed disable 1: approved apply stays refused while held" "REFUSED: the expiry hold is in place" approved rb media-expiry-mode.sh apply
+seqmark F1R
+expect_ok "abort: failed disable 1: the retry (the disable now succeeds) completes" "deployed and healthy: $H1" deploy $H1
+grep -q "re-asserting it" <<<"$LAST_OUT" && grep -q "expiry hold: beachhero-media-expiry.timer disabled and inactive (verified" <<<"$LAST_OUT" && grep -q "note: beachhero-media-expiry.timer stays stopped: the expiry hold is in place" <<<"$LAST_OUT" \
+  && ok "abort: ... the retry re-asserted the hold and disabled the timer this time" || bad "abort: failed disable 1 retry: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-700)"
+expiry_kept_off "failed disable 1: after the retry" F1R dry-run
+seqmark F1C; fakeboot
+check "abort: failed disable 1: modeled boot after the retry: the expiry timer stays disabled and inactive, never started" bash -c "
+  [ \"\$(docker exec $C systemctl is-enabled beachhero-media-expiry.timer || true)\" = disabled ] && [ \"\$(docker exec $C systemctl is-active beachhero-media-expiry.timer || true)\" = inactive ] \
+  && ! docker exec $C sh -c \"awk 'NR>$(seqline '--- F1C' tail)' /var/log/rehearsal-seq.log | grep -q 'start beachhero-media-expiry.timer'\""
+expect_ok "abort: failed disable 1: resume" "resumed \(enabled/active, mode dry-run\)" rb media-expiry-mode.sh resume
+# the disable keeps failing: the retry still completes (the hold is durable without it); a boot starts the enabled timer, but only for dry runs
+setapply; fault disable beachhero-media-expiry.timer always
+hsh 'echo "chown postgres /etc/pgbackrest/pgbackrest.conf" >/var/lib/fakesd/on-daemon-reload'; seqmark F2
+expect_refused "abort: failed disable 2: HOLD with the timer disable always failing (mode apply)" "^HOLD: the startup gate closed for a safety reason" deploy $H1
+grep -q "expiry hold: WARNING" <<<"$LAST_OUT" && grep -q "expiry hold: durable" <<<"$LAST_OUT" && mode_is dry-run && held_rec && ok "abort: ... durable hold despite the failed disable" || bad "abort: failed disable 2 HOLD: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-600)"
+hsh 'chown root /etc/pgbackrest/pgbackrest.conf'
+expect_ok "abort: failed disable 2: the retry completes although the disable still fails" "deployed and healthy: $H1" deploy $H1
+grep -q "re-asserting it" <<<"$LAST_OUT" && grep -q "expiry hold: WARNING" <<<"$LAST_OUT" && grep -q "expiry hold: durable" <<<"$LAST_OUT" && grep -q "WARNINGS: .*beachhero-media-expiry.timer held" <<<"$LAST_OUT" && [ "$(tstate)" = enabled/inactive ] \
+  && ok "abort: ... re-asserted (durable, disable warned), the deploy did not start the timer" || bad "abort: failed disable 2 retry: $(grep -iE 'expiry|WARNINGS' <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-700) $(tstate)"
+X0=$(expired_runs); fakeboot
+check "abort: failed disable 2: modeled boot: the enabled timer starts, its run is a nondeleting dry run (deletion blocked by the mode)" bash -c "
+  [ \"\$(docker exec $C systemctl is-active beachhero-media-expiry.timer)\" = active ] && docker exec $C systemctl start beachhero-media-expiry.service \
+  && docker exec $C tail -4 /var/log/fakejournal/beachhero-media-expiry.service | grep -q 'Media expiry dry run (BEACHHERO_MEDIA_EXPIRY=dry-run)' \
+  && [ \"\$(docker exec $C sh -c 'grep -c \" Expired \" /var/log/fakejournal/beachhero-media-expiry.service || true')\" = '$X0' ]"
+expect_refused "abort: failed disable 2: approved apply stays refused while held" "REFUSED: the expiry hold is in place" approved rb media-expiry-mode.sh apply
+nofault disable beachhero-media-expiry.timer
+expect_ok "abort: failed disable 2: resume once systemd works" "resumed \(enabled/active, mode dry-run\)" rb media-expiry-mode.sh resume
+# the non-deleting mode cannot be written (modeled: sed -i on media-sweep.env fails): no durable hold is claimed, the HOLD names the first
+# step, and a retry refuses (SAFE ABORT) until the mode is verified non-deleting; the disabled timer and the closed gate keep expiry off
+hsh 'cat >/usr/local/bin/sed <<"EOF"
+#!/bin/bash
+if [ -e /var/lib/fakesd/fail-mode-write ]; then i=0; f=0; for x in "$@"; do case $x in -i|-i*) i=1;; /etc/beachhero/media-sweep.env) f=1;; esac; done
+  [ $i$f != 11 ] || { echo "sed: cannot rename /etc/beachhero/media-sweep.env: Read-only file system (injected fault)" >&2; exit 4; }; fi
+exec /usr/bin/sed "$@"
+EOF
+chmod 0755 /usr/local/bin/sed'
+setapply; hsh 'touch /var/lib/fakesd/fail-mode-write; echo "chown postgres /etc/pgbackrest/pgbackrest.conf" >/var/lib/fakesd/on-daemon-reload'; seqmark F3
+expect_refused "abort: mode write fails: HOLD while the expiry mode cannot be lowered (mode apply)" "^HOLD: the startup gate closed for a safety reason" deploy $H1
+grep -q "expiry hold: FAILED: deleting runs are NOT verified blocked" <<<"$LAST_OUT" && grep -q "This is NOT a durable hold" <<<"$LAST_OUT" && grep -q "the expiry hold is NOT durable" <<<"$LAST_OUT" && grep -q "FIRST make deletion verifiably off" <<<"$LAST_OUT" \
+  && ! grep -q "expiry hold: durable" <<<"$LAST_OUT" && [ "$(tstate)" = disabled/inactive ] && mode_is apply \
+  && ok "abort: ... no durable hold is claimed and the HOLD names the first step; the timer is disabled and stopped" || bad "abort: mode write HOLD: $(grep -iE 'expiry|FIRST' <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-800) $(tstate)"
+expect_refused "abort: mode write fails: the expiry service cannot run while the gate is closed" "control process exited" on_host systemctl start beachhero-media-expiry.service
+hsh 'chown root /etc/pgbackrest/pgbackrest.conf'   # against the printed advice: the retry must still refuse
+seqmark F3R
+expect_refused "abort: mode write fails: a retry while deletion is not verified blocked" "FAILED: the expiry hold could not be verified \(above\): SAFE ABORT, nothing stopped, installed or switched" deploy $H1
+nomigrate_since F3R && nostart_since F3R && [ "$(tstate)" = disabled/inactive ] && held_rec && ok "abort: ... SAFE ABORT before anything was stopped: no migration, no timer start, timer disabled and inactive, record kept" || bad "abort: mode write retry: $(tstate)"
+expect_refused "abort: mode write fails: approved apply refused while held" "REFUSED: the expiry hold is in place" approved rb media-expiry-mode.sh apply
+hsh 'rm -f /var/lib/fakesd/fail-mode-write /usr/local/bin/sed'
+expect_ok "abort: mode write fixed: the printed first step (dry-run)" "BEACHHERO_MEDIA_EXPIRY=dry-run" rb media-expiry-mode.sh dry-run
+seqmark F3S
+expect_ok "abort: mode write fixed: the retry completes" "deployed and healthy: $H1" deploy $H1
+grep -q "expiry hold: durable" <<<"$LAST_OUT" && grep -q "note: beachhero-media-expiry.timer stays stopped: the expiry hold is in place" <<<"$LAST_OUT" && ok "abort: ... the re-asserted hold is durable now, the timer stays held" || bad "abort: mode write fixed retry: $(grep -i expiry <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-600)"
+expiry_kept_off "mode write fixed: after the retry" F3S dry-run
+expect_ok "abort: mode write fixed: resume" "resumed \(enabled/active, mode dry-run\)" rb media-expiry-mode.sh resume
 check "abort: after the retries: $H1 current, app restarts, every timer enabled and active, gate open" bash -c "
   [ \"\$(docker exec $C readlink -f /opt/beachhero/current)\" != $OLDREL ] && docker exec $C systemctl restart beachhero && docker exec $C systemctl is-active --quiet beachhero \
   && for t in beachhero-media-expiry beachhero-media-sweep beachhero-draft-expiry beachhero-media-space; do [ \"\$(docker exec $C systemctl is-enabled \$t.timer)\" = enabled ] && [ \"\$(docker exec $C systemctl is-active \$t.timer)\" = active ] || exit 1; done \

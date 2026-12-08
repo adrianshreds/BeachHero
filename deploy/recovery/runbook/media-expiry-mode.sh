@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # usage: media-expiry-mode.sh status | dry-run | off | apply | pause | resume
-# The ONLY supported way to change BEACHHERO_MEDIA_EXPIRY in /etc/beachhero/media-sweep.env. 60-deploy.sh never touches it (unset = dry-run).
+# The supported way to change BEACHHERO_MEDIA_EXPIRY in /etc/beachhero/media-sweep.env (unset = dry-run). The only other writer is the expiry
+# hold (lib.sh exp_hold_enforce: a deploy safety HOLD or 'pause'), which only ever lowers apply to dry-run.
 # apply (turns published-media deletion on) needs its own approval flag, prints the recent dry-run journal first, and refuses during a restore.
 # HERO-16: apply takes the one maintenance lock, refuses while the restore marker exists or the startup gate is closed, and needs a COMPLETED
 # dry-run inventory of the expiry unit: a run of $U (one systemd invocation, from the journal's trusted _SYSTEMD_UNIT and
@@ -8,14 +9,19 @@
 # after the reference time. The reference is the last COMPLETE reopening (restore-guard.sh off writes reopened.<session> only once every
 # timer is verified back) when a restore was ever released, else 7 days ago (first activation). Not accepted: no history, off-mode runs,
 # a banner without its completion line (crash, database error), a completion line outside a unit invocation, and runs from before the
-# reopening. Accepted: a completed inventory that reported overdue items or a tripwire refusal (shown for review).
-# pause: stops AND disables the expiry timer (no boot starts it), under the maintenance lock only, so it works during a HOLD or restore.
-# resume: the ONLY supported way back after a pause or a deploy HOLD ($BH_EXP_HELD). It takes the lock and refuses while the restore marker
-# exists, a reopening is pending or the startup gate is closed, and REFUSES while the mode is apply: set dry-run, resume, then turn deletion
-# on again through 'apply' (its approval and a completed dry-run inventory since the last reopening). It restores the enablement a deploy
-# HOLD recorded (enabled, or start only), else enables the timer, verifies it is active, and only then removes the hold record.
+# reopening. Accepted: a completed inventory that reported overdue items or a tripwire refusal (shown for review). apply also takes the
+# expiry lock and REFUSES while the expiry hold record exists ($BH_EXP_HELD): resume first.
+# pause: the supported operator pause, also during a deploy, HOLD or restore (it takes only the expiry lock, never the maintenance lock).
+#   Under the expiry lock it writes the hold record (prior enablement and mode), lowers apply to dry-run and verifies it, then disables and
+#   stops the timer and verifies that. Because every automatic give-back of the timer decides inside the same lock and refuses while the
+#   record exists, a pause is never undone by a deploy, whether it lands before the give-back or after it (it then waits for the lock).
+#   It reports what it observed; it says "paused" only when the record, the non-deleting mode and the disabled, inactive timer are verified.
+# resume: the ONLY way to clear the hold. It takes the maintenance lock (refused while the restore marker exists, a reopening is pending or
+#   the startup gate is closed) and the expiry lock, REFUSES while the mode is apply, restores the enablement the record names (enabled, or
+#   start only), verifies it, and only then removes the record. The mode stays non-deleting: deletion again needs 'apply' (own approval and a
+#   completed dry-run inventory since the last reopening).
 . "$(dirname "$0")/lib.sh"; need_root
-F=$BH_ETC/media-sweep.env; U=beachhero-media-expiry.service; T=beachhero-media-expiry.timer
+F=$BH_EXP_ENV; U=beachhero-media-expiry.service; T=beachhero-media-expiry.timer
 cur() { sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' $F 2>/dev/null | tail -1; }
 setmode() { [ -e $F ] || { echo "FAIL: $F missing (run 40-service.sh)"; exit 1; }
   grep -q '^BEACHHERO_MEDIA_EXPIRY=' $F && sed -i "s/^BEACHHERO_MEDIA_EXPIRY=.*/BEACHHERO_MEDIA_EXPIRY=$1/" $F || echo "BEACHHERO_MEDIA_EXPIRY=$1" >>$F
@@ -28,6 +34,8 @@ case "${1:-status}" in
     [ "${BH_MEDIA_EXPIRY_APPLY_APPROVED:-}" = yes-adrian-approved ] || { echo "REFUSED: turning deletion on needs BH_MEDIA_EXPIRY_APPLY_APPROVED=yes-adrian-approved (only after the Lead confirms Adrian's go, and after the dry-run journal below was reviewed)"; exit 1; }
     maint_lock
     [ -x "$BH_PROOF" ] || { echo "REFUSED: $BH_PROOF missing (run 60-deploy.sh)"; exit 1; }
+    exp_lock || { echo "REFUSED: another expiry change holds $BH_EXP_LOCK (pause, resume or a deploy giving the timer back); nothing was changed"; exit 1; }
+    ! exp_held || { echo "REFUSED: the expiry hold is in place ($BH_EXP_HELD: $(head -c 300 "$BH_EXP_HELD" 2>/dev/null | head -1)): deletion stays off. Resume first ('$0 resume', after the cause is fixed), then apply; nothing was changed"; exit 1; }
     # The restore release records (restore-proof.sh, root 0700) and their reopening records (restore-guard.sh off). No release is the
     # normal first activation. A record that cannot be read, or a release without its reopening record, refuses.
     RECS=()
@@ -69,26 +77,31 @@ case "${1:-status}" in
     echo "== overview (due|total) =="; sudo -u postgres psql -d "$BH_DB" -Atc "select * from beachhero_private.expiry_overview()"
     setmode apply; echo "ON from the next timer run. Run now and watch: systemctl start $U; journalctl -u $U -n 30 --no-pager. Back to dry-run: $0 dry-run";;
   pause)
-    maint_lock open
-    systemctl disable --now $T || { echo "FAIL: could not disable and stop $T"; exit 1; }
+    exp_lock || { echo "FAIL: another expiry change holds $BH_EXP_LOCK for ${BH_EXP_LOCK_WAIT:-60}s (a deploy giving the timer back, resume or apply); nothing was changed: run pause again"; exit 1; }
+    pe=$(systemctl is-enabled $T 2>/dev/null || true)
+    exp_hold_enforce "the operator (media-expiry-mode.sh pause)" "operator pause" "${pe:-unreadable}" || { echo "FAIL: the pause is NOT complete (see the expiry hold lines above); run pause again once the cause is fixed"; exit 1; }
     e=$(systemctl is-enabled $T 2>/dev/null || true); a=$(systemctl is-active $T 2>/dev/null || true)
-    [ "$e" = disabled ] && [ "$a" = inactive ] || { echo "FAIL: $T is not verified disabled and inactive (is-enabled: ${e:-no answer}, is-active: ${a:-no answer})"; exit 1; }
-    echo "$T paused: disabled and inactive (no run and no boot start until '$0 resume')";;
+    case "$e/$a" in disabled/inactive|disabled/failed) ;; *) echo "FAIL: deleting runs are blocked durably, but $T is not verified disabled and inactive (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}): it may still run dry-run inventories; run pause again"; exit 1;; esac
+    echo "$T paused: disabled and inactive, deleting runs blocked (hold record $BH_EXP_HELD); no run and no boot start until '$0 resume'";;
   resume)
     maint_lock
     [ -x "$BH_PROOF" ] || { echo "REFUSED: $BH_PROOF missing (run 60-deploy.sh)"; exit 1; }
+    exp_lock || { echo "REFUSED: another expiry change holds $BH_EXP_LOCK (pause or apply); nothing was changed"; exit 1; }
     [ "$(cur)" != apply ] || { echo "REFUSED: the mode is apply (deletion on): set '$0 dry-run' first, resume, then turn deletion on again with '$0 apply' (its approval and a completed dry-run inventory); nothing was changed"; exit 1; }
     PRIOR=enabled
-    if [ -e "$BH_EXP_HELD" ] || [ -L "$BH_EXP_HELD" ]; then
+    if exp_held; then
       [ -f "$BH_EXP_HELD" ] && [ ! -L "$BH_EXP_HELD" ] || { echo "REFUSED: $BH_EXP_HELD is not a regular file; nothing was changed"; exit 1; }
       echo "hold record: $(head -c 300 "$BH_EXP_HELD" | head -1)"
-      p=$(sed -n 's/^prior_enablement=//p' "$BH_EXP_HELD" | head -1); case $p in enabled|enabled-runtime) PRIOR=enabled;; "") PRIOR=enabled;; *) PRIOR=$p;; esac
+      p=$(sed -n 's/^prior_enablement=//p' "$BH_EXP_HELD" | head -1); case $p in enabled|enabled-runtime|not-found|unreadable|"") PRIOR=enabled;; *) PRIOR=$p;; esac
     fi
-    if [ "$PRIOR" = enabled ]; then systemctl enable --now $T || { echo "FAIL: could not enable and start $T"; exit 1; }
-    else systemctl start $T || { echo "FAIL: could not start $T"; exit 1; }; fi
-    a=$(systemctl is-active $T 2>/dev/null || true)
-    [ "$a" = active ] || { echo "FAIL: $T is not verified active (is-active: ${a:-no answer}); the hold record stays"; exit 1; }
-    rm -f "$BH_EXP_HELD"
-    echo "$T resumed ($(systemctl is-enabled $T 2>/dev/null || echo unreadable)/active, mode $(cur | grep . || echo "unset (= dry-run)")); the hold record is removed";;
+    # a resume that fails half way puts the timer back to held (disabled and stopped, best effort) and keeps the record
+    unresume() { systemctl disable --now $T >/dev/null 2>&1 || true
+      echo "FAIL: $1; the hold record stays (deleting runs stay blocked); $T put back to held: $(systemctl is-enabled $T 2>/dev/null || true)/$(systemctl is-active $T 2>/dev/null || true)"; exit 1; }
+    if [ "$PRIOR" = enabled ]; then systemctl enable --now $T || unresume "could not enable and start $T"
+    else systemctl start $T || unresume "could not start $T"; fi
+    e=$(systemctl is-enabled $T 2>/dev/null || true); a=$(systemctl is-active $T 2>/dev/null || true)
+    [ "$a" = active ] && { [ "$PRIOR" != enabled ] || [ "$e" = enabled ]; } || unresume "$T is not verified back (is-enabled: ${e:-no answer}, is-active: ${a:-no answer})"
+    rm -f "$BH_EXP_HELD"; ! exp_held || { echo "FAIL: could not remove $BH_EXP_HELD; the hold stays"; exit 1; }
+    echo "$T resumed ($e/active, mode $(cur | grep . || echo "unset (= dry-run)")); the hold record is removed. Deletion stays off until '$0 apply' (its own approval)";;
   *) echo "usage: $0 status|dry-run|off|apply|pause|resume" >&2; exit 2;;
 esac

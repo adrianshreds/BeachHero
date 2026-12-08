@@ -11,8 +11,10 @@
 #   ABORT: nothing installed, the running release and its timers as before), installs the release's restore proof and unit hooks and needs an
 #   open startup gate before migrating. A gate that closes after the hooks are installed is a HOLD on purpose, with the recovery printed
 #   (deploy/recovery/runbook/README.md).
-# Media expiry (beachhero-media-expiry): the deploy NEVER deletes published media. Its timer is stopped (and any run in flight finished) for the deploy, the first run is forced to dry-run, and this script never writes BEACHHERO_MEDIA_EXPIRY.
-#   Turning deletion on is a separate step: media-expiry-mode.sh apply (own approval flag).
+# Media expiry (beachhero-media-expiry): the deploy NEVER deletes published media. Its timer is stopped (and any run in flight finished) for the deploy and
+#   the first run is forced to dry-run. The only change this script makes to BEACHHERO_MEDIA_EXPIRY is the expiry hold (lib.sh exp_hold_enforce), which
+#   lowers apply to dry-run on a safety HOLD and keeps it there until media-expiry-mode.sh resume. Turning deletion on is a separate step:
+#   media-expiry-mode.sh apply (own approval flag; refused while the hold record exists).
 # Keeps 3 releases. Any failure after the switch (app health, any media unit) rolls back to the previous release and exits non-zero.
 . "$(dirname "$0")/lib.sh"; need_root
 ART=${1:?artifact}; SUM=${2:?sha256}; SHA=${3:?git sha}
@@ -93,9 +95,9 @@ exp_absent() {   # positive absence only: systemd answers not-found for both uni
   [ ! -e $BH_HOME/current/apps/web/scripts/media-expiry.mts ]
 }
 EXP_ABSENT=0; EXP_STOPPED=0; EXP_WAS_ENABLED=""; EXP_WAS_ACTIVE=""
-# A deploy that had to leave the timer stopped on purpose (HOLD, restore guard, a release without the script) disables it (so no boot starts
-# it) and records here the enablement it had. HISTORY only: no deploy ever reads it as permission to start the timer. Resuming is the
-# operator's explicit 'media-expiry-mode.sh resume' (under the expiry approval); a later deploy that finds the timer running removes it.
+# The expiry hold (lib.sh): a safety HOLD of this deploy, a restore guard, a release without the script, or the operator's
+# 'media-expiry-mode.sh pause' writes $BH_EXP_HELD. While it exists no deploy starts or enables the timer, deleting runs are blocked by the
+# mode, and only a verified 'media-expiry-mode.sh resume' clears it. It is never permission to start anything.
 EXP_HELD=$BH_EXP_HELD
 EXP_RESUME="media-expiry-mode.sh resume (runbook README, 'Pause and resume the expiry timer')"
 if exp_absent; then
@@ -106,34 +108,42 @@ else
   echo "media-expiry before the deploy: timer $EXP_WAS_ENABLED/$EXP_WAS_ACTIVE, service $EXP_SVC0"
 fi
 # On ANY exit (safe abort, failed migration, rollback, crash) the deploy gives back only what it changed itself: the timer is started again
-# only when THIS attempt found it running, its own stop succeeded, and the timer's enablement still reads as found (a changed or unreadable
-# enablement is a newer operator decision, or unprovable: the timer stays as it is). Enablement is never touched before the switch. A timer
-# found stopped stays stopped, whatever the expiry mode. While a restore guard is ON, the startup gate is closed (HOLD) or the code now in place
-# has no media-expiry script, the timer the deploy stopped stays stopped AND is disabled, so no reboot can start it before the operator's
-# explicit resume; the enablement it had is recorded in $EXP_HELD for that resume (history only, never read by a deploy).
+# only when THIS attempt found it running without a hold record, its own stop succeeded, no hold record exists when it decides (checked
+# under the expiry lock, which 'media-expiry-mode.sh pause' also takes: a pause before the give-back is seen, a pause during it waits and
+# lands after it), and the enablement still reads as found (best effort against a raw systemctl change, which is not coordinated). A timer
+# found stopped stays stopped, whatever the expiry mode. While a restore guard is ON, the startup gate is closed (HOLD) or the code now in
+# place has no media-expiry script, the deploy puts the expiry hold in place instead (lib.sh exp_hold_enforce: record, mode lowered from
+# apply to dry-run and verified, timer disabled when systemd allows it) and reports what it observed.
 exp_still_found() {   # the timer's enablement still reads exactly as this attempt found it
   local e; e=$(unit_answer is-enabled $EXP.timer) || { echo "note: $EXP.timer enablement is unreadable now: not restoring it (cannot prove it is still this deploy's to give back)"; return 1; }
   [ "$e" = "$EXP_WAS_ENABLED" ] || { echo "note: $EXP.timer enablement changed during the deploy ($EXP_WAS_ENABLED -> $e): a newer operator decision; the deploy leaves it as it is"; return 1; }
 }
-exp_hold() {
-  local d="" e p=$EXP_WAS_ENABLED
+exp_hold() {   # reason: the expiry hold of this deploy, under the expiry lock when it can be taken (holding never needs permission)
+  local p=$EXP_WAS_ENABLED e l=0 rc=0
   # the enablement to record is the newest readable one: an operator's disable during the deploy is kept for the resume as well
-  e=$(unit_answer is-enabled $EXP.timer 2>/dev/null) && p=$e || e=unreadable
-  { install -d -m 0700 -o root -g root "${EXP_HELD%/*}" && (umask 077; printf 'held by the deploy of %s at %s: %s\nprior_enablement=%s\n' "$SHA" "$(date -u +%FT%TZ)" "$1" "$p" >"$EXP_HELD"); } 2>/dev/null || d="WARNING: $EXP_HELD could not be written (resume will enable the timer); "
-  if [ "$e" = disabled ] || systemctl disable $EXP.timer >/dev/null 2>&1; then
-    echo "note: $1; $EXP.timer stays stopped and disabled (no boot starts it; it was $p). ${d}No deploy starts it again: resume only by the explicit $EXP_RESUME"
-  else
-    echo "WARNING: $1; $EXP.timer stays stopped but could NOT be disabled: a reboot after the gate reopens would start it. Run 'media-expiry-mode.sh pause' now. ${d}Resume only by the explicit $EXP_RESUME"
-  fi
+  e=$(unit_answer is-enabled $EXP.timer 2>/dev/null) && p=$e
+  exp_lock && l=1 || echo "WARNING: could not take the expiry lock $BH_EXP_LOCK: the hold is put in place without it"
+  echo "note: $1: the expiry hold is put in place ($EXP.timer is not started again by any deploy)"
+  exp_hold_enforce "the deploy of $SHA" "$1" "${p:-unreadable}" || rc=1
+  [ $l = 0 ] || exp_unlock
+  [ $rc = 0 ] && echo "note: resume only by the explicit $EXP_RESUME" || echo "WARNING: the expiry hold is NOT durable (above): deleting runs are not proven blocked across a reboot or a gate reopen; follow the FAILED line before anything else"
+  return $rc
 }
 expiry_timer_back() {
   [ "$EXP_STOPPED" = 1 ] || return 0
-  [ ! -e "$BH_MARKER" ] || { exp_hold "restore guard is ON"; return 0; }
-  [ ! -x "$BH_PROOF" ] || "$BH_PROOF" gate-check >/dev/null 2>&1 || { exp_hold "the startup gate is closed"; return 0; }
-  [ -e $BH_HOME/current/apps/web/scripts/media-expiry.mts ] || { exp_hold "the release now in place has no media-expiry script"; return 0; }
-  systemctl is-active --quiet $EXP.timer && return 0
-  exp_still_found || return 0
-  systemctl start $EXP.timer >/dev/null 2>&1 && echo "note: $EXP.timer started again (this attempt stopped it while it was active)" || echo "WARNING: could not start $EXP.timer again: do it by hand"
+  EXP_STOPPED=0   # at most one give-back decision
+  local why=""
+  [ ! -e "$BH_MARKER" ] || why="restore guard is ON"
+  [ -n "$why" ] || [ ! -x "$BH_PROOF" ] || "$BH_PROOF" gate-check >/dev/null 2>&1 || why="the startup gate is closed"
+  [ -n "$why" ] || [ -e $BH_HOME/current/apps/web/scripts/media-expiry.mts ] || why="the release now in place has no media-expiry script"
+  [ -z "$why" ] || { exp_hold "$why" || true; return 0; }
+  exp_lock || { echo "WARNING: could not take the expiry lock $BH_EXP_LOCK: $EXP.timer is NOT started again (it stays stopped): check 'media-expiry-mode.sh status', then start it by hand or resume"; return 0; }
+  if exp_held; then echo "note: $EXP.timer stays stopped: the expiry hold is in place ($(head -c 300 "$EXP_HELD" 2>/dev/null | head -1)); resume only by the explicit $EXP_RESUME"
+  elif systemctl is-active --quiet $EXP.timer; then :
+  elif exp_still_found; then
+    systemctl start $EXP.timer >/dev/null 2>&1 && echo "note: $EXP.timer started again (this attempt stopped it while it was active)" || echo "WARNING: could not start $EXP.timer again: do it by hand"
+  fi
+  exp_unlock
 }
 trap expiry_timer_back EXIT
 # Verified stopped means: systemd answers inactive or failed for the timer and the service (or both are still verifiably absent).
@@ -145,21 +155,32 @@ exp_verify_stopped() {   # what-to-say-on-failure
     case $s in inactive|failed) ;; *) echo "FAILED: $u is $s (an expiry run in flight did not finish within ${EXP_WAIT}s, or it was started again): $1"; return 1;; esac
   done
 }
+# An expiry hold already in place (an earlier HOLD, or the operator's pause) is re-asserted under the expiry lock before anything is stopped:
+# record kept as written, mode verified non-deleting, timer disabled when systemd allows it. If deleting runs cannot be verified blocked, SAFE ABORT.
+EXP_HELD0=0
+if exp_held; then
+  EXP_HELD0=1
+  exp_lock || { echo "FAILED: could not take the expiry lock $BH_EXP_LOCK to re-assert the expiry hold: SAFE ABORT, nothing stopped, installed or switched; rerun once 'media-expiry-mode.sh pause' or 'resume' has finished"; exit 1; }
+  echo "note: the expiry hold is in place ($(head -c 300 "$EXP_HELD" 2>/dev/null | head -1)): re-asserting it"
+  exp_hold_enforce "the deploy of $SHA" "re-asserted at the start of a deploy" "${EXP_WAS_ENABLED:-unreadable}" \
+    || { exp_unlock; echo "FAILED: the expiry hold could not be verified (above): SAFE ABORT, nothing stopped, installed or switched; the deploy starts nothing on exit"; exit 1; }
+  exp_unlock
+fi
 if [ $EXP_ABSENT = 0 ]; then
-  # Only a timer this attempt finds running AND then stops itself is one it may give back (EXP_STOPPED is set only after its own stop
-  # succeeded). A timer found stopped stays stopped with its enablement as found, whoever stopped it (an operator's pause or disable,
-  # or an earlier deploy's hold: that record is history, never permission). A failed stop never authorizes a restart.
+  # Only a timer this attempt finds running, without a hold record, AND then stops itself is one it may give back (EXP_STOPPED is set only
+  # after its own stop succeeded). A timer found stopped stays stopped with its enablement as found, whoever stopped it. A held timer stays
+  # held. A failed stop never authorizes a restart.
   EXP_OWN=0
-  case $EXP_WAS_ACTIVE in
-    active|activating|reloading|refreshing)
-      EXP_OWN=1
-      [ ! -e "$EXP_HELD" ] || { rm -f "$EXP_HELD"; echo "note: removed the stale hold record $EXP_HELD (the timer is running again)"; };;
-    *)
-      if [ -f "$EXP_HELD" ] && [ ! -L "$EXP_HELD" ]; then
-        echo "note: $EXP.timer is stopped ($EXP_WAS_ENABLED/$EXP_WAS_ACTIVE); an earlier deploy recorded a hold ($(head -c 300 "$EXP_HELD" | head -1)). That record is history only: the timer stays paused, also when this deploy succeeds; resume only by the explicit $EXP_RESUME"
-      else echo "note: $EXP.timer was already stopped (paused by the operator): the deploy leaves it paused with its enablement as found, also when it succeeds"; fi
-      case $EXP_WAS_ENABLED in enabled|enabled-runtime) echo "note: $EXP.timer is still enabled, so a reboot starts it; 'media-expiry-mode.sh pause' makes a pause durable (stop and disable)";; esac;;
-  esac
+  if [ $EXP_HELD0 = 1 ]; then
+    echo "note: $EXP.timer stays held, also when this deploy succeeds (found $EXP_WAS_ENABLED/$EXP_WAS_ACTIVE; the hold was re-asserted above); resume only by the explicit $EXP_RESUME"
+  else
+    case $EXP_WAS_ACTIVE in
+      active|activating|reloading|refreshing) EXP_OWN=1;;
+      *)
+        echo "note: $EXP.timer was already stopped (paused by the operator): the deploy leaves it paused with its enablement as found, also when it succeeds"
+        case $EXP_WAS_ENABLED in enabled|enabled-runtime) echo "note: $EXP.timer is still enabled, so a reboot starts it; 'media-expiry-mode.sh pause' makes a pause durable (hold record, deletion blocked, stop and disable)";; esac;;
+    esac
+  fi
   systemctl stop $EXP.timer || { echo "FAILED: could not stop $EXP.timer: SAFE ABORT, nothing installed or switched; the deploy did not stop it, so it starts nothing on exit"; exit 1; }
   EXP_STOPPED=$EXP_OWN
   for i in $(seq 1 "$EXP_WAIT"); do s=$(unit_answer is-active $EXP.service) || s=unreadable; case $s in inactive|failed) break;; esac; [ "$i" = 1 ] && echo "waiting up to ${EXP_WAIT}s for the media expiry run in flight to finish"; sleep 1; done
@@ -228,16 +249,28 @@ if ! $BH_PROOF gate-check; then
     echo "FAILED: startup gate refused the newly installed hooks while every other condition holds: SAFE ABORT, nothing switched; $EXP.timer comes back on exit"
     exit 1
   fi
+  # the deploy safety hold: the expiry hold is put in place now, whoever stopped the timer (the give-back on exit is replaced by it)
+  EXP_STOPPED=0; EXP_HOLD_OK=1
+  exp_hold "the startup gate is closed (deploy HOLD)" || EXP_HOLD_OK=0
+  if [ $EXP_HOLD_OK = 1 ]; then
+    EXP_HOLD_TXT="the expiry hold is in place (lines above): deleting expiry runs are blocked across a reboot and a gate reopen (mode verified non-deleting, record $EXP_HELD), whether or not systemd disabled the timer"
+    EXP_STEP1="1. fix the cause named above"
+  else
+    EXP_HOLD_TXT="the expiry hold is NOT durable (FAILED above): deleting expiry runs are NOT proven blocked once the gate reopens"
+    EXP_STEP1="0. FIRST make deletion verifiably off: 'media-expiry-mode.sh dry-run', then 'media-expiry-mode.sh pause' (it must say \"paused\"); until then do not repair the gate
+    1. fix the cause named above"
+  fi
   cat <<HOLD
 HOLD: the startup gate closed for a safety reason after the restore proof and hooks were installed (GATE CLOSED above). Nothing was switched or migrated.
-  The proof and hooks of $SHA stay installed ON PURPOSE: the running app keeps serving, but it, the sweep and both expiry jobs will not (re)start
-  and $EXP.timer stays stopped and disabled, so no reboot starts it (its prior enablement is recorded in $EXP_HELD; no deploy starts it again).
+  The proof and hooks of $SHA stay installed ON PURPOSE: the running app keeps serving, but it, the sweep and both expiry jobs will not (re)start;
+  $EXP_HOLD_TXT. No deploy starts $EXP.timer again.
   Do NOT reboot, restart the app or run rollback.sh. Supported recovery:
-    1. fix the cause named above (restore-guard.sh status; a pin timeline or system mismatch or a restore fence is a recovery: deploy/recovery/runbook/README.md);
+    $EXP_STEP1 (restore-guard.sh status; a pin timeline or system mismatch or a restore fence is a recovery: deploy/recovery/runbook/README.md);
     2. check that '$BH_PROOF gate-check' says "gate open";
-    3. rerun this same 60-deploy.sh command: it validates again, migrates and switches; $EXP.timer stays paused as found;
-    4. resume $EXP.timer only as an explicit decision: 'media-expiry-mode.sh resume' (refused while the mode is apply: set dry-run,
-       resume, then turn apply on again through its own approval; runbook README, "Pause and resume the expiry timer").
+    3. rerun this same 60-deploy.sh command: it re-asserts the expiry hold (SAFE ABORT if it cannot verify it), validates again, migrates and switches;
+       $EXP.timer stays held;
+    4. resume $EXP.timer only as an explicit decision: 'media-expiry-mode.sh resume' (clears the hold only once the timer is verified back; refused
+       while the mode is apply). Deletion then needs 'media-expiry-mode.sh apply' with its own approval (runbook README, "Pause and resume the expiry timer").
 HOLD
   exit 1
 fi
@@ -312,22 +345,39 @@ for s in $REL/deploy/media/*.service; do
 done
 for t in $REL/deploy/media/*.timer; do
   tn=$(basename $t)
-  # the expiry timer comes back only here, after the forced dry run passed; a new unit starts in dry-run because the env var is unset. A timer
-  # found stopped, or one whose enablement changed during the deploy (a newer operator decision), stays exactly as it is, whatever the mode;
-  # one this deploy stopped gets back its own enablement (enabled: enable --now; otherwise start only).
-  if [ "$tn" = $EXP.timer ] && [ $EXP_ABSENT = 0 ]; then
-    if [ $EXP_STOPPED = 0 ]; then
-      echo "note: $tn stays paused as found before the deploy ($EXP_WAS_ENABLED/$EXP_WAS_ACTIVE, enablement untouched); resume only by the explicit $EXP_RESUME"
-      DEPLOY_WARNINGS="${DEPLOY_WARNINGS:-}$tn left paused as found (no expiry runs and no overdue alarm until it is resumed); "
+  # the expiry timer comes back only here, after the forced dry run passed; a new unit starts in dry-run because the env var is unset. The
+  # decision and the start are made inside the expiry lock: a hold record (an earlier HOLD, or a 'media-expiry-mode.sh pause' at any time
+  # before this point) keeps it stopped; a pause that arrives during this step waits for the lock and is applied after it. A timer found
+  # stopped, or one whose enablement changed during the deploy, stays exactly as it is, whatever the mode; one this deploy stopped gets back
+  # its own enablement (enabled: enable --now; otherwise start only).
+  if [ "$tn" = $EXP.timer ]; then
+    exp_lock || { echo "WARNING: could not take the expiry lock $BH_EXP_LOCK: $tn is NOT started (it stays stopped)"; DEPLOY_WARNINGS="${DEPLOY_WARNINGS:-}$tn not started: the expiry lock was busy; "; EXP_STOPPED=0; continue; }
+    if exp_held; then
+      EXP_STOPPED=0; exp_unlock
+      echo "note: $tn stays stopped: the expiry hold is in place ($(head -c 300 "$EXP_HELD" 2>/dev/null | head -1)); resume only by the explicit $EXP_RESUME"
+      DEPLOY_WARNINGS="${DEPLOY_WARNINGS:-}$tn held (no expiry runs and no overdue alarm until media-expiry-mode.sh resume); "
       continue
     fi
-    if ! exp_still_found; then
-      EXP_STOPPED=0
-      echo "note: $tn stays stopped as the operator left it during the deploy (not started, enablement untouched); resume only by the explicit $EXP_RESUME"
-      DEPLOY_WARNINGS="${DEPLOY_WARNINGS:-}$tn left stopped: its enablement changed during the deploy (operator decision kept; no expiry runs and no overdue alarm until it is resumed); "
-      continue
+    if [ $EXP_ABSENT = 0 ]; then
+      if [ $EXP_STOPPED = 0 ]; then
+        exp_unlock
+        echo "note: $tn stays paused as found before the deploy ($EXP_WAS_ENABLED/$EXP_WAS_ACTIVE, enablement untouched); resume only by the explicit $EXP_RESUME"
+        DEPLOY_WARNINGS="${DEPLOY_WARNINGS:-}$tn left paused as found (no expiry runs and no overdue alarm until it is resumed); "
+        continue
+      fi
+      if ! exp_still_found; then
+        EXP_STOPPED=0; exp_unlock
+        echo "note: $tn stays stopped as the operator left it during the deploy (not started, enablement untouched); resume only by the explicit $EXP_RESUME"
+        DEPLOY_WARNINGS="${DEPLOY_WARNINGS:-}$tn left stopped: its enablement changed during the deploy (operator decision kept; no expiry runs and no overdue alarm until it is resumed); "
+        continue
+      fi
+      if [ "$EXP_WAS_ENABLED" != enabled ]; then
+        systemctl start "$tn" || { exp_unlock; rollback "$tn did not start"; }
+        EXP_STOPPED=0; exp_unlock; echo "note: $tn started again with its enablement as found ($EXP_WAS_ENABLED)"; continue
+      fi
     fi
-    if [ "$EXP_WAS_ENABLED" != enabled ]; then systemctl start "$tn" || rollback "$tn did not start"; echo "note: $tn started again with its enablement as found ($EXP_WAS_ENABLED)"; continue; fi
+    systemctl enable --now "$tn" || { exp_unlock; rollback "$tn did not enable"; }
+    EXP_STOPPED=0; exp_unlock; continue
   fi
   systemctl enable --now "$tn" || rollback "$tn did not enable"
 done

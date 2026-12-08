@@ -21,7 +21,9 @@
 #           ($BH_REOPEN). Then the three timers come back with the expiry mode still dry-run (or off) and each is verified enabled and active;
 #           only then is reopen pending removed. If a timer does not come back, off fails, reopen pending stays (every runbook entry except
 #           this script refuses and status shows it) and off is simply run again. The next normal expiry run is a dry run: review it, then
-#           media-expiry-mode.sh apply (own approval).
+#           media-expiry-mode.sh apply (own approval). While the expiry hold record exists ($BH_EXP_HELD: a deploy HOLD or an operator
+#           pause), off decides under the expiry lock and leaves the media expiry timer held (not enabled or started); resume it afterwards
+#           with media-expiry-mode.sh resume.
 # Aborted incident (nothing restored): capture, then off on the untouched old primary: it proves itself (same timeline, past the final
 #    position, fence in effect). Without a capture, off refuses by design.
 # Whole-host restores (a Hostinger backup or snapshot of the VPS) are NOT supported: see deploy/recovery/runbook/README.md.
@@ -54,7 +56,9 @@ if [ ! -x $BH_PROOF ]; then
       done
       rm -f "$BH_MARKER"
       [ ! -e "$BH_MARKER" ] || { echo "FAIL: marker still present; expiry stays disabled"; exit 1; }
-      systemctl enable --now $EXP.timer
+      exp_lock || { echo "FAIL: the expiry lock $BH_EXP_LOCK is busy (pause or resume running); $EXP.timer not started: run off again"; exit 1; }
+      if exp_held; then exp_unlock; echo "restore guard OFF: guard check passed; $EXP.timer stays held (expiry hold record $BH_EXP_HELD): media-expiry-mode.sh resume"; echo "$NOTE"; exit 0; fi
+      systemctl enable --now $EXP.timer; exp_unlock
       [ "$(unit_state is-enabled $EXP.timer)" = enabled ] && [ "$(unit_state is-active $EXP.timer)" = active ] || { echo "FAIL: $EXP.timer is not enabled and active; run off again"; exit 1; }
       echo "restore guard OFF: guard check passed; $EXP.timer re-enabled in mode $(mode_now | grep . || echo 'unset (dry-run)')"; echo "$NOTE";;
     capture|restore) echo "FAIL: $NOTE"; exit 1;;
@@ -68,12 +72,17 @@ units_stopped() {
   local u; for u in $UNITS; do ! systemctl is-active --quiet $u.service || { echo "FAIL: $u.service is still running: run ./restore-guard.sh on again"; exit 1; }; done
 }
 # Bring the three timers back and verify each (reopen pending exists, the marker is gone). Idempotent: off runs it again after a failure.
+# The decision for the media expiry timer is made under the expiry lock: while the expiry hold record exists it stays held (not enabled or
+# started) and only the other two timers are brought back; 'media-expiry-mode.sh resume' brings it back afterwards.
 timers_back() {
-  local t bad=""
+  local t bad="" tt=$TIMERS
   $BH_PROOF gate-check || { echo "FAIL: gate closed; timers not started; reopen still pending ($BH_REOPEN): fix the cause, then ./restore-guard.sh off again"; exit 1; }
   [ "$(mode_now)" != apply ] || { echo "FAIL: expiry mode is apply right after a restore; set it back with media-expiry-mode.sh dry-run, then ./restore-guard.sh off again; timers not started, reopen still pending"; exit 1; }
-  systemctl enable --now $TIMERS || echo "WARNING: systemctl enable --now did not succeed for every timer; checking each"
-  for t in $TIMERS; do
+  exp_lock || { echo "FAIL: the expiry lock $BH_EXP_LOCK is busy (pause or resume running); timers not started, reopen still pending: ./restore-guard.sh off again"; exit 1; }
+  if exp_held; then tt="beachhero-media-sweep.timer beachhero-draft-expiry.timer"; echo "note: $EXP.timer stays held (expiry hold record $BH_EXP_HELD); resume it after off with media-expiry-mode.sh resume"; fi
+  systemctl enable --now $tt || echo "WARNING: systemctl enable --now did not succeed for every timer; checking each"
+  exp_unlock
+  for t in $tt; do
     [ "$(unit_state is-enabled $t)" = enabled ] && [ "$(unit_state is-active $t)" = active ] || bad="$bad $t($(unit_state is-enabled $t)/$(unit_state is-active $t))"
   done
   [ -z "$bad" ] || { echo "FAIL: timers not back:$bad. Reopen still pending ($BH_REOPEN): deploys, migrations, rollbacks, account deletion and expiry apply stay refused. Fix the cause, then ./restore-guard.sh off again"; exit 1; }
@@ -130,10 +139,12 @@ case "${1:-status}" in
       [ ! -e "$BH_MARKER" ] || { echo "FAIL: marker still present; timers stay stopped"; exit 1; }
     elif [ ! -e "$BH_REOPEN" ] && [ ! -L "$BH_REOPEN" ]; then
       echo "restore guard is not on and no release is pending"; $BH_PROOF gate-check
+      ! exp_held || { echo "$EXP.timer is held (expiry hold record $BH_EXP_HELD): media-expiry-mode.sh resume brings it back"; exit 0; }
       [ "$(unit_state is-enabled $EXP.timer)" = enabled ] || { echo "FAIL: $EXP.timer is $(unit_state is-enabled $EXP.timer), not enabled (enable it after review: systemctl enable --now $EXP.timer)"; exit 1; }
       exit 0
     else echo "resuming: reopen pending ($BH_REOPEN): bringing the timers back"; fi
     timers_back
+    ! exp_held || echo "note: $EXP.timer is held by the expiry hold ($BH_EXP_HELD); the other timers are back. Resume it with media-expiry-mode.sh resume"
     echo "restore guard OFF: restore proven, guard check passed; timers enabled and active ($EXP in mode $(mode_now | grep . || echo 'unset (dry-run)')). Start the app: systemctl start beachhero"
     echo "NEXT: the next expiry run (timer, or systemctl start $EXP.service) is a DRY RUN. Review its journal, then media-expiry-mode.sh apply if wanted";;
   status)

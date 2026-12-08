@@ -11,7 +11,7 @@ Launch adopts these after the independent rechecks. `runbook.patch` in the evide
 | `60-deploy.sh` | Refuses under the restore marker before anything, also on a first install without the proof tool; takes the lock; **before it stops a timer or installs anything** it makes the pgBackRest configuration root-managed (`pgbr_config_adopt`), pins on first install (or resumes an interrupted first install: validates the existing pin and never rewrites it) and runs the release's own `preflight`; records the expiry timer's enablement and activity, stops it, waits for a run in flight and verifies both stopped (only an explicit systemd answer counts: an error, empty or `unknown` answer is unverifiable and refuses; units count as absent only when systemd says not-found and no unit file or expiry script exists); verifies again right before migrating; runs `preflight` again; then installs this release's proof and the four unit hooks (the previous ones kept aside); requires `gate-check` before migrating; a refusal up to the hooks is a SAFE ABORT, a gate that closes for a safety reason after them is an intentional HOLD (below); checks the installed proof and hooks are byte-identical to this release before switching; the expiry timer it stopped is given back only while its enablement still reads as found, and stays stopped and disabled (no boot starts it) while the gate is closed, until `media-expiry-mode.sh resume`; a rollback reinstalls the previous release's proof, or warns and names the repair when the previous release predates HERO-16. The release pruning no longer fails a first deploy (below). The dry run lists the new order. |
 | `migrate.sh`, `rollback.sh` | Take the lock with the gate. `rollback.sh` refuses a target whose proof is not the installed one once a pin exists. |
 | `delete-account.sh` (new) | The supported operator account deletion: lock with the gate, then `delete-account.mts` with a clean environment. The script itself also refuses under the marker. |
-| `media-expiry-mode.sh` | `pause` stops and disables the timer (lock only); `resume` (lock with the gate, refused in mode `apply`) restores the enablement a deploy hold recorded and removes the record. `apply` takes the lock with the gate and needs a **completed** dry-run inventory (the job's `Media expiry dry run inventory complete (invocation …)` line and its start banner, in the same `_SYSTEMD_INVOCATION_ID` of the expiry unit) after the last complete reopening, or in the last 7 days when no restore release is recorded. Empty history, off-mode runs, a banner without completion and evidence from before the reopening refuse; a release without its reopening record refuses. A completed inventory with tripwire or overdue warnings is accepted and shown for review. |
+| `media-expiry-mode.sh` | `pause` puts the **expiry hold** in place under the expiry lock (never the maintenance lock, so it works during a deploy, HOLD or restore): hold record, mode lowered from `apply` to `dry-run` and verified, timer disabled and stopped, verified. `resume` (maintenance lock with the gate, then the expiry lock; refused in mode `apply`) restores the enablement the record names, verifies it and only then removes the record; a failed resume puts the timer back to held. `apply` refuses while the hold record exists, takes the lock with the gate and needs a **completed** dry-run inventory (the job's `Media expiry dry run inventory complete (invocation …)` line and its start banner, in the same `_SYSTEMD_INVOCATION_ID` of the expiry unit) after the last complete reopening, or in the last 7 days when no restore release is recorded. Empty history, off-mode runs, a banner without completion and evidence from before the reopening refuse; a release without its reopening record refuses. A completed inventory with tripwire or overdue warnings is accepted and shown for review. |
 | `media-expiry-mode.sh` (zero records) | The first approved activation works with no restore release recorded (no record directory or an empty one); every other check still applies. |
 | `restore-guard.sh` | `on`, `capture`, `restore`, `off`, `status`, all driving `beachhero-restore-proof` under the same lock. `on` checks the release pair first (`check-candidate`), disables and verifies instead of masking, and is completed by running it again; `off` keeps "reopen pending" until every timer is verified back, then writes the reopening record (`/var/lib/beachhero-recovery/reopened.<session>`, root 0400: format, session, epoch) before it clears it. |
 | `restore-drill.sh` (guard check) | While a restore marker exists it asks the installed proof (`quiesced`) instead of expecting `masked`, so a correct guard passes and an incomplete one fails. |
@@ -76,36 +76,47 @@ systemctl start beachhero-media-expiry.service
   an expiry run that does not finish within `BH_EXPIRY_WAIT` (default 300 s; never killed half-way), the release `preflight`
   refusing a second time after expiry stopped (a condition that changed meanwhile, e.g. the configuration owner), or the
   proof and hooks failing to install (the previous ones are put back), or expiry state that systemd cannot report. The running
-  release, its hooks and its restart stay as they were; on exit the expiry timer is started again only if this same attempt found
-  it running, its own `systemctl stop` succeeded, and the timer's enablement still reads exactly as found (its enablement is never
-  touched before the switch). A refused stop authorizes nothing; an enablement that changed meanwhile (an operator's
-  `systemctl disable --now` during the deploy) or cannot be read is a newer decision or unprovable, so the timer stays as it is,
-  also after a successful deploy (which warns). A successful deploy gives back the enablement it found (`enable --now` only if it
-  was enabled, otherwise `start`). A timer found stopped (paused, disabled, or held by an earlier deploy) stays stopped with its
-  enablement as found, whatever the expiry mode, also after a successful deploy (which then warns that it was left paused). A bare
-  `systemctl stop` while the deploy runs cannot be told apart from the deploy's own stop: pause with `disable --now` (or
-  `media-expiry-mode.sh pause` outside a deploy) to make the decision visible and durable. On a first install the pin is already written then: `lib.sh` refuses
+  release, its hooks and its restart stay as they were. On a first install the pin is already written then: `lib.sh` refuses
   every entry point except `60-deploy.sh` (`maint_lock deploy`) while the pin exists without the proof, and the rerun resumes:
   the existing pin is validated by the release preflight and must stay byte-identical (it is never rewritten). If the gate
   refuses right after the hooks and the preflight also refuses, the gate is closed for a real safety reason: **HOLD**. The
-  proof and hooks stay installed on purpose, the app keeps serving but guarded units do not (re)start and the expiry timer the
-  deploy stopped stays stopped **and is disabled**, so no boot starts it after the gate reopens, whatever the mode (its prior
-  enablement is recorded in `/var/lib/beachhero-deploy/expiry-timer-held`, root 0600, history only: no deploy reads it as
-  permission to start the timer). If the disable fails the deploy warns: run `media-expiry-mode.sh pause`. The same applies after
-  a restore guard or a rollback to a release without the expiry script. Do not reboot, restart the app or roll back. Supported
-  recovery: fix the cause named, check `gate-check` says "gate open", rerun the same `60-deploy.sh` command (the timer stays
-  paused), then decide on the resume below. If only the
-  new hooks are refused (preflight passes), they are put back (safe abort).
-- **Pause and resume the expiry timer.** No deploy restarts a timer it found stopped, so after a HOLD (or a restore guard, or a
-  rollback to a release without the expiry script) the timer stays stopped and disabled until the operator decides:
+  proof and hooks stay installed on purpose, the app keeps serving but guarded units do not (re)start, and the deploy puts the
+  **expiry hold** in place (below). Do not reboot, restart the app or roll back. Supported recovery: fix the cause named, check
+  `gate-check` says "gate open", rerun the same `60-deploy.sh` command (it re-asserts the expiry hold first and SAFE ABORTs if it
+  cannot verify it; the timer stays held), then decide on the resume below. If the HOLD says the expiry hold is **NOT durable**,
+  first make deletion verifiably off (`media-expiry-mode.sh dry-run`, then `media-expiry-mode.sh pause` must say "paused") and
+  only then repair the gate. If only the new hooks are refused (preflight passes), they are put back (safe abort).
+- **The expiry hold (guaranteed).** Written by a deploy HOLD, by a deploy that ends while a restore guard is on or with a
+  release without the expiry script, and by the operator's `media-expiry-mode.sh pause`. Under the expiry lock
+  (`/run/beachhero-expiry.lock`) it writes `/var/lib/beachhero-deploy/expiry-timer-held` (root 0600: who, why, prior
+  enablement and mode; later holds are appended), lowers the mode in `/etc/beachhero/media-sweep.env` from `apply` to `dry-run`
+  and reads it back, then disables and stops the timer and reports what it observed. The **enforcement point is the mode**:
+  every expiry run reads it fresh, so a timer that systemd failed to disable, an ordinary reboot or a gate reopen can start only
+  the nondeleting dry-run inventory. While the record exists: `apply` refuses; no deploy, `restore-guard.sh off` or timer
+  give-back starts or enables the timer; every deploy re-asserts the hold before it stops anything (SAFE ABORT if it cannot
+  verify it). Only a verified `resume` removes the record; deletion then needs `apply` with its own approval. The hold is called
+  **durable** only when the record and the non-deleting mode are both verified; otherwise it prints `FAILED ... NOT a durable
+  hold` (and `pause` fails), whatever systemd did. A failed disable alone is a WARNING: the hold stays durable through the mode.
+- **Giving the timer back (automatic).** On exit (safe abort, failed migration, rollback, crash) and on success the deploy
+  decides inside the expiry lock: it starts the timer again only if this attempt found it running without a hold record, its
+  own `systemctl stop` succeeded, no hold record exists now, and the enablement still reads as found. A successful deploy gives
+  back the enablement it found (`enable --now` only if it was enabled, otherwise `start`). A timer found stopped stays stopped
+  with its enablement as found, whatever the mode (a successful deploy warns). Because `pause` takes the same lock, a pause that
+  lands before the give-back decides is seen and kept, and one that arrives while the timer is being given back waits for the
+  lock and is applied right after it: on abort and on success, the supported pause is never undone. A raw
+  `systemctl disable --now` or `systemctl stop` during a deploy is **not** coordinated: the enablement re-read catches most
+  cases (best effort, rehearsed), but a raw change between that read and the start can be undone. Use `media-expiry-mode.sh
+  pause` for any pause that must hold.
+- **Pause and resume the expiry timer.** `media-expiry-mode.sh pause` is the supported pause at any time (also during a deploy,
+  HOLD or restore; it waits up to `BH_EXP_LOCK_WAIT`, default 60 s, for the expiry lock and fails without changing anything if
+  it stays busy). It says "paused" only when the hold is durable and the timer is verified disabled and inactive. To resume:
   1. `/usr/local/sbin/beachhero-restore-proof gate-check` says "gate open" and `restore-guard.sh status` shows no restore;
-  2. `media-expiry-mode.sh status` shows the mode; `resume` refuses while it is `apply`, so set `media-expiry-mode.sh dry-run`
-     first (turning `apply` on again afterwards needs its own approval and a completed dry-run inventory);
-  3. `media-expiry-mode.sh resume`: takes the maintenance lock, refuses under the restore marker, a pending reopening or a
-     closed gate, restores the enablement the hold recorded (`enable --now`, or `start` only if it was not enabled; no record:
-     `enable --now`), verifies the timer active, then removes the hold record.
-  `media-expiry-mode.sh pause` (stop and disable, verified; lock only, so it also works during a HOLD or restore) is the durable
-  pause. It is refused while a deploy holds the lock; during a deploy, `systemctl disable --now` is seen and kept by the deploy.
+  2. `media-expiry-mode.sh status` shows the mode; `resume` refuses while it is `apply`;
+  3. `media-expiry-mode.sh resume`: takes the maintenance lock (refused under the restore marker, a pending reopening or a
+     closed gate) and the expiry lock, restores the enablement the record names (`enable --now`, or `start` only if it was not
+     enabled; no record: `enable --now`), verifies it, then removes the record. If that fails the timer is put back to held
+     (disabled and stopped) and the record stays.
+  4. Deletion stays off: `media-expiry-mode.sh apply` again needs its own approval and a completed dry-run inventory.
 - **No expiry run between migrations.** The deploy migrates only after the expiry timer and service are verified stopped. The
   owner-deletion rule (`media_deletion_causes`) also ships in the first migration that can archive Lifetime Shakas
   (`20261212100000`), so even an expiry run of the previous release between two migration commits never archives an
@@ -138,6 +149,12 @@ ever used, keep the site offline and treat it as a manual decision for Adrian.
 - **A deliberate superuser** can undo the fence through the `postgres` database. That is outside the supported entry points.
 - **`delete-account.sh` authentication.** The operator supplies `BEACHHERO_OPERATOR_DB_URL` in their own environment; the
   wrapper passes only that, the media root and a fixed `PATH` to the script.
+- **Expiry hold limits.** A raw `systemctl disable --now`/`stop` during a deploy is not coordinated (above). If the mode
+  cannot be lowered from `apply` **and** systemd cannot disable the timer, nothing durable blocks deletion: the hold reports
+  FAILED / NOT durable, the closed gate still refuses the expiry service during a HOLD, and a deploy retry SAFE ABORTs until
+  the mode is fixed, but a reboot after the gate is repaired against that advice could run the enabled timer in `apply`. A
+  hand edit of `media-sweep.env` back to `apply` while held bypasses the hold (the supported `apply` refuses). Boot and
+  systemd are modeled in the rehearsal (no real reboot, no calendar catch-up).
 - **pgBackRest stand-in.** The rehearsal uses a stand-in with the 2.58 `info --output=json` layout. The exact `db[]` key order
   and the restore options should be confirmed once on the VPS (read-only `pgbackrest info --output=json`).
 
@@ -150,6 +167,11 @@ ever used, keep the site offline and treat it as a manual decision for Adrian.
   layouts, rollback to a pre-HERO-16 release and its repair, interrupted Guard On, a timer that does not come back, the
   completed-inventory rule for expiry activation (first activation and after a reopening), and an abort host: every safe
   abort before the switch (with old-release restart, hooks, timer and pin checked), the resumed first install, Launch's
-  checkpoint A as a safe abort, and the intentional HOLD with its recovery and successful rerun.
+  checkpoint A as a safe abort, and the intentional HOLD with its recovery and successful rerun. The expiry hold: durable at
+  the HOLD (mode lowered, record, timer disabled), kept across a modeled boot and both retry paths, `apply` refused while held,
+  resume refusals and a failed resume, an older record re-asserted; the supported pause during the deploy's stop and the late
+  pause launched inside the give-back's own start, each on abort and on success; a HOLD whose timer disable fails once (gate
+  repair, boot = dry run only, retry disables, boot keeps it off) or always, and one whose mode write fails (NOT durable, retry
+  refused until `dry-run`).
 
 See `apps/web/scripts/TESTING.md`.
