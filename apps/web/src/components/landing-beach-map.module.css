@@ -18,6 +18,7 @@
   margin: 0;
   font-size: clamp(1.5rem, 3vw, 2rem);
   letter-spacing: -.04em;
+  scroll-margin-block: 14px;
 }
 
 .heading p, .preview p, .catalogue p { margin: 0; }
@@ -131,6 +132,7 @@
 .previewHeading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; }
 .previewHeading h3 { align-self: center; margin: 0; font-size: 1.25rem; scroll-margin-block: 18px; }
 .previewHeading button { width: 44px; min-height: 44px; padding: 0; font-size: 1.25rem; border-radius: 50%; }
+.previewHeading button, .actions :is(button, a) { scroll-margin-block: 14px; }
 
 .preview video {
   display: block;

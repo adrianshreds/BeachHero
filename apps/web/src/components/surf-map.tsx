@@ -55,7 +55,7 @@ export function layoutPins(pins: { id: string; name: string }[], positions: Reco
 // When the map stops working (Google refuses the key, or never answers) while a beach button on it
 // has focus, the buttons go away and focus would fall to the top of the page. Move it to `target`
 // (the heading above the list, or the message) instead. Someone not using the map is left alone.
-export function useRescueFocus(failed: boolean, target: RefObject<HTMLElement | null>) {
+export function useRescueFocus(failed: boolean, target: RefObject<HTMLElement | null>, preventScroll = true) {
   const onMap = useRef(false);
   useEffect(() => {
     const entered = (event: FocusEvent) => { onMap.current = event.target instanceof Element && event.target.closest("[data-surf-map]") !== null; };
@@ -66,6 +66,6 @@ export function useRescueFocus(failed: boolean, target: RefObject<HTMLElement | 
     // The last thing focused was on the map and nothing else has focus now: the focused button was removed.
     if (!failed || !onMap.current || (document.activeElement && document.activeElement !== document.body)) return;
     onMap.current = false;
-    target.current?.focus({ preventScroll: true });
-  }, [failed, target]);
+    target.current?.focus({ preventScroll });
+  }, [failed, target, preventScroll]);
 }

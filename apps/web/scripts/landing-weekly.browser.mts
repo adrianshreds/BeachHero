@@ -5,7 +5,7 @@ import { launchTestBrowser } from "./lib/browser-harness.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { mapsState } from "./lib/fake-google-maps.mts";
 import { weeklyClipFixtures } from "./lib/weekly-clip-fixture.mts";
-import { assertVisibleFocus, clipUrl, DESKTOP, discovery, listBeach, mapFrame, openDiscovery, PHONE, preview } from "./lib/home-map-page.mts";
+import { assertVisibleFocus, clipUrl, DESKTOP, discovery, listBeach, mapFrame, openDiscovery, PHONE, preview, stubLocation } from "./lib/home-map-page.mts";
 
 let fx: BrowserStack;
 before(async () => { fx = await startBrowserStack(); });
@@ -106,4 +106,40 @@ test("map discovery: when Google is unavailable, the list still opens a beach an
   await assertVisibleFocus(preview(page).getByRole("heading", { name: "Pavones" }));
   assert.equal(await preview(page).getByRole("link", { name: "Find footage here" }).getAttribute("href"), "/gallery?edit=1&beach=pavones");
   assert.equal(await preview(page).getByRole("button", { name: "Play clip" }).count(), 0);
+});
+
+test("map discovery: Play fits at doubled text and Allow closes the old clip", { timeout: 60_000 }, async (t) => {
+  const seeds = await weeklyClipFixtures(fx);
+  const clip = await seeds.publish("uvita", "Synthetic Chamon for keyboard and location", 2);
+  t.after(() => seeds.cleanup());
+  const browser = await launchTestBrowser(t);
+  const { page, app, clips } = await openDiscovery(browser, { width: 320, height: 568 }, "es-CR");
+  await stubLocation(page);
+  await page.goto(app);
+  await page.addStyleTag({ content: "html { font-size: 200% }" });
+  await mapFrame(page).locator("button[data-cluster]").first().press("Enter");
+  await listBeach(page, "uvita").press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  const panel = preview(page);
+  const play = panel.getByRole("button", { name: "Reproducir video", exact: true });
+  await assertVisibleFocus(play);
+  assert.ok(await play.evaluate((button) => {
+    const { top, bottom } = button.getBoundingClientRect();
+    const style = getComputedStyle(button);
+    const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+    return top >= ring && bottom + ring <= innerHeight;
+  }), "the whole Play outline fits");
+  const requested = page.waitForRequest((request) => request.url().endsWith(clipUrl(clip)));
+  await page.keyboard.press("Enter");
+  await requested;
+  const video = panel.locator("video");
+  await video.waitFor();
+  const scope = discovery(page);
+  await scope.getByRole("button", { name: "Usar mi ubicación" }).click();
+  assert.equal(await video.count(), 1, "opening the permission message leaves playback alone");
+  await scope.getByRole("button", { name: "Permitir la verificación de ubicación" }).click();
+  assert.equal(await panel.isVisible(), false);
+  assert.equal(await video.count(), 0);
+  assert.deepEqual([...new Set(clips)], [clipUrl(clip)]);
 });

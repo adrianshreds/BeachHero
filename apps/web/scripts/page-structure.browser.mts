@@ -1,5 +1,5 @@
 // Page structure for keyboard and screen reader visitors (accessibility review of 3feff02): every page has its own
-// title, a skip link past the header, an idle beach preview that is not named like its section, a file field that
+// title, a skip link past the header, a beach preview named for the selected beach, a file field that
 // says what is wrong with the file, and a sign-in confirmation that keyboard focus lands on.
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -154,21 +154,24 @@ test("HERO-2: every page has its own title and a skip link, in English and Spani
   }
 });
 
-test("HERO-2: the idle beach preview is not named like its section", { timeout: 60_000 }, async (t) => {
+test("HERO-2: the map preview becomes a named region when a beach is selected", { timeout: 60_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
-  for (const [locale, preview, section] of [["en", "Beach preview", "Choose your beach"], ["es-CR", "Vista previa de la playa", "Elija su playa"]] as const) {
+  for (const [locale, section] of [["en", "Choose your beach"], ["es-CR", "Elija su playa"]] as const) {
     const page = await newMobilePage(browser, { width: 390, height: 844 });
     await fakeGoogle(page);
     await inLocale(page, app, locale);
     await page.goto(app, { waitUntil: "networkidle" });
-    const names = await page.evaluate(() => [...document.querySelectorAll("section[aria-labelledby], [role=region][aria-labelledby], [role=region][aria-label]")].map((element) => {
-      const ids = element.getAttribute("aria-labelledby");
-      return ids ? ids.split(" ").map((id) => document.getElementById(id)?.textContent?.trim()).join(" ") : element.getAttribute("aria-label");
-    }));
-    assert.ok(names.includes(preview), `${locale}: the idle preview is named "${preview}" (got ${JSON.stringify(names)})`);
-    assert.ok(names.includes(section), `${locale}: the section is still named "${section}"`);
-    assert.equal(new Set(names).size, names.length, `${locale}: no two landmarks share a name (${JSON.stringify(names)})`);
+    const discovery = page.getByRole("region", { name: section, exact: true });
+    const preview = page.locator("#landing-beach-preview");
+    assert.equal(await discovery.count(), 1);
+    assert.equal(await preview.isVisible(), false);
+    assert.equal(await page.getByRole("region").and(preview).count(), 0);
+    await discovery.locator('nav button[data-beach="uvita"]').press("Enter");
+    const namedPreview = discovery.getByRole("region", { name: "Playa Chamon", exact: true });
+    await namedPreview.waitFor();
+    assert.equal(await namedPreview.getAttribute("id"), "landing-beach-preview");
+    assert.equal(await page.getByRole("region", { name: section, exact: true }).count(), 1);
     await page.close();
   }
 });

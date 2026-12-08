@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PinSlot, pinClass, SurfMapFrame, useRescueFocus } from "./surf-map";
 import { useLocale, useTranslations } from "@/lib/i18n/client";
 import { formatList, messageParts, plural, type MessageKey } from "@/lib/i18n/messages";
@@ -56,16 +56,18 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const opener = useRef<HTMLButtonElement>(null);
   const mapSwitch = useRef<HTMLButtonElement>(null);
   const locateButton = useRef<HTMLButtonElement>(null);
-  const searchPanel = useRef<HTMLDivElement>(null);
+  const workspace = useRef<HTMLDivElement>(null);
+  const catalogueToggle = useRef<HTMLElement>(null);
   const groupTitle = useRef<HTMLHeadingElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const playButton = useRef<HTMLButtonElement>(null);
   const focusPreview = useRef(false);
   const focusVideo = useRef(false);
+  const restorePreviewFocus = useRef<Preview | null>(null);
   const applied = useRef<CameraRequest | null>(null);
   const locationRequest = useRef(0);
   const locationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useRescueFocus(map.status === "failed", title);
+  useRescueFocus(map.status === "failed", title, false);
 
   const { show, zoomAt } = map;
   useEffect(() => {
@@ -78,10 +80,39 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     return () => cancelAnimationFrame(frame);
   }, [camera, map.status, mapVisible, show, zoomAt]);
 
-  useEffect(() => () => {
+  const invalidateLocation = useCallback(() => {
     locationRequest.current++;
     if (locationTimer.current !== null) clearTimeout(locationTimer.current);
+    locationTimer.current = null;
   }, []);
+
+  const cancelLocation = useCallback(() => {
+    invalidateLocation();
+    setChecking(false);
+  }, [invalidateLocation]);
+
+  useEffect(() => {
+    function cancelPendingLocation() {
+      if (locationTimer.current !== null) cancelLocation();
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key === "Escape") cancelPendingLocation();
+    }
+    function visibilityChanged() {
+      if (document.visibilityState !== "hidden") return;
+      cancelPendingLocation();
+      video.current?.pause();
+    }
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("pagehide", cancelPendingLocation);
+    document.addEventListener("visibilitychange", visibilityChanged);
+    return () => {
+      window.removeEventListener("keydown", escape, true);
+      window.removeEventListener("pagehide", cancelPendingLocation);
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      invalidateLocation();
+    };
+  }, [cancelLocation, invalidateLocation]);
 
   const beach = preview?.isSpot === false ? beaches.find(({ id }) => id === preview.id) : undefined;
   const spot = preview?.isSpot ? SURF_SPOTS.find(({ id }) => id === preview.id) : undefined;
@@ -96,7 +127,19 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
       focusPreview.current = false;
       previewTitle.current?.focus();
     }
-  }, [preview]);
+    if (preview || !restorePreviewFocus.current) return;
+    const closing = restorePreviewFocus.current;
+    const id = CSS.escape(closing.id);
+    restorePreviewFocus.current = null;
+    // Closing the preview can replace a named map button with its dot.
+    const replacements = workspace.current?.querySelectorAll<HTMLButtonElement>(`button[data-beach="${id}"], button[data-spot="${id}"]`) ?? [];
+    const fallback = closing.isSpot ? catalogueToggle.current : mapVisible ? mapSwitch.current : title.current;
+    for (const target of [opener.current, ...replacements, fallback]) {
+      if (!target?.isConnected || !target.getClientRects().length) continue;
+      target.focus();
+      if (document.activeElement === target) break;
+    }
+  }, [preview, mapVisible]);
 
   useLayoutEffect(() => {
     if (hasVideo && focusVideo.current) {
@@ -115,13 +158,6 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   useLayoutEffect(() => {
     if (group.length) groupTitle.current?.focus();
   }, [group]);
-
-  function cancelLocation() {
-    locationRequest.current++;
-    if (locationTimer.current !== null) clearTimeout(locationTimer.current);
-    locationTimer.current = null;
-    setChecking(false);
-  }
 
   function fitBeaches(ids: string[]) {
     if (ids.length) setCamera({ area: { kind: "beaches", ids, maxZoom: 8 } });
@@ -147,18 +183,17 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   }
 
   function closePreview() {
-    const back = opener.current?.isConnected && opener.current.getClientRects().length
-      ? opener.current : searchPanel.current?.querySelector<HTMLButtonElement>("[data-current-beach]")
-      ?? (mapVisible ? mapSwitch.current : title.current);
+    restorePreviewFocus.current = preview;
     stopClip();
     setPreview(null);
-    back?.focus();
   }
 
   function locate() {
     setConsentOpen(false);
     locateButton.current?.focus();
     if (checking) return;
+    stopClip();
+    setPreview(null);
     const request = ++locationRequest.current;
     setChecking(true);
     setLocation(null);
@@ -264,7 +299,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
         }}>{t(checking ? "landingCancelLocation" : "landingShowAll")}</button>}
       </div>
       {unavailable && <p className={styles.mapNotice} role="status">{t("mapUnavailable")}</p>}
-      <div className={styles.workspace} data-map-visible={mapVisible}>
+      <div className={styles.workspace} data-map-visible={mapVisible} ref={workspace}>
         {!unavailable && <SurfMapFrame container={map.container} loading={map.status === "loading"} label={t("mapRegion")}
           className={styles.map} hidden={!mapVisible} tabIndex={-1} data-map-zoom={map.zoom ?? undefined}
           onPointerDown={() => { if (checking) cancelLocation(); }}
@@ -304,7 +339,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
               aria-controls="landing-beach-preview" onClick={(event) => select(event.currentTarget)}><span /></button>;
           })}
         </SurfMapFrame>}
-        <div className={styles.results} ref={searchPanel}>
+        <div className={styles.results}>
           <div className={styles.preview} id="landing-beach-preview" role="region" hidden={!beach && !spot} aria-labelledby="landing-preview-title"
             onKeyDown={(event) => {
               if (event.key !== "Escape") return;
@@ -354,7 +389,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
               {group.map((id) => {
                 const item = primary.get(id) ?? otherSpots.get(id);
                 return item && <li key={id}>
-                  <button type="button" data-current-beach={preview?.id === id || undefined} aria-pressed={preview?.id === id}
+                  <button type="button" data-beach={id} aria-pressed={preview?.id === id}
                     aria-controls="landing-beach-preview" onClick={(event) => choose(id, !primary.has(id), event.currentTarget)}>
                     <strong>{item.name}</strong>
                     <span>{primary.has(id) ? beachStatus(primary.get(id)!) : t("spotNoClips")}</span>
@@ -366,7 +401,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
           <nav aria-label={t("beaches")}>
             <ul className={styles.beaches}>
               {browseBeaches.map((item) => <li key={item.id}>
-                <button type="button" data-beach={item.id} data-current-beach={preview?.id === item.id || undefined}
+                <button type="button" data-beach={item.id}
                   aria-pressed={preview?.id === item.id} aria-controls="landing-beach-preview"
                   onClick={(event) => choose(item.id, false, event.currentTarget, item.position)}>
                   <strong>{item.name}</strong><span>{beachStatus(item)}</span>
@@ -375,11 +410,11 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
             </ul>
           </nav>
           <details className={styles.catalogue}>
-            <summary>{t("spotListTitle")}</summary>
+            <summary ref={catalogueToggle}>{t("spotListTitle")}</summary>
             <p>{t("spotListNote")}</p>
             <ul className={styles.beaches}>
               {SURF_SPOTS.map((item) => <li key={item.id}>
-                <button type="button" data-spot={item.id} data-current-beach={preview?.id === item.id || undefined}
+                <button type="button" data-spot={item.id}
                   aria-pressed={preview?.id === item.id} aria-controls="landing-beach-preview"
                   onClick={(event) => choose(item.id, true, event.currentTarget, item.position)}>
                   <strong>{item.name}</strong><span>{item.area}, {item.province}</span>

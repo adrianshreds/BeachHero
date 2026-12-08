@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright";
+import { translations } from "../src/lib/i18n/messages.ts";
 import { SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
 import { launchTestBrowser } from "./lib/browser-harness.mts";
 import { mapsState } from "./lib/fake-google-maps.mts";
@@ -77,6 +78,93 @@ test("map discovery: a pending location answer cannot undo a deliberate beach se
   await assertVisibleFocus(preview(page).getByRole("heading", { name: "Tamarindo" }));
   assert.equal(await scope.getByText(/near you|Locating/).count(), 0);
   assert.equal(await scope.locator("nav button").count(), 5);
+  assert.deepEqual(clips, []);
+});
+
+test("map discovery: Escape and leaving the page cancel a pending location answer", { timeout: 60_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  for (const locale of ["en", "es-CR"] as const) {
+    const tr = translations(locale);
+    const { page, context, app, clips } = await openDiscovery(browser, PHONE, locale);
+    try {
+      await stubLocation(page);
+      await page.goto(app);
+      await mapFrame(page).locator("button[data-cluster], button[data-beach]").first().waitFor();
+      const scope = discovery(page);
+      const locate = scope.getByRole("button", { name: tr("landingUseLocation") });
+      const cancel = scope.getByRole("button", { name: tr("landingCancelLocation") });
+      for (const event of ["Escape", "visibilitychange", "pagehide"] as const) {
+        await locate.click();
+        await scope.getByRole("button", { name: tr("landingLocQAllowName") }).click();
+        await cancel.waitFor();
+        const before = (await mapsState(page)).cameras.length;
+        if (event === "Escape") await page.keyboard.press(event);
+        else await page.evaluate((event) => {
+          if (event === "pagehide") window.dispatchEvent(new PageTransitionEvent(event, { persisted: true }));
+          else {
+            Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+            document.dispatchEvent(new Event(event));
+            Reflect.deleteProperty(document, "visibilityState");
+            document.dispatchEvent(new Event(event));
+          }
+        }, event);
+        await resolveLocation(page);
+        await cancel.waitFor({ state: "hidden" });
+        await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        assert.equal(await scope.locator("nav button").count(), 5, `${locale} ${event} keeps all beaches`);
+        assert.equal((await mapsState(page)).cameras.length, before, `${locale} ${event} ignores the late camera update`);
+      }
+      assert.equal(await locationCalls(page), 3);
+      assert.deepEqual(clips, []);
+    } finally { await context.close(); }
+  }
+});
+
+test("map discovery: Escape restores focus to a replacement pin or the collapsed catalogue", { timeout: 60_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  for (const locale of ["en", "es-CR"] as const) {
+    const tr = translations(locale);
+    const { page, context, app, clips } = await openDiscovery(browser, PHONE, locale);
+    try {
+      await page.goto(app);
+      const scope = discovery(page);
+      const catalogue = scope.locator("details");
+      const summary = catalogue.locator("summary");
+      await summary.press("Enter");
+      const row = catalogue.locator("button[data-spot]").first();
+      const id = await row.getAttribute("data-spot");
+      await row.press("Enter");
+      await page.waitForFunction(() => Number(document.querySelector("[data-map-zoom]")?.getAttribute("data-map-zoom")) >= 12);
+      const close = preview(page).getByRole("button", { name: tr("landingDismissPreview") });
+      await close.press("Enter");
+      await summary.press("Enter");
+      const pin = mapFrame(page).locator(`button[data-beach="${id}"]`);
+      await pin.press("Enter");
+      await close.press("Escape");
+      await assertVisibleFocus(pin);
+      await pin.press("Enter");
+      await scope.getByRole("button", { name: tr("landingBeachList"), exact: true }).press("Enter");
+      await close.press("Escape");
+      await assertVisibleFocus(summary);
+      assert.equal(await catalogue.getAttribute("open"), null);
+      assert.deepEqual(clips, []);
+    } finally { await context.close(); }
+  }
+});
+
+test("map discovery: losing a focused map marker reveals the fallback focus", { timeout: 60_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  const { page, app, clips } = await openDiscovery(browser, PHONE);
+  await page.goto(app);
+  const map = mapFrame(page);
+  await map.locator("button[data-beach], button[data-cluster]").last().focus();
+  await page.evaluate(() => {
+    const box = document.querySelector("[data-surf-map]")!.getBoundingClientRect();
+    window.scrollBy(0, box.top + 170);
+  });
+  await page.evaluate(() => (window as unknown as { gm_authFailure(): void }).gm_authFailure());
+  await map.waitFor({ state: "detached" });
+  await assertVisibleFocus(discovery(page).getByRole("heading", { name: "Choose your beach" }));
   assert.deepEqual(clips, []);
 });
 
