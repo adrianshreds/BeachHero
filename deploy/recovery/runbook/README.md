@@ -76,17 +76,25 @@ systemctl start beachhero-media-expiry.service
   an expiry run that does not finish within `BH_EXPIRY_WAIT` (default 300 s; never killed half-way), the release `preflight`
   refusing a second time after expiry stopped (a condition that changed meanwhile, e.g. the configuration owner), or the
   proof and hooks failing to install (the previous ones are put back), or expiry state that systemd cannot report. The running
-  release, its hooks and its restart stay as they were; on exit the expiry timer is started again only if it was running when the
-  deploy began (its enablement is never touched). A timer the operator had paused stays paused, whatever the expiry mode, also
-  after a successful deploy (which then warns that it was left paused). On a first install the pin is already written then: `lib.sh` refuses
+  release, its hooks and its restart stay as they were; on exit the expiry timer is started again only if this same attempt found
+  it running and stopped it (its enablement is never touched). A timer found stopped (paused, disabled, or held by an earlier
+  deploy) stays stopped with its enablement as found, whatever the expiry mode, also after a successful deploy (which then warns
+  that it was left paused). On a first install the pin is already written then: `lib.sh` refuses
   every entry point except `60-deploy.sh` (`maint_lock deploy`) while the pin exists without the proof, and the rerun resumes:
   the existing pin is validated by the release preflight and must stay byte-identical (it is never rewritten). If the gate
   refuses right after the hooks and the preflight also refuses, the gate is closed for a real safety reason: **HOLD**. The
   proof and hooks stay installed on purpose, the app keeps serving but guarded units do not (re)start and the expiry timer
-  stays stopped (a stop the deploy makes on purpose is recorded in `/var/lib/beachhero-deploy/expiry-timer-held`, so the rerun
-  starts the timer again instead of reading it as an operator's pause). Do not reboot, restart the app or roll back. Supported recovery: fix the cause named, check `gate-check` says
-  "gate open", rerun the same `60-deploy.sh` command. If only the new hooks are refused (preflight passes), they are put back
-  (safe abort).
+  stays stopped (recorded in `/var/lib/beachhero-deploy/expiry-timer-held` as history only: no deploy reads it as permission
+  to start the timer). Do not reboot, restart the app or roll back. Supported recovery: fix the cause named, check `gate-check`
+  says "gate open", rerun the same `60-deploy.sh` command (the timer stays paused), then decide on the resume below. If only the
+  new hooks are refused (preflight passes), they are put back (safe abort).
+- **Resume the expiry timer after a hold.** No deploy restarts a timer it found stopped, so after a HOLD (or a restore guard, or a
+  rollback to a release without the expiry script) the timer stays paused until the operator decides, under the normal gates:
+  1. `/usr/local/sbin/beachhero-restore-proof gate-check` says "gate open" and `restore-guard.sh status` shows no restore;
+  2. `media-expiry-mode.sh status` shows the mode; if deletion should not resume yet, `media-expiry-mode.sh dry-run` first
+     (turning `apply` on again needs its own approval and a completed dry-run inventory);
+  3. `systemctl start beachhero-media-expiry.timer` (add `systemctl enable` only if it should also survive a reboot; a deliberate
+     `systemctl disable --now` is kept by every deploy). The next deploy that finds the timer running removes the stale hold record.
 - **No expiry run between migrations.** The deploy migrates only after the expiry timer and service are verified stopped. The
   owner-deletion rule (`media_deletion_causes`) also ships in the first migration that can archive Lifetime Shakas
   (`20261212100000`), so even an expiry run of the previous release between two migration commits never archives an
