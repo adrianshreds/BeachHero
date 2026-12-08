@@ -758,3 +758,91 @@ test("HERO-9: on a phone a tap puts the beach name and its status in view, above
   await inView(name(page), "The empty beach's name");
   await inView(panel(page).getByRole("status"), "The empty beach's message");
 });
+
+// HERO-17 review (main 3d6d330): a keyboard close gave focus back to the pin with the page still scrolled down to
+// the preview, so the focused pin sat above the screen on small phones. Once the preview has closed and the layout
+// has settled, the pin must be on screen, visibly focused, not covered, and the preview must stay closed.
+test("HERO-17: a keyboard close leaves the beach pin focused and on screen; a tap close does not scroll", { timeout: 150_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const fixtures = await weeklyClipFixtures(fx);
+  t.after(fixtures.cleanup);
+  await fixtures.publish("dominical", "Synthetic keyboard close clip", 30);
+  const failures: string[] = [];
+  const pinState = (page: Page) => pin(page, "dominical").evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return {
+      focused: document.activeElement === element, visible: element.matches(":focus-visible"),
+      onScreen: box.top >= -1 && box.bottom <= innerHeight + 1 && box.left >= -1 && box.right <= innerWidth + 1,
+      hit: Boolean(hit && (hit === element || element.contains(hit))), pressed: element.getAttribute("aria-pressed"),
+      top: Math.round(box.top), bottom: Math.round(box.bottom), height: innerHeight, scrollY: Math.round(scrollY),
+    };
+  });
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const viewport of [{ width: 320, height: 568 }, PHONE]) {
+      for (const close of ["Escape from Open clip", "Enter on Close"] as const) {
+        const where = `${locale} ${viewport.width}x${viewport.height} ${close}`;
+        const context = await browser.newContext({ viewport, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+        await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+        const page = await context.newPage();
+        await fakeGoogle(page);
+        page.setDefaultTimeout(8_000);
+        try {
+          await page.goto(app, { waitUntil: "networkidle" });
+          await pinsStill(page);
+          for (let presses = 0; presses < 25 && !await active(pin(page, "dominical")); presses++) await page.keyboard.press("Tab");
+          assert.ok(await active(pin(page, "dominical")), "Tab reaches the Dominical pin");
+          await page.keyboard.press("Enter");
+          await video(page).waitFor();
+          const target = close === "Escape from Open clip"
+            ? panel(page).getByRole("link", { name: locale === "en" ? "Open clip" : "Abrir video" })
+            : panel(page).locator("button.landing-preview-dismiss");
+          for (let presses = 0; presses < 15 && !await active(target); presses++) await page.keyboard.press("Tab");
+          assert.ok(await active(target), `Tab reaches ${close}`);
+          await page.keyboard.press(close === "Escape from Open clip" ? "Escape" : "Enter");
+          await video(page).waitFor({ state: "detached" });
+          await delay(400);
+          const settled = await pinState(page);
+          await delay(800);
+          const later = await pinState(page);
+          for (const [when, state] of [["after 400 ms", settled], ["after 1.2 s", later]] as const) {
+            if (!state.focused || !state.visible || !state.onScreen || !state.hit || state.pressed !== "false") failures.push(`${where} ${when}: ${JSON.stringify(state)}`);
+          }
+          if (await video(page).count() !== 0) failures.push(`${where}: the preview opened again`);
+        } catch (error) {
+          failures.push(`${where}: ${(error as Error).message.split("\n")[0]}`);
+        }
+        if (process.env.BH_SHOT) await page.screenshot({ path: `${process.env.BH_SHOT}/hero17-close-${where.replace(/\W+/g, "-")}.png` });
+        await context.close();
+      }
+    }
+  }
+
+  // Ordinary pointer navigation: a tap on Close closes the preview where the visitor is, without a scroll jump,
+  // and focus coming back to the pin does not open the preview again.
+  for (const viewport of [{ width: 320, height: 568 }, PHONE]) {
+    const where = `tap ${viewport.width}x${viewport.height}`;
+    const page = await newMobilePage(browser, viewport);
+    await fakeGoogle(page);
+    page.setDefaultTimeout(8_000);
+    try {
+      await page.goto(app, { waitUntil: "networkidle" });
+      await pinsStill(page);
+      await pin(page, "dominical").tap();
+      await video(page).waitFor();
+      await settledBoxes(page);
+      const before = await page.evaluate(() => Math.round(scrollY));
+      await panel(page).locator("button.landing-preview-dismiss").tap();
+      await video(page).waitFor({ state: "detached" });
+      await delay(600);
+      const state = await pinState(page);
+      if (Math.abs(state.scrollY - before) > 1) failures.push(`${where}: the page scrolled from ${before} to ${state.scrollY}`);
+      if (state.pressed !== "false" || await video(page).count() !== 0) failures.push(`${where}: the preview opened again ${JSON.stringify(state)}`);
+    } catch (error) {
+      failures.push(`${where}: ${(error as Error).message.split("\n")[0]}`);
+    }
+    await page.close();
+  }
+  assert.deepEqual(failures, []);
+});
