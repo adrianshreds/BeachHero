@@ -9,6 +9,10 @@ import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { fixtureDatabaseUrl, pinnedFetch } from "./lib/integration-url-policy.mts";
 import { ownerReadFault } from "./lib/owner-read-fault.mts";
 import { openSuite } from "./lib/suite.mts";
+import { INSTAGRAM_URL } from "../src/lib/contact.ts";
+
+// Every page carries BeachHero's own Instagram link in the site footer; the checks below are about the profile's.
+const withoutFooter = (html: string) => html.replaceAll(INSTAGRAM_URL, "");
 
 test("HERO-8: competing claims and private, replaceable avatar bytes follow canonical deletion", { timeout: 120_000 }, async (t) => {
   const { stack, app, fixtureSql, guest, admin, sessions, account, beforeStop } = await openSuite(t);
@@ -215,10 +219,12 @@ test("HERO-8 follow-up: Instagram handle and username policy hold through the ro
   let page = await publicPage(legacy);
   assert.equal(page.status, 200);
   assert.ok(page.html.includes(link("surf.cr")), "The profile links to the validated handle");
-  const anchor = page.html.match(/<a [^>]*instagram\.com[^>]*>/)?.[0] ?? "";
+  const anchor = page.html.match(/<a [^>]*instagram\.com\/surf\.cr\/[^>]*>/)?.[0] ?? "";
   assert.ok(anchor.includes('target="_blank"') && anchor.includes('rel="noopener noreferrer nofollow ugc"'), anchor);
-  // The page's own data payload repeats the link; nothing else may reference Instagram, and nothing loads from it.
-  assert.deepEqual([...new Set(page.html.match(/https:\/\/[^\s"'<>\\]*instagram\.com[^\s"'<>\\]*/g) ?? [])], ["https://www.instagram.com/surf.cr/"]);
+  // The page's own data payload repeats the link; apart from BeachHero's own footer link nothing else may reference
+  // Instagram, and nothing loads from it.
+  assert.deepEqual([...new Set(page.html.match(/https:\/\/[^\s"'<>\\]*instagram\.com[^\s"'<>\\]*/g) ?? [])].filter((url) => url !== INSTAGRAM_URL),
+    ["https://www.instagram.com/surf.cr/"]);
   assert.doesNotMatch(page.html, /<(iframe|img|script|link|embed)[^>]*instagram\.com/i, "No embed or resource loads from Instagram");
   assert.equal((await guest.rpc("public_profile", { p_username: legacy }).single()).data?.instagram, "surf.cr");
 
@@ -267,7 +273,7 @@ test("HERO-8 follow-up: Instagram handle and username policy hold through the ro
   assert.equal((await patch({ username: legacy, bio: "Visible", instagram: null })).status, 200);
   page = await publicPage(legacy);
   assert.equal(page.status, 200);
-  assert.ok(!page.html.includes("instagram.com"), "A removed handle leaves no link");
+  assert.ok(!withoutFooter(page.html).includes("instagram.com"), "A removed handle leaves no link");
   assert.equal((await own()).instagram, null);
 
   // New names: the route and a direct RPC call both apply the policy; refusals change nothing.
@@ -350,7 +356,7 @@ test("HERO-8 follow-up: out-of-date forms, overlapping saves, the five innocent 
   assert.deepEqual(await result.json(), { username: name, bio: "Edited in a stale tab", instagram: null });
   let page = await publicPage(name);
   assert.equal(page.status, 200);
-  assert.ok(!page.html.includes("instagram.com"), "A stale bio save republished the removed handle");
+  assert.ok(!withoutFooter(page.html).includes("instagram.com"), "A stale bio save republished the removed handle");
 
   // The reverse: the handle is removed from a stale tab, whose username and bio are old.
   assert.equal((await patch({ username: name, bio: "Newer bio", instagram: "back.again" })).status, 200);
@@ -432,7 +438,7 @@ test("HERO-8 follow-up: out-of-date forms, overlapping saves, the five innocent 
   assert.deepEqual([(await own()).bio, (await own()).instagram], ["Last bio", null]);
   page = await publicPage(renamed);
   assert.equal(page.status, 200);
-  assert.ok(!page.html.includes("instagram.com"), "Guests see no handle after the overlapping removal");
+  assert.ok(!withoutFooter(page.html).includes("instagram.com"), "Guests see no handle after the overlapping removal");
 
   // Overlapping saves of the username: the owner row is locked before the saved name is
   // read, so a save that follows another judges the name it finds, never the one just given up.
