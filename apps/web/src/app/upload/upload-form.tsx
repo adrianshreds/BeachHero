@@ -2,7 +2,7 @@
 
 import { useTranslations } from "@/lib/i18n/client";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createDraftAction, publishAction } from "@/app/actions/media";
 import type { MessageKey } from "@/lib/i18n/messages";
 import type { Beach } from "@/lib/beaches";
@@ -43,19 +43,45 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
   const pendingId = useRef<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [today] = useState(() => todayLocalIso());
+  // Counts file problems, so each one (even the same message again) brings the field back after it renders.
+  const [fileProblem, setFileProblem] = useState(0);
+
+  function fail(message: MessageKey) {
+    setPhase({ step: "error", message });
+    if (FILE_MESSAGES.has(message)) setFileProblem((count) => count + 1);
+  }
+
+  // A file problem can be found while the field is disabled (checking the clip, the server refusing it), so focus
+  // returns only after that render, when the field is enabled again and its message is in place. Then the page
+  // scrolls just enough to show the label, the field and the whole message together, inside any room the page
+  // keeps for a fixed bar (scroll-padding); when they cannot all fit, the label and the field come first.
+  useEffect(() => {
+    const input = fileInput.current;
+    const label = input?.closest("label");
+    const message = document.getElementById("upload-error");
+    if (!fileProblem || !input || !label || !message) return;
+    input.focus({ preventScroll: true });
+    const root = document.documentElement;
+    const padding = getComputedStyle(root);
+    const gap = 8;
+    const viewTop = (parseFloat(padding.scrollPaddingTop) || 0) + gap;
+    const viewBottom = root.clientHeight - (parseFloat(padding.scrollPaddingBottom) || 0) - gap;
+    const top = label.getBoundingClientRect().top;
+    const bottom = message.getBoundingClientRect().bottom;
+    const by = top < viewTop || bottom - top > viewBottom - viewTop ? top - viewTop : bottom > viewBottom ? bottom - viewBottom : 0;
+    if (by) window.scrollBy({ top: by, behavior: "instant" });
+  }, [fileProblem]);
 
   async function submit(form: HTMLFormElement) {
     const data = new FormData(form);
     const file = data.get("file");
     if (!(file instanceof File) || file.size === 0) {
-      setPhase({ step: "error", message: "choosePhotoClip" });
-      fileInput.current?.focus();
+      fail("choosePhotoClip");
       return;
     }
     const check = checkUpload(file);
     if (!check.ok) {
-      setPhase({ step: "error", message: check.message });
-      fileInput.current?.focus();
+      fail(check.message);
       return;
     }
     if (check.kind === "clip") {
@@ -65,7 +91,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
       // The server verifies the presented timeline against exactly 20 seconds.
       const clientLimit = MAX_CLIP_SECONDS + (file.type === "video/webm" ? 0 : 0.128);
       if (Number.isFinite(seconds) && seconds > clientLimit) {
-        setPhase({ step: "error", message: "clipTooLong" });
+        fail("clipTooLong");
         return;
       }
     }
@@ -87,11 +113,11 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
         caption: String(data.get("caption") ?? ""),
       });
     } catch {
-      setPhase({ step: "error", message: "uploadUnreachable" });
+      fail("uploadUnreachable");
       return;
     }
     if (!draft.ok) {
-      setPhase({ step: "error", message: draft.error });
+      fail(draft.error);
       return;
     }
 
@@ -102,30 +128,30 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
           method: "PUT", headers: { "Content-Type": file.type }, body: file,
         });
         if (response.status === 413) {
-          setPhase({ step: "error", message: check.kind === "clip" ? "uploadClipSize" : "uploadPhotoSize" });
+          fail(check.kind === "clip" ? "uploadClipSize" : "uploadPhotoSize");
           return;
         }
         if (response.status === 507) {
           // A new account's failed first capture still counts: say what to do, not "storage full".
           const firstCapture = response.headers.get("x-beachhero-reason") === "first-capture";
-          setPhase({ step: "error", message: firstCapture ? "uploadFirstCapture" : "uploadNoRoom" });
+          fail(firstCapture ? "uploadFirstCapture" : "uploadNoRoom");
           return;
         }
         if (response.status === 429) {
-          setPhase({ step: "error", message: "uploadBusy" });
+          fail("uploadBusy");
           return;
         }
         if (response.status === 408) {
-          setPhase({ step: "error", message: "uploadTooSlow" });
+          fail("uploadTooSlow");
           return;
         }
         if (response.status === 503) {
-          setPhase({ step: "error", message: "uploadServerBusy" });
+          fail("uploadServerBusy");
           return;
         }
         if (!response.ok && response.status !== 409) throw new Error("Upload failed");
       } catch {
-        setPhase({ step: "error", message: "uploadNetworkFailed" });
+        fail("uploadNetworkFailed");
         return;
       }
     }
@@ -136,11 +162,11 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
       published = await publishAction(id);
     } catch {
       // The upload is saved as a draft: a retry resumes it with the same id.
-      setPhase({ step: "error", message: "uploadUnreachable" });
+      fail("uploadUnreachable");
       return;
     }
     if (!published.ok) {
-      setPhase({ step: "error", message: published.error });
+      fail(published.error);
       return;
     }
     pendingId.current = null;
@@ -166,6 +192,7 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
         <input
           type="file"
           name="file"
+          className="upload-file"
           accept={ACCEPTED_TYPES.join(",")}
           required
           disabled={busy}
@@ -177,7 +204,8 @@ export function UploadForm({ beaches }: { beaches: Beach[] }) {
             // A type or size the server would refuse is said now, next to the field, not after Upload is pressed.
             const file = event.currentTarget.files?.[0];
             const check = file ? checkUpload(file) : null;
-            setPhase(check && !check.ok ? { step: "error", message: check.message } : { step: "idle" });
+            if (check && !check.ok) fail(check.message);
+            else setPhase({ step: "idle" });
           }}
         />
       </label>

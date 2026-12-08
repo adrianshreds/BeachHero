@@ -3,6 +3,10 @@
 // says what is wrong with the file, and a sign-in confirmation that keyboard focus lands on.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright";
@@ -11,6 +15,8 @@ import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
 import { launchTestBrowser, localUrl, newMobilePage } from "./lib/browser-harness.mts";
 import { fakeGoogle } from "./lib/fake-google-maps.mts";
+import { clipFixture, fixtureMediaTools } from "./lib/clip-duration-media.mts";
+import { translations } from "../src/lib/i18n/messages.ts";
 
 let fx: BrowserStack;
 before(async () => { fx = await startBrowserStack(); });
@@ -240,6 +246,144 @@ test("HERO-26: an unsupported file is said beside the file field; connection fai
     await page.context().close();
   }
   assert.deepEqual(failures, [], `${failures.length} HERO-26 failures`);
+});
+
+// HERO-26 follow-up (reviews of 99f54be): a file problem found after Publish (the clip checked as too long, the
+// server refusing an unreadable clip or an oversized upload, an unsupported file at 200% text) sends focus back to the
+// file field once it is enabled again, with its label, the field and the whole message on screen and nothing fixed
+// over them, on short screens, at doubled text and in forced colours, by keyboard and by (emulated) touch, in both
+// languages. The field still clears on a good file. Settings' avatar field keeps its own border and scrolling.
+test("HERO-26: a file problem found after Publish brings back the field with its whole message in view", { timeout: 420_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const touch = await launchTestBrowser(t);
+  const classic = await launchTestBrowser(t, { scrollbars: true });
+  const directory = await mkdtemp(join(tmpdir(), "beachhero-hero26-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  // A synthetic 21-second clip: past the 20-second limit by more than any browser rounding, so the page refuses it.
+  const longClip = fixtureMediaTools ? clipFixture(directory, { name: "long", ext: "mp4", seconds: 21 }) : null;
+  type Problem = "clipTooLong" | "clipUnreadable" | "uploadPhotoSize" | "uploadType";
+  type Case = { problem: Problem; width: number; height: number; input: "keyboard" | "touch"; double?: boolean; palette?: "light" | "dark" };
+  const cases: Case[] = [];
+  for (const [width, height, input] of [[360, 740, "keyboard"], [360, 568, "touch"], [390, 500, "touch"]] as const) {
+    cases.push({ problem: "clipTooLong", width, height, input }, { problem: "clipUnreadable", width, height, input });
+  }
+  cases.push({ problem: "uploadPhotoSize", width: 390, height: 500, input: "touch" }, { problem: "clipUnreadable", width: 1280, height: 800, input: "keyboard" });
+  for (const palette of [undefined, "light", "dark"] as const) {
+    cases.push({ problem: "uploadType", width: 320, height: 568, input: "keyboard", double: true, palette },
+      { problem: "uploadType", width: 390, height: 500, input: "touch", double: true, palette });
+  }
+  const failures: string[] = [];
+  const check = (ok: boolean, message: string) => { if (!ok) failures.push(message); };
+  let ran = 0;
+  for (const locale of ["en", "es-CR"] as const) for (const c of cases) {
+    const copy = translations(locale);
+    const where = `${c.problem} ${c.width}x${c.height} ${c.input}${c.double ? " 200%" : ""}${c.palette ? ` forced-${c.palette}` : ""} (${locale})`;
+    if (c.problem === "clipTooLong" && !longClip) { t.diagnostic(`skipped without ffmpeg: ${where}`); continue; }
+    const owner = await fx.account(`hero26-${c.problem.toLowerCase()}`);
+    const phone = c.input === "touch";
+    const page = await fx.signedInPage(phone ? touch : classic, owner,
+      { viewport: { width: c.width, height: c.height }, locale: "en-US", isMobile: phone, hasTouch: phone });
+    try {
+      await inLocale(page, app, locale);
+      if (c.palette) await page.emulateMedia({ forcedColors: "active", colorScheme: c.palette });
+      // The server's refusal of an oversized upload, without sending 50 MiB: the upload step answers 413.
+      if (c.problem === "uploadPhotoSize") await page.route((url) => url.pathname.startsWith("/api/upload/"), (route) => route.fulfill({ status: 413 }));
+      await page.goto(app + "/upload", { waitUntil: "networkidle" });
+      if (c.double) await page.evaluate(() => { document.documentElement.style.fontSize = "32px"; });
+      const input = page.locator("input[type=file][name=file]");
+      const text = copy(c.problem, { seconds: 20 });
+      // Choosing the file sets the field off (the page may scroll to it): Publish comes from the bottom of the page.
+      await input.setInputFiles(c.problem === "clipTooLong" ? longClip!
+        : c.problem === "clipUnreadable" ? { name: "unreadable.mp4", mimeType: "video/mp4", buffer: Buffer.from("Synthetic, unreadable test clip") }
+        : c.problem === "uploadPhotoSize" ? PHOTO
+        : { name: "clip.avi", mimeType: "video/x-msvideo", buffer: Buffer.from("Synthetic unsupported clip") });
+      await page.getByRole("combobox", { name: copy("beach"), exact: true }).selectOption("pavones");
+      await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); scrollTo(0, document.documentElement.scrollHeight); });
+      const submit = page.locator("form:has(input[name=file]) button[type=submit]");
+      if (phone) await submit.tap();
+      else { await submit.focus(); await page.keyboard.press("Enter"); }
+      await page.locator("#upload-error").getByText(text, { exact: true }).waitFor({ timeout: 20_000 });
+      await page.waitForFunction(() => document.activeElement?.getAttribute("name") === "file", null, { timeout: 5_000 }).catch(() => {});
+      const s = await page.evaluate(() => {
+        const field = document.querySelector<HTMLInputElement>("input[type=file][name=file]")!;
+        const label = field.closest("label")!.getBoundingClientRect();
+        const box = field.getBoundingClientRect();
+        const message = document.getElementById("upload-error");
+        const m = message?.getBoundingClientRect();
+        const view = document.documentElement.clientHeight;
+        const top = label.top, bottom = m?.bottom ?? box.bottom;
+        // Anything fixed or sticky drawn over the visible part of the group (a navigation bar) counts as covering it.
+        const covering = [...document.querySelectorAll<HTMLElement>("body *")].filter((e) => {
+          const position = getComputedStyle(e).position;
+          if (position !== "fixed" && position !== "sticky") return false;
+          const r = e.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.top < Math.min(bottom, view) && r.bottom > Math.max(top, 0) && !e.contains(field);
+        }).map((e) => e.className || e.tagName);
+        const hits = (x: number, y: number, e: Element) => { const hit = document.elementFromPoint(x, y); return Boolean(hit && (hit === e || e.contains(hit))); };
+        const fieldVisible = top >= 0 && box.bottom <= view && hits(box.left + box.width / 2, box.top + box.height / 2, field);
+        const messageVisible = Boolean(m && message && m.top >= 0 && m.bottom <= view
+          && hits(m.left + m.width / 2, m.top + 2, message) && hits(m.left + m.width / 2, m.bottom - 2, message));
+        return { focused: document.activeElement === field, enabled: !field.disabled, fieldVisible, messageVisible, covering,
+          group: Math.round(bottom - top), view, top: Math.round(top), bottom: Math.round(bottom),
+          copies: document.querySelectorAll("#upload-error").length, inStatus: Boolean(message?.closest("#upload-status")),
+          alert: message?.getAttribute("role"), described: field.getAttribute("aria-describedby"), invalid: field.getAttribute("aria-invalid"),
+          button: field.form!.querySelector("button[type=submit]")!.textContent };
+      });
+      ran++;
+      t.diagnostic(`${where}: ${JSON.stringify(s)}`);
+      check(s.focused && s.enabled, `${where}: focus back on the enabled file field (focused ${s.focused}, enabled ${s.enabled})`);
+      check(s.fieldVisible, `${where}: label and field on screen (label top ${s.top})`);
+      // The label, the field and the message fit together in every case here, so all of the message must show.
+      check(s.group <= s.view - 16, `${where}: the group fits the screen (${s.group} of ${s.view})`);
+      check(s.messageVisible, `${where}: the whole message on screen (bottom ${s.bottom} of ${s.view})`);
+      check(s.covering.length === 0, `${where}: nothing fixed over the field or message (${s.covering.join(", ")})`);
+      check(s.copies === 1 && !s.inStatus && s.alert === "alert" && s.described === "upload-error" && s.invalid === "true",
+        `${where}: one associated alert beside the field (copies ${s.copies}, in status ${s.inStatus}, role ${s.alert}, described ${s.described}, invalid ${s.invalid})`);
+      check(s.button === copy("uploadPublish"), `${where}: a file problem does not turn Publish into a retry (${s.button})`);
+      // A different good file (the oversized case already holds the synthetic photo).
+      await input.setInputFiles({ name: "good-photo.jpg", mimeType: "image/jpeg", buffer: readFileSync(PHOTO) });
+      const cleared = await page.evaluate(() => {
+        const field = document.querySelector("input[type=file][name=file]")!;
+        return { copies: document.querySelectorAll("#upload-error").length, invalid: field.getAttribute("aria-invalid"), described: field.getAttribute("aria-describedby") };
+      });
+      check(cleared.copies === 0 && cleared.invalid === null && cleared.described === null, `${where}: a good file clears the message (${JSON.stringify(cleared)})`);
+    } catch (error) {
+      failures.push(`${where}: ${(error as Error).message.split("\n")[0]}`);
+    } finally {
+      await page.context().close();
+      await fx.cleanup(owner);
+    }
+  }
+
+  // Settings' avatar field is a file field too: the capture field's error border and scrolling are not its own.
+  const member = await fx.account("hero26-avatar");
+  t.after(() => fx.cleanup(member));
+  fx.sql("update public.profiles set username = :'name' where id = :'id';", { id: member.id, name: `h26av${randomUUID().replaceAll("-", "").slice(0, 10)}` });
+  for (const locale of ["en", "es-CR"] as const) {
+    const where = `Settings avatar (${locale})`;
+    const page = await fx.signedInPage(touch, member, { viewport: { width: 390, height: 844 }, locale: "en-US", isMobile: true, hasTouch: true });
+    try {
+      await inLocale(page, app, locale);
+      await page.goto(app + "/settings", { waitUntil: "networkidle" });
+      const avatar = page.locator("input[type=file][name=avatar]");
+      const style = () => avatar.evaluate((e) => { const css = getComputedStyle(e); return { border: css.borderTopColor, margin: css.scrollMarginBlockStart }; });
+      const before = await style();
+      await avatar.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("synthetic, not a photo") });
+      await avatar.locator("xpath=ancestor::form").locator("button[type=submit]").tap();
+      await page.waitForFunction(() => document.querySelector("input[name=avatar]")?.getAttribute("aria-invalid") === "true", null, { timeout: 10_000 });
+      const invalid = await style();
+      ran++;
+      t.diagnostic(`${where}: ${JSON.stringify({ before, invalid })}`);
+      check(invalid.border === before.border && invalid.margin === "0px",
+        `${where}: invalid avatar field keeps its own border and scrolling (border ${before.border} -> ${invalid.border}, scroll margin ${invalid.margin})`);
+    } catch (error) {
+      failures.push(`${where}: ${(error as Error).message.split("\n")[0]}`);
+    } finally {
+      await page.context().close();
+    }
+  }
+  t.diagnostic(`${ran} cases measured`);
+  assert.deepEqual(failures, [], `${failures.length} HERO-26 follow-up failures`);
 });
 
 test("HERO-2: after the code is sent, keyboard focus is on the code field, described by the confirmation", { timeout: 60_000 }, async (t) => {
