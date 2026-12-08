@@ -66,7 +66,12 @@
 #                timer disable fails once (gate repair, modeled boot = dry run only, retry disables, boot does not start it) or always
 #                (retry completes, boot runs dry runs only), and a HOLD whose mode write fails (NOT durable reported, retry SAFE ABORTs
 #                until dry-run succeeds)
+#   matrix host (also on its own: RB_SCOPE=pause-matrix): the pause re-verified under the expiry lock after its wait (same hold_id, timer
+#                disabled and inactive, service verified inactive), SUPERSEDED (exit 4) after a resume or a newer hold during the wait with
+#                nothing taken back, INCOMPLETE for drift, a busy lock, a run in flight or an unknown state (one timed budget), FAIL on a
+#                failed disable, and restore-guard.sh off reporting the hold (non-deleting mode) and the actual timer state separately
 # Usage (repository root, Docker running): deploy/recovery/runbook.rehearsal.sh [evidence-dir]
+#        scoped rerun of the pause matrix only: RB_SCOPE=pause-matrix deploy/recovery/runbook.rehearsal.sh [evidence-dir]
 set -Eeuo pipefail
 trap 'echo "ERROR: line $LINENO: $BASH_COMMAND" >&2' ERR
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -80,7 +85,7 @@ TAG=bhrb$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 PASS=0; FAIL=0
 cleanup() {
   if [ -n "${KEEP_REHEARSAL:-}" ]; then echo "kept $W (containers $TAG-*)"; return 0; fi
-  for c in FRESH UPG ABORT; do docker rm -f "$TAG-$c" >/dev/null 2>&1 || true; done
+  for c in FRESH UPG ABORT MATRIX; do docker rm -f "$TAG-$c" >/dev/null 2>&1 || true; done
   rm -rf "$W"
 }
 trap cleanup EXIT
@@ -394,6 +399,167 @@ archived_segments() { hsh 'ls /var/backups/beachhero/pgbackrest/archive/main 2>/
 fenced() { [ "$(hsh "runuser -u postgres -- psql -X -At -h /var/run/postgresql -d postgres -c \"select datallowconn from pg_database where datname = 'beachhero'\"")" = f ]; }
 seqline() { hsh "grep -nF -- '$1' /var/log/rehearsal-seq.log | ${2:-head} -1 | cut -d: -f1"; }
 
+# helpers for the expiry hold cases (defined before the hosts so the scoped pause matrix below can run on its own)
+EXPHELD=/var/lib/beachhero-deploy/expiry-timer-held
+held_rec() { hsh "test -f $EXPHELD"; }
+mode_is() { [ "$(hsh "sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env | tail -1")" = "$1" ]; }
+tstate() { echo "$(hsh 'systemctl is-enabled beachhero-media-expiry.timer' || true)/$(hsh 'systemctl is-active beachhero-media-expiry.timer' || true)"; }
+setapply() { hsh "sed -i '/^BEACHHERO_MEDIA_EXPIRY=/d' /etc/beachhero/media-sweep.env; printf 'BEACHHERO_MEDIA_EXPIRY=apply\n' >>/etc/beachhero/media-sweep.env"; }   # synthetic: deletion selected
+seqmark() { hsh "echo '--- $1' >>/var/log/rehearsal-seq.log"; }
+
+# ==== SCOPED PAUSE MATRIX (exact rerun on its own: RB_SCOPE=pause-matrix deploy/recovery/runbook.rehearsal.sh [evidence-dir]) ====
+# One host, HERO-16 deployed, mode apply before every case (deletion selected, synthetic), modeled systemd only: no expiry worker, no
+# delete, a run in flight is the marker file of the systemd stand-in. Each row asserts the exit status, the reported outcome, a forbidden
+# claim, and the state afterwards: hold record, timer is-enabled/is-active, mode, service. Rows:
+#   P1 no run in flight: paused (0)                    P2 run still active after the wait: INCOMPLETE (3), then paused once it ends
+#   P3 service state unknown: INCOMPLETE (3) within ONE elapsed-time budget (BH_EXPIRY_WAIT=2 and 5, timed)
+#   P4 the timer disable fails: FAIL (1), never paused P5 a supported resume during the wait: SUPERSEDED (4), resume's state kept
+#   P6 a newer hold during the wait: SUPERSEDED (4), the newer record untouched     P7 the timer re-enabled during the wait: INCOMPLETE (3)
+#   P8 the expiry lock stays busy after the wait: INCOMPLETE (3)                    P9 a run that ends within the wait: paused (0)
+#   G1-G4 restore-guard.sh off: no hold (three timers resumed); hold before off (stays PAUSED, verified disabled/inactive); a pause at the
+#   reopening whose timer disable fails (hold and non-deleting mode reported, timer NOT verified paused); the same pause succeeding (PAUSED)
+MXS=beachhero-media-expiry.service; MXT=beachhero-media-expiry.timer; MXF=/var/lib/fakesd/beachhero-media-expiry.service.active
+mx_pause() {   # wait-seconds [env...]: run pause now; sets MX_RC, MX_OUT, MX_SECS (wall clock)
+  local w=$1 b; shift; b=$(date +%s); MX_RC=0
+  MX_OUT=$(docker exec -i -e BH_EXPIRY_WAIT="$w" "$@" "$C" /root/runbook/media-expiry-mode.sh pause 2>&1 </dev/null) || MX_RC=$?
+  MX_SECS=$(( $(date +%s) - b ))
+}
+mx_bg_pause() {   # wait-seconds [env...]: start pause in the background; returns once it is in its unlocked wait
+  local w=$1 i; shift; : >"$W/mx-pause.log"
+  docker exec -i -e BH_EXPIRY_WAIT="$w" "$@" "$C" /root/runbook/media-expiry-mode.sh pause >"$W/mx-pause.log" 2>&1 </dev/null &
+  MX_PID=$!
+  for i in $(seq 1 150); do grep -q 'waiting up to' "$W/mx-pause.log" && return 0; sleep 0.2; done
+  bad "matrix: the background pause never reached its wait: $(tr '\n' ' ' <"$W/mx-pause.log" | cut -c1-400)"; return 1
+}
+mx_bg_end() { MX_RC=0; wait "$MX_PID" || MX_RC=$?; MX_OUT=$(cat "$W/mx-pause.log"); }
+mx_hid() { hsh "sed -n 's/^hold_id=//p' $EXPHELD 2>/dev/null | head -1" || true; }
+mx_svc() { hsh "systemctl is-active $MXS" 2>/dev/null || true; }
+mx_row() {   # label, exit, expected ERE, forbidden ERE|'', record held|none, timer state, mode, service state|-
+  local l=$1 rc=$2 e=$3 f=$4 r=$5 ts=$6 m=$7 sv=$8 why="" t
+  [ "$MX_RC" = "$rc" ] || why="$why exit $MX_RC, want $rc;"
+  grep -qE -- "$e" <<<"$MX_OUT" || why="$why expected output missing;"
+  [ -z "$f" ] || ! grep -qE -- "$f" <<<"$MX_OUT" || why="$why forbidden claim present: $(grep -m1 -oE -- "$f.*" <<<"$MX_OUT" | cut -c1-160);"
+  if [ "$r" = held ]; then held_rec || why="$why no hold record;"; else ! held_rec || why="$why hold record present;"; fi
+  t=$(tstate); [ "$t" = "$ts" ] || why="$why timer $t, want $ts;"
+  mode_is "$m" || why="$why mode not $m;"
+  [ "$sv" = - ] || [ "$(mx_svc)" = "$sv" ] || why="$why service $(mx_svc), want $sv;"
+  if [ -z "$why" ]; then ok "matrix: $l: exit $rc, record $r, timer $ts, mode $m, service $sv: $(grep -m1 -oE -- "$e" <<<"$MX_OUT" | cut -c1-150)"
+  else bad "matrix: $l:$why output: $(tr '\n' ' ' <<<"$MX_OUT" | cut -c1-900)"; fi
+}
+mx_resume() { expect_ok "matrix: $1: resume (explicit)" "resumed \((enabled|disabled)/active, mode dry-run\); the hold record is removed" rb media-expiry-mode.sh resume; }
+mx_repause() { mx_pause 5; mx_row "$1: pause again" 0 "$MXT paused: disabled and inactive, $MXS inactive \(no run in flight\)" "INCOMPLETE|SUPERSEDED" held disabled/inactive dry-run inactive; }
+mx_nodisable_since() { local n; n=$(hsh "grep -nF -- '--- $1' /var/log/rehearsal-seq.log | tail -1 | cut -d: -f1"); ! hsh "awk 'NR>$n' /var/log/rehearsal-seq.log | grep -Eq '^systemctl (disable|stop|mask)( --now)? $MXT'"; }
+pause_matrix() {
+  echo "== matrix host: pause after its wait (same hold, timer, service), Guard Off reporting, one unknown-state budget"
+  mkhost MATRIX
+  rb 50-backup.sh >/dev/null
+  expect_ok "matrix: setup: deploy $H1 (HERO-16 installed, every timer enabled and active)" "deployed and healthy: $H1" deploy $H1
+  local PAUSED="$MXT paused: disabled and inactive, $MXS inactive \(no run in flight\), every future run blocked from deleting \(hold record $EXPHELD, hold_id [0-9a-f]{16}, mode dry-run, re-verified under the expiry lock after the wait\)"
+  # P1
+  setapply; mx_pause 5
+  mx_row "P1 no run in flight" 0 "$PAUSED" "INCOMPLETE|SUPERSEDED|FAIL" held disabled/inactive dry-run inactive
+  mx_resume P1
+  # P2
+  setapply; hsh "touch $MXF"; mx_pause 2
+  mx_row "P2 run still in flight after the wait" 3 "INCOMPLETE: scheduled starts are blocked \($MXT disabled and inactive, mode dry-run, hold record $EXPHELD hold_id [0-9a-f]{16}, re-verified under the expiry lock\), but $MXS is still active after 2s" "paused:|SUPERSEDED" held disabled/inactive dry-run active
+  hsh "rm -f $MXF"; mx_repause P2; mx_resume P2
+  # P3: unknown answers (no output, exit 1) for every query of the service; the whole pause stays within its one budget
+  setapply; fault is-active $MXS always; mx_pause 2
+  mx_row "P3 service state unknown, BH_EXPIRY_WAIT=2 (${MX_SECS}s)" 3 "INCOMPLETE: .*but the state of $MXS is unknown \(systemd gave no verifiable answer within 2s\)" "paused:|SUPERSEDED" held disabled/inactive dry-run -
+  check "matrix: P3 timing: one elapsed-time budget: the unknown-state pause with BH_EXPIRY_WAIT=2 took ${MX_SECS}s (limit 2 + 3 s for the docker exec and the lock work; 51519e4 took 14 s)" test "$MX_SECS" -le 5
+  setapply; mx_pause 5
+  mx_row "P3 service state unknown, BH_EXPIRY_WAIT=5 (${MX_SECS}s)" 3 "state of $MXS is unknown \(systemd gave no verifiable answer within 5s\)" "paused:|SUPERSEDED" held disabled/inactive dry-run -
+  check "matrix: P3 timing: BH_EXPIRY_WAIT=5 took ${MX_SECS}s (limit 5 + 3 s)" test "$MX_SECS" -le 8
+  nofault is-active $MXS; mx_repause P3; mx_resume P3
+  # P4: the timer disable fails once
+  setapply; fault disable $MXT; mx_pause 5
+  mx_row "P4 the timer disable fails" 1 "^FAIL: (the pause is NOT complete|future runs are blocked from deleting durably, but $MXT is not verified disabled and inactive \(is-enabled: enabled, is-active: active\))" "paused:|INCOMPLETE|SUPERSEDED" held enabled/active dry-run inactive
+  mx_repause P4; mx_resume P4
+  # P5: the reviewer's race: a supported resume during the unlocked wait
+  setapply; hsh "touch $MXF"
+  if mx_bg_pause 15; then
+    local h5; h5=$(mx_hid)
+    expect_ok "matrix: P5 a supported resume while the pause waits" "resumed \(enabled/active, mode dry-run\); the hold record is removed" rb media-expiry-mode.sh resume
+    seqmark MXP5; hsh "rm -f $MXF"; mx_bg_end
+    mx_row "P5 resume during the wait (old pause)" 4 "^SUPERSEDED: the hold this pause put in place \(hold_id $h5\) no longer applies after the wait: a supported resume removed it \(no hold record\)" "paused:|INCOMPLETE" none enabled/active dry-run inactive
+    grep -q "now: $MXT is-enabled enabled, is-active active; mode dry-run; .*does NOT report expiry as paused" <<<"$MX_OUT" && mx_nodisable_since MXP5 \
+      && ok "matrix: P5 ... the old pause reports the current state and took nothing back (no disable, stop or record after the resume)" || bad "matrix: P5 old pause wrote or misreported: $(tr '\n' ' ' <<<"$MX_OUT" | cut -c1-600)"
+  fi
+  # P6: a newer hold (a second pause after a resume) during the old pause's wait
+  setapply; hsh "touch $MXF"
+  if mx_bg_pause 15; then
+    local h6a h6b s6; h6a=$(mx_hid)
+    expect_ok "matrix: P6 a supported resume while the first pause waits" "resumed \(enabled/active, mode dry-run\)" rb media-expiry-mode.sh resume
+    local o6 r6=0; o6=$(docker exec -i -e BH_EXPIRY_WAIT=1 "$C" /root/runbook/media-expiry-mode.sh pause 2>&1 </dev/null) || r6=$?
+    h6b=$(mx_hid); s6=$(hsh "sha256sum $EXPHELD")
+    [ "$r6" = 3 ] && [ -n "$h6b" ] && [ "$h6b" != "$h6a" ] && ok "matrix: P6 a second pause puts a NEW hold in place (hold_id $h6b, not $h6a; INCOMPLETE while the run is active)" || bad "matrix: P6 second pause: exit $r6, ids $h6a/$h6b: $(tr '\n' ' ' <<<"$o6" | cut -c1-400)"
+    seqmark MXP6; hsh "rm -f $MXF"; mx_bg_end
+    mx_row "P6 newer hold during the wait (old pause)" 4 "^SUPERSEDED: the hold this pause put in place \(hold_id $h6a\) no longer applies after the wait: a newer hold replaced it \(hold_id $h6b, held by the operator" "paused:|INCOMPLETE" held disabled/inactive dry-run inactive
+    [ "$(hsh "sha256sum $EXPHELD")" = "$s6" ] && mx_nodisable_since MXP6 && ok "matrix: P6 ... the newer hold record is byte-identical after the old pause ended (it wrote nothing)" || bad "matrix: P6 the old pause changed the newer record or the timer"
+    mx_repause P6; mx_resume P6
+  fi
+  # P7: same hold, but the timer was started again by hand during the wait (unsupported drift): never paused
+  setapply; hsh "touch $MXF"
+  if mx_bg_pause 15; then
+    hsh "systemctl enable --now $MXT" >/dev/null; hsh "rm -f $MXF"; mx_bg_end
+    mx_row "P7 timer enabled again during the wait (same hold)" 3 "^INCOMPLETE: the hold record is still in place \(hold_id [0-9a-f]{16}, mode dry-run\), but $MXT is not verified disabled and inactive after the wait \(is-enabled: enabled, is-active: active\)" "paused:|SUPERSEDED" held enabled/active dry-run inactive
+    mx_repause P7; mx_resume P7
+  fi
+  # P8: another expiry change holds the lock when the wait ends
+  setapply; hsh "touch $MXF"
+  if mx_bg_pause 15 -e BH_EXP_LOCK_WAIT=1; then
+    hsh '(flock /run/beachhero-expiry.lock sleep 6) </dev/null >/dev/null 2>&1 &'; sleep 1; hsh "rm -f $MXF"; mx_bg_end
+    mx_row "P8 expiry lock busy after the wait" 3 "^INCOMPLETE: could not re-verify under /run/beachhero-expiry.lock after the wait" "paused:|SUPERSEDED" held disabled/inactive dry-run inactive
+    local i; for i in $(seq 1 20); do hsh 'flock -n /run/beachhero-expiry.lock true' && break; sleep 1; done
+    mx_repause P8; mx_resume P8
+  fi
+  # P9: a run that ends within the wait
+  setapply; hsh "touch $MXF; (sleep 3; rm -f $MXF) </dev/null >/dev/null 2>&1 &"; mx_pause 20
+  mx_row "P9 run ends within the wait" 0 "$PAUSED" "INCOMPLETE|SUPERSEDED" held disabled/inactive dry-run inactive
+  grep -q "waiting up to 20s for $MXS to finish the run in flight (it is not interrupted)" <<<"$MX_OUT" && ok "matrix: P9 ... it waited (not interrupted)" || bad "matrix: P9 no wait line"
+  mx_resume P9
+  # Guard Off: hold and timer reported separately; PAUSED only when the timer answers disabled/inactive
+  mx_cycle() { setapply; expect_ok "matrix: $1: restore-guard.sh on" "restore guard ON: app stopped" rb restore-guard.sh on; expect_ok "matrix: $1: capture" "CAPTURED: session [0-9a-f]{32}" rb restore-guard.sh capture; }
+  mx_off() { MX_RC=0; MX_OUT=$(hsh "$1 /root/runbook/restore-guard.sh off" 2>&1) || MX_RC=$?; }
+  local RES3="timers resumed \(enabled and active\): $MXT, beachhero-media-sweep.timer, beachhero-draft-expiry.timer" RES2="timers resumed \(enabled and active\): beachhero-media-sweep.timer, beachhero-draft-expiry.timer\."
+  mx_cycle G1; mx_off ""
+  mx_row "G1 off, no hold" 0 "$RES3 \(beachhero-media-expiry in mode dry-run; $MXT enabled/active\)" "PAUSED|NOT verified|Expiry hold|stays paused" none enabled/active dry-run inactive
+  mx_cycle G2; expect_ok "matrix: G2: pause during the restore" "$MXT paused: disabled and inactive" rb media-expiry-mode.sh pause; mx_off ""
+  mx_row "G2 off, hold placed before off" 0 "$RES2 $MXT stays PAUSED by the expiry hold \($EXPHELD: held by the operator.*\): disabled/inactive, mode dry-run" "NOT verified" held disabled/inactive dry-run inactive
+  grep -q "NEXT: expiry stays paused until 'media-expiry-mode.sh resume'" <<<"$MX_OUT" && ok "matrix: G2 ... NEXT says it stays paused (verified)" || bad "matrix: G2 NEXT line"
+  mx_resume G2
+  # G3/G4: the reviewer's timing: a supported pause runs right after the reopening's record is removed (all three timers verified back)
+  hsh 'mkdir -p /opt/mx-bin; cat >/opt/mx-bin/rm; chmod 755 /opt/mx-bin/rm' <<'SHIM'
+#!/bin/sh
+/bin/rm "$@" || exit
+if [ "$*" = "-f /var/lib/beachhero-recovery/reopen-pending" ]; then
+  rc=0; /root/runbook/media-expiry-mode.sh pause >/var/log/mx-pause-at-reopen.log 2>&1 || rc=$?; echo "pause exit=$rc" >>/var/log/mx-pause-at-reopen.log
+fi
+SHIM
+  mx_cycle G3; fault disable $MXT; mx_off "PATH=/opt/mx-bin:\$PATH"
+  mx_row "G3 off, concurrent pause whose timer disable fails" 0 "$RES3\. Expiry hold: in place \($EXPHELD: held by the operator.*\), mode dry-run: every future expiry run is non-deleting\. $MXT: is-enabled enabled, is-active active: NOT verified paused" "stays PAUSED|stays paused|stays held" held enabled/active dry-run inactive
+  grep -q "NEXT: expiry is NOT verified paused; run 'media-expiry-mode.sh pause' again" <<<"$MX_OUT" && hsh 'grep -q "^FAIL: " /var/log/mx-pause-at-reopen.log && grep -qx "pause exit=1" /var/log/mx-pause-at-reopen.log' \
+    && ok "matrix: G3 ... the concurrent pause failed (exit 1) and off says to pause again, not that expiry stays paused" || bad "matrix: G3 NEXT or pause log: $(hsh 'cat /var/log/mx-pause-at-reopen.log' | tr '\n' ' ' | cut -c1-300)"
+  mx_repause G3; mx_resume G3
+  mx_cycle G4; mx_off "PATH=/opt/mx-bin:\$PATH"
+  mx_row "G4 off, concurrent pause that succeeds" 0 "$RES3\. $MXT stays PAUSED by the expiry hold \($EXPHELD: held by the operator.*\), put in place after it was resumed: disabled/inactive, mode dry-run" "NOT verified" held disabled/inactive dry-run inactive
+  hsh 'grep -qx "pause exit=0" /var/log/mx-pause-at-reopen.log' && ok "matrix: G4 ... the concurrent pause completed (exit 0)" || bad "matrix: G4 pause log: $(hsh 'cat /var/log/mx-pause-at-reopen.log' | tr '\n' ' ' | cut -c1-300)"
+  mx_resume G4
+  hsh 'rm -rf /opt/mx-bin'
+  docker rm -f "$C" >/dev/null
+}
+finish() {
+  echo
+  echo "runbook rehearsal${RB_SCOPE:+ (scope $RB_SCOPE)}: $PASS passed, $FAIL failed"
+  if [ -n "$EVIDENCE" ]; then mkdir -p "$EVIDENCE"; echo "${RB_SCOPE:+scope $RB_SCOPE: }$PASS passed, $FAIL failed" >"$EVIDENCE/runbook-rehearsal-summary${RB_SCOPE:+-$RB_SCOPE}.txt"; fi
+  [ "$FAIL" = 0 ]
+}
+case "${RB_SCOPE:-}" in
+  "") ;;
+  pause-matrix) pause_matrix; finish; exit $?;;
+  *) echo "unknown RB_SCOPE '$RB_SCOPE' (only: pause-matrix)" >&2; exit 2;;
+esac
+
 echo "== fresh host: candidate 50-backup.sh first install, first deploy, first expiry activation"
 mkhost FRESH
 expect_ok "fresh: candidate 50-backup.sh (no /etc/pgbackrest yet)" "pgBackRest configuration: root:postgres 0640 \(root-managed\)" rb 50-backup.sh
@@ -628,7 +794,6 @@ hsh 'rm -f /var/lib/fakesd/beachhero-media-expiry.service.active'
 old_intact "after the in-flight expiry refusal"
 
 # REVIEW 970f0bd #1: systemd cannot answer for the expiry service while a run of the previous release is in flight
-seqmark() { hsh "echo '--- $1' >>/var/log/rehearsal-seq.log"; }
 nomigrate_since() { local n; n=$(seqline "--- $1"); ! hsh "awk 'NR>$n' /var/log/rehearsal-seq.log | grep -q '^migrate '"; }
 hsh 'touch /var/lib/fakesd/beachhero-media-expiry.service.active'; fault is-active beachhero-media-expiry.service always; seqmark U1
 expect_refused "abort: expiry service state unreadable (error, no output) with a run in flight" "systemd gave no readable state for beachhero-media-expiry.timer/beachhero-media-expiry.service .*SAFE ABORT, nothing stopped, installed or switched" deploy $H1
@@ -682,12 +847,7 @@ expect_refused "abort: loading the newly written hooks fails" "could not install
 grep -q "the previous restore proof and hooks were put back" <<<"$LAST_OUT" && ok "abort: ... the previous (pre-HERO-16) hooks were put back and the proof removed" || bad "abort: no put-back line: $(tail -4 <<<"$LAST_OUT" | tr '\n' ' ')"
 old_intact "after the hook install failure"
 
-# helpers for the expiry hold cases below
-EXPHELD=/var/lib/beachhero-deploy/expiry-timer-held
-held_rec() { hsh "test -f $EXPHELD"; }
-mode_is() { [ "$(hsh "sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' /etc/beachhero/media-sweep.env | tail -1")" = "$1" ]; }
-tstate() { echo "$(hsh 'systemctl is-enabled beachhero-media-expiry.timer' || true)/$(hsh 'systemctl is-active beachhero-media-expiry.timer' || true)"; }
-setapply() { hsh "sed -i '/^BEACHHERO_MEDIA_EXPIRY=/d' /etc/beachhero/media-sweep.env; printf 'BEACHHERO_MEDIA_EXPIRY=apply\n' >>/etc/beachhero/media-sweep.env"; }   # synthetic: deletion selected
+# helpers for the expiry hold cases below (EXPHELD, held_rec, mode_is, tstate, setapply: defined before the hosts)
 expired_runs() { hsh 'grep -c " Expired " /var/log/fakejournal/beachhero-media-expiry.service || true'; }
 nostart_since() { local n; n=$(seqline "--- $1" tail); ! hsh "awk 'NR>$n' /var/log/rehearsal-seq.log | grep -Eq '^systemctl (start|enable|restart|reenable)( --now)? beachhero-media-expiry.timer'"; }
 deploy_wait2() { bash -c "docker exec -e BH_DEPLOY_APPROVED=yes-adrian-approved -e BH_EXPIRY_WAIT=2 $C /root/runbook/60-deploy.sh /root/art/$H1.tar.gz $(cat "$W/$H1.sum") $H1"; }
@@ -1034,7 +1194,5 @@ check "abort: boot model control: the same modeled boot starts an enabled expiry
   [ \"\$(docker exec $C systemctl is-active beachhero-media-expiry.timer)\" = active ] && docker exec $C sh -c \"awk 'NR>$(seqline '--- BOOT2' tail)' /var/log/rehearsal-seq.log | grep -q '^systemctl start beachhero-media-expiry.timer'\""
 docker rm -f "$C" >/dev/null
 
-echo
-echo "runbook rehearsal: $PASS passed, $FAIL failed"
-if [ -n "$EVIDENCE" ]; then mkdir -p "$EVIDENCE"; echo "$PASS passed, $FAIL failed" >"$EVIDENCE/runbook-rehearsal-summary.txt"; fi
-[ "$FAIL" = 0 ]
+pause_matrix
+finish

@@ -12,13 +12,17 @@
 # reopening. Accepted: a completed inventory that reported overdue items or a tripwire refusal (shown for review). apply also takes the
 # expiry lock and REFUSES while the expiry hold record exists ($BH_EXP_HELD): resume first.
 # pause: the supported operator pause, also during a deploy, HOLD or restore (it takes only the expiry lock, never the maintenance lock).
-#   Under the expiry lock it writes the hold record (prior enablement and mode), lowers apply to dry-run and verifies it, then disables and
+#   Under the expiry lock it writes the hold record (prior enablement and mode, a random hold_id), lowers apply to dry-run and verifies it, then disables and
 #   stops the timer and verifies that. Because every automatic give-back of the timer decides inside the same lock and refuses while the
 #   record exists, a pause is never undone by a deploy, whether it lands before the give-back or after it (it then waits for the lock).
 #   It reports what it observed; it says "paused" only when the record, the non-deleting mode and the disabled, inactive timer are verified
 #   AND the expiry service is verified inactive: a run already in flight keeps the mode it started with, so pause then waits for it (up to
 #   BH_EXPIRY_WAIT, default 300 s, outside the expiry lock, never interrupting it). Still active or unknown: "INCOMPLETE" (exit 3), saying
 #   that scheduled starts are blocked and an existing run may still be in flight; run pause again until it says "paused".
+#   After the wait it takes the expiry lock again and decides there, changing nothing: "paused" (exit 0) needs the SAME hold (its hold_id),
+#   the timer still disabled and inactive, a non-deleting mode and the service verified inactive. A resume or a newer hold during the wait:
+#   "SUPERSEDED" (exit 4), reporting the current state; the old command never writes or claims the hold back. FAIL before the wait: exit 1.
+#   Unknown answers are retried within the one BH_EXPIRY_WAIT budget (lib.sh exp_svc_settle), not on top of it.
 # resume: the ONLY way to clear the hold. It takes the maintenance lock (refused while the restore marker exists, a reopening is pending or
 #   the startup gate is closed) and the expiry lock, REFUSES while the mode is apply, restores the enablement the record names (enabled, or
 #   start only), verifies it, and only then removes the record. The mode stays non-deleting: deletion again needs 'apply' (own approval and a
@@ -87,16 +91,33 @@ case "${1:-status}" in
     exp_hold_enforce "the operator (media-expiry-mode.sh pause)" "operator pause" "${pe:-unreadable}" || { echo "FAIL: the pause is NOT complete (see the expiry hold lines above); run pause again once the cause is fixed"; exit 1; }
     e=$(systemctl is-enabled $T 2>/dev/null || true); a=$(systemctl is-active $T 2>/dev/null || true)
     case "$e/$a" in disabled/inactive|disabled/failed) ;; *) echo "FAIL: future runs are blocked from deleting durably, but $T is not verified disabled and inactive (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}): it may still start dry-run inventories; run pause again"; exit 1;; esac
+    HID=$(exp_hold_id)
+    [[ $HID =~ ^[0-9a-f]{16}$ ]] || { echo "FAIL: the hold record $BH_EXP_HELD has no readable hold_id; the pause is NOT complete: run pause again"; exit 1; }
     # Future starts are blocked now (record, mode, timer). A run that started before (for example a catch-up run when a deploy gave the
     # timer back) keeps the mode it started with: wait for it, outside the expiry lock (the record keeps every give-back off), and never
     # interrupt it (a run stopped half way can leave partial state). Only a verified inactive service is a complete pause.
     exp_unlock
     W=${BH_EXPIRY_WAIT:-300}; [[ $W =~ ^[0-9]{1,5}$ ]] || W=300
     rc=0; exp_svc_settle "$W" || rc=$?
+    # After the wait, decide again under the expiry lock and change nothing: a supported resume (or a newer hold) during the unlocked wait
+    # has the authority now. This command then reports SUPERSEDED and never claims, writes or takes back the hold.
+    exp_lock || { echo "INCOMPLETE: could not re-verify under $BH_EXP_LOCK after the wait (another expiry change holds it); nothing was changed after the wait. Do not report expiry as paused; run '$0 pause' again"; exit 3; }
+    MODE=$(cur | grep . || echo "unset (= dry-run)")
+    e=$(systemctl is-enabled $T 2>/dev/null || true); a=$(systemctl is-active $T 2>/dev/null || true)
+    NOW=$(exp_hold_id)
+    if [ "$NOW" != "$HID" ]; then
+      echo "SUPERSEDED: the hold this pause put in place (hold_id $HID) no longer applies after the wait: $([ -n "$NOW" ] && echo "a newer hold replaced it (hold_id $NOW, $(head -c 300 "$BH_EXP_HELD" 2>/dev/null | head -1))" || { exp_held && echo "$BH_EXP_HELD is not a readable hold record" || echo "a supported resume removed it (no hold record)"; })"
+      echo "now: $T is-enabled ${e:-no answer}, is-active ${a:-no answer}; mode $MODE; $U $EXP_SVC at the end of the wait. This pause changed nothing after its wait and does NOT report expiry as paused; the later command decides. To pause again, run '$0 pause'"
+      exit 4
+    fi
+    case "$e/$a" in disabled/inactive|disabled/failed) ;; *)
+      echo "INCOMPLETE: the hold record is still in place (hold_id $HID, mode $MODE), but $T is not verified disabled and inactive after the wait (is-enabled: ${e:-no answer}, is-active: ${a:-no answer}): it may start dry-run inventories. Do not report expiry as paused; run '$0 pause' again"; exit 3;; esac
+    [ "$(cur)" != apply ] || { echo "INCOMPLETE: the hold record is still in place (hold_id $HID), but the mode is apply after the wait: do not report expiry as paused; run '$0 pause' again"; exit 3; }
+    if [ $rc = 0 ]; then EXP_SVC=$(exp_svc_state "$(date +%s)"); case $EXP_SVC in inactive|failed) ;; active|activating|deactivating|reloading|refreshing) rc=1;; *) rc=2;; esac; fi
     case $rc in
-      0) echo "$T paused: disabled and inactive, $U $EXP_SVC (no run in flight), every future run blocked from deleting (hold record $BH_EXP_HELD); no run and no boot start until '$0 resume'";;
-      1) echo "INCOMPLETE: scheduled starts are blocked ($T disabled and inactive, mode $(cur | grep . || echo "unset (= dry-run)"), hold record $BH_EXP_HELD), but $U is still $EXP_SVC after ${W}s: a run that started before the pause may still be in flight with the mode it started with and may still delete. It was not interrupted. Do not report expiry as paused yet: run '$0 pause' again (safe to repeat) until it says paused, or watch 'journalctl -u $U -f'"; exit 3;;
-      *) echo "INCOMPLETE: scheduled starts are blocked ($T disabled and inactive, mode $(cur | grep . || echo "unset (= dry-run)"), hold record $BH_EXP_HELD), but the state of $U is unknown (systemd gave no verifiable answer for ${W}s): an existing run may still be in flight with the mode it started with and may still delete. Do not report expiry as paused yet: run '$0 pause' again once 'systemctl is-active $U' answers inactive"; exit 3;;
+      0) echo "$T paused: disabled and inactive, $U $EXP_SVC (no run in flight), every future run blocked from deleting (hold record $BH_EXP_HELD, hold_id $HID, mode $MODE, re-verified under the expiry lock after the wait); no run and no boot start until '$0 resume'";;
+      1) echo "INCOMPLETE: scheduled starts are blocked ($T disabled and inactive, mode $MODE, hold record $BH_EXP_HELD hold_id $HID, re-verified under the expiry lock), but $U is still $EXP_SVC after ${W}s: a run that started before the pause may still be in flight with the mode it started with and may still delete. It was not interrupted. Do not report expiry as paused yet: run '$0 pause' again (safe to repeat) until it says paused, or watch 'journalctl -u $U -f'"; exit 3;;
+      *) echo "INCOMPLETE: scheduled starts are blocked ($T disabled and inactive, mode $MODE, hold record $BH_EXP_HELD hold_id $HID, re-verified under the expiry lock), but the state of $U is unknown (systemd gave no verifiable answer within ${W}s): an existing run may still be in flight with the mode it started with and may still delete. Do not report expiry as paused yet: run '$0 pause' again once 'systemctl is-active $U' answers inactive"; exit 3;;
     esac;;
   resume)
     maint_lock

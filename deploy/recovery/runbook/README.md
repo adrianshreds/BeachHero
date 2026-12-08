@@ -112,13 +112,19 @@ systemctl start beachhero-media-expiry.service
 - **Pause and resume the expiry timer.** `media-expiry-mode.sh pause` is the supported pause at any time (also during a deploy,
   HOLD or restore; it waits up to `BH_EXP_LOCK_WAIT`, default 60 s, for the expiry lock and fails without changing anything if
   it stays busy). After the hold and the timer check it releases the expiry lock and waits up to `BH_EXPIRY_WAIT` (default
-  300 s) for `beachhero-media-expiry.service` to be verified inactive; it never interrupts a run (a run stopped half way can
-  leave partial state). It says "paused" (exit 0) only when the hold is durable, the timer is verified disabled and inactive
-  **and** the service is verified inactive. If the service is still active, or systemd gives no verifiable answer, it says
-  `INCOMPLETE: scheduled starts are blocked ... an existing run may still be in flight ...` and exits 3: the hold stays in
-  place, but expiry must not be reported as paused. Run `pause` again (safe to repeat) until it says "paused". Paused during
-  a restore, the record keeps the enablement Guard Off would have given back (enabled), and Guard Off names the timers it
-  resumed and says the expiry timer stays paused. To resume:
+  300 s, one elapsed-time budget that includes the retries of unknown answers) for `beachhero-media-expiry.service` to be
+  verified inactive; it never interrupts a run (a run stopped half way can leave partial state). After the wait it takes the
+  expiry lock again and decides there, writing nothing: it says "paused" (exit 0) only when the **same** hold is still in
+  place (the record's `hold_id`), the timer is verified disabled and inactive, the mode is non-deleting **and** the service is
+  verified inactive. If the service is still active, systemd gives no verifiable answer, the timer is no longer disabled and
+  inactive, or the lock stays busy, it says `INCOMPLETE: ...` and exits 3: expiry must not be reported as paused; run `pause`
+  again (safe to repeat) until it says "paused". If a supported `resume` removed the hold during the wait, or a newer hold
+  replaced it, it says `SUPERSEDED: ...` with the current timer state and mode and exits 4: the later command decides, and the
+  old pause never takes the hold or the timer back. A failure before the wait is `FAIL` (exit 1). Paused during a restore, the
+  record keeps the enablement Guard Off would have given back (enabled). Guard Off reports the hold (every future run
+  non-deleting) and the expiry timer's actual state separately: it says the timer "stays PAUSED" only when the timer answers
+  disabled and inactive; with the hold in place but the timer not verified (for example a pause whose disable failed) it says
+  "NOT verified paused" and tells the operator to run `pause` again. To resume:
   1. `/usr/local/sbin/beachhero-restore-proof gate-check` says "gate open" and `restore-guard.sh status` shows no restore;
   2. `media-expiry-mode.sh status` shows the mode; `resume` refuses while it is `apply`;
   3. `media-expiry-mode.sh resume`: takes the maintenance lock (refused under the restore marker, a pending reopening or a
@@ -165,7 +171,9 @@ ever used, keep the site offline and treat it as a manual decision for Adrian.
   hand edit of `media-sweep.env` back to `apply` while held bypasses the hold (the supported `apply` refuses). Boot and
   systemd are modeled in the rehearsal (no real reboot, no calendar catch-up). An expiry run already in flight when the hold
   is put in place is not interrupted: it finishes with the mode it started with (it may still delete); `pause` reports
-  INCOMPLETE (exit 3) until it has ended. The deploy's own stop waits for a run in flight before migrating, as before.
+  INCOMPLETE (exit 3) until it has ended. The deploy's own stop waits for a run in flight before migrating, as before. The
+  `hold_id` tells holds apart, not runs: a deploy that re-asserts an existing hold appends to it (same `hold_id`), so an
+  operator pause waiting at that time still completes; only a resume (record removed) or a new record supersedes it.
 - **pgBackRest stand-in.** The rehearsal uses a stand-in with the 2.58 `info --output=json` layout. The exact `db[]` key order
   and the restore options should be confirmed once on the VPS (read-only `pgbackrest info --output=json`).
 
@@ -187,6 +195,12 @@ ever used, keep the site offline and treat it as a manual decision for Adrian.
   (INCOMPLETE) and a run that ends within the wait (paused); a second restore cycle paused during the restore (Guard Off
   names the resumed timers, expiry stays paused, resume restores enabled); a HOLD whose timer disable fails once (gate
   repair, boot = dry run only, retry disables, boot keeps it off) or always, and one whose mode write fails (NOT durable, retry
-  refused until `dry-run`).
+  refused until `dry-run`). A matrix host (also on its own with `RB_SCOPE=pause-matrix` for an exact rerun) asserts, per row,
+  exit status, outcome, a forbidden claim and the state afterwards (record, timer, mode, service): pause with no run (paused),
+  a run still active or an unknown state (INCOMPLETE, the unknown case timed against `BH_EXPIRY_WAIT` 2 and 5 s), a failed
+  timer disable (FAIL), a resume or a newer hold during the wait (SUPERSEDED, nothing taken back, the newer record
+  byte-identical), the timer started again during the wait or the lock busy after it (INCOMPLETE), a run ending within the
+  wait (paused); and Guard Off with no hold, a hold before off, and a pause at the reopening whose disable fails (hold and
+  non-deleting mode reported, timer NOT verified paused) or succeeds (stays PAUSED).
 
 See `apps/web/scripts/TESTING.md`.

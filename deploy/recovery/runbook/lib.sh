@@ -46,33 +46,41 @@ exp_held() { [ -e "$BH_EXP_HELD" ] || [ -L "$BH_EXP_HELD" ]; }
 exp_mode() { sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' "$BH_EXP_ENV" 2>/dev/null | tail -1; }
 # exp_svc_state: the expiry SERVICE state as systemd really reports it (a run in flight keeps the mode it started with: the hold and a
 # stopped timer only block FUTURE runs). Prints inactive|failed (no run in flight), active|activating|deactivating|reloading|refreshing
-# (a run in flight), or unknown (no verifiable answer after 3 tries; never taken as stopped).
+# (a run in flight), or unknown (no verifiable answer; never taken as stopped).
+# exp_svc_state [DEADLINE]: one read, and further reads one second apart only while the clock (epoch seconds) is before DEADLINE
+# (default: now + 2, i.e. up to three reads). Every caller that waits passes its one deadline, so retries never extend a wait.
 exp_svc_state() {
-  local out rc n
-  for n in 1 2 3; do
+  local out rc dl=${1:-$(( $(date +%s) + 2 ))}
+  while :; do
     rc=0; out=$(systemctl is-active beachhero-media-expiry.service 2>/dev/null) || rc=$?
     case "$out" in
       active) [ $rc = 0 ] && { echo active; return 0; };;
       inactive|failed) [ $rc != 0 ] && { echo "$out"; return 0; };;
       activating|deactivating|reloading|refreshing) echo "$out"; return 0;;
     esac
+    [ "$(date +%s)" -lt "$dl" ] || break
     sleep 1
   done
   echo unknown
 }
 # exp_svc_settle SECONDS: wait (never interrupt: a run stopped half way can leave partial state) until the expiry service is verified
-# inactive or failed. Sets EXP_SVC to the last state. Returns 0 when no run is in flight, 1 when one still is, 2 when the state is unknown.
+# inactive or failed, within ONE elapsed-time budget of SECONDS (checks and unknown-answer retries together). Sets EXP_SVC to the last
+# state. Returns 0 when no run is in flight, 1 when one still is, 2 when the state is unknown.
 exp_svc_settle() {
-  local w=${1:-300} i=0; [[ $w =~ ^[0-9]{1,5}$ ]] || w=300
+  local w=${1:-300} dl said=0; [[ $w =~ ^[0-9]{1,5}$ ]] || w=300
+  dl=$(( $(date +%s) + w ))
   while :; do
-    EXP_SVC=$(exp_svc_state)
+    EXP_SVC=$(exp_svc_state "$dl")
     case $EXP_SVC in inactive|failed) return 0;; esac
-    [ "$i" -ge "$w" ] && break
-    [ "$i" = 0 ] && echo "waiting up to ${w}s for beachhero-media-expiry.service to finish the run in flight (it is not interrupted)"
-    sleep 1; i=$((i + 1))
+    [ "$(date +%s)" -lt "$dl" ] || break
+    [ $said = 1 ] || { said=1; echo "waiting up to ${w}s for beachhero-media-expiry.service to finish the run in flight (it is not interrupted)"; }
+    sleep 1
   done
   [ "$EXP_SVC" = unknown ] && return 2; return 1
 }
+# exp_hold_id: the identity of the hold record in place (its hold_id line), empty when there is none. A pause compares it after its wait:
+# a resume removes the record and a later hold writes a new id, so an older pause can tell that its hold no longer applies.
+exp_hold_id() { if [ -f "$BH_EXP_HELD" ] && [ ! -L "$BH_EXP_HELD" ]; then sed -n 's/^hold_id=//p' "$BH_EXP_HELD" 2>/dev/null | head -1 || true; fi; return 0; }
 # exp_hold_enforce WHO REASON PRIOR-ENABLEMENT: put the expiry hold in place (call with exp_lock held) and print what was OBSERVED.
 # Returns 0 only when the hold is durable: the record is in place and the mode is verified non-deleting. The timer is disabled and
 # stopped as well when systemd allows it; a failed disable is reported, and deletion stays blocked by the mode while the record exists.
@@ -81,14 +89,15 @@ exp_hold_enforce() {
   now=$(date -u +%FT%TZ); m=$(exp_mode)
   if [ -f "$BH_EXP_HELD" ] && [ ! -L "$BH_EXP_HELD" ]; then
     # the first hold's prior enablement counts; a record written by hand is made root 0600 again, never discarded
-    { chown root:root "$BH_EXP_HELD" && chmod 0600 "$BH_EXP_HELD" && printf 'also held by %s at %s: %s\n' "$who" "$now" "$why" >>"$BH_EXP_HELD"; } 2>/dev/null || rec=0
+    { chown root:root "$BH_EXP_HELD" && chmod 0600 "$BH_EXP_HELD" && printf 'also held by %s at %s: %s\n' "$who" "$now" "$why" >>"$BH_EXP_HELD" \
+      && { grep -q '^hold_id=' "$BH_EXP_HELD" || printf 'hold_id=%s\n' "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" >>"$BH_EXP_HELD"; }; } 2>/dev/null || rec=0
   elif exp_held; then rec=0
   else
     { install -d -m 0700 -o root -g root "${BH_EXP_HELD%/*}" \
-      && (umask 077; printf 'held by %s at %s: %s\nprior_enablement=%s\nprior_mode=%s\n' "$who" "$now" "$why" "$pe" "${m:-unset}" >"$BH_EXP_HELD.new") \
+      && (umask 077; printf 'held by %s at %s: %s\nprior_enablement=%s\nprior_mode=%s\nhold_id=%s\n' "$who" "$now" "$why" "$pe" "${m:-unset}" "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" >"$BH_EXP_HELD.new") \
       && mv -f "$BH_EXP_HELD.new" "$BH_EXP_HELD"; } 2>/dev/null || rec=0
   fi
-  [ $rec = 1 ] && [ -f "$BH_EXP_HELD" ] && [ ! -L "$BH_EXP_HELD" ] && [ "$(stat -c '%U %a' "$BH_EXP_HELD")" = "root 600" ] && grep -q '^prior_enablement=' "$BH_EXP_HELD" || rec=0
+  [ $rec = 1 ] && [ -f "$BH_EXP_HELD" ] && [ ! -L "$BH_EXP_HELD" ] && [ "$(stat -c '%U %a' "$BH_EXP_HELD")" = "root 600" ] && grep -q '^prior_enablement=' "$BH_EXP_HELD" && grep -qE '^hold_id=[0-9a-f]{16}$' "$BH_EXP_HELD" || rec=0
   # the enforcement point: every expiry run reads the mode fresh; apply becomes dry-run (the nondeleting inventory still runs)
   [ "$m" != apply ] || sed -i 's/^BEACHHERO_MEDIA_EXPIRY=.*/BEACHHERO_MEDIA_EXPIRY=dry-run/' "$BH_EXP_ENV" 2>/dev/null || true
   if [ -e "$BH_EXP_ENV" ]; then m2=$(sed -n 's/^BEACHHERO_MEDIA_EXPIRY=//p' "$BH_EXP_ENV" 2>/dev/null | tail -1; exit "${PIPESTATUS[0]}") || m2=unreadable; else m2=""; fi
@@ -110,7 +119,7 @@ exp_hold_enforce() {
   fi
   echo "expiry hold: durable: every FUTURE expiry run is blocked from deleting (mode ${m2:-unset = dry-run}$([ "$m" = apply ] && echo ", lowered from apply"), verified; the nondeleting dry-run inventory still runs) and the hold record $BH_EXP_HELD is in place. Only a verified 'media-expiry-mode.sh resume' clears it; deletion then needs 'media-expiry-mode.sh apply' with its own approval"
   # what the hold cannot change: a run already in flight read its mode when it started (reported, never interrupted)
-  local sv; sv=$(exp_svc_state)
+  local sv; sv=$(exp_svc_state "$(date +%s)")   # one read: pause waits for a run in flight within its own budget
   case $sv in
     inactive|failed) echo "expiry hold: beachhero-media-expiry.service is $sv (no run in flight)";;
     *) echo "expiry hold: NOTE: beachhero-media-expiry.service is $sv: a run that started before the hold may still be in flight with the mode it started with (it may still delete); it is not interrupted. 'media-expiry-mode.sh pause' waits for it and reports";;
