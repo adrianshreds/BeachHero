@@ -33,6 +33,8 @@ const COMPACT_MAP = 480;
 const SPOT_FOCUS_ZOOM = 12;
 // A surf beach card on the map sits 48 px up (clear of Google's attribution) and keeps this gap above it.
 const SPOT_CARD_GAP = 8;
+// The space kept above and below the map and its surf beach card when they are brought into view together.
+const SPOT_VIEW_MARGIN = 8;
 // The band the map must keep for the beach's own marker (44 px) between the cards at its top and the card at
 // its foot; with less, the card goes below the map instead.
 const SPOT_MARKER_ROOM = 96;
@@ -572,6 +574,12 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     if (!spotCard) return;
     const close = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      // Escape is the card's while focus is in it, on what opened it, on the map around it or nowhere. Focus
+      // the visitor took to an unrelated control (a footer link) stays there, and the card stays open.
+      const active = document.activeElement;
+      const ours = !active || active === document.body || spotCardBox.current?.contains(active)
+        || active === spotOrigin.current?.element || active.closest(".landing-map") !== null;
+      if (!ours) return;
       event.preventDefault();
       closeSpot(true);
     };
@@ -593,16 +601,25 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     }
     if (!spotFocus.current) return;
     spotFocus.current = false;
-    // Below the map the browser brings the heading into view. On the map it is beside its marker, unless the
-    // List row that opened it switched the view: then the whole map comes into view (its marker and the card)
-    // when it fits the window, else the heading does.
+    // Opened from its marker, the card is beside it (or the browser brings a card below the map into view).
+    // Opened from a List row that switched the view, the map and the card together come into view (its
+    // marker and its text) when they fit the window, else the heading does.
     const heading = spotHeading.current;
-    heading?.focus({ preventScroll: !spotBelow });
-    const shown = card.closest<HTMLElement>(".landing-map");
-    if (spotBelow || spotOrigin.current?.from !== "list" || !heading) return;
-    if (!shown || shown.offsetHeight > window.innerHeight) { reveal.current = heading; return; }
+    const fromList = spotOrigin.current?.from === "list";
+    heading?.focus({ preventScroll: fromList || !spotBelow });
+    const shown = card.closest(".landing-map-frame")?.querySelector<HTMLElement>(".landing-map");
+    if (!fromList || !heading) return;
+    const span = () => {
+      const map = shown!.getBoundingClientRect();
+      const box = card.getBoundingClientRect();
+      return { top: Math.min(map.top, box.top) - SPOT_VIEW_MARGIN, bottom: Math.max(map.bottom, box.bottom) + SPOT_VIEW_MARGIN };
+    };
+    if (!shown || span().bottom - span().top > window.innerHeight) { reveal.current = heading; return; }
     requestAnimationFrame(() => {
-      if (document.activeElement === heading) shown.scrollIntoView({ block: "nearest", behavior: "instant" });
+      if (document.activeElement !== heading) return;
+      const { top, bottom } = span();
+      const by = top < 0 ? top : bottom > window.innerHeight ? Math.min(top, bottom - window.innerHeight) : 0;
+      if (by) window.scrollBy({ top: by, behavior: "instant" });
     });
   }, [spotCard, spotBelow, topHeight]);
 

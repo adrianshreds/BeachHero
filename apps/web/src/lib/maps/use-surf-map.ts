@@ -188,6 +188,9 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
         setMoving(true);
         const start = performance.now();
         const step = (now: number) => {
+          // Hidden on the way (the List view): no further camera moves. `area` keeps the destination, which
+          // the map takes at once when it is shown again (see measure).
+          if (!container.current?.clientWidth || !container.current.clientHeight) { flight = 0; setMoving(false); return; }
           const t = Math.min(1, (now - start) / FLIGHT_MS);
           place(t < 1 ? between(from, camera, t) : camera);
           if (t < 1) flight = requestAnimationFrame(step);
@@ -313,8 +316,12 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
           }
           return;
         }
-        // A hidden map (the List view) is not moved: it is placed again when it is shown and has a size.
-        if (!element?.clientWidth || !element.clientHeight) return;
+        // A hidden map (the List view) is not moved, and a flight under way stops: it is placed again, at the
+        // destination, when it is shown and has a size.
+        if (!element?.clientWidth || !element.clientHeight) {
+          if (flight) { cancelAnimationFrame(flight); flight = 0; setMoving(false); }
+          return;
+        }
         if (!world) fitAll();
         else {
           const camera = cameraFor(area);

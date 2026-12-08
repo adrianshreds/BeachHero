@@ -1,4 +1,4 @@
-// HERO-17 release findings on 500b9fd (security, accessibility and independent review), with synthetic
+// HERO-17 release findings on 500b9fd and e6711ae (security, accessibility and independent review), with synthetic
 // locations, a simulated Google Maps and the bundled surf beach catalogue only.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -463,4 +463,126 @@ test("HERO-17 licence: the surf beach catalogue is offered as the exact file, to
   assert.equal(await fresh.text(), file);
   await guest.close();
   await context.close();
+});
+
+test("HERO-17 privacy: List during the nearby flight stops the camera there; Map then takes the destination at once", { timeout: 120_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  for (const locale of ["en", "es-CR"] as const) {
+    const copy = COPY[locale];
+    const where = `${PHONE.width}px ${locale}`;
+    const { page, context, location, clips } = await open(browser, PHONE, locale);
+    await location.mode("pending");
+    await question(page, copy.title).getByRole("button", { name: copy.allow }).click();
+    await page.waitForFunction(() => (window as unknown as { locationFixture: { finish?: unknown } }).locationFixture.finish !== undefined);
+    // The answer starts the flight to the beaches found, and List is activated in the same moment the flight
+    // starts (the top card's change of size ends a flight early on its own, so a later press can miss it).
+    const flying = await page.evaluate((name) => new Promise<boolean>((resolve) => {
+      const frame = document.querySelector(".landing-map")!;
+      const list = [...document.querySelectorAll<HTMLButtonElement>(".landing-map-switcher button")].find((button) => button.textContent?.trim() === name)!;
+      const watch = new MutationObserver(() => {
+        if (!frame.hasAttribute("data-moving")) return;
+        watch.disconnect();
+        list.click();
+        resolve(true);
+      });
+      watch.observe(frame, { attributes: true, attributeFilter: ["data-moving"] });
+      setTimeout(() => { watch.disconnect(); resolve(false); }, 3_000);
+      (window as unknown as { locationFixture: { finish(): void } }).locationFixture.finish();
+    }), copy.list);
+    await mapFrame(page).waitFor({ state: "hidden" });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const hidden = await moves(page);
+    assert.ok(flying && hidden.cameras > 0 && !nearBeaches(hidden.last), `List pressed during the flight, ${where}: ${JSON.stringify({ flying, hidden })}`);
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 1_400)));
+    const later = await moves(page);
+    assert.deepEqual(later, hidden, `no provider camera while the List shows, ${where}`);
+    // Map again: the destination, at once (no flight resumed from where it stopped).
+    await page.getByRole("button", { name: copy.map, exact: true }).click();
+    assert.ok(await restsAtBeaches(page), `Map shows the beaches found, ${where}`);
+    const shown = (await mapsState(page)).cameras.slice(hidden.cameras);
+    assert.ok(shown.length > 0 && shown.every((camera) => nearBeaches(camera) && camera.zoom >= 10), `the destination taken at once, ${where}: ${JSON.stringify(shown)}`);
+    assert.equal(await mapFrame(page).getAttribute("data-moving"), null, `no flight resumed, ${where}`);
+    assert.equal(await mapFrame(page).getAttribute("data-map-view"), "area");
+    assert.deepEqual(clips, [], `no clip request, ${where}`);
+    await context.close();
+  }
+});
+
+test("HERO-17 accessibility: Escape keeps focus the visitor took out of the surf beach card; from inside it, focus returns to a visible opener", { timeout: 120_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  for (const locale of ["en", "es-CR"] as const) {
+    const copy = COPY[locale];
+    const where = `${PHONE.width}px ${locale}`;
+    const { page, context, location } = await open(browser, PHONE, locale);
+    const card = page.locator(".landing-spot-card");
+    const listSwitch = page.getByRole("button", { name: copy.list, exact: true });
+    const openFromList = async () => {
+      await listSwitch.click();
+      await page.locator(`.landing-spot-list button[data-spot="${esterillos.id}"]`).focus();
+      await page.keyboard.press("Enter");
+      await card.waitFor();
+      await settled(page);
+      assert.ok(await page.evaluate(() => document.activeElement?.id === "landing-spot-title"), `card heading focused, ${where}`);
+    };
+    await openFromList();
+    // Tab out of the card to the footer's Privacy link, the card still open.
+    const privacy = page.locator(".site-footer a[href='/privacy']");
+    for (let i = 0; i < 120 && !(await privacy.evaluate((link) => document.activeElement === link)); i++) await page.keyboard.press("Tab");
+    assert.ok(await privacy.evaluate((link) => document.activeElement === link && link.matches(":focus-visible")), `keyboard reached the Privacy link, ${where}`);
+    const scrolled = await page.evaluate(() => scrollY);
+    await page.keyboard.press("Escape");
+    await frames(page);
+    assert.ok(await privacy.evaluate((link) => document.activeElement === link), `Escape left focus on the Privacy link, ${where}`);
+    assert.equal(await page.evaluate(() => scrollY), scrolled, `Escape did not scroll back to the map, ${where}`);
+    assert.equal(await card.count(), 1, `the card stays open, ${where}`);
+    // Back into the card by keyboard (Shift+Tab to its Close): Escape there returns focus to the visible List switch.
+    const close = card.getByRole("button");
+    for (let i = 0; i < 120 && !(await close.evaluate((button) => document.activeElement === button)); i++) await page.keyboard.press("Shift+Tab");
+    assert.ok(await close.evaluate((button) => document.activeElement === button), `keyboard back on the card's Close, ${where}`);
+    await page.keyboard.press("Escape");
+    await card.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.closest(".landing-map-switcher") !== null);
+    assert.ok(await listSwitch.evaluate((button) => document.activeElement === button), `focus on the List switch, ${where}`);
+    await frames(page);
+    const shownSwitch = await onTop(page, ".landing-map-switcher button[aria-pressed='false']");
+    assert.ok(shownSwitch.ok, `List switch on screen, ${where}: ${shownSwitch.detail}`);
+    assert.equal(await location.calls(), 0);
+    await context.close();
+  }
+});
+
+// The 14 surf beaches whose group sits under the Santa Teresa label at zoom 7 on a phone: each opens from the List.
+const UNDER_SANTA_TERESA = ["playa-coco-r6997830", "playa-cementerio-r6997832", "playa-nosara-w411846810", "playa-pelada-r6911876",
+  "playa-guiones-w468979654", "playa-barrigona-w147683406", "playa-bejuco-w430493153", "playa-san-miguel-w469268533", "playa-coyote-w469266719",
+  "playa-caletas-w1143701147", "playa-hermosa-w932522416", "playa-cedro-w932628137", "playa-del-carmen-w378235947", "playa-cabuya-w932628138"];
+
+test("HERO-17 accessibility: the surf beaches grouped under the Santa Teresa label each open from the List, centred and uncovered", { timeout: 240_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  for (const locale of ["en", "es-CR"] as const) {
+    const copy = COPY[locale];
+    const { page, context, location, clips } = await open(browser, PHONE, locale);
+    const card = page.locator(".landing-spot-card");
+    for (const id of UNDER_SANTA_TERESA) {
+      const where = `${PHONE.width}px ${locale} ${id}`;
+      const spot = SURF_SPOTS.find((entry) => entry.id === id)!;
+      await page.getByRole("button", { name: copy.list, exact: true }).click();
+      await page.locator(`.landing-spot-list button[data-spot="${id}"]`).focus();
+      await page.keyboard.press("Enter");
+      await card.waitFor();
+      await settled(page);
+      assert.equal(await card.getAttribute("data-spot"), id, where);
+      assert.equal(await card.getByRole("heading", { level: 3 }).textContent(), spot.name, where);
+      assert.ok(await page.evaluate(() => document.activeElement?.id === "landing-spot-title"), `heading focused, ${where}`);
+      // Its own marker, or the one it shares with a beach a few metres away, is what a finger reaches there.
+      const marker = page.locator(`button.landing-spot[data-spot="${id}"], button.landing-spot-cluster[data-spots~="${id}"]`);
+      await marker.first().waitFor();
+      const hit = await onTop(page, `button.landing-spot[data-spot="${id}"], button.landing-spot-cluster[data-spots~="${id}"]`);
+      assert.ok(hit.ok, `its marker is uncovered, ${where}: ${hit.detail}`);
+      await page.keyboard.press("Escape");
+      await card.waitFor({ state: "detached" });
+    }
+    assert.equal(await location.calls(), 0);
+    assert.deepEqual(clips, []);
+    await context.close();
+  }
 });
