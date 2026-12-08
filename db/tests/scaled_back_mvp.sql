@@ -1193,3 +1193,5 @@ rollback;
 \ir upload_limits.sql
 \ir media_expiry.sql
 \ir check_in_durations.sql
+\ir profile_activity.sql
+\ir profile_pins.sql

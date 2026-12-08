@@ -440,6 +440,100 @@ button.text-button {
 }
 @media (max-width: 710px) { .profile-settings { grid-template-columns: minmax(0, 1fr); } }
 
+/* Public profile (HERO-16): identity panel, Pinned clips, compact 30-day clip activity. Phone first. */
+.public-profile { display: grid; gap: 20px; min-width: 0; }
+.profile-main { display: grid; gap: 20px; min-width: 0; align-content: start; }
+.profile-heading .profile-identity { flex: 1 1 200px; }
+.profile-lifetime {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; flex: 1 0 100%; margin: 0; padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--coastal-teal) 45%, var(--coastal-line));
+}
+.profile-lifetime strong { font-size: clamp(1.75rem, 6vw, 2.25rem); line-height: 1; font-variant-numeric: tabular-nums; }
+.profile-lifetime span { color: var(--coastal-slate); font-weight: 650; }
+.profile-heading .profile-edit { flex: 0 0 auto; }
+@media (min-width: 900px) {
+  .public-profile { grid-template-columns: minmax(250px, 300px) minmax(0, 1fr); align-items: start; gap: 24px; }
+  .public-profile > h1 { grid-column: 1 / -1; }
+  .profile-heading { display: grid; align-content: start; justify-items: start; gap: 16px; }
+  .profile-heading .profile-avatar { width: 160px; height: 160px; }
+  .profile-heading .profile-edit, .profile-heading .profile-lifetime { justify-self: stretch; }
+  .profile-identity h1 { font-size: 2rem; }
+}
+
+.profile-pins h2, .clip-activity h2 { margin: 0; }
+.profile-pins { gap: 16px; padding: clamp(16px, 3vw, 24px); }
+.profile-pin-list { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+@media (min-width: 600px) { .profile-pin-list { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); } }
+.profile-pin {
+  display: grid; gap: 10px; align-content: start; min-width: 0; padding: 10px;
+  border: 1px solid var(--coastal-line); border-radius: var(--coastal-radius); background: var(--coastal-surface);
+}
+.profile-pin video {
+  display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: var(--coastal-media); object-fit: cover;
+}
+.profile-pin-text { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.profile-pin-text a { color: var(--coastal-ink); }
+.profile-pin-text span, .profile-pin-text time { color: var(--coastal-slate); font-size: .875rem; }
+.profile-pins-help { margin: 0; font-size: .875rem; }
+.pin-control { display: grid; gap: 6px; }
+.pin-control .pin-button { justify-self: start; gap: 6px; min-height: 40px; padding: 6px 12px; font-size: .875rem; }
+.pin-button svg { width: 16px; height: 16px; flex: none; }
+.coastal-captures > li:has(> .pin-control) { display: grid; gap: 8px; align-content: start; }
+
+.clip-activity { gap: 12px; padding: clamp(14px, 3vw, 20px); }
+.clip-activity-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
+.clip-activity-total { margin: 0; color: var(--coastal-slate); font-size: .875rem; }
+.clip-activity-body { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 20px; }
+.clip-activity-calendar { display: grid; gap: 2px; }
+.clip-activity-months, .clip-activity-grid {
+  display: grid; grid-template-columns: 16px repeat(6, 26px); column-gap: 2px;
+}
+.clip-activity-months { color: var(--coastal-slate); font-size: .6875rem; line-height: 1.2; white-space: nowrap; }
+.clip-activity-grid { grid-template-rows: repeat(7, 26px); grid-auto-flow: column; }
+.clip-activity-weekday {
+  grid-column: 1; align-self: center; color: var(--coastal-slate); font-size: .6875rem; line-height: 1;
+}
+button.clip-activity-day {
+  display: grid; place-items: center; width: 26px; height: 26px; min-height: 0; padding: 0;
+  border: 0; border-radius: 50%; background: transparent;
+}
+button.clip-activity-day:hover:not(:disabled) { background: var(--coastal-surface); }
+button.clip-activity-day[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--coastal-ink); }
+button.clip-activity-day:focus-visible { outline: 3px solid var(--coastal-focus); outline-offset: 0; }
+.clip-activity-dot {
+  display: block; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--coastal-surface); box-shadow: inset 0 0 0 1px var(--coastal-line);
+}
+[data-level="1"] > .clip-activity-dot, .clip-activity-dot[data-level="1"] { background: var(--coastal-seafoam); box-shadow: inset 0 0 0 1px #8fd9a0; }
+[data-level="2"] > .clip-activity-dot, .clip-activity-dot[data-level="2"] { background: color-mix(in srgb, var(--coastal-teal) 60%, var(--coastal-seafoam)); box-shadow: none; }
+[data-level="3"] > .clip-activity-dot, .clip-activity-dot[data-level="3"] { background: var(--coastal-teal); box-shadow: inset 0 0 0 1px #2fa79f; }
+[data-level="4"] > .clip-activity-dot, .clip-activity-dot[data-level="4"] { background: var(--coastal-link); box-shadow: none; }
+.clip-activity-legend { display: flex; align-items: center; gap: 4px; color: var(--coastal-slate); font-size: .75rem; }
+.clip-activity-legend .clip-activity-dot { width: 12px; height: 12px; }
+.clip-activity-help { flex: 1 0 100%; margin: 0; font-size: .75rem; }
+.clip-activity-selected { display: grid; gap: 8px; min-width: 0; align-content: start; }
+.clip-activity-date { color: var(--coastal-slate); font-size: .875rem; }
+.clip-activity-layout { display: grid; gap: 12px; min-width: 0; align-content: start; }
+@media (min-width: 700px) {
+  .clip-activity-layout { grid-template-columns: auto minmax(0, 1fr); gap: 16px 28px; }
+  .clip-activity-body { flex-direction: column; align-items: start; flex-wrap: nowrap; }
+  .clip-activity-help { flex: none; }
+}
+.clip-activity-selected h3 { margin: 0; font-size: 1rem; }
+.clip-activity-selected p { margin: 0; }
+.clip-activity-clips { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--coastal-line); }
+.clip-activity-clips li { border-bottom: 1px solid var(--coastal-line); }
+.clip-activity-clips a {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px;
+  min-height: 44px; padding: 10px 4px; color: var(--coastal-ink); text-decoration: none; overflow-wrap: anywhere;
+}
+.clip-activity-clips a:hover strong { text-decoration: underline; }
+.clip-activity-clips a span { color: var(--coastal-slate); font-size: .875rem; }
+@media (forced-colors: active) {
+  .clip-activity-dot { forced-color-adjust: none; border: 1px solid CanvasText; }
+  button.clip-activity-day[aria-pressed="true"] { outline: 2px solid Highlight; }
+}
+
 footer.site-footer {
   padding: 1.25rem 1rem 2rem;
   text-align: center;

@@ -115,7 +115,7 @@ test("HERO-8: competing claims and private, replaceable avatar bytes follow cano
 
   const publicResult = await guest.rpc("public_profile", { p_username: handle }).single();
   assert.ifError(publicResult.error);
-  assert.deepEqual(Object.keys(publicResult.data).sort(), ["avatar_version", "bio", "captures", "instagram", "username"]);
+  assert.deepEqual(Object.keys(publicResult.data).sort(), ["activity", "activity_today", "avatar_version", "bio", "captures", "instagram", "lifetime_shakas", "username"]);
   assert.equal(publicResult.data.instagram, null);
   const page = await http(`${app}/u/${handle}`);
   assert.equal(page.status, 200);

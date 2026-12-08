@@ -1,0 +1,228 @@
+// HERO-16 public profile in a browser: Lifetime Shakas with the owner's Edit profile button directly under it,
+// Pinned clips (owner pin and unpin, stale pins gone on read), and the compact 30-day clip activity (both window
+// edges, the default day, dots by keyboard, touch and the date picker, links only to clips that can be opened, and
+// the empty states). Guests, another signed-in account and the owner; English and Costa Rican Spanish; no sideways
+// scrolling at 320, 390, 768 and 1280 px. Set PROFILE_EVIDENCE_DIR to also save labelled screenshots.
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import type { Browser, Page } from "playwright";
+import { translations } from "../src/lib/i18n/messages.ts";
+import { startBrowserStack, type Account, type BrowserStack } from "./lib/browser-stack.mts";
+import { assertNoOverflow, launchTestBrowser, localUrl } from "./lib/browser-harness.mts";
+
+let fx: BrowserStack;
+before(async () => { fx = await startBrowserStack(); });
+after(async () => { await fx?.stop(); });
+
+type Locale = "en" | "es-CR";
+const WIDTHS = [320, 390, 768, 1280];
+
+async function open(browser: Browser, app: string, width: number, locale: Locale, account?: Account): Promise<Page> {
+  const touch = width < 900;
+  const options = { viewport: { width, height: 900 }, locale: "en-US", isMobile: touch, hasTouch: touch };
+  const context = account ? await fx.signedInContext(browser, account, options) : await browser.newContext(options);
+  await context.addCookies([{ name: "bh-locale", value: locale, url: app }]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
+  return page;
+}
+
+function costaRicaDay(offset: number) {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Costa_Rica" });
+  const date = new Date(`${today}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
+const longDay = (day: string, locale: Locale) => new Date(`${day}T00:00:00Z`).toLocaleDateString(
+  locale === "es-CR" ? "es-CR" : "en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
+
+async function screenshot(page: Page, name: string) {
+  const dir = process.env.PROFILE_EVIDENCE_DIR;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  await page.evaluate(() => {
+    const label = document.createElement("div");
+    label.textContent = "Sample data · synthetic fixture (HERO-16 local preview)";
+    label.setAttribute("style", "display:block;width:max-content;margin:8px auto 16px;padding:4px 8px;border-radius:8px;"
+      + "background:#1f323b;color:#fbfcfa;font:600 12px/1.4 Geist,system-ui,sans-serif");
+    document.body.append(label);
+  });
+  await page.screenshot({ path: join(dir, `${name}.png`), fullPage: true });
+}
+
+test("HERO-16: Lifetime Shakas, Edit profile, Pinned clips and 30-day clip activity", { timeout: 300_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const owner = await fx.account("hero16-owner");
+  const other = await fx.account("hero16-other");
+  const moderator = await fx.account("hero16-moderator", { moderator: true });
+  const quiet = await fx.account("hero16-quiet");
+  const username = `tide${Date.now().toString(36)}`;
+  const quietName = `calm${Date.now().toString(36)}`;
+  assert.equal((await fx.as(owner).rpc("save_public_profile", { p_username: username, p_bio: "Sample data: synthetic surfer" })).data, "saved");
+  assert.equal((await fx.as(quiet).rpc("save_public_profile", { p_username: quietName, p_bio: "" })).data, "saved");
+
+  const make = async (caption: string, kind: "clip" | "photo", daysAgo: number, shift = "0 seconds") => {
+    const item = await fx.published(owner, { kind, beach: "uvita", capturedOn: "2026-11-20", caption });
+    await fx.operator.query(`update public.media set published_at =
+      (((now() at time zone 'America/Costa_Rica')::date - $2::int)::timestamp at time zone 'America/Costa_Rica') + $3::interval
+      where id = $1`, [item.id, daysAgo, shift]);
+    return item;
+  };
+  const today = await make("Sample today clip", "clip", 0, "1 hour");
+  const first = await make("Sample first-day clip", "clip", 29);
+  const dayBefore = await make("Sample day-before clip", "clip", 29, "-1 second");
+  const twoA = await make("Sample two-day clip A", "clip", 2, "2 hours");
+  await make("Sample two-day clip B", "clip", 2, "3 hours");
+  const photo = await make("Sample today photo", "photo", 0, "2 hours");
+  for (const item of [today, first, dayBefore, photo]) {
+    assert.ok((await fx.as(other).rpc("set_capture_shaka", { p_media_id: item.id, p_active: true })).data);
+  }
+  for (const item of [today, twoA]) {
+    assert.equal((await fx.as(owner).rpc("set_clip_pin", { p_media_id: item.id, p_pinned: true })).data, "pinned");
+  }
+  assert.equal((await fx.as(other).rpc("set_clip_pin", { p_media_id: first.id, p_pinned: true })).data, "unavailable");
+  assert.equal((await fx.as(owner).rpc("set_clip_pin", { p_media_id: photo.id, p_pinned: true })).data, "unavailable");
+  const profile = `${app}/u/${username}`;
+
+  // ---- guests, in both languages, at every width
+  for (const locale of ["en", "es-CR"] as const) {
+    const tr = translations(locale);
+    for (const width of WIDTHS) {
+      const label = `guest ${width}px ${locale}`;
+      const page = await open(browser, app, width, locale);
+      await page.goto(profile, { waitUntil: "networkidle" });
+      await page.getByRole("heading", { level: 1, name: `@${username}` }).waitFor();
+      assert.equal((await page.locator(".profile-lifetime").innerText()).replace(/\s+/g, " "), `4 ${tr("profileLifetimeShakaOther")}`, label);
+      assert.equal(await page.getByRole("link", { name: tr("profileEdit") }).count(), 0, `${label}: no Edit profile`);
+      assert.equal(await page.getByRole("button", { name: tr("pin") }).count(), 0, `${label}: no pin control`);
+
+      const pins = page.locator(".profile-pin");
+      assert.equal(await pins.count(), 2, label);
+      assert.deepEqual(await page.locator(".profile-pin video").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("src"))),
+        [`/api/media/${twoA.id}`, `/api/media/${today.id}`], `${label}: newest pin first, played from the public copy`);
+
+      const activity = page.getByRole("region", { name: tr("profileActivity") });
+      await activity.getByText(tr("profileActivityTotalOther", { count: 4 })).waitFor();
+      const dots = page.getByRole("group", { name: tr("profileActivityCalendar") }).getByRole("button");
+      assert.equal(await dots.count(), 30, `${label}: 30 days`);
+      assert.equal(await page.locator(`[data-day="${costaRicaDay(-29)}"]`).count(), 1, `${label}: the window's first day`);
+      assert.equal(await page.locator(`[data-day="${costaRicaDay(-30)}"]`).count(), 0, `${label}: not the day before`);
+      assert.equal(await page.locator(`[data-day="${costaRicaDay(0)}"]`).getAttribute("aria-pressed"), "true", `${label}: today selected`);
+      assert.equal(await page.locator(`[data-day="${costaRicaDay(0)}"]`).getAttribute("aria-label"),
+        tr("profileActivityDayLabel", { date: longDay(costaRicaDay(0), locale), clips: tr("profileActivityClipOne", { count: 1 }) }), label);
+      const selected = page.locator(".clip-activity-selected");
+      assert.deepEqual(await selected.getByRole("link").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href"))),
+        [`/media/${today.id}`], `${label}: only the clip, not the photo`);
+      await selected.getByRole("heading", { name: tr("profileActivityThatDay") }).waitFor();
+      assert.equal((await selected.locator(".clip-activity-date").innerText()).replace(/\s+/g, " "),
+        `${longDay(costaRicaDay(0), locale)} · ${tr("profileActivityClipOne", { count: 1 })}`, `${label}: the date as plain text`);
+      assert.equal(await page.locator(".clip-activity select, .clip-activity [role=combobox]").count(), 0, `${label}: no date dropdown`);
+      await assertNoOverflow(page);
+      if (locale === "en" && [390, 768, 1280].includes(width)) await screenshot(page, `after-guest-${width}`);
+      await page.context().close();
+    }
+  }
+
+  // ---- dates are chosen through the dots only: keyboard and touch (390 px phone)
+  {
+    const tr = translations("en");
+    const page = await open(browser, app, 390, "en");
+    await page.goto(profile, { waitUntil: "networkidle" });
+    const selected = page.locator(".clip-activity-selected");
+    const day = (offset: number) => page.locator(`[data-day="${costaRicaDay(offset)}"]`);
+    await day(0).focus();
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await day(-1).getAttribute("aria-pressed"), "true");
+    assert.ok(await day(-1).evaluate((node) => node === document.activeElement), "focus follows the selection");
+    await selected.getByText(tr("profileActivityDayEmpty")).waitFor();
+    assert.equal((await selected.locator(".clip-activity-date").innerText()).replace(/\s+/g, " "),
+      `${longDay(costaRicaDay(-1), "en")} · ${tr("profileActivityClipOther", { count: 0 })}`);
+    await page.keyboard.press("Home");
+    await selected.getByRole("link", { name: /Sample first-day clip/ }).waitFor();
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await day(-29).getAttribute("aria-pressed"), "true", "no move before the window");
+    await page.keyboard.press("End");
+    assert.equal(await day(0).getAttribute("aria-pressed"), "true");
+    await day(-2).tap();
+    assert.equal(await day(-2).getAttribute("aria-pressed"), "true", "a tap selects the day");
+    await selected.locator(".clip-activity-date").filter({ hasText: tr("profileActivityClipOther", { count: 2 }) }).waitFor();
+    assert.deepEqual(await selected.getByRole("link").allInnerTexts().then((texts) => texts.map((text) => text.split("\n")[0]).sort()),
+      ["Sample two-day clip A", "Sample two-day clip B"]);
+    await day(-29).click();
+    await selected.getByRole("link", { name: /Sample first-day clip/ }).waitFor();
+    await page.context().close();
+  }
+
+  // ---- the owner: Edit profile directly under Lifetime Shakas, pin and unpin
+  for (const width of [390, 1280]) {
+    const tr = translations("en");
+    const page = await open(browser, app, width, "en", owner);
+    await page.goto(profile, { waitUntil: "networkidle" });
+    const lifetime = await page.locator(".profile-lifetime").boundingBox();
+    const edit = page.getByRole("link", { name: tr("profileEdit") });
+    assert.equal(await edit.getAttribute("href"), "/settings");
+    assert.ok(await page.locator(".profile-lifetime + a.profile-edit").count(), "Edit profile follows Lifetime Shakas");
+    const box = (await edit.boundingBox())!;
+    assert.ok(lifetime && box.y >= lifetime.y + lifetime.height - 1 && box.y - (lifetime.y + lifetime.height) < 40, `${width}px: directly under`);
+    assert.ok(box.x < lifetime.x + lifetime.width && box.x + box.width > lifetime.x, `${width}px: in the same column`);
+    if (width === 390) await screenshot(page, "after-owner-390");
+    if (width === 1280) await screenshot(page, "after-owner-1280");
+    await page.context().close();
+  }
+  {
+    const tr = translations("en");
+    const page = await open(browser, app, 390, "en", owner);
+    await page.goto(profile, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: tr("pinLabel", { title: "Sample first-day clip" }) }).click();
+    await page.locator(".profile-pin").nth(2).waitFor();
+    assert.equal(await page.locator(".profile-pin").count(), 3);
+    await page.getByRole("button", { name: tr("pinLabel", { title: "Sample two-day clip B" }) }).click();
+    await page.getByRole("alert").filter({ hasText: tr("pinLimit") }).waitFor();
+    await page.locator(".profile-pins").getByRole("button", { name: tr("unpinLabel", { title: "Sample today clip" }) }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".profile-pin").length === 2);
+    assert.equal(await page.getByRole("button", { name: tr("pinLabel", { title: "Sample today photo" }) }).count(), 0, "photos have no pin");
+    await page.context().close();
+  }
+
+  // ---- another signed-in account: plays pins, no owner controls
+  {
+    const tr = translations("en");
+    const page = await open(browser, app, 390, "en", other);
+    await page.goto(profile, { waitUntil: "networkidle" });
+    assert.equal(await page.getByRole("link", { name: tr("profileEdit") }).count(), 0);
+    assert.equal(await page.locator(".pin-control").count(), 0);
+    assert.equal(await page.locator(".profile-pin video").count(), 2);
+    await page.context().close();
+  }
+
+  // ---- stale pins: hidden and expired clips drop out on the next read
+  assert.equal((await fx.as(moderator).rpc("hide_media", { p_media_id: twoA.id, p_reason: "Synthetic moderation" })).error, null);
+  await fx.operator.query("update public.media set published_at = now() - interval '31 days', expires_at = now() - interval '1 minute' where id = $1", [first.id]);
+  {
+    const tr = translations("en");
+    const page = await open(browser, app, 390, "en");
+    await page.goto(profile, { waitUntil: "networkidle" });
+    await page.locator(".profile-pins").getByText(tr("profilePinsEmpty")).waitFor();
+    // Lifetime keeps the Shaka on the expired-but-not-yet-removed clip; the window drops both clips.
+    assert.equal((await page.locator(".profile-lifetime").innerText()).replace(/\s+/g, " "), `4 ${tr("profileLifetimeShakaOther")}`);
+    await page.getByText(tr("profileActivityTotalOther", { count: 2 })).waitFor();
+    await page.context().close();
+  }
+
+  // ---- empty profile
+  for (const width of [390, 1280]) {
+    const tr = translations("en");
+    const page = await open(browser, app, width, "en");
+    await page.goto(`${app}/u/${quietName}`, { waitUntil: "networkidle" });
+    await page.getByText(tr("profileActivityNone")).waitFor();
+    await page.getByText(tr("profilePinsEmpty")).waitFor();
+    assert.equal((await page.locator(".profile-lifetime").innerText()).replace(/\s+/g, " "), `0 ${tr("profileLifetimeShakaOther")}`);
+    assert.equal(await page.locator(".clip-activity-selected").count(), 0, "no day details when the window is empty");
+    await assertNoOverflow(page);
+    await screenshot(page, `after-empty-${width}`);
+    await page.context().close();
+  }
+});

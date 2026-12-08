@@ -14,6 +14,7 @@ export default async function PrivacyPage() {
     ["privacyDraftsHeading", "privacyDraftsBody"],
     ["privacyPublishedHeading", "privacyPublishedBody"],
     ["privacyRemovalHeading", "privacyRemovalBody"],
+    ["privacyShakasHeading", "privacyShakasBody"],
     ["privacyBackupsHeading", "privacyBackupsBody"],
     ["privacyContactHeading", "privacyContactBody"],
   ] as const;

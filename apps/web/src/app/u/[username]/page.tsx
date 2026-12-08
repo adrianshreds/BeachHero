@@ -1,14 +1,19 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { ClipActivity } from "@/components/clip-activity";
 import { CoastalShell } from "@/components/coastal-shell";
 import { LandingPhoto } from "@/components/landing-photo";
+import { PinButton } from "@/components/pin-button";
 import { ProfileAvatar } from "@/components/profile-avatar";
 import { getViewer } from "@/lib/auth";
 import { formatDate } from "@/lib/beaches";
-import { translations } from "@/lib/i18n/messages";
+import { formatNumber, translations } from "@/lib/i18n/messages";
 import { getLocale } from "@/lib/i18n/server";
 import { isUuid } from "@/lib/media/rules";
-import { ownProfile, parseCaptureCursor, profilePath, PROFILE_PAGE_SIZE, publicProfile } from "@/lib/profile/data";
+import { parseActivity } from "@/lib/profile/activity";
+import {
+  lifetimeShakas, ownPinIds, ownProfile, parseCaptureCursor, profilePath, PROFILE_PAGE_SIZE, profilePins, publicProfile,
+} from "@/lib/profile/data";
 import { instagramProfileUrl } from "@/lib/profile/instagram";
 import { parseUsername } from "@/lib/profile/rules";
 import "../../landing.css";
@@ -46,6 +51,13 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
   const isOwner = Boolean(user && profile && await ownProfile(db).then(
     ({ data, error: ownError }) => !ownError && data?.username === profile.username, () => false));
   const instagramUrl = profile ? instagramProfileUrl(profile.instagram) : null;
+  const [pins, pinned] = profile && !error
+    ? await Promise.all([profilePins(db, profile.username), isOwner ? ownPinIds(db) : null])
+    : [[], null];
+  const activity = profile && !error ? parseActivity(profile.activity_today, profile.activity) : null;
+  const shakas = profile && !error ? lifetimeShakas(profile.lifetime_shakas) : null;
+  const clipTitle = (item: { caption: string | null; beach: string }) =>
+    item.caption ?? t("profileActivityUntitled", { beach: item.beach });
 
   const captures = profile?.captures.slice(0, PROFILE_PAGE_SIZE) ?? [];
   const last = profile && profile.captures.length > PROFILE_PAGE_SIZE ? captures.at(-1) : undefined;
@@ -53,7 +65,7 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
 
   return (
     <CoastalShell active="profile" guest={!user} returnTo={currentPath}>
-      <div className="stack public-profile">
+      <div className="public-profile">
         {profile && !error ? (
           <header className="panel profile-heading">
             <ProfileAvatar username={profile.username} version={profile.avatar_version} />
@@ -71,10 +83,41 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
                   <span className="visually-hidden">{t("profileOpensNewTab")}</span>
                 </a>
               ) : null}
-              {isOwner ? <Link className="profile-inline-link" href="/settings" prefetch={false}>{t("profileEdit")}</Link> : null}
             </div>
+            {shakas !== null ? (
+              <p className="profile-lifetime">
+                <strong>{formatNumber(locale, shakas)}</strong>{" "}
+                <span>{t(new Intl.PluralRules(locale).select(shakas) === "one" ? "profileLifetimeShakaOne" : "profileLifetimeShakaOther")}</span>
+              </p>
+            ) : null}
+            {isOwner ? <Link className="button secondary profile-edit" href="/settings" prefetch={false}>{t("profileEdit")}</Link> : null}
           </header>
         ) : <h1>{t("publicProfile")}</h1>}
+        <div className="profile-main">
+        {profile && !error ? (
+          <section className="panel profile-pins" aria-labelledby="profile-pins-heading">
+            <h2 id="profile-pins-heading">{t("profilePins")}</h2>
+            {pins.length ? (
+              <ul className="profile-pin-list">
+                {pins.map((pin) => (
+                  <li key={pin.id} className="profile-pin">
+                    <video src={`/api/media/${pin.id}`} controls playsInline preload="metadata" aria-label={clipTitle(pin)} />
+                    <div className="profile-pin-text">
+                      <Link href={`/media/${pin.id}`} prefetch={false} aria-label={t("pinOpen", { title: clipTitle(pin) })}>
+                        <strong>{clipTitle(pin)}</strong>
+                      </Link>
+                      <span>{pin.beach}</span>
+                      <time dateTime={pin.captured_on}>{formatDate(pin.captured_on, locale)}</time>
+                    </div>
+                    {pinned ? <PinButton mediaId={pin.id} back={currentPath} pinned title={clipTitle(pin)} /> : null}
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="muted">{t(isOwner ? "profilePinsOwnerEmpty" : "profilePinsEmpty")}</p>}
+            {isOwner ? <p className="muted profile-pins-help">{t("profilePinsHelp")}</p> : null}
+          </section>
+        ) : null}
+        {activity ? <ClipActivity activity={activity} /> : null}
         <section className="stack" aria-labelledby="profile-captures">
           <h2 id="profile-captures">{t("profileCaptures")}</h2>
           {error ? (
@@ -104,6 +147,9 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
                       {item.caption ? <span className="coastal-capture-caption">{item.caption}</span> : null}
                     </div>
                   </Link>
+                  {pinned && item.kind === "clip" ? (
+                    <PinButton mediaId={item.id} back={currentPath} pinned={pinned.has(item.id)} title={clipTitle(item)} />
+                  ) : null}
                 </li>
               ))}
             </ul>
@@ -113,6 +159,7 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
             {older ? <Link className="button secondary" href={older}>{t("profileCapturesOlder")}</Link> : null}
           </div>
         </section>
+        </div>
       </div>
     </CoastalShell>
   );
