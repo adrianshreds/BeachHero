@@ -1,4 +1,5 @@
-// Upgrade to the profile release one migration at a time, with the previous release's expiry job
+// Upgrade to the profile release one migration at a time, in the live order (every other migration,
+// including later-dated ones, first), with the previous release's expiry job
 // running between the migration commits (the window the deploy closes by stopping the expiry timer,
 // tested here as if that stop had been missed). A clip its owner deleted must never enter the lifetime
 // Shaka totals, even when it was also due to expire; a clip the expiry job itself removed must.
@@ -47,12 +48,16 @@ async function publishClip(owner: string) {
 
 test("an owner-deleted due clip stays out of lifetime Shakas when the old expiry job runs mid-upgrade", async () => {
   mkdirSync(prefix);
-  for (const file of readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name) && !release.includes(name))) {
-    copyFileSync(join(migrationsDirectory, file), join(prefix, file));
-  }
+  // Every migration except the release's, also those dated after it (HERO-19's draft retry details
+  // went live first): the live order, where the release files are applied last.
+  const live = readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name) && !release.includes(name)).sort();
+  for (const file of live) copyFileSync(join(migrationsDirectory, file), join(prefix, file));
   stack = await startStack({ authSchema: false, migrations: prefix });
-  const applied = await stack.operator.query<{ version: string }>("select max(version) as version from beachhero_migrations.applied");
-  assert.equal(applied.rows[0].version, "20261212000000", "the database starts at the previous release's schema");
+  const applied = await stack.operator.query<{ version: string; count: number }>(
+    "select max(version) as version, count(*)::int as count from beachhero_migrations.applied");
+  assert.deepEqual(applied.rows[0], { version: live.at(-1)!.slice(0, 14), count: live.length },
+    "the database starts at the live schema, every migration but the release's");
+  assert.ok(live.some((name) => name.startsWith("20261213000000_")), "a migration dated after the release is already applied");
 
   const deleter = await stack.createAccount("upgrade-owner-deleted");
   const keeper = await stack.createAccount("upgrade-expired");
