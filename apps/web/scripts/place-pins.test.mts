@@ -6,7 +6,7 @@ import { PIN_HEIGHT, isUsable, labelWidth, placePins, type PinPlacement } from "
 
 const IDS = ["tamarindo", "santa-teresa", "dominical", "uvita", "pavones"] as const;
 const NAMES: Record<string, string> = {
-  tamarindo: "Tamarindo", "santa-teresa": "Santa Teresa", dominical: "Playa Dominical", uvita: "Playa Uvita", pavones: "Pavones",
+  tamarindo: "Tamarindo", "santa-teresa": "Santa Teresa", dominical: "Playa Dominical", uvita: "Playa Chamon", pavones: "Pavones",
 };
 
 // The points a map fitted to the five beaches would report (a linear stand-in for the projection).

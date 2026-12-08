@@ -2,7 +2,7 @@
 // BeachHero's Instagram (@beachheroapp) with a translated accessible name. The same footer on a public profile,
 // the landing page, the gallery and the privacy page, at 390, 768 and 1280 px in English and Costa Rican Spanish,
 // with no sideways scrolling and every link at least 44 px. On short phone screens, at normal and double text, a
-// footer link that Tab scrolls into view shows its whole focus ring, clear of the screen edge and the fixed bar.
+// footer link that Tab or Shift+Tab scrolls into view shows its whole focus ring, clear of the screen edge and the fixed bar.
 // Set PROFILE_EVIDENCE_DIR to also save screenshots.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
@@ -103,7 +103,7 @@ test("HERO-16: one shared footer with the logo, Privacy and Instagram on every p
   }
 });
 
-test("HERO-16: Tab into the footer on short screens keeps the whole focus ring visible", { timeout: 300_000 }, async (t) => {
+test("HERO-16: Tab and Shift+Tab into the footer on short screens keep the whole focus ring visible", { timeout: 300_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
   const owner = await fx.account("hero16-footer-focus");
@@ -155,6 +155,40 @@ test("HERO-16: Tab into the footer on short screens keeps the whole focus ring v
             assert.ok(ring.spread >= 6, `${label}: focus ring drawn (${ring.spread}px)`);
             assert.ok(ring.top >= 0 && ring.bottom <= ring.floor,
               `${label}: ${href} ring ${ring.top.toFixed(2)}..${ring.bottom.toFixed(2)} must fit in 0..${ring.floor.toFixed(2)}`);
+          }
+          // Shift+Tab walking up: focus what comes just after the link (Instagram, or a temporary stop after the last
+          // link) and leave the link a few pixels above the top of the screen.
+          for (const [index, href] of (["/privacy", INSTAGRAM_URL] as const).entries()) {
+            await page.evaluate((index) => {
+              const footer = document.querySelector<HTMLElement>("footer.site-footer")!;
+              const links = [...footer.querySelectorAll<HTMLElement>("a[href]")];
+              let next = links[index + 1];
+              if (!next) {
+                next = document.createElement("span");
+                next.id = "bh-test-stop";
+                next.tabIndex = 0;
+                links[index].after(next);
+              }
+              next.focus({ preventScroll: true });
+              window.scrollBy({ top: links[index].getBoundingClientRect().top + 2, behavior: "instant" });
+            }, index);
+            await page.keyboard.press("Shift+Tab");
+            const ring = await page.evaluate(() => {
+              document.getElementById("bh-test-stop")?.remove();
+              const link = document.activeElement as HTMLElement;
+              const box = link.getBoundingClientRect();
+              const style = getComputedStyle(link);
+              const spread = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+              const bar = document.querySelector(".coastal-navigation");
+              const barBox = bar && getComputedStyle(bar).position === "fixed" ? bar.getBoundingClientRect() : null;
+              const floor = barBox && barBox.height > 0 && barBox.top > window.innerHeight / 2 ? barBox.top : document.documentElement.clientHeight;
+              return { href: link.getAttribute("href"), footer: Boolean(link.closest("footer.site-footer")),
+                spread, top: box.top - spread, bottom: box.bottom + spread, floor };
+            });
+            assert.ok(ring.footer && ring.href === href, `${label}: Shift+Tab focus on ${href} (${ring.href})`);
+            assert.ok(ring.spread >= 6, `${label}: Shift+Tab focus ring drawn (${ring.spread}px)`);
+            assert.ok(ring.top >= 0 && ring.bottom <= ring.floor,
+              `${label}: Shift+Tab ${href} ring ${ring.top.toFixed(2)}..${ring.bottom.toFixed(2)} must fit in 0..${ring.floor.toFixed(2)}`);
           }
           if (path === "/" && touch && scale === 200 && locale === "en") await screenshotViewport(page, `footer-focus-${width}x${height}-200-home`);
         }

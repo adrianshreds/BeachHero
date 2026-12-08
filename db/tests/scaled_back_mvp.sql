@@ -1193,6 +1193,7 @@ rollback;
 \ir upload_limits.sql
 \ir media_expiry.sql
 \ir check_in_durations.sql
+\ir beach_names.sql
 \ir profile_activity.sql
 \ir profile_pins.sql
 \ir profile_release_fixes.sql
