@@ -1,13 +1,14 @@
 Your login code for BeachHero
 
-Log in to BeachHero:
-https://beachhero.test/auth/callback?token=synthetic-token&browser=synthetic-proof
-
-This link and code will only be valid for the next 5 minutes. If the link does not work, you can use the login verification code directly:
+Copy this code into the BeachHero page where you requested it. The code expires in 5 minutes.
 
 K7M2QXH9
 
-Only type this code on beachhero.app, in the browser where you asked for it. Never share it. Ignore this email if it was not you.
+Only type this code on beachhero.app. Never share it.
+
+You can also use the link below if it opens in the same browser where you requested the code.
+Log in to BeachHero:
+https://beachhero.test/auth/callback?token=synthetic-token&browser=synthetic-proof
 
 If you did not request this, you can ignore this email.
 Privacy questions: hello@beachhero.app

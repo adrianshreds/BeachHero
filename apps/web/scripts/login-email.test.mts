@@ -41,9 +41,10 @@ test("English wording is the approved reference wording", () => {
   for (const phrase of [
     "Your login code for BeachHero",
     "Log in to BeachHero",
-    "This link and code will only be valid for the next 5 minutes. If the link does not work, you can use the login verification code directly:",
+    "Copy this code into the BeachHero page where you requested it. The code expires in 5 minutes.",
+    "You can also use the link below if it opens in the same browser where you requested the code.",
     "If you did not request this, you can ignore this email.",
-    "Only type this code on beachhero.app, in the browser where you asked for it. Never share it. Ignore this email if it was not you.",
+    "Only type this code on beachhero.app. Never share it.",
     CONTACT_EMAIL, "BeachHero",
   ]) {
     assert.ok(html.includes(phrase), `html has: ${phrase}`);
@@ -57,9 +58,10 @@ test("Spanish version is es-CR, formal, complete and has no English left over", 
   assert.match(html, /<html lang="es-CR"/);
   for (const phrase of [
     "Su código para ingresar a BeachHero", "Ingresar a BeachHero",
-    "Este enlace y este código solo son válidos durante los próximos 5 minutos.",
+    "Copie este código en la página de BeachHero donde lo solicitó. El código vence en 5 minutos.",
+    "También puede usar el enlace de abajo si se abre en el mismo navegador donde solicitó el código.",
     "Si usted no lo solicitó, puede ignorar este correo.", CONTACT_EMAIL,
-    "Escriba este código solo en beachhero.app, en el navegador donde lo solicitó. No lo comparta con nadie. Ignore este correo si no fue usted.",
+    "Escriba este código solo en beachhero.app. No lo comparta con nadie.",
   ]) {
     assert.ok(html.includes(phrase), `html has: ${phrase}`);
     assert.ok(text.includes(phrase), `text has: ${phrase}`);
@@ -70,18 +72,23 @@ test("Spanish version is es-CR, formal, complete and has no English left over", 
 });
 
 test("the minutes come from ttlMinutes, with singular and plural", () => {
-  assert.match(render("en", { ttlMinutes: 1 }).text, /next 1 minute\. /);
-  assert.match(render("en", { ttlMinutes: 10 }).text, /next 10 minutes\. /);
-  assert.match(render("es-CR", { ttlMinutes: 1 }).text, /próximos 1 minuto\. /);
-  assert.match(render("es-CR", { ttlMinutes: 15 }).html, /próximos 15 minutos\./);
+  assert.match(render("en", { ttlMinutes: 1 }).text, /expires in 1 minute\./);
+  assert.match(render("en", { ttlMinutes: 10 }).text, /expires in 10 minutes\./);
+  assert.match(render("es-CR", { ttlMinutes: 1 }).text, /vence en 1 minuto\./);
+  assert.match(render("es-CR", { ttlMinutes: 15 }).html, /vence en 15 minutos\./);
   for (const locale of ["en", "es-CR"] as const) assert.ok(!/\{ttl\}/.test(render(locale).html + render(locale).text));
 });
 
-test("the button is the only link, and it is the sign-in link with & escaped", () => {
+test("the code appears before the sign-in link, with a same-browser note ahead of the link", () => {
   for (const locale of ["en", "es-CR"] as const) {
-    const { html } = render(locale);
+    const { html, text } = render(locale);
     assert.deepEqual([...html.matchAll(/href="([^"]*)"/g)].map((match) => match[1]), [escapeHtml(LINK)]);
     assert.ok(html.includes("token=synthetic-token&amp;browser=synthetic-proof"));
+    const note = locale === "en" ? "same browser where you requested the code" : "mismo navegador donde solicitó el código";
+    for (const [body, link] of [[html, escapeHtml(LINK)], [text, LINK]]) {
+      assert.ok(body.indexOf(note) > body.indexOf(CODE));
+      assert.ok(body.indexOf(link) > body.indexOf(note));
+    }
     assert.ok(!/href="[^"]*"[^>]*>\s*<img/i.test(html), "the logo is not a link");
   }
 });
@@ -283,14 +290,15 @@ const contrast = (a: string, b: string) => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-test("only Coastal colors, with accessible contrast for the button, text, code and footer", () => {
+test("only Coastal colors, with accessible contrast for the link, text, code and footer", () => {
   const palette = new Set(["#FF6B6B", "#556270", "#EFF3F2", "#1F323B", "#FFFFFF"]);
   for (const locale of ["en", "es-CR"] as const) {
     const colors = new Set([...render(locale).html.matchAll(/#[0-9a-fA-F]{6}\b/g)].map((match) => match[0].toUpperCase()));
     for (const color of colors) assert.ok(palette.has(color), `${color} is a Coastal color`);
     assert.ok(!/(?<!&)#(?:[0-9a-f]{3})\b|rgb|hsl/i.test(render(locale).html), "no other color notation");
   }
-  assert.ok(contrast("#1F323B", "#FF6B6B") >= 4.5, "button text on coral");
+  assert.ok(contrast("#1F323B", "#FFFFFF") >= 7, "sign-in link on card");
+  assert.ok(contrast("#556270", "#FFFFFF") >= 4.5, "same-browser note on card");
   assert.ok(contrast("#1F323B", "#FFFFFF") >= 7, "body on card");
   assert.ok(contrast("#1F323B", "#EFF3F2") >= 7, "code on grey box");
   assert.ok(contrast("#556270", "#EFF3F2") >= 4.5, "footer on page");

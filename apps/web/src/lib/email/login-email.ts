@@ -1,19 +1,18 @@
-// The login email: a button for the link and the verification code, in one message.
+// The login email leads with the code and offers the same-browser link as a secondary option.
 // Pure function. It sends nothing, reads nothing and logs nothing; the caller owns the address,
 // the sender and the transport and passes `subject`, `html`, `text` and `attachments` to Nodemailer.
 //
 // Email-client rules: table layout, inline CSS (the <style> block only adds dark mode and the narrow
 // phone padding, so a client that drops it still shows a complete light email), no script, no web
-// fonts, no tracking pixel, no remote file. The button is the only link (the logo and the contact address
+// fonts, no tracking pixel, no remote file. The sign-in link is the only link (the logo and the contact address
 // are not links, so a client may auto-link the address itself). The Coastal logo travels inside the message
 // as an inline Content-ID image, so the reader's mail app never has to fetch it (a remotely linked logo
 // showed as a broken image). If the bundled logo were ever unusable, the header becomes the BeachHero
 // wordmark as text and the email still goes out. An app that hides the image shows the alt text as that
 // same slate wordmark.
 //
-// Colors are the approved Coastal ones: coral #FF6B6B (action), Coastal Slate #556270 (secondary text),
-// pale neutral #EFF3F2 (page and code box) and dark ink #1F323B (text; also the text on the coral button,
-// 4.8:1; white on coral would be 2.8:1).
+// Colors are the approved Coastal ones: Coastal Slate #556270 (secondary text),
+// pale neutral #EFF3F2 (page and code box) and dark ink #1F323B (text).
 import { CONTACT_EMAIL } from "../contact.ts";
 import { LOGIN_EMAIL_LOGO_PNG_BASE64 } from "./login-email-logo.ts";
 
@@ -42,7 +41,7 @@ export type LoginEmail = { subject: string; html: string; text: string; attachme
 export const LOGIN_EMAIL_LOGO_CID = "beachhero-logo@beachhero.app";
 
 const COLORS = {
-  coral: "#FF6B6B", slate: "#556270", neutral: "#EFF3F2", ink: "#1F323B", paper: "#FFFFFF",
+  slate: "#556270", neutral: "#EFF3F2", ink: "#1F323B", paper: "#FFFFFF",
 } as const;
 const SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
 const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'Courier New', monospace";
@@ -52,30 +51,30 @@ const COPY = {
   en: {
     lang: "en",
     subject: "Your BeachHero login code",
-    preheader: "Use the button or the code to log in. Valid for {ttl}.",
+    preheader: "Enter the code on the BeachHero page where you asked for it. Valid for {ttl}.",
     heading: "Your login code for BeachHero",
-    button: "Log in to BeachHero",
-    body: "This link and code will only be valid for the next {ttl}. If the link does not work, you can use the login verification code directly:",
-    security: "Only type this code on beachhero.app, in the browser where you asked for it. Never share it. Ignore this email if it was not you.",
+    linkLabel: "Log in to BeachHero",
+    body: "Copy this code into the BeachHero page where you requested it. The code expires in {ttl}.",
+    security: "Only type this code on beachhero.app. Never share it.",
+    sameBrowser: "You can also use the link below if it opens in the same browser where you requested the code.",
     ignore: "If you did not request this, you can ignore this email.",
     contact: "Privacy questions:",
     minute: "minute", minutes: "minutes",
     logoAlt: "BeachHero",
-    linkIntro: "Log in to BeachHero:",
   },
   "es-CR": {
     lang: "es-CR",
     subject: "Su código para ingresar a BeachHero",
-    preheader: "Use el botón o el código para ingresar. Válido por {ttl}.",
+    preheader: "Ingrese el código en la página de BeachHero donde lo solicitó. Válido por {ttl}.",
     heading: "Su código para ingresar a BeachHero",
-    button: "Ingresar a BeachHero",
-    body: "Este enlace y este código solo son válidos durante los próximos {ttl}. Si el enlace no funciona, puede usar directamente el código de verificación:",
-    security: "Escriba este código solo en beachhero.app, en el navegador donde lo solicitó. No lo comparta con nadie. Ignore este correo si no fue usted.",
+    linkLabel: "Ingresar a BeachHero",
+    body: "Copie este código en la página de BeachHero donde lo solicitó. El código vence en {ttl}.",
+    security: "Escriba este código solo en beachhero.app. No lo comparta con nadie.",
+    sameBrowser: "También puede usar el enlace de abajo si se abre en el mismo navegador donde solicitó el código.",
     ignore: "Si usted no lo solicitó, puede ignorar este correo.",
     contact: "Preguntas de privacidad:",
     minute: "minuto", minutes: "minutos",
     logoAlt: "BeachHero",
-    linkIntro: "Ingresar a BeachHero:",
   },
 } as const;
 
@@ -169,13 +168,6 @@ export function renderLoginEmail(input: LoginEmailInput): LoginEmail {
         ${header}
       </td></tr>
       <tr><td style="padding:0 0 28px 0;"><h1 class="bh-heading" style="margin:0;padding:0;font-family:${SANS};font-size:28px;line-height:34px;font-weight:700;color:${COLORS.ink};mso-line-height-rule:exactly;">${e(copy.heading)}</h1></td></tr>
-      <tr><td align="left" style="padding:0 0 28px 0;">
-        <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-          <td align="center" bgcolor="${COLORS.coral}" style="border-radius:8px;background-color:${COLORS.coral};">
-            <a href="${e(link)}" style="display:inline-block;padding:13px 22px;font-family:${SANS};font-size:16px;line-height:20px;font-weight:700;color:${COLORS.ink};text-decoration:none;border-radius:8px;">${e(copy.button)}</a>
-          </td>
-        </tr></table>
-      </td></tr>
       <tr><td style="padding:0 0 20px 0;font-family:${SANS};font-size:16px;line-height:24px;color:${COLORS.ink};">${e(body)}</td></tr>
       <tr><td align="left" style="padding:0;">
         <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
@@ -183,6 +175,10 @@ export function renderLoginEmail(input: LoginEmailInput): LoginEmail {
         </tr></table>
       </td></tr>
       <tr><td style="padding:20px 0 0 0;font-family:${SANS};font-size:14px;line-height:21px;color:${COLORS.ink};">${e(copy.security)}</td></tr>
+      <tr><td style="padding:24px 0 0 0;font-family:${SANS};font-size:14px;line-height:21px;color:${COLORS.slate};">
+        ${e(copy.sameBrowser)}<br>
+        <a href="${e(link)}" style="display:inline-block;padding:8px 0;font-weight:700;color:${COLORS.ink};text-decoration:underline;">${e(copy.linkLabel)}</a>
+      </td></tr>
     </table>
   </td></tr>
   <tr><td class="bh-footer" style="padding:24px 8px 0 8px;font-family:${SANS};font-size:13px;line-height:20px;color:${COLORS.slate};">
@@ -200,14 +196,15 @@ export function renderLoginEmail(input: LoginEmailInput): LoginEmail {
   const text = [
     copy.heading,
     "",
-    copy.linkIntro,
-    link,
-    "",
     body,
     "",
     code,
     "",
     copy.security,
+    "",
+    copy.sameBrowser,
+    copy.linkLabel + ":",
+    link,
     "",
     copy.ignore,
     `${copy.contact} ${CONTACT_EMAIL}`,

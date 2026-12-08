@@ -168,10 +168,10 @@ const accountFor = (email: string) => fx.sql(`select i.account_id from beachhero
 
 function assertSpanishMail(message: Awaited<ReturnType<typeof mailLink>>) {
   assert.equal(message.subject, "Su código para ingresar a BeachHero");
-  assert.ok(message.text.includes("Este enlace y este código solo son válidos durante los próximos 5 minutos."),
+  assert.ok(message.text.includes("Copie este código en la página de BeachHero donde lo solicitó. El código vence en 5 minutos."),
     "Spanish sign-in email is missing its text introduction.");
   assert.ok(message.html.includes("Ingresar a BeachHero"),
-    "Spanish sign-in email is missing its button label.");
+    "Spanish sign-in email is missing its link label.");
 }
 
 test("HERO-7: one account, bilingual emails, retained forms and a single mid-switch upload", { timeout: 150_000 }, async (t) => {
@@ -200,9 +200,9 @@ test("HERO-7: one account, bilingual emails, retained forms and a single mid-swi
   // The "opened in another browser" message, on its own page so the typed values above stay untouched.
   const elsewhere = await newMobilePage(browser, VIEWPORT);
   await elsewhere.goto(app + "/login?next=%2Fupload&error=browser");
-  await elsewhere.getByRole("alert").filter({ hasText: "This button works only in the browser where you asked for the code, for 5 minutes." }).waitFor();
+  await elsewhere.getByRole("alert").filter({ hasText: "This sign-in link needs the original browser." }).waitFor();
   await choose(elsewhere, "es-CR");
-  await elsewhere.getByRole("alert").filter({ hasText: "Este botón solo funciona en el navegador donde solicitó el código, durante 5 minutos." }).waitFor();
+  await elsewhere.getByRole("alert").filter({ hasText: "Este enlace requiere el navegador donde solicitó el código." }).waitFor();
   assert.equal(await owner.locator("details").getAttribute("open"), "");
   assert.equal(await owner.locator("details input[name=email]").inputValue(), email);
   assert.equal(await owner.locator("details input[name=password]").inputValue(), "SyntheticPassword19");
