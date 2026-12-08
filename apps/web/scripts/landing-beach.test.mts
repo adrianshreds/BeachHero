@@ -36,3 +36,19 @@ test("landing proximity rejects invalid or overly approximate readings", () => {
     assert.deepEqual(result, { kind: "imprecise" });
   }
 });
+
+test("Playa Chamon (id uvita) is pinned on the Colonia/Chamán surf shore, not in Uvita village", () => {
+  const metres = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
+    const rad = Math.PI / 180;
+    const x = (b.lng - a.lng) * rad * Math.cos(((a.lat + b.lat) / 2) * rad);
+    return Math.hypot(x, (b.lat - a.lat) * rad) * 6_371_000;
+  };
+  const pin = BEACH_PLACES.uvita.position;
+  const village = { lat: 9.1731, lng: -83.7364 }; // OSM node 377777907, the old pin
+  const coloniaEntrance = { lat: 9.15102, lng: -83.73727 }; // OSM node 10542035746, SINAC sector Colonia
+  const puntaUvitaTip = { lat: 9.14749, lng: -83.76171 }; // end of the tombolo, OSM coastline way 1009167811
+  assert.ok(pin.lat < village.lat && metres(pin, village) > 2_000, "moved south off the village");
+  assert.ok(metres(pin, coloniaEntrance) < 400, "on the shore beside the Colonia sector");
+  assert.ok(metres(pin, puntaUvitaTip) > 2_000, "not on the tombolo tip");
+  assert.equal(BEACH_PLACES.uvita.outline, undefined, "no mapped outline, so still manual-only");
+});

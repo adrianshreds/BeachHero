@@ -199,10 +199,10 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
   assert.deepEqual(await previous.evaluate((element: HTMLVideoElement) => [element.muted, element.playsInline, element.controls, element.loop]),
     [true, true, true, false]);
   await tapAdjacentPin("uvita", "top");
-  await clipIs(page, "Playa Uvita", uvita);
+  await clipIs(page, "Playa Chamon", uvita);
   assert.deepEqual(pinTouches, [["dominical", "touch", true], ["uvita", "touch", true]]);
   assert.deepEqual(await previous.evaluate((element: HTMLVideoElement) => [element.paused, element.hasAttribute("src")]), [true, false]);
-  await panel(page).getByText("En reproducción · Playa Uvita", { exact: true }).waitFor();
+  await panel(page).getByText("En reproducción · Playa Chamon", { exact: true }).waitFor();
   const selected = await video(page).elementHandle();
   assert.ok(selected);
   await selected.evaluate((element: HTMLVideoElement) => { element.pause(); element.currentTime = 0.5; });
@@ -215,7 +215,7 @@ test("HERO-9: framed poster, bilingual touch targets, and stable list and player
   assert.deepEqual(await selected.evaluate((element: HTMLVideoElement) => [element.isConnected, element.paused, element.currentTime]), [true, true, 0.5]);
   await page.getByRole("button", { name: "Map", exact: true }).tap();
   assert.equal(await pin(page, "uvita").getAttribute("aria-pressed"), "true");
-  const uvitaPlaying = await sawStatus(page, "Playing · Playa Uvita");
+  const uvitaPlaying = await sawStatus(page, "Playing · Playa Chamon");
   await selected.evaluate((element: HTMLVideoElement) => { void element.play().catch(() => {}); });
   await uvitaPlaying();
   await page.getByRole("button", { name: "Español", exact: true }).click();
@@ -280,7 +280,7 @@ test("HERO-9: hover, keyboard, reduced motion, and a withdrawn weekly clip", { t
   await fixtures.beginDeletion(uvita);
   await page.mouse.move(0, 0);
   await pin(page, "uvita").hover();
-  await clipIs(page, "Playa Uvita", uvita);
+  await clipIs(page, "Playa Chamon", uvita);
   assert.equal(await video(page).evaluate((element: HTMLVideoElement) => element.paused), true);
   await video(page).evaluate((element: HTMLVideoElement) => { void element.play().catch(() => {}); });
   await panel(page).getByText(/This clip is unavailable/).waitFor();
@@ -417,7 +417,7 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
   await locate.click();
   await pin(page, "uvita").click();
   await page.evaluate(() => (window as unknown as { locationFixture: { finish: () => void } }).locationFixture.finish());
-  await name(page).filter({ hasText: "Playa Uvita" }).waitFor();
+  await name(page).filter({ hasText: "Playa Chamon" }).waitFor();
   assert.equal(await calls(), 7);
   for (const [index, event] of ["visibilitychange", "pagehide"].entries()) {
     await locate.click();
@@ -433,7 +433,7 @@ test("HERO-9: location runs once per press and the weekly read can fail safely",
     await page.getByText("Locating…", { exact: true }).waitFor({ state: "hidden" });
     assert.equal(await locate.getAttribute("aria-disabled"), null);
     assert.equal(await calls(), 8 + index);
-    assert.equal(await name(page).textContent(), "Playa Uvita");
+    assert.equal(await name(page).textContent(), "Playa Chamon");
     assert.equal(await video(page).count(), 0);
   }
   const clipReads = () => requests.filter(({ url }) => url.endsWith(source(id))).length;
