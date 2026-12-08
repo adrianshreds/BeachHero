@@ -535,8 +535,22 @@ button.clip-activity-day:focus-visible { outline: 3px solid var(--coastal-focus)
 }
 
 footer.site-footer {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
   padding: 1.25rem 1rem 2rem;
+  border-top: 1px solid var(--coastal-line);
   text-align: center;
   font-size: 0.9rem;
 }
-footer.site-footer a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+/* The approved logo at its own 512 × 84 proportions. */
+.site-footer-logo { display: block; width: 112px; height: auto; }
+.site-footer-links {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 0 20px;
+  margin: 0; padding: 0; list-style: none;
+}
+footer.site-footer a { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; min-height: 44px; }
+footer.site-footer a svg { flex: none; width: 18px; height: 18px; }
+@media (min-width: 700px) {
+  footer.site-footer { grid-template-columns: auto auto; justify-content: center; align-items: center; gap: 0 32px; }
+}
