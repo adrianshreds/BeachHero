@@ -8,6 +8,7 @@ import { countBioCharacters, MAX_AVATAR_INPUT_BYTES, parseUsername, validateBio 
 import sharp from "sharp";
 import { readProfileBody } from "../src/lib/profile/body.ts";
 import { ownAvatarPath } from "../src/lib/profile/own-avatar.ts";
+import { ownAvatarUpdate } from "../src/lib/profile/own-avatar-signal.ts";
 
 test("usernames opt in with explicit ASCII text and bios count Unicode characters", () => {
   assert.deepEqual(parseUsername("  New_Surfer  "), { username: "new_surfer" });
@@ -103,5 +104,19 @@ test("the Account button shows the viewer's own public photo, or the person icon
     { username: "../wave", avatar_version: version, hidden: false },
     { username: "wave_rider", avatar_version: "1&x=2", hidden: false }]) {
     assert.equal(ownAvatarPath(profile), null, JSON.stringify(profile));
+  }
+});
+
+test("a write response tells the Account button the viewer's photo address only with both headers", () => {
+  const path = "/api/profile/avatar/wave_rider?v=0b9f7c1e-4a0d-4c47-9d0a-5e7b8f9a1c2d";
+  const read = (values: Record<string, string>) => ownAvatarUpdate(new Headers(values));
+  assert.deepEqual(read({ "BeachHero-Viewer": "tag", "BeachHero-Own-Avatar": path }), { viewer: "tag", avatar: path });
+  assert.deepEqual(read({ "BeachHero-Viewer": "tag", "BeachHero-Own-Avatar": "none" }), { viewer: "tag", avatar: null });
+  // A read-back that failed sends nothing; a missing viewer or any other address is ignored.
+  for (const values of [{}, { "BeachHero-Own-Avatar": path }, { "BeachHero-Viewer": "tag" },
+    { "BeachHero-Viewer": "tag", "BeachHero-Own-Avatar": "https://example.invalid/a.jpg" },
+    { "BeachHero-Viewer": "tag", "BeachHero-Own-Avatar": "/api/profile/avatar/a/b?v=0b9f7c1e-4a0d-4c47-9d0a-5e7b8f9a1c2d" },
+    { "BeachHero-Viewer": "tag", "BeachHero-Own-Avatar": "/api/profile/avatar/wave_rider?v=1" }]) {
+    assert.equal(read(values), null, JSON.stringify(values));
   }
 });

@@ -884,7 +884,7 @@ test("the Account button shows the signed-in viewer's own photo, and the person 
 
 // Release holds on the first version: a refetch after a saved photo could replace Settings with its read error and
 // lose the draft, and a failed image address stayed failed after hide, then show.
-test("a failed Settings read after saved photo changes keeps the form and its draft, and Account still follows", { timeout: 180_000 }, async () => {
+test("a failed Settings read after saved photo changes keeps the form and its draft; Account shows only confirmed addresses", { timeout: 180_000 }, async () => {
   await ensure();
   const tr = translations("en");
   const account = await fx.account("nav-photo-read");
@@ -904,11 +904,28 @@ test("a failed Settings read after saved photo changes keeps the form and its dr
     assert.equal(await page.locator("[name=instagram]").inputValue(), "draftbeach", `${where}: Instagram draft`);
     assert.equal(await page.getByText(tr("profileLoadOwnFailed"), { exact: true }).count(), 0, `${where}: the form is not replaced`);
   };
+  const written = (method: string, path: string) => page.waitForResponse((response) =>
+    new URL(response.url()).pathname === path && response.request().method() === method);
+  const ownAvatar = (response: { headers(): Record<string, string> }) => response.headers()["beachhero-own-avatar"] ?? null;
   const visibility = async (action: "profileHide" | "profileShow", done: "profileHidden" | "profileShown") => {
+    const response = written(action === "profileHide" ? "DELETE" : "PUT", "/api/profile/visibility");
     await page.getByRole("button", { name: tr(action), exact: true }).click();
     await page.getByRole("dialog").getByRole("button", { name: tr(action), exact: true }).click();
     await page.getByRole("status").filter({ hasText: tr(done) }).waitFor();
+    return response;
   };
+  const upload = async (bytes: Buffer, action: "profileAvatarUpload" | "profileAvatarReplace") => {
+    const response = written("PUT", "/api/profile/avatar");
+    await page.locator("input[name=avatar]").setInputFiles({ name: "photo.jpg", mimeType: "image/jpeg", buffer: bytes });
+    await page.getByRole("button", { name: tr(action), exact: true }).click();
+    await page.getByRole("status").filter({ hasText: tr("profileAvatarSaved") }).waitFor();
+    return response;
+  };
+
+  // A photo while reads work: Account takes the address the write confirmed.
+  const confirmed = await upload(await solid(250, 220, 40), "profileAvatarUpload");
+  const first = await waitPhoto(page, name);
+  assert.equal(ownAvatar(confirmed), first);
 
   // Only the viewer's own-profile read fails; the photo and visibility writes still succeed.
   await fx.operator.query("alter function public.own_public_profile() rename to nav_test_own_public_profile");
@@ -922,32 +939,34 @@ test("a failed Settings read after saved photo changes keeps the form and its dr
     const fresh = await page.context().request.get(`${fx.origin}/settings`);
     assert.ok((await fresh.text()).includes(tr("profileLoadOwnFailed")), "a fresh Settings read fails now");
 
-    await page.locator("input[name=avatar]").setInputFiles({ name: "photo.jpg", mimeType: "image/jpeg", buffer: await solid(255, 107, 107) });
-    const put = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/profile/avatar" && response.request().method() === "PUT");
-    await page.getByRole("button", { name: tr("profileAvatarUpload"), exact: true }).click();
-    assert.equal((await put).status(), 200, "the photo write succeeded");
-    await page.getByRole("status").filter({ hasText: tr("profileAvatarSaved") }).waitFor();
-    const first = await waitPhoto(page, name);
-    await draft("after the upload");
+    // A replacement saves, but its current address cannot be read back: Account keeps what it had, never a guess.
+    const replaced = await upload(await solid(255, 107, 107), "profileAvatarReplace");
+    assert.equal(replaced.status(), 200, "the photo write succeeded");
+    assert.equal(ownAvatar(replaced), null, "no address without a read-back");
+    await draft("after the replacement");
+    assert.equal((await navPhoto(page)).src, first);
 
-    await visibility("profileHide", "profileHidden");
+    // Hidden needs no read: no photo. Public again cannot be confirmed, so Account stays on the icon.
+    assert.equal(ownAvatar(await visibility("profileHide", "profileHidden")), "none");
     await waitIcon(page);
-    await visibility("profileShow", "profileShown");
-    assert.equal(await waitPhoto(page, name), first);
+    assert.equal(ownAvatar(await visibility("profileShow", "profileShown")), null);
+    assert.deepEqual(await navPhoto(page), ICON);
+    const removed = written("DELETE", "/api/profile/avatar");
     await page.getByRole("button", { name: tr("profileAvatarRemove"), exact: true }).click();
     await page.getByRole("status").filter({ hasText: tr("profileAvatarRemoved") }).waitFor();
-    await waitIcon(page);
-    await page.locator("input[name=avatar]").setInputFiles({ name: "photo.jpg", mimeType: "image/jpeg", buffer: await solid(40, 90, 220) });
-    await page.getByRole("button", { name: tr("profileAvatarUpload"), exact: true }).click();
-    await page.getByRole("status").filter({ hasText: tr("profileAvatarSaved") }).waitFor();
-    const last = await waitPhoto(page, name, first);
-    await draft("after hide, show, removal and a new upload");
-    assert.deepEqual(refetches, [], "Settings is never refetched for the header");
+    assert.equal(ownAvatar(await removed), "none");
+    assert.deepEqual(await navPhoto(page), ICON);
+    await draft("after the replacement, hide, show and removal");
 
-    // Once reads work again, a fresh page agrees with what Account showed.
+    // Reads work again: the next write confirms its address and Account follows, still in the same document.
     await restore();
+    const again = await upload(await solid(40, 90, 220), "profileAvatarUpload");
+    const last = await waitPhoto(page, name, first);
+    assert.equal(ownAvatar(again), last);
+    await draft("after a confirmed upload");
+    assert.deepEqual(refetches, [], "Settings is never refetched for the header");
     await page.reload();
-    assert.equal(await waitPhoto(page, name), last);
+    assert.equal(await waitPhoto(page, name), last, "a fresh page agrees");
   } finally {
     await restore();
     await page.context().close();
@@ -1013,4 +1032,97 @@ test("after an image failure, showing the profile again retries the same photo; 
   assert.equal(await button.getAttribute("aria-expanded"), "true");
   assert.ok(await button.evaluate((element) => element === document.activeElement), "focus stays on the button");
   await page.context().close();
+});
+
+// Release holds on 5081a66: an in-tab update must never outlive a newer server render, must carry the current
+// username, and must never show one viewer's photo for another.
+async function switchLanguage(page: Page, to: Locale) {
+  await page.getByRole("button", { name: to === "en" ? "English" : "Español", exact: true }).click();
+  await page.waitForFunction((lang) => document.documentElement.lang === lang, to);
+}
+async function namedWithPhoto(account: Account, name: string, bytes?: Buffer) {
+  const made = await context(account, "en", { viewport: { width: 390, height: 844 }, hasTouch: true });
+  const headers = { origin: fx.origin };
+  assert.equal((await made.request.patch(`${fx.origin}/api/profile`, { headers, data: { username: name } })).status(), 200);
+  if (bytes) {
+    const put = await made.request.put(`${fx.origin}/api/profile/avatar`, { headers: { ...headers, "content-type": "image/jpeg" }, data: bytes });
+    assert.equal(put.status(), 200);
+  }
+  const page = await made.newPage();
+  page.setDefaultTimeout(10_000);
+  await fakeGoogle(page);
+  return { made, page, headers };
+}
+
+test("a newer server render that says hidden wins over an earlier in-tab photo update, even when it repeats null", { timeout: 120_000 }, async () => {
+  await ensure();
+  const tr = translations("en");
+  const name = `navphotoh${Date.now().toString(36)}`;
+  const { made, page, headers } = await namedWithPhoto(await fx.account("nav-photo-hide"), name);
+  await page.goto(`${fx.origin}/settings`);
+  assert.deepEqual(await navPhoto(page), ICON, "the first server render has no photo");
+  await page.locator("input[name=avatar]").setInputFiles({ name: "photo.jpg", mimeType: "image/jpeg", buffer: await solid(255, 107, 107) });
+  await page.getByRole("button", { name: tr("profileAvatarUpload"), exact: true }).click();
+  const path = await waitPhoto(page, name);
+
+  // A fresh server render with the photo; then another tab hides the profile; then a fresh render says null again.
+  await switchLanguage(page, "es-CR");
+  assert.equal(await waitPhoto(page, name), path);
+  assert.equal((await made.request.delete(`${fx.origin}/api/profile/visibility`, { headers })).status(), 204, "hidden in another tab");
+  await switchLanguage(page, "en");
+  await waitIcon(page);
+  assert.equal((await made.request.get(`${fx.origin}${path}`)).status(), 404, "the photo is not served while hidden");
+  await page.waitForTimeout(500);
+  assert.deepEqual(await navPhoto(page), ICON, "the earlier update does not come back");
+  await made.close();
+});
+
+test("a replacement after another tab renamed the profile shows the photo under the current name", { timeout: 120_000 }, async () => {
+  await ensure();
+  const tr = translations("en");
+  const tag = Date.now().toString(36);
+  const names = { old: `navphotoo${tag}`, renamed: `navphoton${tag}` };
+  const { made, page, headers } = await namedWithPhoto(await fx.account("nav-photo-rename"), names.old, await solid(250, 220, 40));
+  await page.goto(`${fx.origin}/settings`);
+  const first = await waitPhoto(page, names.old);
+  await page.locator("[name=bio]").fill("Typed, not saved");
+  await page.evaluate(() => { (window as never as { kept: boolean }).kept = true; });
+
+  assert.equal((await made.request.patch(`${fx.origin}/api/profile`, { headers, data: { username: names.renamed } })).status(), 200, "renamed in another tab");
+  await page.locator("input[name=avatar]").setInputFiles({ name: "photo.jpg", mimeType: "image/jpeg", buffer: await solid(40, 90, 220) });
+  await page.getByRole("button", { name: tr("profileAvatarReplace"), exact: true }).click();
+  await page.getByRole("status").filter({ hasText: tr("profileAvatarSaved") }).waitFor();
+  const current = await waitPhoto(page, names.renamed, first);
+  assert.equal((await made.request.get(`${fx.origin}${current}`)).status(), 200);
+  assert.ok(await page.evaluate(() => (window as never as { kept?: boolean }).kept === true), "no full reload");
+  assert.equal(await page.locator("[name=bio]").inputValue(), "Typed, not saved");
+  await made.close();
+});
+
+test("after another tab signs in as a different account, the next server render never shows the earlier viewer's photo", { timeout: 120_000 }, async () => {
+  await ensure();
+  const tr = translations("en");
+  const tag = Date.now().toString(36);
+  const alice = await fx.account("nav-photo-first");
+  const bob = await fx.account("nav-photo-second");
+  const { made, page } = await namedWithPhoto(alice, `navphotof${tag}`);
+  const other = await context(bob, "en");
+  assert.equal((await other.request.patch(`${fx.origin}/api/profile`, { headers: { origin: fx.origin }, data: { username: `navphotos${tag}` } })).status(), 200);
+  await other.close();
+
+  // Alice: no photo in the first server render, then one from an in-tab update.
+  await page.goto(`${fx.origin}/settings`);
+  assert.deepEqual(await navPhoto(page), ICON);
+  await page.locator("input[name=avatar]").setInputFiles({ name: "photo.jpg", mimeType: "image/jpeg", buffer: await solid(255, 107, 107) });
+  await page.getByRole("button", { name: tr("profileAvatarUpload"), exact: true }).click();
+  await waitPhoto(page, `navphotof${tag}`);
+
+  // Another tab of this browser signs in as Bob, who has no photo either; this tab's next server render names Bob.
+  await made.addCookies(fx.cookies(bob));
+  await switchLanguage(page, "es-CR");
+  await waitIcon(page);
+  await page.waitForTimeout(500);
+  assert.deepEqual(await navPhoto(page), ICON, "Bob's header, not Alice's photo");
+  assert.equal(await page.getByRole("button", { name: translations("es-CR")("accountMenu"), exact: true }).count(), 1);
+  await made.close();
 });
