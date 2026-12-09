@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import { SiteNav } from "@/components/site-nav";
@@ -6,6 +7,7 @@ import { translations } from "@/lib/i18n/messages";
 import { getLocale, getTranslations } from "@/lib/i18n/server";
 import { getViewer } from "@/lib/auth";
 import { INSTAGRAM_HANDLE, INSTAGRAM_URL } from "@/lib/contact";
+import { viewerTag } from "@/lib/profile/own-avatar-headers";
 import "./globals.css";
 import "./coastal.css";
 import "./site-nav.css";
@@ -20,11 +22,13 @@ export const viewport: Viewport = { width: "device-width", initialScale: 1, view
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const [{ user, isModerator, avatar }, locale] = await Promise.all([getViewer({ avatar: true }), getLocale()]);
   const t = translations(locale);
+  // A new snapshot on every render: the Account button drops any in-tab photo update once the server speaks again.
+  const account = { avatar, viewer: user ? viewerTag(user.id) : null, snapshot: randomUUID() };
   return (
     <html lang={locale}>
       <body>
         <LocaleProvider locale={locale}>
-          <SiteNav role={user ? (isModerator ? "moderator" : "member") : "guest"} avatar={avatar} />
+          <SiteNav role={user ? (isModerator ? "moderator" : "member") : "guest"} account={account} />
           <main id="main-content" tabIndex={-1}>{children}</main>
           <footer className="site-footer">
             {/* eslint-disable-next-line @next/next/no-img-element -- local brand rendition at a fixed size */}

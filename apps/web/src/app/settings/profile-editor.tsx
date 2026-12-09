@@ -8,7 +8,7 @@ import { ProfileAvatar } from "@/components/profile-avatar";
 import { loginPath } from "@/lib/auth-links";
 import { useTranslations } from "@/lib/i18n/client";
 import type { MessageKey } from "@/lib/i18n/messages";
-import { ownAvatarPath, profilePath, type OwnProfile } from "@/lib/profile/data";
+import { profilePath, type OwnProfile } from "@/lib/profile/data";
 import { announceOwnAvatar } from "@/lib/profile/own-avatar-signal";
 import { parseInstagramHandle } from "@/lib/profile/instagram";
 import { AVATAR_TYPES, countBioCharacters, isAvatarType, MAX_AVATAR_INPUT_BYTES, MAX_BIO_LENGTH, validateBio } from "@/lib/profile/rules";
@@ -62,17 +62,6 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
     router.replace(loginPath("/settings"));
   }
 
-  // The header's Account button shows this account's public photo. When a change saved here moves its address (a
-  // new, replaced or removed photo, hiding or showing the profile, a new username) the button is told directly.
-  // Nothing is refetched, so this form stays mounted with everything typed even if a later read would fail.
-  const headerPhoto = ownAvatarPath(profile);
-  const toldHeader = useRef(headerPhoto);
-  useEffect(() => {
-    if (toldHeader.current === headerPhoto) return;
-    toldHeader.current = headerPhoto;
-    announceOwnAvatar(headerPhoto);
-  }, [headerPhoto]);
-
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (sending.current) return;
@@ -117,6 +106,9 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
       setNotice({ message: error, error: true, field });
       return;
     }
+    // The header's Account button takes the current photo address the server sent with a successful write (see
+    // own-avatar-signal.ts); nothing is refetched, so this form keeps its state even if a later read would fail.
+    announceOwnAvatar(response);
     const result = await response.json() as { verified?: false; username?: string; bio?: string | null; instagram?: string | null };
     // The save went through but the saved profile could not be read back. Take only the
     // details this request wrote, keep everything typed, and ask for a refresh to verify.
@@ -174,6 +166,7 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
       setNotice({ message, error: true, field: "avatar" });
       return false;
     }
+    announceOwnAvatar(response);
     const version: string | null = file ? (await response.json()).version : null;
     setProfile((previous) => ({ ...previous, avatar_version: version }));
     setNotice({ message: file ? "profileAvatarSaved" : "profileAvatarRemoved" });
@@ -208,6 +201,7 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
         setNotice({ message: "profileVisibilityFailed", error: true });
         return;
       }
+      announceOwnAvatar(response);
       setProfile((previous) => ({ ...previous, hidden }));
       setNotice({ message: hidden ? "profileHidden" : "profileShown" });
     });

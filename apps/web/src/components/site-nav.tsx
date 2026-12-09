@@ -106,7 +106,13 @@ function AccountAvatar({ src }: { src: string | null }) {
   );
 }
 
-function AccountMenu({ role, pathname, avatar }: { role: Exclude<NavRole, "guest">; pathname: string; avatar: string | null }) {
+/**
+ * The viewer's own photo as one server render saw it: `viewer` is an opaque tag for the signed-in account and
+ * `snapshot` is new on every server render of the layout (a refresh, a language switch, a sign-in).
+ */
+export type OwnAvatar = { avatar: string | null; viewer: string | null; snapshot: string };
+
+function AccountMenu({ role, pathname, account }: { role: Exclude<NavRole, "guest">; pathname: string; account: OwnAvatar }) {
   const t = useTranslations();
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
@@ -115,11 +121,15 @@ function AccountMenu({ role, pathname, avatar }: { role: Exclude<NavRole, "guest
   const menuId = useId();
   const here = ACCOUNT_ROUTES.find((route) => pathname === route);
 
-  // Settings announces a photo address it just changed. The announcement holds only while the layout still sends
-  // the address it replaced, so any newer address from the server (a later refresh, another account) wins.
-  const [announced, setAnnounced] = useState<{ from: string | null; to: string | null } | null>(null);
-  useEffect(() => onOwnAvatar((to) => setAnnounced({ from: avatar, to })), [avatar]);
-  const photo = announced && announced.from === avatar ? announced.to : avatar;
+  // Settings passes on the current photo address a successful write returned. It counts only for the viewer this
+  // server render named, and only within this render: the next server render always wins, and the update is
+  // dropped then, so it can never come back (even when the server sends the same address or null again).
+  const [announced, setAnnounced] = useState<{ snapshot: string; avatar: string | null } | null>(null);
+  if (announced && announced.snapshot !== account.snapshot) setAnnounced(null);
+  useEffect(() => onOwnAvatar((update) => {
+    if (account.viewer && update.viewer === account.viewer) setAnnounced({ snapshot: account.snapshot, avatar: update.avatar });
+  }), [account.viewer, account.snapshot]);
+  const photo = announced?.snapshot === account.snapshot ? announced.avatar : account.avatar;
 
   // A new page closes the panel.
   const [shownFor, setShownFor] = useState(pathname);
@@ -348,7 +358,9 @@ function useTabFromTopOnPageChange(pathname: string) {
   }, [pathname]);
 }
 
-export function SiteNav({ role, avatar = null }: { role: NavRole; avatar?: string | null }) {
+const NO_OWN_AVATAR: OwnAvatar = { avatar: null, viewer: null, snapshot: "" };
+
+export function SiteNav({ role, account = NO_OWN_AVATAR }: { role: NavRole; account?: OwnAvatar }) {
   const t = useTranslations();
   const pathname = usePathname() ?? "/";
   const params = useSearchParams();
@@ -377,7 +389,7 @@ export function SiteNav({ role, avatar = null }: { role: NavRole; avatar?: strin
               aria-label={t("accountSignIn")} aria-current={pathname === "/login" ? "page" : undefined}>
               <Icon name="account" /><span className="site-account-text">{t("navSignIn")}</span>
             </Link>
-          ) : <AccountMenu role={role} pathname={pathname} avatar={avatar} />}
+          ) : <AccountMenu role={role} pathname={pathname} account={account} />}
         </div>
         <Destinations slot="phone" guest={guest} pathname={pathname} wideHome={false} />
       </header>

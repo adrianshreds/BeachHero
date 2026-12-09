@@ -1,5 +1,6 @@
 import { authorizedProfileSubject, profileResponseHeaders as headers } from "@/lib/profile/request";
 import { createClient } from "@/lib/db/server";
+import { ownAvatarHeaders, readOwnAvatar } from "@/lib/profile/own-avatar-headers";
 
 async function updateVisibility(request: Request, hidden: boolean) {
   const subject = await authorizedProfileSubject(request);
@@ -7,7 +8,11 @@ async function updateVisibility(request: Request, hidden: boolean) {
 
   try {
     const { data, error } = await (await createClient()).rpc("set_public_profile_hidden", { p_hidden: hidden });
-    if (!error && data === "saved") return new Response(null, { headers, status: 204 });
+    // Hidden shows no photo; public again reads the current address back for this tab's Account button.
+    if (!error && data === "saved") {
+      const avatar = await ownAvatarHeaders(hidden ? null : await readOwnAvatar());
+      return new Response(null, { headers: { ...headers, ...avatar }, status: 204 });
+    }
     if (!error && data === "inactive") return new Response(null, { headers, status: 401 });
     if (!error && data === "username_required") return new Response(null, { headers, status: 409 });
   } catch {
