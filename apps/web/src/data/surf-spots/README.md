@@ -1,9 +1,15 @@
 # Surf spot reference catalogue
 
-Reference data only. It is not BeachHero app or user data: nothing here is in the database, no clip,
-check-in, Shaka or upload can point at a spot, and the app only reads `cr-pacific.json` to draw neutral
-markers and a list on the home map ("No BeachHero clips here yet"). The five beaches with clips stay in
-`public.beaches` and `src/lib/beach-geography.ts`.
+The 54 placed spots are BeachHero beaches: `db/migrations/20261215000000_catalogue_beaches.sql` adds each
+one to `public.beaches` under its `id` and `name` here, so photos and clips can be published at it, its
+gallery browsed, and its weekly clip shown on the home map, just as at the five pilot beaches (which stay in
+`public.beaches` and `src/lib/beach-geography.ts`, listed here under `linked_beaches`). Check-ins and the
+`/map` activity page stay at the five. Positions, precision and credits stay in this file only; the database
+holds no coordinates. The three `unresolved` entries are not beaches.
+
+Ids are frozen once a clip can point at them: `scripts/catalogue-beaches.test.mts` fails if a rebuild changes
+an id or a name, or adds or removes a spot, without a matching migration. Renaming a place is a new migration
+that updates `name` only; `media.beach_id` is never rewritten.
 
 ## Licence and attribution
 

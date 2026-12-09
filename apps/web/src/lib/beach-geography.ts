@@ -53,3 +53,8 @@ export const BEACH_PLACES: Record<string, BeachPlace> = {
     source: "OpenStreetMap coastline way 1009167810; SINAC Marino Ballena public-use map (surf, sector Colonia)",
   },
 };
+
+// Check-ins, the /map activity page and its location suggestion stay at the five pilot beaches placed here. The
+// database enforces the same five (public.beaches.check_in_enabled, 20261215000000_catalogue_beaches.sql); the
+// other catalogue beaches take captures only.
+export const isCheckInBeach = (id: string) => Object.hasOwn(BEACH_PLACES, id);

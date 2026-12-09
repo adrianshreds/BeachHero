@@ -126,20 +126,47 @@ a blocked script, a refused key, or no first draw within one 10 second deadline 
 library and the first draw), the page says so, moves focus to the heading if a beach button had it, and shows the
 plain beach list, which selects beaches and plays clips exactly like the map.
 
-The homepage map also marks other surf spots on Costa Rica's Pacific coast that have no BeachHero clips. This
-is the first coverage area: of the 62 spots on the list Adrian supplied, 54 are drawn, 5 are the clip beaches and
-3 stay unplaced, so it is not every surf spot. One drawn spot, Punta Burica, is just across the border in Panama;
-its card and list entry say Panama, never Costa Rica. They come from a separate reference catalogue,
+The homepage map also marks the other surf spots on Costa Rica's Pacific coast, and each of them is a BeachHero
+beach: photos and clips can be published there, its gallery browsed by date, and its weekly Shaka-ranked clip
+played from the map. This is the first coverage area: of the 62 spots on the list Adrian supplied, 54 are drawn,
+5 are the pilot beaches and 3 stay unplaced (Caldera Jetty, Quepos Bombie, Drake's Bay: no beach, no marker,
+no picker entry), so it is not every surf spot. One drawn spot, Punta Burica, is just across the border in
+Panama; its card and list entry say Panama, never Costa Rica. Positions come from the catalogue
 `apps/web/src/data/surf-spots/cr-pacific.json` (OpenStreetMap data under the ODbL, a few points from GeoNames
 under CC BY 4.0; every name and point is backed by open or official geographic sources, and each spot says
 whether it marks the feature, the beach as a whole or an approximate place; sources, rules, the unresolved list
-and the rebuild steps are in that folder's README). It is bundled with the page and is not in the database, so a spot cannot hold
-clips, check-ins or uploads; beaches that already have a pin are linked there and never repeated. From the coast
-zoom on, spots are small hollow dots under the beach labels, merged into a count where they crowd (a count
-zooms in). A tap opens a card with the name, canton and province (district, province and Panama for Punta Burica), "No BeachHero clips here yet", how precise the
-marker is and the source.
-The dots are not in the Tab order: the List view names every spot, which is the keyboard path. Showing them
-sends nothing anywhere.
+and the rebuild steps are in that folder's README). It is bundled with the page; beaches that already have a pin
+are linked there and never repeated. From the coast zoom on, spots are small hollow dots under the pilot beach
+labels, merged into a count where they crowd (a count zooms in). A tap opens a card with the name, canton and
+province (district, province and Panama for Punta Burica), its weekly clip or "No clip with Shakas this week",
+Play (the clip loads only then), Open clip and "Find footage here", how precise the marker is and the source.
+The dots are not in the Tab order: the List view names all 59 beaches once (the five pilot beaches, then the
+spots north to south), which is the keyboard path. Showing them sends nothing anywhere.
+
+### Catalogue beaches (`20261215000000_catalogue_beaches.sql`)
+
+- The migration adds the 54 spots to `public.beaches` under the catalogue `id` and `name` (insert only missing
+  rows) and adds `check_in_enabled`, true for the five pilot beaches only. The five rows keep their ids and names.
+  No coordinates are stored. Running it again changes nothing; `db/tests/catalogue_beaches.sql` replays it.
+- Check-ins stay at the five: `beach_activity()` returns only beaches with `check_in_enabled`, and the check-in
+  write refuses any other beach ("Choose a listed beach and activity"). The app also keeps `/map`, its location
+  suggestion and the check-in action on the five (`isCheckInBeach`). Switching check-ins on for more beaches
+  later is an update of that column, not a new function.
+- Every picker (upload, correcting a failed upload, gallery search) lists the 59 in one alphabetical order,
+  the same in English and Spanish (`sortBeaches` in `src/lib/beaches.ts`).
+- `scripts/catalogue-beaches.test.mts` fails if the catalogue and the migration drift apart. Ids are frozen once
+  a clip can point at them; a rename is a new migration that changes `name` only.
+- If only the app is reverted (the previous release on a migrated database), nothing changes for the five, but
+  the 54 rows stay and the previous app reads them: its upload and gallery pickers list all 59 (an upload at a
+  spot still publishes, and its gallery works), and `/map` lists 59 beaches, where a spot shows "Counts
+  unavailable", opens with "Could not load recent check-ins." and a check-in there is refused with "That did not
+  save. Your count has not changed." (the existing check-in stays). Its home map does not read these rows and
+  keeps calling the spots "No BeachHero clips here yet." Captures published at a spot stay valid and public
+  under the same rules. There is no down script: removing the rows would orphan those captures. Checked by
+  running the previous release's build against a migrated test database.
+- If the app is newer than the database (the migration not yet applied), the home map shows the 54 spots as
+  reference only (the earlier neutral card, no Play or footage link) and the pickers list the five
+  (`scripts/catalogue-upgrade.browser.mts`, which then applies the migration under the running app).
 
 On the homepage the beach preview card floats over the Google map (a card on the right on a desktop, a sheet
 along the bottom on a phone). The map fits the five beaches into the part the card leaves free

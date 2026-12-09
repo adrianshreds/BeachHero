@@ -1,6 +1,9 @@
 // Homepage discovery, synthetic public clips and a deterministic map projection.
 import assert from "node:assert/strict";
+import { rename, writeFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
+import { translations } from "../src/lib/i18n/messages.ts";
+import { SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
 import { launchTestBrowser } from "./lib/browser-harness.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { mapsState } from "./lib/fake-google-maps.mts";
@@ -37,7 +40,7 @@ test("map discovery: the coast and list are visible together, and a group zooms 
   const list = discovery(page).getByRole("navigation", { name: "Beaches" });
   const [mapBox, listBox] = await Promise.all([map.boundingBox(), list.boundingBox()]);
   assert.ok(mapBox && listBox && mapBox.x + mapBox.width < listBox.x, "the list is beside the full-width map canvas");
-  assert.equal(await list.getByRole("button").count(), 5);
+  assert.equal(await list.getByRole("button").count(), 5 + SURF_SPOTS.length);
   await page.waitForFunction(() => Number(document.querySelector("[data-map-zoom]")?.getAttribute("data-map-zoom")) >= 6);
   const before = (await mapsState(page)).cameras.at(-1);
   assert.ok(before && before.center.lat > 8 && before.center.lat < 11 && before.zoom < 9);
@@ -160,4 +163,87 @@ test("map discovery: Play fits at doubled text and Allow closes the old clip", {
   assert.equal(await panel.isVisible(), false);
   assert.equal(await video.count(), 0);
   assert.deepEqual([...new Set(clips)], [clipUrl(clip)]);
+});
+
+// The 54 catalogue beaches rank, play and fail the same way as the five (20261215000000_catalogue_beaches.sql).
+const NOSARA = "playa-nosara-w411846810";
+const BURICA = "punta-burica-n7567875499";
+const setFault = async (scope: Record<string, boolean> | null) => {
+  await writeFile(`${fx.faultPath}.next`, JSON.stringify(scope), { mode: 0o600 });
+  await rename(`${fx.faultPath}.next`, fx.faultPath);
+};
+
+test("map discovery: a catalogue beach shows its weekly clip on request, its empty week, and a failed weekly read", { timeout: 200_000 }, async (t) => {
+  const seeds = await weeklyClipFixtures(fx);
+  const weekly = await seeds.publish(NOSARA, "Synthetic Nosara weekly clip", 2);
+  await seeds.publish(BURICA, "Synthetic Burica clip outside the week", 200);
+  t.after(async () => { await setFault(null); await seeds.cleanup(); });
+  const browser = await launchTestBrowser(t);
+  const ids = ["tamarindo", "santa-teresa", "dominical", "uvita", "pavones", ...SURF_SPOTS.map(({ id }) => id)];
+  for (const [viewport, locale] of [[DESKTOP, "en"], [PHONE, "es-CR"]] as const) {
+    await t.test(`${locale} ${viewport.width}px`, async () => {
+      const tr = translations(locale);
+      await setFault(null);
+      const { page, app, clips, context } = await openDiscovery(browser, viewport, locale);
+      try {
+        await page.goto(app);
+        await mapFrame(page).locator("button[data-cluster], button[data-beach]").first().waitFor();
+        const rows = discovery(page).locator("nav button[data-beach]");
+        assert.deepEqual(await rows.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-beach"))), ids, "one row per place");
+        const panel = preview(page);
+
+        const nosara = listBeach(page, NOSARA);
+        assert.deepEqual((await nosara.locator("span").allTextContents()), ["Nicoya, Guanacaste", tr("landingWeeklyShakaOne", { count: 1 })]);
+        await nosara.press("Enter");
+        await assertVisibleFocus(panel.getByRole("heading", { name: "Nosara" }));
+        assert.equal(await panel.getAttribute("data-preview-kind"), "spot");
+        await panel.getByText("Nicoya, Guanacaste", { exact: true }).waitFor();
+        await panel.getByText(tr("landingWeeklyShakaOne", { count: 1 }), { exact: true }).waitFor();
+        assert.equal(await panel.getByText(tr("spotNoClips"), { exact: true }).count(), 0);
+        assert.equal(await panel.locator("video").count(), 0);
+        assert.deepEqual(clips, [], "nothing is requested before Play");
+        assert.equal(await panel.getByRole("link", { name: tr("landingOpenClip") }).getAttribute("href"), `/media/${weekly}`);
+        assert.equal(await panel.getByRole("link", { name: tr("landingFindBeachFootage") }).getAttribute("href"), `/gallery?edit=1&beach=${NOSARA}`);
+        const requested = page.waitForRequest((request) => request.url().endsWith(clipUrl(weekly)));
+        await panel.getByRole("button", { name: tr("landingPlayNearbyClip"), exact: true }).press("Enter");
+        await requested;
+        const video = panel.locator("video");
+        await video.waitFor();
+        assert.equal(await video.getAttribute("src"), clipUrl(weekly));
+        assert.equal(await video.getAttribute("aria-label"), tr("landingClipLabel", { beach: "Nosara" }));
+        assert.deepEqual([...new Set(clips)], [clipUrl(weekly)]);
+
+        // A clip older than the week ranks nowhere: the empty week, never "reference only".
+        const burica = listBeach(page, BURICA);
+        await burica.press("Enter");
+        await assertVisibleFocus(panel.getByRole("heading", { name: "Punta Burica" }));
+        assert.equal(await video.count(), 0, "choosing another beach stops the clip");
+        await panel.getByText(tr("spotInPanama", { area: "Barú", province: "Chiriquí" }), { exact: true }).waitFor();
+        await panel.getByText(tr("landingWeeklyEmpty"), { exact: true }).waitFor();
+        assert.equal(await panel.getByText(tr("spotNoClips"), { exact: true }).count(), 0);
+        assert.equal(await panel.getByRole("button", { name: tr("landingPlayNearbyClip") }).count(), 0);
+        assert.equal(await panel.getByRole("link", { name: tr("landingOpenClip") }).count(), 0);
+        assert.equal(await panel.getByRole("link", { name: tr("landingFindBeachFootage") }).getAttribute("href"), `/gallery?edit=1&beach=${BURICA}`);
+        assert.deepEqual([...new Set(clips)], [clipUrl(weekly)]);
+
+        // A failed weekly read is a failure at every place, not an empty week.
+        await setFault({ weekly: true });
+        await page.reload();
+        await rows.first().waitFor();
+        assert.equal(await rows.count(), ids.length);
+        const states = await rows.evaluateAll((nodes) => nodes.map((node) => node.querySelector("span:last-child")?.textContent));
+        assert.deepEqual([...new Set(states)], [tr("landingPinUnavailable")]);
+        await listBeach(page, NOSARA).press("Enter");
+        await panel.getByRole("alert").filter({ hasText: tr("landingWeeklyFailed") }).waitFor();
+        assert.equal(await panel.getByText(tr("landingWeeklyEmpty"), { exact: true }).count(), 0);
+        assert.equal(await panel.getByRole("button", { name: tr("landingPlayNearbyClip") }).count(), 0);
+        assert.equal(await panel.getByRole("button", { name: tr("tryAgain"), exact: true }).count(), 1);
+        assert.equal(await panel.getByRole("link", { name: tr("landingFindBeachFootage") }).getAttribute("href"), `/gallery?edit=1&beach=${NOSARA}`);
+        assert.deepEqual([...new Set(clips)], [clipUrl(weekly)]);
+      } finally {
+        await setFault(null);
+        await context.close();
+      }
+    });
+  }
 });

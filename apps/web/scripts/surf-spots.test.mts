@@ -164,16 +164,6 @@ test("no clip beach is repeated as a spot: each is linked once, and no spot with
   }
 });
 
-test("the catalogue stays reference data: no database migration or seed mentions it", () => {
-  const db = new URL("../../../db/", import.meta.url);
-  const files = [...readdirSync(new URL("migrations/", db)).map((name) => new URL(`migrations/${name}`, db)), new URL("seed.sql", db)];
-  for (const file of files) {
-    const sql = readFileSync(file, "utf8");
-    assert.ok(!/surf_spot|cr-pacific/i.test(sql), `${file.pathname} does not store catalogue spots`);
-    for (const spot of SURF_SPOTS.slice(0, 5)) assert.ok(!sql.includes(spot.id), `${file.pathname}: ${spot.id}`);
-  }
-});
-
 test("spot markers: each spot in exactly one marker, near ones merged, the same view gives the same markers", () => {
   const points = [
     { id: "a", x: 100, y: 100 }, { id: "b", x: 120, y: 110 }, { id: "c", x: 300, y: 100 },

@@ -123,6 +123,19 @@ test("HERO-5: unknown beaches and activities are refused without changing a chec
   assert.ifError((await first.client.rpc("check_out_of_beach")).error);
 });
 
+test("HERO-5: catalogue beaches take clips but not check-ins, and add no totals", async () => {
+  // 20261215000000_catalogue_beaches.sql: the 54 spots are beaches; check-ins stay with the five.
+  assert.ifError((await checkIn(first.client, "uvita", "surfing")).error);
+  for (const beach of ["playa-nosara-w411846810", "punta-burica-n7567875499"]) {
+    assert.equal(sql("select count(*) from public.beaches where id = :'beach';", { beach }), "1");
+    assert.equal((await checkIn(first.client, beach, "surfing")).error?.code, "22023", `check-in at ${beach}`);
+    assert.equal((await checkInFor(first.client, beach, "filming", 2)).error?.code, "22023", `timed check-in at ${beach}`);
+  }
+  assert.equal((await mine(first.client)).beach_id, "uvita", "a refused spot leaves the check-in where it was");
+  assert.deepEqual(Object.keys(await totals()).sort(), ["dominical", "pavones", "santa-teresa", "tamarindo", "uvita"]);
+  assert.ifError((await first.client.rpc("check_out_of_beach")).error);
+});
+
 test("HERO-5: concurrent requests leave exactly one check-in", async () => {
   const beaches = ["pavones", "dominical", "uvita", "tamarindo", "santa-teresa"];
   const results = await Promise.all(Array.from({ length: 30 }, (_, index) =>

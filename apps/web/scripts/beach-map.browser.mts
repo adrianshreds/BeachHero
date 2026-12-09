@@ -213,6 +213,14 @@ test("HERO-5: the list and quick view keep working when Google fails or refuses 
   await refused.getByText(FALLBACK, { exact: true }).waitFor();
   await listItem(refused, "Playa Chaman").tap();
   await selectedHeading(refused, "Playa Chaman").waitFor();
+
+  // A catalogue beach takes clips but not check-ins: the check-in map keeps its five and opens on the default.
+  const spot = await newMobilePage(browser, VIEWPORT);
+  await fakeGoogle(spot);
+  await spot.goto(`${app}/map?beach=playa-nosara-w411846810`);
+  await selectedHeading(spot, "Pavones").waitFor();
+  assert.equal(await beachList(spot).getByRole("link").count(), 5);
+  assert.equal(await spot.getByText("Nosara", { exact: true }).count(), 0);
 });
 
 // Synthetic accounts and published photos on one beach, removed after the test.

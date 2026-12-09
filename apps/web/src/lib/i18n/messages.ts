@@ -466,6 +466,7 @@ export const messages = {
   mapCreditLink: ["© OpenStreetMap contributors", "© colaboradores de OpenStreetMap"],
   activeCheckIns: ["People checked in here right now", "Personas con presencia registrada aquí en este momento"],
   activeCheckInsHelp: ["Each person chooses up to 4 hours surfing or 8 hours behind a camera, and can check out sooner.", "Cada persona elige hasta 4 horas surfeando u 8 horas con cámara, y puede retirar su presencia antes."],
+  // Only for a catalogue spot the database does not list yet (before the catalogue beaches migration): it cannot take clips.
   spotName: ["{name}, surf spot, no BeachHero clips yet", "{name}, lugar de surf, aún sin videos de BeachHero"],
   spotNoClips: ["No BeachHero clips here yet.", "Aún no hay videos de BeachHero aquí."],
   spotSource: ["Position from {source}.", "Ubicación con datos de {source}."],
@@ -475,10 +476,9 @@ export const messages = {
   spotPrecisionApproximate: ["Approximate marker near the named place: the exact break is not confirmed.", "Marcador aproximado cerca del lugar con ese nombre: no se ha confirmado dónde rompen las olas."],
   spotGeoNames: ["Placed from the {source} point for this name ({licence}).", "Ubicado a partir del punto de {source} con este nombre ({licence})."],
   // One listed spot, Punta Burica, is just across the border in Panama, so the list does not say Costa Rica.
-  spotListTitle: ["Other surf spots on the Pacific coast", "Otros lugares de surf del Pacífico"],
   spotInPanama: ["{area}, {province}, Panama", "{area}, {province}, Panamá"],
-  spotListNote: ["No BeachHero clips here yet. Spots placed with OpenStreetMap; not every surf spot is listed.", "Aún no hay videos de BeachHero aquí. Lugares ubicados con OpenStreetMap; no están todos los lugares de surf."],
-  spotCredit: ["Surf spots with no clips: data from {source}, under the {licence}.", "Lugares de surf sin videos: datos de {source}, bajo la {licence}."],
+  // All 59 beaches take clips: the credit names where the surf spot positions come from, not whether they have footage.
+  spotCredit: ["Surf spot positions: data from {source}, under the {licence}.", "Ubicaciones de los lugares de surf: datos de {source}, bajo la {licence}."],
   spotLicence: ["Open Database License", "Open Database License"],
   // Accessibility review and independent review of 500b9fd: each surf beach opens from the List; the catalogue file is offered (ODbL 4.6).
   spotDownload: ["Download the surf spot data (JSON)", "Descargar los datos de los lugares de surf (JSON)"],

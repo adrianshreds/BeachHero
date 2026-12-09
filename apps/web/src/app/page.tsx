@@ -40,7 +40,7 @@ export default async function Home() {
           </figure>
         </section>
 
-        <LandingBeachMap beaches={weekly.beaches} failed={weekly.failed} apiKey={mapsKey()} />
+        <LandingBeachMap beaches={weekly.beaches} spots={weekly.spots} failed={weekly.failed} apiKey={mapsKey()} />
       </div>
     </div>
   );

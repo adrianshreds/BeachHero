@@ -21,8 +21,8 @@
   scroll-margin-block: 14px;
 }
 
-.heading p, .preview p, .catalogue p { margin: 0; }
-.heading p, .beaches span, .catalogue p, .credit { color: var(--coastal-slate); }
+.heading p, .preview p { margin: 0; }
+.heading p, .beaches span, .credit { color: var(--coastal-slate); }
 
 .controls, .views, .location, .actions, .status {
   display: flex;
@@ -172,11 +172,8 @@
   background: var(--coastal-seafoam);
   border-color: var(--coastal-link);
 }
-.beaches span, .catalogue p { font-size: .875rem; font-weight: 450; }
+.beaches span { font-size: .875rem; font-weight: 450; }
 
-.catalogue { border-top: 1px solid var(--coastal-line); }
-.catalogue summary { display: list-item; min-height: 44px; margin: 4px 8px; padding: 12px; cursor: pointer; overflow-wrap: anywhere; }
-.catalogue p { padding-inline: 16px; }
 
 @media (min-width: 800px) {
   .workspace[data-map-visible="true"] { grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); }

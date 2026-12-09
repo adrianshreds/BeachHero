@@ -10,6 +10,8 @@ import { mapsState } from "./lib/fake-google-maps.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { assertVisibleFocus, discovery, listBeach, mapFrame, openDiscovery, PHONE, preview, stubLocation } from "./lib/home-map-page.mts";
 
+// The List names every beach once: the five pilot beaches, then the 54 catalogue spots (all of them take clips).
+const ALL = 5 + SURF_SPOTS.length;
 let fx: BrowserStack;
 before(async () => { fx = await startBrowserStack(); });
 after(async () => { await fx?.stop(); });
@@ -59,7 +61,7 @@ test("map discovery: location requires permission, never loads footage, and wait
     assert.ok(center.lat > 8.9 && center.lat < 9.6 && center.lng < -83.5 && center.lng > -84.5);
     assert.ok(!outgoing.some((request) => request.includes(String(NEAR.latitude)) || request.includes(String(NEAR.longitude))));
     await scope.getByRole("button", { name: copy.all }).click();
-    assert.equal(await scope.locator("nav button").count(), 5);
+    assert.equal(await scope.locator("nav button").count(), ALL);
     assert.deepEqual(clips, []);
     await context.close();
   }
@@ -77,7 +79,7 @@ test("map discovery: a pending location answer cannot undo a deliberate beach se
   await resolveLocation(page);
   await assertVisibleFocus(preview(page).getByRole("heading", { name: "Tamarindo" }));
   assert.equal(await scope.getByText(/near you|Locating/).count(), 0);
-  assert.equal(await scope.locator("nav button").count(), 5);
+  assert.equal(await scope.locator("nav button").count(), ALL);
   assert.deepEqual(clips, []);
 });
 
@@ -106,7 +108,7 @@ test("map discovery: a rough location returns to the coast and keeps every beach
         const zoom = Number(document.querySelector("[data-map-zoom]")?.getAttribute("data-map-zoom"));
         return zoom >= 6 && zoom <= 8;
       });
-      assert.equal(await scope.locator("nav button").count(), 5);
+      assert.equal(await scope.locator("nav button").count(), ALL);
       await listBeach(page, "pavones").click();
       await preview(page).getByRole("heading", { name: "Pavones" }).waitFor();
       assert.deepEqual(clips, []);
@@ -144,7 +146,7 @@ test("map discovery: Escape and leaving the page cancel a pending location answe
         await resolveLocation(page);
         await cancel.waitFor({ state: "hidden" });
         await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-        assert.equal(await scope.locator("nav button").count(), 5, `${locale} ${event} keeps all beaches`);
+        assert.equal(await scope.locator("nav button").count(), ALL, `${locale} ${event} keeps all beaches`);
         assert.equal((await mapsState(page)).cameras.length, before, `${locale} ${event} ignores the late camera update`);
       }
       assert.equal(await locationCalls(page), 3);
@@ -153,7 +155,7 @@ test("map discovery: Escape and leaving the page cancel a pending location answe
   }
 });
 
-test("map discovery: Escape restores focus to a replacement pin or the collapsed catalogue", { timeout: 60_000 }, async (t) => {
+test("map discovery: Escape restores focus to a replacement pin or the spot's List row", { timeout: 60_000 }, async (t) => {
   const browser = await launchTestBrowser(t);
   for (const locale of ["en", "es-CR"] as const) {
     const tr = translations(locale);
@@ -161,16 +163,14 @@ test("map discovery: Escape restores focus to a replacement pin or the collapsed
     try {
       await page.goto(app);
       const scope = discovery(page);
-      const catalogue = scope.locator("details");
-      const summary = catalogue.locator("summary");
-      await summary.press("Enter");
-      const row = catalogue.locator("button[data-spot]").first();
-      const id = await row.getAttribute("data-spot");
+      assert.equal(await scope.locator("details").count(), 0, "no separate catalogue list");
+      const id = SURF_SPOTS[0].id;
+      const row = listBeach(page, id);
       await row.press("Enter");
       await page.waitForFunction(() => Number(document.querySelector("[data-map-zoom]")?.getAttribute("data-map-zoom")) >= 12);
       const close = preview(page).getByRole("button", { name: tr("landingDismissPreview") });
       await close.press("Enter");
-      await summary.press("Enter");
+      await assertVisibleFocus(row);
       const pin = mapFrame(page).locator(`button[data-beach="${id}"]`);
       await pin.press("Enter");
       await close.press("Escape");
@@ -178,8 +178,7 @@ test("map discovery: Escape restores focus to a replacement pin or the collapsed
       await pin.press("Enter");
       await scope.getByRole("button", { name: tr("landingBeachList"), exact: true }).press("Enter");
       await close.press("Escape");
-      await assertVisibleFocus(summary);
-      assert.equal(await catalogue.getAttribute("open"), null);
+      await assertVisibleFocus(row);
       assert.deepEqual(clips, []);
     } finally { await context.close(); }
   }
@@ -201,22 +200,27 @@ test("map discovery: losing a focused map marker reveals the fallback focus", { 
   assert.deepEqual(clips, []);
 });
 
-test("map discovery: short phone at 200% text can open and close every catalogue beach", { timeout: 125_000 }, async (t) => {
+test("map discovery: short phone at 200% text can open and close every one of the 59 beaches", { timeout: 150_000 }, async (t) => {
   const browser = await launchTestBrowser(t);
   const viewport = { width: 320, height: 568 };
+  const es = translations("es-CR");
   const { page, app, clips } = await openDiscovery(browser, viewport, "es-CR");
   await page.goto(app);
   await page.addStyleTag({ content: "html { font-size: 200% }" });
   await discovery(page).getByRole("button", { name: "Lista", exact: true }).click();
   assert.equal(await mapFrame(page).isVisible(), false);
-  const catalogue = discovery(page).locator("details");
-  await catalogue.locator("summary").press("Enter");
-  assert.equal(await catalogue.locator("button").count(), SURF_SPOTS.length);
-  for (const item of SURF_SPOTS) {
-    const row = catalogue.locator(`button[data-spot="${item.id}"]`);
+  const ids = await discovery(page).locator("nav button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach")));
+  assert.deepEqual(ids, ["tamarindo", "santa-teresa", "dominical", "uvita", "pavones", ...SURF_SPOTS.map(({ id }) => id)]);
+  const names = Object.fromEntries([["tamarindo", "Tamarindo"], ["santa-teresa", "Santa Teresa"], ["dominical", "Dominical"],
+    ["uvita", "Playa Chaman"], ["pavones", "Pavones"], ...SURF_SPOTS.map(({ id, name }) => [id, name])]);
+  for (const id of ids as string[]) {
+    const row = listBeach(page, id);
     await row.press("Enter");
-    await assertVisibleFocus(preview(page).getByRole("heading", { name: item.name, exact: true }));
-    await preview(page).getByText("Aún no hay videos de BeachHero aquí.", { exact: true }).waitFor();
+    await assertVisibleFocus(preview(page).getByRole("heading", { name: names[id], exact: true }));
+    // No clips in this fixture: every beach, spot or not, shows the true empty state and its footage search.
+    await preview(page).getByText(es("landingWeeklyEmpty"), { exact: true }).waitFor();
+    assert.equal(await preview(page).getByText(es("spotNoClips"), { exact: true }).count(), 0, id);
+    assert.equal(await preview(page).getByRole("link", { name: es("landingFindBeachFootage"), exact: true }).getAttribute("href"), `/gallery?edit=1&beach=${id}`);
     await preview(page).getByRole("button", { name: "Cerrar la vista previa de la playa", exact: true }).press("Enter");
     await assertVisibleFocus(row);
   }
@@ -258,26 +262,27 @@ test("map discovery: each catalogue spot is one marker, opens by touch, and read
       assert.equal(new Set(overview).size, overview.length, `${locale}: no id in two markers`);
       assert.ok(overview.every((id) => known.has(id)), `${locale}: markers are only clip beaches and catalogue spots`);
       assert.ok(overview.some((id) => !["tamarindo", "santa-teresa", "dominical", "uvita", "pavones"].includes(id)), `${locale}: spots drawn at coast zoom`);
-      const catalogue = discovery(page).locator("details");
-      const summary = catalogue.locator("summary");
-      await summary.tap();
-      assert.equal(await catalogue.locator("button[data-spot]").count(), SURF_SPOTS.length);
-      assert.equal(await summary.textContent(), tr("spotListTitle"));
+      assert.equal(await discovery(page).locator("nav button[data-spot]").count(), SURF_SPOTS.length);
+      assert.equal(await discovery(page).locator("details").count(), 0, `${locale}: one list, no separate catalogue`);
       const source = new RegExp(`^${tr("spotSource").split("{source}")[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
       for (const item of SURF_SPOTS) {
-        if (await catalogue.getAttribute("open") === null) await summary.tap();
-        await catalogue.locator(`button[data-spot="${item.id}"]`).tap();
+        await listBeach(page, item.id).tap();
         const pin = mapFrame(page).locator(`button[data-beach="${item.id}"]`);
         await pin.waitFor();
         assert.equal(await pin.count(), 1, `${locale} ${item.id}: one marker`);
-        assert.equal(await pin.getAttribute("aria-label"), tr("spotName", { name: item.name }));
+        // Every spot is a BeachHero beach: its marker says its weekly clip state like the five do.
+        assert.equal(await pin.getAttribute("aria-label"), tr("landingBeachPin", { beach: item.name, state: tr("landingPinEmpty") }));
         const ids = await markerIds(page);
         assert.equal(ids.filter((id) => id === item.id).length, 1, `${locale} ${item.id}: in no other marker`);
         await preview(page).getByRole("heading", { name: item.name, exact: true }).waitFor();
         // Punta Burica is in Panama, and says so; every other spot is in Costa Rica.
         const place = item.country === "PA" ? tr("spotInPanama", { area: item.area, province: item.province }) : `${item.area}, ${item.province}`;
         await preview(page).getByText(place, { exact: true }).waitFor();
-        assert.equal(await catalogue.locator(`button[data-spot="${item.id}"] span`).textContent(), place, `${locale} ${item.id}: list place`);
+        assert.deepEqual(await listBeach(page, item.id).locator("span").allTextContents(), [place, tr("landingPinEmpty")], `${locale} ${item.id}: list place and state`);
+        await preview(page).getByText(tr("landingWeeklyEmpty"), { exact: true }).waitFor();
+        assert.equal(await preview(page).getByRole("link", { name: tr("landingFindBeachFootage"), exact: true }).getAttribute("href"),
+          `/gallery?edit=1&beach=${item.id}`, `${locale} ${item.id}: footage search`);
+        assert.equal(await preview(page).getByRole("button", { name: tr("landingPlayNearbyClip") }).count(), 0, `${locale} ${item.id}: no Play without a clip`);
         await preview(page).getByText(source).waitFor();
         // How close the marker is to the break: at the feature, on the beach as a whole, or approximate.
         const precision = ({ feature: "spotPrecisionFeature", beach: "spotPrecisionBeach", approximate: "spotPrecisionApproximate" } as const)[item.precision];
