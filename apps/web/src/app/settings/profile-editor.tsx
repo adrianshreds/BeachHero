@@ -8,7 +8,8 @@ import { ProfileAvatar } from "@/components/profile-avatar";
 import { loginPath } from "@/lib/auth-links";
 import { useTranslations } from "@/lib/i18n/client";
 import type { MessageKey } from "@/lib/i18n/messages";
-import { profilePath, type OwnProfile } from "@/lib/profile/data";
+import { ownAvatarPath, profilePath, type OwnProfile } from "@/lib/profile/data";
+import { announceOwnAvatar } from "@/lib/profile/own-avatar-signal";
 import { parseInstagramHandle } from "@/lib/profile/instagram";
 import { AVATAR_TYPES, countBioCharacters, isAvatarType, MAX_AVATAR_INPUT_BYTES, MAX_BIO_LENGTH, validateBio } from "@/lib/profile/rules";
 
@@ -61,12 +62,16 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
     router.replace(loginPath("/settings"));
   }
 
-  // The header's Account button shows this account's public photo. After a change that alters it (a new, replaced
-  // or removed photo, hiding or showing the profile, a new username in the photo's address) the page data is fetched
-  // again without a reload, so the header follows at once; this form keeps its state and everything typed.
-  function refreshHeader() {
-    router.refresh();
-  }
+  // The header's Account button shows this account's public photo. When a change saved here moves its address (a
+  // new, replaced or removed photo, hiding or showing the profile, a new username) the button is told directly.
+  // Nothing is refetched, so this form stays mounted with everything typed even if a later read would fail.
+  const headerPhoto = ownAvatarPath(profile);
+  const toldHeader = useRef(headerPhoto);
+  useEffect(() => {
+    if (toldHeader.current === headerPhoto) return;
+    toldHeader.current = headerPhoto;
+    announceOwnAvatar(headerPhoto);
+  }, [headerPhoto]);
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -113,7 +118,6 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
       return;
     }
     const result = await response.json() as { verified?: false; username?: string; bio?: string | null; instagram?: string | null };
-    if ("username" in patch) refreshHeader();
     // The save went through but the saved profile could not be read back. Take only the
     // details this request wrote, keep everything typed, and ask for a refresh to verify.
     if (result.verified === false) {
@@ -172,7 +176,6 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
     }
     const version: string | null = file ? (await response.json()).version : null;
     setProfile((previous) => ({ ...previous, avatar_version: version }));
-    refreshHeader();
     setNotice({ message: file ? "profileAvatarSaved" : "profileAvatarRemoved" });
     return true;
   }
@@ -206,7 +209,6 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
         return;
       }
       setProfile((previous) => ({ ...previous, hidden }));
-      refreshHeader();
       setNotice({ message: hidden ? "profileHidden" : "profileShown" });
     });
   }

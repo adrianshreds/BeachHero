@@ -881,3 +881,136 @@ test("the Account button shows the signed-in viewer's own photo, and the person 
   assert.deepEqual(await navPhoto(other), ICON, "removed on a fresh page too");
   await other.context().close();
 });
+
+// Release holds on the first version: a refetch after a saved photo could replace Settings with its read error and
+// lose the draft, and a failed image address stayed failed after hide, then show.
+test("a failed Settings read after saved photo changes keeps the form and its draft, and Account still follows", { timeout: 180_000 }, async () => {
+  await ensure();
+  const tr = translations("en");
+  const account = await fx.account("nav-photo-read");
+  const name = `navphotor${Date.now().toString(36)}`;
+  const page = await open(account, "en", "/settings", { width: 390, height: 844 }, { hasTouch: true });
+  await page.locator("[name=username]").fill(name);
+  await page.getByRole("button", { name: tr("profileSave"), exact: true }).click();
+  await page.getByRole("status").filter({ hasText: tr("profileSaved") }).waitFor();
+  await page.locator("[name=bio]").fill("Typed, not saved");
+  await page.locator("[name=instagram]").fill("draftbeach");
+  await page.evaluate(() => { (window as never as { kept: boolean }).kept = true; });
+  const refetches: string[] = [];
+  page.on("request", (request) => { if (request.headers().rsc === "1") refetches.push(request.url()); });
+  const draft = async (where: string) => {
+    assert.ok(await page.evaluate(() => (window as never as { kept?: boolean }).kept === true), `${where}: no full reload`);
+    assert.equal(await page.locator("[name=bio]").inputValue(), "Typed, not saved", `${where}: bio draft`);
+    assert.equal(await page.locator("[name=instagram]").inputValue(), "draftbeach", `${where}: Instagram draft`);
+    assert.equal(await page.getByText(tr("profileLoadOwnFailed"), { exact: true }).count(), 0, `${where}: the form is not replaced`);
+  };
+  const visibility = async (action: "profileHide" | "profileShow", done: "profileHidden" | "profileShown") => {
+    await page.getByRole("button", { name: tr(action), exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: tr(action), exact: true }).click();
+    await page.getByRole("status").filter({ hasText: tr(done) }).waitFor();
+  };
+
+  // Only the viewer's own-profile read fails; the photo and visibility writes still succeed.
+  await fx.operator.query("alter function public.own_public_profile() rename to nav_test_own_public_profile");
+  let restored = false;
+  const restore = async () => {
+    if (restored) return;
+    restored = true;
+    await fx.operator.query("alter function public.nav_test_own_public_profile() rename to own_public_profile");
+  };
+  try {
+    const fresh = await page.context().request.get(`${fx.origin}/settings`);
+    assert.ok((await fresh.text()).includes(tr("profileLoadOwnFailed")), "a fresh Settings read fails now");
+
+    await page.locator("input[name=avatar]").setInputFiles({ name: "photo.jpg", mimeType: "image/jpeg", buffer: await solid(255, 107, 107) });
+    const put = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/profile/avatar" && response.request().method() === "PUT");
+    await page.getByRole("button", { name: tr("profileAvatarUpload"), exact: true }).click();
+    assert.equal((await put).status(), 200, "the photo write succeeded");
+    await page.getByRole("status").filter({ hasText: tr("profileAvatarSaved") }).waitFor();
+    const first = await waitPhoto(page, name);
+    await draft("after the upload");
+
+    await visibility("profileHide", "profileHidden");
+    await waitIcon(page);
+    await visibility("profileShow", "profileShown");
+    assert.equal(await waitPhoto(page, name), first);
+    await page.getByRole("button", { name: tr("profileAvatarRemove"), exact: true }).click();
+    await page.getByRole("status").filter({ hasText: tr("profileAvatarRemoved") }).waitFor();
+    await waitIcon(page);
+    await page.locator("input[name=avatar]").setInputFiles({ name: "photo.jpg", mimeType: "image/jpeg", buffer: await solid(40, 90, 220) });
+    await page.getByRole("button", { name: tr("profileAvatarUpload"), exact: true }).click();
+    await page.getByRole("status").filter({ hasText: tr("profileAvatarSaved") }).waitFor();
+    const last = await waitPhoto(page, name, first);
+    await draft("after hide, show, removal and a new upload");
+    assert.deepEqual(refetches, [], "Settings is never refetched for the header");
+
+    // Once reads work again, a fresh page agrees with what Account showed.
+    await restore();
+    await page.reload();
+    assert.equal(await waitPhoto(page, name), last);
+  } finally {
+    await restore();
+    await page.context().close();
+  }
+});
+
+test("after an image failure, showing the profile again retries the same photo; the Account button stays put", { timeout: 120_000 }, async () => {
+  await ensure();
+  const tr = translations("en");
+  const account = await fx.account("nav-photo-retry");
+  const name = `navphotot${Date.now().toString(36)}`;
+  const made = await context(account, "en", { viewport: { width: 390, height: 844 }, hasTouch: true });
+  const headers = { origin: fx.origin };
+  assert.equal((await made.request.patch(`${fx.origin}/api/profile`, { headers, data: { username: name } })).status(), 200);
+  const put = await made.request.put(`${fx.origin}/api/profile/avatar`, {
+    headers: { ...headers, "content-type": "image/jpeg" }, data: await solid(250, 220, 40),
+  });
+  assert.equal(put.status(), 200);
+  const path = `/api/profile/avatar/${name}?v=${(await put.json()).version}`;
+  const page = await made.newPage();
+  page.setDefaultTimeout(10_000);
+  await fakeGoogle(page);
+
+  // The photo fails while the page loads: the person icon.
+  let faults = 0;
+  const exact = (url: URL) => url.pathname + url.search === path;
+  await page.route(exact, (route) => { faults++; return route.fulfill({ status: 503 }); });
+  await page.goto(`${fx.origin}/settings`);
+  await waitIcon(page);
+  assert.ok(faults > 0, "the header's request for the photo failed");
+  await page.unroute(exact);
+
+  await page.locator("[name=bio]").fill("Typed, not saved");
+  await page.evaluate(() => {
+    const state = window as never as { kept: boolean; accountButton: Element | null };
+    state.kept = true;
+    state.accountButton = document.querySelector(".site-account");
+  });
+  // Hidden (no address), then public again (the same address): Account tries it again and shows it.
+  for (const [action, done] of [["profileHide", "profileHidden"], ["profileShow", "profileShown"]] as const) {
+    await page.getByRole("button", { name: tr(action), exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: tr(action), exact: true }).click();
+    await page.getByRole("status").filter({ hasText: tr(done) }).waitFor();
+    if (action === "profileHide") await waitIcon(page);
+  }
+  assert.equal(await waitPhoto(page, name), path, "the same address, retried");
+  const after = await page.evaluate(() => {
+    const state = window as never as { kept?: boolean; accountButton?: Element | null };
+    const button = document.querySelector(".site-account");
+    return { kept: state.kept === true, same: button === state.accountButton, expanded: button?.getAttribute("aria-expanded"), name: button?.getAttribute("aria-label") };
+  });
+  assert.deepEqual(after, { kept: true, same: true, expanded: "false", name: tr("accountMenu") }, "the same button, closed, named, no reload");
+  assert.equal(await page.locator("[name=bio]").inputValue(), "Typed, not saved");
+
+  // The menu stays open and focus stays on the button while the photo inside it is swapped.
+  const button = page.getByRole("button", { name: tr("accountMenu"), exact: true });
+  await button.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await button.getAttribute("aria-expanded"), "true");
+  await page.route(exact, (route) => route.fulfill({ status: 503 }));
+  await page.evaluate(() => document.querySelector<HTMLImageElement>(".site-account .site-avatar img")!.dispatchEvent(new Event("error")));
+  await waitIcon(page);
+  assert.equal(await button.getAttribute("aria-expanded"), "true");
+  assert.ok(await button.evaluate((element) => element === document.activeElement), "focus stays on the button");
+  await page.context().close();
+});
