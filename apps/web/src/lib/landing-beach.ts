@@ -3,8 +3,10 @@ import type { Fix } from "./beach-detect";
 export const NEARBY_DISTANCE_METRES = 50_000;
 export const MAX_NEARBY_ACCURACY_METRES = 25_000;
 
-// North to south, including the two close pins on the central Pacific coast.
-export const LANDING_BEACH_IDS = ["tamarindo", "santa-teresa", "dominical", "uvita", "pavones"] as const;
+// North to south, including the three close pins on the central Pacific coast: Playa Hermosa - Osa Peninsula
+// (its catalogue id) sits between Dominical and Playa Chaman.
+export const PLAYA_HERMOSA_OSA_ID = "playa-hermosa-osa-peninsula-r14207463";
+export const LANDING_BEACH_IDS = ["tamarindo", "santa-teresa", "dominical", PLAYA_HERMOSA_OSA_ID, "uvita", "pavones"] as const;
 export type LandingBeachId = typeof LANDING_BEACH_IDS[number];
 type Position = { lat: number; lng: number };
 type Candidate = { id: string; position: Position };
@@ -49,7 +51,7 @@ export function nearestLandingBeach(fix: Fix, beaches: readonly Candidate[]): Ne
 }
 
 // The Osa coast, shown when the visitor allowed the check and no listed beach is within 50 km.
-export const OSA_BEACH_IDS = ["dominical", "uvita"] as const;
+export const OSA_BEACH_IDS = ["dominical", PLAYA_HERMOSA_OSA_ID, "uvita"] as const;
 
 export type MapView = "world" | "area" | "osa";
 export type LocationOutcome = NearbyBeaches["kind"] | "denied" | "unavailable" | "timeout";

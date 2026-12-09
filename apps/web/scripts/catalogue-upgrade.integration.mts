@@ -3,6 +3,8 @@
 // beaches without duplicates, a spot takes drafts, retries and published clips but not check-ins, and running
 // the file or the migrator again changes nothing. It also records what the previous release's own beach query
 // returns once the rows exist, which is what reverting only the app shows (DEVELOPMENT.md, "Catalogue beaches").
+// Later migrations then run as the full set does: 20261216000000 turns on check-ins at Playa Hermosa - Osa
+// Peninsula only, and replaying the catalogue file afterwards leaves that alone.
 // Disposable PostgreSQL and local files, synthetic accounts and media only.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -16,6 +18,8 @@ import { startStack, type Stack } from "./lib/stack.mts";
 import { SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
 
 const MIGRATION = "20261215000000_catalogue_beaches.sql";
+const HERMOSA_MIGRATION = "20261216000000_playa_hermosa_osa_check_in.sql";
+const HERMOSA = "playa-hermosa-osa-peninsula-r14207463";
 const FIVE = ["dominical", "pavones", "santa-teresa", "tamarindo", "uvita"];
 const NOSARA = "playa-nosara-w411846810";
 const BURICA = "punta-burica-n7567875499";
@@ -87,8 +91,9 @@ const schemaState = () => rows(`
 
 test("the catalogue migration upgrades a database with captures and check-ins without changing them", { timeout: 120_000 }, async () => {
   mkdirSync(prefix);
-  const previous = readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name) && name !== MIGRATION).sort();
-  assert.ok(previous.every((name) => name < MIGRATION), "the catalogue migration is the newest");
+  const migrations = readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name)).sort();
+  const previous = migrations.filter((name) => name < MIGRATION);
+  assert.deepEqual(migrations.filter((name) => name > MIGRATION), [HERMOSA_MIGRATION], "only the Hermosa check-in migration follows");
   for (const file of previous) copyFileSync(join(migrationsDirectory, file), join(prefix, file));
   stack = await startStack({ authSchema: false, migrations: prefix });
   const s = stack;
@@ -154,16 +159,35 @@ test("the catalogue migration upgrades a database with captures and check-ins wi
   assert.equal(weekly.find(({ beach_id }) => beach_id === BURICA)?.media_id, spotClip);
   assert.equal(weekly.find(({ beach_id }) => beach_id === "pavones")?.media_id, pavones);
 
-  // Replay: the file again changes nothing, and the migrator has nothing left to apply.
+  // 20261216000000: Playa Hermosa - Osa Peninsula takes check-ins; nothing else changes, and the old check-ins stay.
+  const media = await rows("select id, beach_id, status from public.media order by id");
+  assert.equal((await guestClient.rpc("check_in_to_beach", { p_beach_id: HERMOSA, p_activity: "surfing" })).error?.code, "22023");
+  copyFileSync(join(migrationsDirectory, HERMOSA_MIGRATION), join(prefix, HERMOSA_MIGRATION));
+  assert.deepEqual(await migrate(s.postgres.adminUrl, { directory: prefix }), [HERMOSA_MIGRATION.slice(0, 14)]);
+  const upgraded = await rows("select id, name, check_in_enabled from public.beaches order by id");
+  assert.equal(upgraded.length, 59);
+  assert.deepEqual(upgraded.filter(({ check_in_enabled }) => check_in_enabled).map(({ id }) => id), [...FIVE, HERMOSA].sort());
+  assert.deepEqual(upgraded.map(({ id, name }) => ({ id, name })), all.map(({ id, name }) => ({ id, name })), "ids and names unchanged");
+  assert.deepEqual(await rows("select id, beach_id, status from public.media order by id"), media);
+  assert.deepEqual((await snapshot()).checkIns, before.checkIns);
+  assert.ifError((await ownerClient.rpc("check_in_to_beach", { p_beach_id: HERMOSA, p_activity: "filming", p_hours: 2 })).error);
+  const totals = (await anon.rpc("beach_activity")).data as { beach_id: string; surfing: number; filming: number }[];
+  assert.deepEqual(totals.map(({ beach_id }) => beach_id).sort(), [...FIVE, HERMOSA].sort());
+  assert.deepEqual(totals.filter(({ beach_id }) => beach_id === HERMOSA).map(({ surfing, filming }) => [surfing, filming]), [[0, 1]]);
+  assert.equal((await guestClient.rpc("check_in_to_beach", { p_beach_id: NOSARA, p_activity: "surfing" })).error?.code, "22023");
+
+  // Replay: either file again changes nothing, and the migrator has nothing left to apply.
   const state = await schemaState();
   const admin = new URL(s.postgres.adminUrl);
-  const replay = spawnSync("psql", ["--no-psqlrc", "--no-password", "--quiet", "--set=ON_ERROR_STOP=1", "--single-transaction", "--file", join(migrationsDirectory, MIGRATION)], {
-    encoding: "utf8",
-    env: { PATH: process.env.PATH, PGHOST: admin.hostname, PGPORT: admin.port, PGDATABASE: admin.pathname.slice(1),
-      PGUSER: decodeURIComponent(admin.username), PGPASSWORD: decodeURIComponent(admin.password) },
-  });
-  assert.equal(replay.status, 0, replay.stderr);
-  assert.deepEqual(await schemaState(), state);
+  for (const file of [MIGRATION, HERMOSA_MIGRATION]) {
+    const replay = spawnSync("psql", ["--no-psqlrc", "--no-password", "--quiet", "--set=ON_ERROR_STOP=1", "--single-transaction", "--file", join(migrationsDirectory, file)], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, PGHOST: admin.hostname, PGPORT: admin.port, PGDATABASE: admin.pathname.slice(1),
+        PGUSER: decodeURIComponent(admin.username), PGPASSWORD: decodeURIComponent(admin.password) },
+    });
+    assert.equal(replay.status, 0, replay.stderr);
+    assert.deepEqual(await schemaState(), state, file);
+  }
   assert.deepEqual(await migrate(s.postgres.adminUrl, { directory: prefix }), []);
   assert.deepEqual(await migrate(s.postgres.adminUrl), [], "the full migration set is applied, with unchanged checksums");
   assert.equal((await rows("select count(*)::int as n from public.media where beach_id = $1 and status = 'published'", [BURICA]))[0].n, 1);

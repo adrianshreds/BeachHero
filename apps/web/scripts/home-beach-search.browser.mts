@@ -10,9 +10,10 @@ import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { MAPS_URL, mapsState } from "./lib/fake-google-maps.mts";
 import { assertVisibleFocus, DESKTOP, discovery, listBeach, mapFrame, openDiscovery, PHONE, preview, stubLocation, type Locale } from "./lib/home-map-page.mts";
 
-const FEATURED = ["tamarindo", "santa-teresa", "dominical", "uvita", "pavones"];
-const ALL_IDS = [...FEATURED, ...SURF_SPOTS.map(({ id }) => id)];
-const HERMOSA = ["playa-hermosa-n390096365", "playa-hermosa-w25925238", "playa-hermosa-osa-peninsula-r14207463"];
+const FEATURED = ["tamarindo", "santa-teresa", "dominical", "playa-hermosa-osa-peninsula-r14207463", "uvita", "pavones"];
+// Playa Hermosa - Osa Peninsula is featured, so it is listed once, with the featured beaches.
+const ALL_IDS = [...FEATURED, ...SURF_SPOTS.map(({ id }) => id).filter((id) => !FEATURED.includes(id))];
+const HERMOSA = ["playa-hermosa-osa-peninsula-r14207463", "playa-hermosa-n390096365", "playa-hermosa-w25925238"];
 const OSA = SURF_SPOTS.find(({ id }) => id === "playa-hermosa-osa-peninsula-r14207463")!;
 const BURICA = SURF_SPOTS.at(-1)!;
 const PAVONES = { lat: 8.39513, lng: -83.13609 };

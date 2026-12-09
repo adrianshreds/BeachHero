@@ -11,6 +11,10 @@ import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { startPostgres } from "./lib/pg-fixture.mts";
 import { startStack, type Stack } from "./lib/stack.mts";
 
+const HERMOSA = "playa-hermosa-osa-peninsula-r14207463";
+/** The beaches that take check-ins once every migration has run. */
+const CHECK_IN_BEACHES = ["dominical", "pavones", HERMOSA, "santa-teresa", "tamarindo", "uvita"].sort();
+
 let stack: Stack;
 let sql: Stack["sql"];
 type Client = ReturnType<Stack["client"]["anon"]>;
@@ -75,7 +79,7 @@ after(async () => {
 
 test("HERO-5: guests read two totals per beach and nothing else", async () => {
   const all = await totals();
-  assert.deepEqual(Object.keys(all).sort(), ["dominical", "pavones", "santa-teresa", "tamarindo", "uvita"]);
+  assert.deepEqual(Object.keys(all).sort(), CHECK_IN_BEACHES);
   assert.deepEqual(Object.keys(all.pavones).sort(), ["beach_id", "filming", "lifetime_minutes", "surfing"]);
   assert.equal(sql(`select column_default from information_schema.columns where table_schema = 'beachhero_private'
     and table_name = 'check_in_settings' and column_name = 'lifetime';`, {}), "'02:00:00'::interval");
@@ -123,8 +127,9 @@ test("HERO-5: unknown beaches and activities are refused without changing a chec
   assert.ifError((await first.client.rpc("check_out_of_beach")).error);
 });
 
-test("HERO-5: catalogue beaches take clips but not check-ins, and add no totals", async () => {
-  // 20261215000000_catalogue_beaches.sql: the 54 spots are beaches; check-ins stay with the five.
+test("HERO-5: catalogue beaches take clips but not check-ins, except Playa Hermosa - Osa Peninsula", async () => {
+  // 20261215000000_catalogue_beaches.sql: the 54 spots are beaches; check-ins stay with the five, and
+  // 20261216000000_playa_hermosa_osa_check_in.sql adds Playa Hermosa - Osa Peninsula alone.
   assert.ifError((await checkIn(first.client, "uvita", "surfing")).error);
   for (const beach of ["playa-nosara-w411846810", "punta-burica-n7567875499"]) {
     assert.equal(sql("select count(*) from public.beaches where id = :'beach';", { beach }), "1");
@@ -132,8 +137,13 @@ test("HERO-5: catalogue beaches take clips but not check-ins, and add no totals"
     assert.equal((await checkInFor(first.client, beach, "filming", 2)).error?.code, "22023", `timed check-in at ${beach}`);
   }
   assert.equal((await mine(first.client)).beach_id, "uvita", "a refused spot leaves the check-in where it was");
-  assert.deepEqual(Object.keys(await totals()).sort(), ["dominical", "pavones", "santa-teresa", "tamarindo", "uvita"]);
+  assert.deepEqual(Object.keys(await totals()).sort(), CHECK_IN_BEACHES);
+  assert.ifError((await checkIn(first.client, HERMOSA, "filming")).error);
+  assert.equal((await mine(first.client)).beach_id, HERMOSA);
+  assert.deepEqual(await counts(HERMOSA), [0, 1]);
+  assert.deepEqual(await counts("uvita"), [0, 0], "moving to Playa Hermosa leaves Playa Chaman");
   assert.ifError((await first.client.rpc("check_out_of_beach")).error);
+  assert.deepEqual(await counts(HERMOSA), [0, 0]);
 });
 
 test("HERO-5: concurrent requests leave exactly one check-in", async () => {

@@ -33,7 +33,11 @@ const fixtures = () => ({ guest: fx.stack.db.anon(), sql: fx.sql });
 type Totals = { beach_id: string; surfing: number; filming: number; lifetime_minutes: number };
 const IDS: Record<string, string> = {
   Pavones: "pavones", Dominical: "dominical", "Playa Chaman": "uvita", "Santa Teresa": "santa-teresa", Tamarindo: "tamarindo",
+  "Playa Hermosa - Osa Peninsula": "playa-hermosa-osa-peninsula-r14207463",
 };
+// The check-in beaches north to south, as the list shows them: the pilot five and Playa Hermosa - Osa Peninsula
+// (20261216000000_playa_hermosa_osa_check_in.sql) between Dominical and Playa Chaman.
+const LIST = ["Tamarindo", "Santa Teresa", "Dominical", "Playa Hermosa - Osa Peninsula", "Playa Chaman", "Pavones"];
 
 async function totals() {
   const { data, error } = await fixtures().guest.rpc("beach_activity");
@@ -125,10 +129,10 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   assert.equal(await page.getByRole("button", { name: /Check in at|Use my location/ }).count(), 0);
 
   await pin(page, "Dominical").waitFor();
-  // Google gets only the public beach positions: the page fits the five beaches (and nothing else is
+  // Google gets only the public beach positions: the page fits the six beaches (and nothing else is
   // marked), restricts the map to the Pacific coast, styles the base map and uses no demo map id.
   const maps = await mapsState(page);
-  const ids = ["pavones", "dominical", "uvita", "santa-teresa", "tamarindo"];
+  const ids = Object.values(IDS);
   const lats = ids.map((id) => BEACH_PLACES[id].position.lat);
   const lngs = ids.map((id) => BEACH_PLACES[id].position.lng);
   assert.deepEqual(maps.fits.at(-1)?.bounds, { north: Math.max(...lats), south: Math.min(...lats), east: Math.max(...lngs), west: Math.min(...lngs) });
@@ -168,9 +172,9 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   await assertSelected(page, "Tamarindo", "tamarindo");
   assert.deepEqual((await mapsState(page)).pans.at(-1), BEACH_PLACES.tamarindo.position);
   // Beaches the map has moved away from have no button to focus or tap; the list still reaches every beach.
-  await page.waitForFunction(() => document.querySelectorAll('[aria-label="Map of beaches"] button').length < 5);
+  await page.waitForFunction((all) => document.querySelectorAll('[aria-label="Map of beaches"] button').length < all, LIST.length);
   assert.equal(await pin(page, "Tamarindo").count(), 1);
-  assert.equal(await beachList(page).getByRole("link").count(), 5);
+  assert.deepEqual(await beachList(page).getByRole("link").allTextContents().then((texts) => texts.map((text) => LIST.find((name) => text.startsWith(name)))), LIST);
   await listItem(page, "Playa Chaman").tap();
   await assertSelected(page, "Playa Chaman", "uvita");
   await pin(page, "Playa Chaman").waitFor();
@@ -214,13 +218,18 @@ test("HERO-5: the list and quick view keep working when Google fails or refuses 
   await listItem(refused, "Playa Chaman").tap();
   await selectedHeading(refused, "Playa Chaman").waitFor();
 
-  // A catalogue beach takes clips but not check-ins: the check-in map keeps its five and opens on the default.
+  // A catalogue beach takes clips but not check-ins: the check-in map keeps its six and opens on the default.
   const spot = await newMobilePage(browser, VIEWPORT);
   await fakeGoogle(spot);
   await spot.goto(`${app}/map?beach=playa-nosara-w411846810`);
   await selectedHeading(spot, "Pavones").waitFor();
-  assert.equal(await beachList(spot).getByRole("link").count(), 5);
+  assert.equal(await beachList(spot).getByRole("link").count(), LIST.length);
   assert.equal(await spot.getByText("Nosara", { exact: true }).count(), 0);
+  // Playa Hermosa - Osa Peninsula keeps its catalogue id, so its existing link opens it on the check-in map.
+  const hermosa = await newMobilePage(browser, VIEWPORT);
+  await fakeGoogle(hermosa);
+  await hermosa.goto(`${app}/map?beach=playa-hermosa-osa-peninsula-r14207463`);
+  await selectedHeading(hermosa, "Playa Hermosa - Osa Peninsula").waitFor();
 });
 
 // Synthetic accounts and published photos on one beach, removed after the test.
@@ -784,8 +793,8 @@ test("HERO-5: /map opened in a background tab still draws its beaches when the v
   assert.equal(await page.getByText(FALLBACK, { exact: true }).count(), 0, "a hidden tab is not a failed map");
   assert.equal(await page.getByRole("region", { name: "Map of beaches" }).getByRole("button").count(), 0);
   await showTab(page);
-  await page.waitForFunction(() => document.querySelectorAll('[aria-label="Map of beaches"] button').length === 5, undefined, { timeout: 8_000 })
-    .catch(() => { throw new Error("the five beaches appear once the tab is shown"); });
+  await page.waitForFunction((all) => document.querySelectorAll('[aria-label="Map of beaches"] button').length === all, LIST.length, { timeout: 8_000 })
+    .catch(() => { throw new Error("the six beaches appear once the tab is shown"); });
   assert.equal(await page.getByText(FALLBACK, { exact: true }).count(), 0);
 });
 

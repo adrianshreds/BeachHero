@@ -151,11 +151,14 @@ test("similar names stay separate places, and each pin is where the sources put 
 });
 
 test("no clip beach is repeated as a spot: each is linked once, and no spot with its name is near its pin", () => {
-  const linked = catalogue.linked_beaches.map(({ beach }: { beach: string }) => beach);
-  assert.deepEqual([...linked].sort(), [...LANDING_BEACH_IDS].sort());
+  const linked: string[] = catalogue.linked_beaches.map(({ beach }: { beach: string }) => beach);
+  // The featured beaches are the five linked ones plus Playa Hermosa - Osa Peninsula, which is the catalogue spot itself.
+  const featuredSpots = LANDING_BEACH_IDS.filter((id) => SURF_SPOTS.some((spot) => spot.id === id));
+  assert.deepEqual(featuredSpots, ["playa-hermosa-osa-peninsula-r14207463"]);
+  assert.deepEqual([...linked].sort(), LANDING_BEACH_IDS.filter((id) => !featuredSpots.includes(id)).sort());
   const uvita = catalogue.linked_beaches.find(({ beach }: { beach: string }) => beach === "uvita");
   assert.ok(uvita.aliases.includes("Playa Uvita") && uvita.aliases.includes("Playa Chamán"), "Playa Chaman keeps its older and park names as aliases");
-  for (const id of LANDING_BEACH_IDS) {
+  for (const id of linked) {
     const names = new Set([fold(id.replace("-", " ")), ...catalogue.linked_beaches.find(({ beach }: { beach: string }) => beach === id).aliases.map(fold)]);
     for (const spot of SURF_SPOTS) {
       assert.ok(!(names.has(fold(spot.name)) && metres(spot.position, BEACH_PLACES[id].position) < 5_000), `${spot.id} repeats ${id}`);

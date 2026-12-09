@@ -50,8 +50,9 @@ test("home map: every listed beach within 50 km, nearest first, only public IDs"
     assert.equal(result.kind === "match" && result.beachIds[0], id);
   }
   const { lat, lng } = BEACH_PLACES.dominical.position;
-  assert.deepEqual(nearby(lat, lng), { kind: "match", beachIds: ["dominical", "uvita"] });
-  assert.deepEqual(nearby(9.2512, -83.8643, 25), { kind: "match", beachIds: ["dominical", "uvita"] });
+  const osa = ["dominical", "playa-hermosa-osa-peninsula-r14207463", "uvita"];
+  assert.deepEqual(nearby(lat, lng), { kind: "match", beachIds: osa });
+  assert.deepEqual(nearby(9.2512, -83.8643, 25), { kind: "match", beachIds: osa });
   assert.deepEqual(nearby(10.3, -85.84), { kind: "match", beachIds: ["tamarindo"] });
   // The result holds the IDs and nothing else: not the reading, not a distance.
   const serialized = JSON.stringify(nearby(9.251234567, -83.864321987, 25));
@@ -121,7 +122,7 @@ test("home map: which view a location result opens", () => {
   assert.equal(locationView("match"), "area");
   assert.equal(locationView("none"), "osa");
   for (const outcome of ["imprecise", "denied", "unavailable", "timeout"] as const) assert.equal(locationView(outcome), "world");
-  assert.deepEqual([...OSA_BEACH_IDS], ["dominical", "uvita"]);
+  assert.deepEqual([...OSA_BEACH_IDS], ["dominical", "playa-hermosa-osa-peninsula-r14207463", "uvita"]);
 });
 
 test("Playa Chaman (id uvita) is pinned on the Colonia/Chamán surf shore, not in Uvita village", () => {

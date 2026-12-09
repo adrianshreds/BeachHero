@@ -8,6 +8,7 @@ import { loginPath } from "@/lib/auth-links";
 import { BEACH_PLACES, isCheckInBeach } from "@/lib/beach-geography";
 import { listBeaches } from "@/lib/beaches";
 import { mapsKey } from "@/lib/maps/key";
+import { LANDING_BEACH_IDS } from "@/lib/landing-beach";
 import { isBeachId } from "@/lib/media/rules";
 import { BeachMap, type MapPin } from "./beach-map";
 import { BeachSuggestion } from "./beach-suggestion";
@@ -19,6 +20,12 @@ import styles from "./map.module.css";
 export async function generateMetadata(): Promise<Metadata> {
   return { title: translations(await getLocale())("mapTitle") };
 }
+
+// A placed beach missing from the coast order (none today) goes last, in the alphabetical order it came in.
+const coastOrder = (id: string) => {
+  const index = (LANDING_BEACH_IDS as readonly string[]).indexOf(id);
+  return index < 0 ? LANDING_BEACH_IDS.length : index;
+};
 
 type Props = { searchParams: Promise<{ beach?: string | string[] }> };
 // lifetime_minutes is the legacy default for the old two-argument check-in; durations are now chosen per check-in.
@@ -36,8 +43,11 @@ export default async function MapPage({ searchParams }: Props) {
   const params = await searchParams;
   const { db, user } = await getViewer();
   const [listed, activity] = await Promise.all([listBeaches(db), db.rpc("beach_activity")]);
-  // Check-ins stay at the five pilot beaches; the catalogue beaches take captures only (see isCheckInBeach).
-  const beaches = listed.filter(({ id }) => isCheckInBeach(id));
+  // Check-ins stay at the six placed beaches; the catalogue beaches take captures only (see isCheckInBeach). They
+  // are listed north to south, as on the home map, so Playa Hermosa - Osa Peninsula sits between Dominical and
+  // Playa Chaman.
+  const beaches = listed.filter(({ id }) => isCheckInBeach(id))
+    .sort((a, b) => coastOrder(a.id) - coastOrder(b.id));
   const beach = (isBeachId(params.beach) ? beaches.find((b) => b.id === params.beach) : undefined)
     ?? beaches.find((b) => b.id === "pavones") ?? beaches[0];
   const returnTo = beach ? `/map?beach=${beach.id}` : "/map";
