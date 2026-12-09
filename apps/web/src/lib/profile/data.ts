@@ -2,6 +2,9 @@ import type { Db } from "@/lib/db/types";
 import { isUuid } from "@/lib/media/rules";
 import type { parseActivityCursor } from "./activity";
 import { parseUsername } from "./rules";
+import { avatarPath, ownAvatarPath } from "./own-avatar.ts";
+
+export { avatarPath, ownAvatarPath };
 
 export type ProfileCredit = { username: string; avatar_version: string | null };
 export type OwnProfile = {
@@ -52,12 +55,19 @@ export function profilePath(username: string, capture?: string) {
   return capture ? `${path}?${new URLSearchParams({ capture })}` : path;
 }
 
-export function avatarPath(username: string, version: string) {
-  return `/api/profile/avatar/${username}?v=${version}`;
-}
 
 export async function ownProfile(client: Db) {
   return client.rpc("own_public_profile").maybeSingle<OwnProfile>();
+}
+
+/** The viewer's own photo path for the header; null for no photo, a hidden profile or any failure. */
+export async function viewerAvatarPath(client: Db) {
+  try {
+    const { data, error } = await ownProfile(client);
+    return error ? null : ownAvatarPath(data);
+  } catch {
+    return null;
+  }
 }
 
 export async function publicProfile(

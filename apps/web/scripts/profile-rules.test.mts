@@ -7,6 +7,7 @@ import { instagramProfileUrl, parseInstagramHandle } from "../src/lib/profile/in
 import { countBioCharacters, MAX_AVATAR_INPUT_BYTES, parseUsername, validateBio } from "../src/lib/profile/rules.ts";
 import sharp from "sharp";
 import { readProfileBody } from "../src/lib/profile/body.ts";
+import { ownAvatarPath } from "../src/lib/profile/own-avatar.ts";
 
 test("usernames opt in with explicit ASCII text and bios count Unicode characters", () => {
   assert.deepEqual(parseUsername("  New_Surfer  "), { username: "new_surfer" });
@@ -86,5 +87,21 @@ test("no refused-name term ships in application source, so none can reach a brow
   for (const file of files) {
     const text = readFileSync(file, "utf8").toLowerCase();
     for (const term of terms) assert.ok(!new RegExp(`\\b${term}\\b`).test(text), `${term} appears in ${file}`);
+  }
+});
+
+test("the Account button shows the viewer's own public photo, or the person icon", () => {
+  const version = "0b9f7c1e-4a0d-4c47-9d0a-5e7b8f9a1c2d";
+  assert.equal(ownAvatarPath({ username: "wave_rider", avatar_version: version, hidden: false }),
+    `/api/profile/avatar/wave_rider?v=${version}`);
+  // No profile, no username yet, no photo, a hidden profile, or anything malformed: the icon.
+  for (const profile of [null, undefined,
+    { username: null, avatar_version: version, hidden: false },
+    { username: "wave_rider", avatar_version: null, hidden: false },
+    { username: "wave_rider", avatar_version: version, hidden: true },
+    { username: "Wave_Rider", avatar_version: version, hidden: false },
+    { username: "../wave", avatar_version: version, hidden: false },
+    { username: "wave_rider", avatar_version: "1&x=2", hidden: false }]) {
+    assert.equal(ownAvatarPath(profile), null, JSON.stringify(profile));
   }
 });

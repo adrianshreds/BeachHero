@@ -141,6 +141,9 @@ main { isolation: isolate; }
   background: var(--coastal-seafoam);
 }
 .site-avatar .site-icon { width: 18px; height: 18px; stroke-width: 1.8; }
+/* The viewer's own photo fills the same circle; the ink ring stays, so a pale photo keeps its edge. */
+.site-avatar[data-photo] { overflow: hidden; }
+.site-avatar img { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 .site-account .site-account-chevron { width: 14px; height: 14px; }
 .site-account[aria-expanded="true"] .site-account-chevron { transform: rotate(180deg); }
 
