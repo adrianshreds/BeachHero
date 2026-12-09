@@ -203,7 +203,7 @@ test("HERO-24: a signed-out clip page offers one Back to results, above the play
   const browser = await launchTestBrowser(t);
   const owner = await fx.account("hero-24");
   t.after(() => fx.cleanup(owner));
-  const beach = { name: "Playa Dominical", id: "dominical" };
+  const beach = { name: "Dominical", id: "dominical" };
   const date = "2000-03-02";
   const clip = await fx.published(owner, { kind: "clip", beach: beach.id, capturedOn: date, caption: `Synthetic HERO-24 clip ${randomUUID()}` });
   const results = `/gallery?beach=${beach.id}&date=${date}`;

@@ -29,7 +29,7 @@ test("overlapping boundaries are left to the person", () => {
   assert.deepEqual(detectBeach({ latitude: 9.00205, longitude: -83.999, accuracy: 10 }, two), { kind: "overlap" });
 });
 
-test("pilot geography: each outlined beach is detectable, apart from the others, and Playa Chamon (id uvita) is manual", () => {
+test("pilot geography: each outlined beach is detectable, apart from the others, and Playa Chaman (id uvita) is manual", () => {
   const outlined = Object.entries(BEACH_PLACES).filter(([, place]) => place.outline);
   assert.deepEqual(outlined.map(([id]) => id).sort(), ["dominical", "pavones", "santa-teresa", "tamarindo"]);
   for (const [id, { position, outline }] of outlined) {

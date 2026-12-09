@@ -88,6 +88,7 @@
   border-radius: 50%;
   pointer-events: auto;
   cursor: pointer;
+  scroll-margin-block: 14px;
 }
 
 .marker > span {

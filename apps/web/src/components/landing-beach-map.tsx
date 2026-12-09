@@ -8,9 +8,9 @@ import { formatList, messageParts, plural, type MessageKey } from "@/lib/i18n/me
 import { nearbyLandingBeaches, OSA_BEACH_IDS, type LocationOutcome } from "@/lib/landing-beach";
 import type { LandingBeach } from "@/lib/landing";
 import { clusterPins } from "@/lib/maps/cluster-pins";
-import { isUsable, layoutLabels } from "@/lib/maps/place-pins";
+import { isUsable, layoutLabels, markerDotBox, pinLabel } from "@/lib/maps/place-pins";
 import { ATTRIBUTION_BAND, zoomBox } from "@/lib/maps/preview-inset";
-import { clusterSpots, SPOT_ZOOM, SURF_SPOT_CATALOGUE_URL, SURF_SPOTS } from "@/lib/maps/surf-spots";
+import { clusterSpots, SPOT_ZOOM, SURF_SPOT_CATALOGUE_URL, SURF_SPOTS, type SpotPrecision, type SurfSpot } from "@/lib/maps/surf-spots";
 import { useSurfMap, type MapArea, type Point } from "@/lib/maps/use-surf-map";
 import styles from "./landing-beach-map.module.css";
 
@@ -34,9 +34,18 @@ const locationMessages: Record<Exclude<LocationOutcome, "match" | "none">, Messa
   timeout: "landingLocationTimeout",
 };
 
+const precisionMessages: Record<SpotPrecision, MessageKey> = {
+  feature: "spotPrecisionFeature",
+  beach: "spotPrecisionBeach",
+  approximate: "spotPrecisionApproximate",
+};
+
 export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const t = useTranslations();
   const locale = useLocale();
+  // A spot across the border (Punta Burica) names its country; the rest are in Costa Rica.
+  const spotPlace = ({ area, province, country }: SurfSpot) =>
+    country === "PA" ? t("spotInPanama", { area, province }) : `${area}, ${province}`;
   const map = useSurfMap({ apiKey: beaches.length > 0 ? apiKey : null, pins: beaches, inset: MAP_INSET, world: true, spots: SURF_SPOTS });
   const unavailable = map.status === "off" || map.status === "failed";
   const [view, setView] = useState<View>("map");
@@ -179,7 +188,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     opener.current = origin;
     focusPreview.current = true;
     setPreview({ id, isSpot });
-    if (recenter) setCamera({ position: recenter, zoom: Math.max(map.zoom ?? 0, isSpot ? 12 : NAME_ZOOM) });
+    // A spot opens at the map's closest zoom: the closest catalogue spots (the two Playa Hermosa breaks,
+    // 1.6 km apart) would still merge into one marker at 12.
+    if (recenter) setCamera({ position: recenter, zoom: Math.max(map.zoom ?? 0, isSpot ? MAX_ZOOM : NAME_ZOOM) });
   }
 
   function closePreview() {
@@ -240,7 +251,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const spotPoints = map.zoom !== null && map.zoom >= SPOT_ZOOM
     ? pointsInView(map.spotPositions).filter((point) => featuredMarkers.every((marker) =>
       Math.hypot(point.x - marker.x, point.y - marker.y) >= 56)) : [];
-  const secondary = clusterSpots(spotPoints, 56);
+  // At the closest zoom a count can no longer split, so only spots whose 44 px tap targets would overlap
+  // merge there (Punta Barigona and Mal Pais, about 1 km apart, stay two markers).
+  const secondary = clusterSpots(spotPoints, (map.zoom ?? 0) >= MAX_ZOOM ? 44 : 56);
   const clusters = [...featured.clusters, ...secondary.filter((marker) => marker.kind === "cluster")];
   const primary = new Map(beaches.map((item) => [String(item.id), item]));
   const otherSpots = new Map(SURF_SPOTS.map((item) => [item.id, item]));
@@ -249,10 +262,16 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     const item = primary.get(point.id) ?? otherSpots.get(point.id);
     return item && (primary.has(point.id) || preview?.id === point.id) ? [{ ...point, name: item.name }] : [];
   });
-  const named = map.zoom !== null && map.zoom >= NAME_ZOOM
-    ? layoutLabels(labelCandidates, { ...map.size, blocked: [...blocked, ...clusters.map(({ x, y }) => ({
-      left: x - MARKER_MARGIN, right: x + MARKER_MARGIN, top: y - MARKER_MARGIN, bottom: y + MARKER_MARGIN,
-    }))], margin: 8, center: true }, "left") : null;
+  // QA of 539eed9: a label must not cover a neighbouring marker, or a tap on that marker opens the label's
+  // beach instead. Every unlabelled single marker's dot is room no label may take. When the chosen spot's
+  // label cannot fit clear of its neighbours, it stays a (selected) marker and the beach labels still show.
+  const labelArea = (candidates: typeof labelCandidates) => ({ ...map.size, blocked: [...blocked,
+    ...clusters.map(({ x, y }) => ({ left: x - MARKER_MARGIN, right: x + MARKER_MARGIN, top: y - MARKER_MARGIN, bottom: y + MARKER_MARGIN })),
+    ...singlePoints.filter(({ id }) => !candidates.some((candidate) => candidate.id === id)).map(markerDotBox)], margin: 8, center: true });
+  const layoutNames = (candidates: typeof labelCandidates) => layoutLabels(candidates, labelArea(candidates), "left");
+  const fullNames = map.zoom !== null && map.zoom >= NAME_ZOOM ? layoutNames(labelCandidates) : null;
+  const named = fullNames && !fullNames.clean && preview?.isSpot && labelCandidates.some(({ id }) => id === preview.id)
+    ? layoutNames(labelCandidates.filter(({ id }) => id !== preview.id)) : fullNames;
 
   const credit = <a key="source" href={OSM_CREDIT}>{t("mapCreditLink")}</a>;
   const reset = () => {
@@ -333,7 +352,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
             const select = (origin: HTMLButtonElement) => choose(id, isSpot, origin);
             return placement ? <PinSlot key={id} point={{ x, y }} placement={placement} selected={selected}>
               <button className={pinClass} type="button" aria-label={label} data-beach={id} aria-pressed={selected}
-                aria-controls="landing-beach-preview" onClick={(event) => select(event.currentTarget)}>{item.name}</button>
+                aria-controls="landing-beach-preview" onClick={(event) => select(event.currentTarget)}>{pinLabel(item.name)}</button>
             </PinSlot> : <button key={id} className={styles.marker} type="button" style={{ left: x, top: y }}
               aria-label={label} data-beach={id} data-spot={isSpot || undefined} aria-pressed={selected}
               aria-controls="landing-beach-preview" onClick={(event) => select(event.currentTarget)}><span /></button>;
@@ -372,9 +391,14 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
               </div>
             </>}
             {spot && <>
-              <p>{spot.area}, {spot.province}</p>
+              <p>{spotPlace(spot)}</p>
               <p>{t("spotNoClips")}</p>
+              <p data-precision={spot.precision}>{t(precisionMessages[spot.precision])}</p>
               <p className={styles.source}>{messageParts(t("spotSource"), { source: credit })}</p>
+              {spot.geonames && <p className={styles.source}>{messageParts(t("spotGeoNames"), {
+                source: <a key="geonames" href={spot.geonames}>GeoNames</a>,
+                licence: <a key="licence" href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>,
+              })}</p>}
             </>}
           </div>
           {group.length > 0 && <div className={styles.group}>
@@ -417,7 +441,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                 <button type="button" data-spot={item.id}
                   aria-pressed={preview?.id === item.id} aria-controls="landing-beach-preview"
                   onClick={(event) => choose(item.id, true, event.currentTarget, item.position)}>
-                  <strong>{item.name}</strong><span>{item.area}, {item.province}</span>
+                  <strong>{item.name}</strong><span>{spotPlace(item)}</span>
                 </button>
               </li>)}
             </ul>

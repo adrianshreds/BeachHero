@@ -40,7 +40,8 @@ export const BEACH_PLACES: Record<string, BeachPlace> = {
       [10.30503, -85.8399], [10.30156, -85.84131], [10.29754, -85.84417], [10.2951, -85.84793], [10.29452, -85.85074]],
   },
   uvita: {
-    // Shown as Playa Chamon; the id stays "uvita" for links, captures and check-ins. The pin is the surf beach
+    // Shown as Playa Chaman, the name on the list Adrian supplied; the id stays "uvita" for links, captures and
+    // check-ins. The pin is the surf beach
     // south of Uvita, not the village: SINAC's Parque Nacional Marino Ballena map (2015) names this beach
     // "Playa Colonia o Chamán" and puts its surf symbol on the shore just west of the Colonia sector entrance
     // (OSM node 10542035746). The point is the OSM coastline there, about 250 m west of that entrance. It is a

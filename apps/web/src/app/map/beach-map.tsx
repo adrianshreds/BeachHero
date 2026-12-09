@@ -1,6 +1,7 @@
 "use client";
 
 import { useTranslations } from "@/lib/i18n/client";
+import { pinLabel } from "@/lib/maps/place-pins";
 import { useSurfMap } from "@/lib/maps/use-surf-map";
 import { PinSlot, layoutPins, SurfMapFrame, pinClass, useRescueFocus } from "@/components/surf-map";
 import { useRouter } from "next/navigation";
@@ -43,7 +44,8 @@ export function BeachMap({ apiKey, pins, selected }: { apiKey: string | null; pi
         {pins.map((pin) => (
           <PinSlot key={pin.id} point={map.positions[pin.id]} placement={placements[pin.id]} selected={pin.id === selected}>
             <button type="button" className={pinClass} data-selected={String(pin.id === selected)}
-              aria-pressed={pin.id === selected} onClick={() => router.replace(`/map?beach=${pin.id}`, { scroll: false })}>{pin.name}</button>
+              aria-label={pinLabel(pin.name) === pin.name ? undefined : pin.name}
+              aria-pressed={pin.id === selected} onClick={() => router.replace(`/map?beach=${pin.id}`, { scroll: false })}>{pinLabel(pin.name)}</button>
           </PinSlot>
         ))}
       </SurfMapFrame>

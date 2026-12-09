@@ -9,6 +9,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { after, before, test, type TestContext } from "node:test";
 import type { Browser, Page } from "playwright";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
+import { pinLabel } from "../src/lib/maps/place-pins.ts";
 import { mailLink, redeem, requestLink } from "./lib/browser-email-auth.mts";
 import { fixtureMailboxes } from "./lib/fixture-mailboxes.mts";
 import { HERO_6_INCLUDED, requireHighlightRows } from "./lib/shaka-expectation.mts";
@@ -17,7 +18,7 @@ import { backgroundTab, fakeGoogle, mapsState, MAPS_URL, showTab } from "./lib/f
 import { startBrowserStack, type Account, type BrowserStack } from "./lib/browser-stack.mts";
 
 const VIEWPORT = { width: 390, height: 844 };
-const BEACHES = ["Pavones", "Playa Dominical", "Playa Chamon", "Santa Teresa", "Tamarindo"];
+const BEACHES = ["Pavones", "Dominical", "Playa Chaman", "Santa Teresa", "Tamarindo"];
 const FALLBACK = "The map is not available right now. Choose a beach from the list; everything else still works.";
 const MAPS = MAPS_URL;
 
@@ -31,7 +32,7 @@ const fixtures = () => ({ guest: fx.stack.db.anon(), sql: fx.sql });
 
 type Totals = { beach_id: string; surfing: number; filming: number; lifetime_minutes: number };
 const IDS: Record<string, string> = {
-  Pavones: "pavones", "Playa Dominical": "dominical", "Playa Chamon": "uvita", "Santa Teresa": "santa-teresa", Tamarindo: "tamarindo",
+  Pavones: "pavones", Dominical: "dominical", "Playa Chaman": "uvita", "Santa Teresa": "santa-teresa", Tamarindo: "tamarindo",
 };
 
 async function totals() {
@@ -61,7 +62,7 @@ async function signedInPage(browser: Browser, init?: () => void) {
     await requestLink(first, email);
     await redeem(first, (await mailLink(fx.inbox, app, email)).link, "/map?beach=dominical");
     await first.waitForURL((url) => url.pathname === "/map");
-    await selectedHeading(first, "Playa Dominical").waitFor();
+    await selectedHeading(first, "Dominical").waitFor();
     const accountId = accountFor(email);
     assert.ok(accountId);
     session = { accountId, state: await first.context().storageState() };
@@ -83,7 +84,7 @@ async function signedInPage(browser: Browser, init?: () => void) {
 }
 
 const beachList = (page: Page) => page.getByRole("navigation", { name: "Beaches", exact: true });
-const listItem = (page: Page, name: string) => beachList(page).getByRole("link", { name: new RegExp(`^${name}`) });
+const listItem = (page: Page, name: string) => beachList(page).getByRole("link", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) });
 const pin = (page: Page, name: string) =>
   page.getByRole("region", { name: "Map of beaches" }).getByRole("button", { name, exact: true });
 const selectedHeading = (page: Page, name: string) => page.getByRole("heading", { level: 2, name, exact: true });
@@ -96,7 +97,7 @@ async function assertSelected(page: Page, name: string, id: string) {
   await page.waitForFunction((label) => {
     const chosen = [...document.querySelectorAll('[data-selected="true"]')];
     return chosen.length === 1 && chosen[0].textContent === label;
-  }, name);
+  }, pinLabel(name));
 }
 
 test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone and desktop", { timeout: 60_000 }, async (t) => {
@@ -123,7 +124,7 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   await page.getByRole("link", { name: "Sign in to check in", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: /Check in at|Use my location/ }).count(), 0);
 
-  await pin(page, "Playa Dominical").waitFor();
+  await pin(page, "Dominical").waitFor();
   // Google gets only the public beach positions: the page fits the five beaches (and nothing else is
   // marked), restricts the map to the Pacific coast, styles the base map and uses no demo map id.
   const maps = await mapsState(page);
@@ -144,7 +145,7 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   assert.equal(requests[0].searchParams.get("key"), "synthetic-maps-test-key");
   assert.equal(requests[0].searchParams.get("loading"), "async");
   // The two beaches that nearly coincide keep labels with separate touch targets, and every label stays on the map.
-  const [dominicalBox, uvitaBox] = await Promise.all([pin(page, "Playa Dominical").boundingBox(), pin(page, "Playa Chamon").boundingBox()]);
+  const [dominicalBox, uvitaBox] = await Promise.all([pin(page, "Dominical").boundingBox(), pin(page, "Playa Chaman").boundingBox()]);
   assert.ok(dominicalBox && uvitaBox);
   assert.ok(dominicalBox.y + dominicalBox.height + 8 <= uvitaBox.y || uvitaBox.y + uvitaBox.height + 8 <= dominicalBox.y
     || dominicalBox.x + dominicalBox.width + 8 <= uvitaBox.x || uvitaBox.x + uvitaBox.width + 8 <= dominicalBox.x,
@@ -156,12 +157,12 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
     assert.ok(box && box.x >= frame.x && box.x + box.width <= frame.x + frame.width && box.y >= frame.y && box.y + box.height <= frame.y + frame.height, "every beach label is fully on the map");
   }
 
-  await pin(page, "Playa Dominical").focus();
+  await pin(page, "Dominical").focus();
   await page.keyboard.press("Enter");
-  await assertSelected(page, "Playa Dominical", "dominical");
+  await assertSelected(page, "Dominical", "dominical");
   // The map moved to Dominical, so its neighbour is still in view and can be tapped.
-  await pin(page, "Playa Chamon").tap();
-  await assertSelected(page, "Playa Chamon", "uvita");
+  await pin(page, "Playa Chaman").tap();
+  await assertSelected(page, "Playa Chaman", "uvita");
   await listItem(page, "Tamarindo").focus();
   await page.keyboard.press("Enter");
   await assertSelected(page, "Tamarindo", "tamarindo");
@@ -170,9 +171,9 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   await page.waitForFunction(() => document.querySelectorAll('[aria-label="Map of beaches"] button').length < 5);
   assert.equal(await pin(page, "Tamarindo").count(), 1);
   assert.equal(await beachList(page).getByRole("link").count(), 5);
-  await listItem(page, "Playa Chamon").tap();
-  await assertSelected(page, "Playa Chamon", "uvita");
-  await pin(page, "Playa Chamon").waitFor();
+  await listItem(page, "Playa Chaman").tap();
+  await assertSelected(page, "Playa Chaman", "uvita");
+  await pin(page, "Playa Chaman").waitFor();
 
   // Until HERO-6 is in the tree the page must say it could not load, never
   // claim there are no Shakas. Once it is, the guest query has to work.
@@ -210,8 +211,8 @@ test("HERO-5: the list and quick view keep working when Google fails or refuses 
   await selectedHeading(refused, "Pavones").waitFor();
   await refused.evaluate(() => window.gm_authFailure?.());
   await refused.getByText(FALLBACK, { exact: true }).waitFor();
-  await listItem(refused, "Playa Chamon").tap();
-  await selectedHeading(refused, "Playa Chamon").waitFor();
+  await listItem(refused, "Playa Chaman").tap();
+  await selectedHeading(refused, "Playa Chaman").waitFor();
 });
 
 // Synthetic accounts and published photos on one beach, removed after the test.
@@ -340,7 +341,7 @@ test("HERO-5: sign in, confirm, change, move and leave; location only suggests",
   page.on("request", (request) => sent.push(`${request.url()} ${request.postData() ?? ""}`));
   const before = await totals();
   await page.goto(`${app}/map?beach=dominical`);
-  await selectedHeading(page, "Playa Dominical").waitFor();
+  await selectedHeading(page, "Dominical").waitFor();
 
   const region = page.getByRole("region", { name: "Your session" });
   const status = region.getByRole("status");
@@ -404,9 +405,9 @@ test("HERO-5: sign in, confirm, change, move and leave; location only suggests",
   assert.equal(await page.getByRole("radio", { name: "Behind a camera", exact: true }).isChecked(), true);
 
   await context.clearPermissions();
-  await listItem(page, "Playa Chamon").tap();
-  await page.getByRole("button", { name: "Move to Playa Chamon", exact: true }).tap();
-  await status.filter({ hasText: "You are counted at Playa Chamon" }).waitFor();
+  await listItem(page, "Playa Chaman").tap();
+  await page.getByRole("button", { name: "Move to Playa Chaman", exact: true }).tap();
+  await status.filter({ hasText: "You are counted at Playa Chaman" }).waitFor();
   assert.equal(rows(), "uvita:filming");
   assert.ok((await listItem(page, "Tamarindo").textContent())?.includes(summary(before.tamarindo)));
 
@@ -421,8 +422,8 @@ test("HERO-5: sign in, confirm, change, move and leave; location only suggests",
   await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
   assert.equal(await tile("Behind a camera").textContent(), String((await totals()).uvita.filming));
 
-  await page.getByRole("button", { name: "Check in at Playa Chamon", exact: true }).tap();
-  await status.filter({ hasText: "You are counted at Playa Chamon as surfing" }).waitFor();
+  await page.getByRole("button", { name: "Check in at Playa Chaman", exact: true }).tap();
+  await status.filter({ hasText: "You are counted at Playa Chaman as surfing" }).waitFor();
   await page.getByRole("button", { name: "Check out", exact: true }).tap();
   await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Check out", exact: true }).count(), 0);
@@ -506,7 +507,7 @@ test("HERO-5: late permission and location answers never override the person", {
   const beach = () => new URL(page.url()).searchParams.get("beach");
   const open = async () => {
     await page.goto(`${app}/map?beach=dominical`);
-    await pin(page, "Playa Chamon").waitFor();
+    await pin(page, "Playa Chaman").waitFor();
     await geo.asked();
   };
   const dropped = async () => {
@@ -522,7 +523,7 @@ test("HERO-5: late permission and location answers never override the person", {
   await geo.answer();
   await show.waitFor();
   assert.equal(beach(), "dominical");
-  await selectedHeading(page, "Playa Dominical").waitFor();
+  await selectedHeading(page, "Dominical").waitFor();
   assert.deepEqual(await geo.pans(), []);
 
   // So does a deliberate choice from the list, or a pin, made while waiting.
@@ -534,8 +535,8 @@ test("HERO-5: late permission and location answers never override the person", {
   assert.equal(beach(), "pavones");
 
   await locate.tap();
-  await pin(page, "Playa Chamon").tap();
-  await assertSelected(page, "Playa Chamon", "uvita");
+  await pin(page, "Playa Chaman").tap();
+  await assertSelected(page, "Playa Chaman", "uvita");
   await geo.answer();
   await dropped();
   assert.equal(beach(), "uvita");
@@ -742,7 +743,7 @@ test("HERO-7: a language switch preserves the live map, location lookup and chec
     return route.continue();
   });
   const outgoing = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/map");
-  await page.getByRole("button", { name: /^(Check in at|Move to|Update or renew at) Playa Dominical$/ }).click();
+  await page.getByRole("button", { name: /^(Check in at|Move to|Update or renew at) Dominical$/ }).click();
   try {
     await outgoing;
     await page.getByRole("button", { name: "Saving…" }).waitFor();
@@ -750,7 +751,7 @@ test("HERO-7: a language switch preserves the live map, location lookup and chec
   } finally {
     hold.resolve();
   }
-  await page.getByRole("status").filter({ hasText: /Su presencia en Playa Dominical está registrada como «con cámara»/ }).waitFor();
+  await page.getByRole("status").filter({ hasText: /Su presencia en Dominical está registrada como «con cámara»/ }).waitFor();
   assert.equal(actionRequests, 2, "one check-in and one locale update");
   assert.equal(rows(), "dominical:filming");
   assert.equal(await geo.lookups(), 1);
@@ -770,7 +771,7 @@ test("HERO-5: /map opened in a background tab still draws its beaches when the v
   await backgroundTab(page);
   await fakeGoogle(page);
   await page.goto(`${app}/map?beach=dominical`, { waitUntil: "domcontentloaded" });
-  await selectedHeading(page, "Playa Dominical").waitFor();
+  await selectedHeading(page, "Dominical").waitFor();
   await page.waitForTimeout(12_000);
   assert.equal(await page.getByText(FALLBACK, { exact: true }).count(), 0, "a hidden tab is not a failed map");
   assert.equal(await page.getByRole("region", { name: "Map of beaches" }).getByRole("button").count(), 0);
@@ -942,8 +943,8 @@ test("HERO-5 timers: a fast device clock neither ends the countdown early nor ke
   await page.goto(`${app}/map?beach=uvita`);
   const skew = await page.evaluate(() => Date.now() - (performance.timeOrigin + performance.now()));
   assert.ok(skew > 5 * 60_000, `the device clock is fast by ${skew} ms`);
-  await region.getByRole("button", { name: "Check in at Playa Chamon", exact: true }).tap();
-  await status.filter({ hasText: "You are counted at Playa Chamon as surfing until" }).waitFor();
+  await region.getByRole("button", { name: "Check in at Playa Chaman", exact: true }).tap();
+  await status.filter({ hasText: "You are counted at Playa Chaman as surfing until" }).waitFor();
 
   // Two minutes left in the database. The device thinks the expiry passed four minutes ago.
   sql("update beachhero_private.beach_check_ins set expires_at = clock_timestamp() + interval '2 minutes' where account_id = :'id';", { id: accountId });
@@ -952,7 +953,7 @@ test("HERO-5 timers: a fast device clock neither ends the countdown early nor ke
   refreshes.length = 0;
   await page.waitForTimeout(8_000);
   assert.equal(await region.getByText("Time left: 2 minutes", { exact: true }).count(), 1, "still counting down from the server's answer");
-  assert.ok(await status.filter({ hasText: "You are counted at Playa Chamon" }).count(), "the status stays active");
+  assert.ok(await status.filter({ hasText: "You are counted at Playa Chaman" }).count(), "the status stays active");
   assert.equal(await region.getByRole("button", { name: "Check out", exact: true }).count(), 1);
   assert.equal(await region.getByText(/ended/i).count(), 0, "nothing says it ended");
   assert.deepEqual(refreshes, [], "no early or repeated expiry checks");
@@ -963,7 +964,7 @@ test("HERO-5 timers: a fast device clock neither ends the countdown early nor ke
   await region.getByText("Time left: 1 minute", { exact: true }).waitFor();
   refreshes.length = 0;
   await page.waitForTimeout(2_000);
-  assert.ok(await status.filter({ hasText: "You are counted at Playa Chamon" }).count(), "still active before the database's expiry");
+  assert.ok(await status.filter({ hasText: "You are counted at Playa Chaman" }).count(), "still active before the database's expiry");
   await status.filter({ hasText: "You are not counted at any beach." }).waitFor({ timeout: 15_000 });
   assert.ok(refreshes.length >= 1 && refreshes.length <= 2, `${refreshes.length} checks around the expiry`);
   assert.equal(await region.getByRole("button", { name: "Check out", exact: true }).count(), 0);

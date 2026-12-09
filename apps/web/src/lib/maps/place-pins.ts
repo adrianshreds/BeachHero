@@ -16,16 +16,32 @@ const SHIFTS = [0, -STEP, STEP, -2 * STEP, 2 * STEP, -3 * STEP, 3 * STEP, -4 * S
 
 export type Box = { left: number; top: number; right: number; bottom: number };
 
+// A label is at most this wide; a longer name wraps onto a second line inside the same 44 px tall label
+// (`.pin` in surf-map.module.css uses the same limit), so the text never runs past the label's edge.
+export const LABEL_MAX_WIDTH = 190;
+
 // A generous width for a 13px semibold label with padding and room for the selection tick.
 export function labelWidth(name: string) {
-  return Math.min(240, Math.round(name.length * 7 + 40));
+  return Math.min(LABEL_MAX_WIDTH, Math.round(name.length * 7 + 40));
+}
+
+// The visible part of an unlabelled round marker (an 18 px spot dot or a 26 px beach dot, rings included),
+// for `PinArea.blocked`: no label may cover it, so a tap on that marker reaches that marker.
+export const MARKER_DOT = 13;
+export const markerDotBox = (point: { x: number; y: number }): Box =>
+  ({ left: point.x - MARKER_DOT, right: point.x + MARKER_DOT, top: point.y - MARKER_DOT, bottom: point.y + MARKER_DOT });
+
+// The text a pin shows. A name with a bracketed part, such as "Playa Chaman (Punta Uvita)", is shown
+// on the map without it so it fits a phone; the list, headings and the pin's accessible name keep the full name.
+export function pinLabel(name: string) {
+  return name.replace(/\s*\([^)]*\)$/, "") || name;
 }
 
 const overlaps = (a: Box, b: Box, gap = 0) =>
   a.left < b.right + gap && b.left < a.right + gap && a.top < b.bottom + gap && b.top < a.bottom + gap;
 
 function labelBox(pin: PinInput, side: PinPlacement["side"], dy: number, measure = labelWidth): Box {
-  const width = measure(pin.name);
+  const width = measure(pinLabel(pin.name));
   const left = side === "right" ? pin.x + OFFSET : side === "left" ? pin.x - OFFSET - width : pin.x - width / 2;
   const top = pin.y + dy - PIN_HEIGHT / 2;
   return { left, top, right: left + width, bottom: top + PIN_HEIGHT };

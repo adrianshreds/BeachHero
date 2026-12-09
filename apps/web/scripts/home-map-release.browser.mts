@@ -26,11 +26,11 @@ test("map discovery: location requires permission, never loads footage, and wait
   for (const locale of ["en", "es-CR"] as const) {
     const copy = locale === "en" ? {
       locate: "Use my location", allow: "Allow location check", list: "List", map: "Map",
-      near: "Showing Playa Dominical and Playa Chamon, near you.", all: "Show all beaches",
+      near: "Showing Dominical and Playa Chaman, near you.", all: "Show all beaches",
       notice: /exact location is never sent or saved.*Google Maps receives the public beach area/,
     } : {
       locate: "Usar mi ubicación", allow: "Permitir la verificación de ubicación", list: "Lista", map: "Mapa",
-      near: "Se muestran Playa Dominical y Playa Chamon, cerca de usted.", all: "Ver todas las playas",
+      near: "Se muestran Dominical y Playa Chaman, cerca de usted.", all: "Ver todas las playas",
       notice: /ubicación exacta nunca se envía ni se guarda.*Google Maps recibe la zona de playas públicas/,
     };
     const { page, context, app, clips } = await openDiscovery(browser, PHONE, locale);
@@ -229,7 +229,7 @@ test("map discovery: the public catalogue download sits beside its licence and m
   const { page, app } = await openDiscovery(browser);
   await page.goto(app);
   const scope = discovery(page);
-  const source = scope.getByRole("link", { name: "Download the surf beach data (JSON)", exact: true });
+  const source = scope.getByRole("link", { name: "Download the surf spot data (JSON)", exact: true });
   const url = await source.getAttribute("href");
   assert.equal(url, "/data/surf-spots/cr-pacific.json");
   assert.equal(await source.getAttribute("download"), "cr-pacific.json");
@@ -239,4 +239,97 @@ test("map discovery: the public catalogue download sits beside its licence and m
   assert.ok(response.ok());
   const expected = await readFile(new URL("../src/data/surf-spots/cr-pacific.json", import.meta.url));
   assert.deepEqual(await response.body(), expected);
+});
+
+// Every map button names its beach or spot ids once (data-beach for one, data-cluster for a group).
+const markerIds = (page: Page) => mapFrame(page).locator("button[data-beach], button[data-cluster]").evaluateAll((buttons) =>
+  buttons.flatMap((button) => (button.getAttribute("data-cluster") ?? button.getAttribute("data-beach") ?? "").split(" ")));
+
+test("map discovery: each catalogue spot is one marker, opens by touch, and reads in both languages", { timeout: 240_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  const known = new Set([...SURF_SPOTS.map(({ id }) => id), "tamarindo", "santa-teresa", "dominical", "uvita", "pavones"]);
+  // The narrowest supported phone as well as the usual one: long names must fit at 320 px too.
+  for (const viewport of [PHONE, { width: 320, height: 568 }])
+  for (const locale of ["en", "es-CR"] as const) {
+    const tr = translations(locale);
+    const { page, context, app, clips } = await openDiscovery(browser, viewport, locale);
+    try {
+      await page.goto(app);
+      await page.waitForFunction(() => Number(document.querySelector("[data-map-zoom]")?.getAttribute("data-map-zoom")) >= 6);
+      const overview = await markerIds(page);
+      assert.equal(new Set(overview).size, overview.length, `${locale}: no id in two markers`);
+      assert.ok(overview.every((id) => known.has(id)), `${locale}: markers are only clip beaches and catalogue spots`);
+      assert.ok(overview.some((id) => !["tamarindo", "santa-teresa", "dominical", "uvita", "pavones"].includes(id)), `${locale}: spots drawn at coast zoom`);
+      const catalogue = discovery(page).locator("details");
+      const summary = catalogue.locator("summary");
+      await summary.tap();
+      assert.equal(await catalogue.locator("button[data-spot]").count(), SURF_SPOTS.length);
+      assert.equal(await summary.textContent(), tr("spotListTitle"));
+      const source = new RegExp(`^${tr("spotSource").split("{source}")[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
+      for (const item of SURF_SPOTS) {
+        if (await catalogue.getAttribute("open") === null) await summary.tap();
+        await catalogue.locator(`button[data-spot="${item.id}"]`).tap();
+        const pin = mapFrame(page).locator(`button[data-beach="${item.id}"]`);
+        await pin.waitFor();
+        assert.equal(await pin.count(), 1, `${locale} ${item.id}: one marker`);
+        assert.equal(await pin.getAttribute("aria-label"), tr("spotName", { name: item.name }));
+        const ids = await markerIds(page);
+        assert.equal(ids.filter((id) => id === item.id).length, 1, `${locale} ${item.id}: in no other marker`);
+        await preview(page).getByRole("heading", { name: item.name, exact: true }).waitFor();
+        // Punta Burica is in Panama, and says so; every other spot is in Costa Rica.
+        const place = item.country === "PA" ? tr("spotInPanama", { area: item.area, province: item.province }) : `${item.area}, ${item.province}`;
+        await preview(page).getByText(place, { exact: true }).waitFor();
+        assert.equal(await catalogue.locator(`button[data-spot="${item.id}"] span`).textContent(), place, `${locale} ${item.id}: list place`);
+        await preview(page).getByText(source).waitFor();
+        // How close the marker is to the break: at the feature, on the beach as a whole, or approximate.
+        const precision = ({ feature: "spotPrecisionFeature", beach: "spotPrecisionBeach", approximate: "spotPrecisionApproximate" } as const)[item.precision];
+        await preview(page).getByText(tr(precision), { exact: true }).waitFor();
+        // QA of 539eed9: the chosen spot's label fits its name and covers no other marker, so a tap on a
+        // neighbouring dot opens that neighbour.
+        const hits = await mapFrame(page).evaluate((frame, chosen) => {
+          const label = frame.querySelector<HTMLElement>(`button[data-beach="${chosen}"]`)!;
+          // The name's own text box, inside the label's border (the connector to a shifted dot is drawn outside it).
+          const text = document.createRange();
+          text.selectNodeContents(label);
+          const inner = label.getBoundingClientRect(), name = text.getBoundingClientRect();
+          const left = inner.left + label.clientLeft, top = inner.top + label.clientTop;
+          const fits = name.left >= left - 0.5 && name.top >= top - 0.5
+            && name.right <= left + label.clientWidth + 0.5 && name.bottom <= top + label.clientHeight + 0.5;
+          // A label too narrow for its name breaks words apart ("Hermos|a"); every word must sit on one line.
+          const split: string[] = [];
+          for (const node of label.childNodes) {
+            if (node.nodeType !== Node.TEXT_NODE) continue;
+            for (const word of node.textContent!.matchAll(/\S+/g)) {
+              const range = document.createRange();
+              range.setStart(node, word.index!);
+              range.setEnd(node, word.index! + word[0].length);
+              if (new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size > 1) split.push(word[0]);
+            }
+          }
+          const size = `text ${name.width.toFixed(1)}x${name.height.toFixed(1)} in ${label.clientWidth}x${label.clientHeight}`
+            + (split.length ? `, split ${split.join(" ")}` : "");
+          const covered = [...frame.querySelectorAll<HTMLElement>("button[data-beach] > span")].flatMap((dot) => {
+            const box = dot.getBoundingClientRect();
+            const x = box.left + box.width / 2, y = box.top + box.height / 2;
+            if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return [];
+            const owner = dot.parentElement!.getAttribute("data-beach");
+            const hit = document.elementFromPoint(x, y)?.closest("button")?.getAttribute("data-beach");
+            return hit === owner ? [] : [`${owner} under ${hit}`];
+          });
+          return { fits: fits && split.length === 0, size, covered };
+        }, item.id);
+        const where = `${viewport.width}px ${locale} ${item.id}`;
+        assert.ok(hits.fits, `${where}: the name fits its label (${hits.size})`);
+        assert.deepEqual(hits.covered, [], `${where}: no marker under another`);
+        // A spot placed from a GeoNames point credits it (CC BY 4.0); the others name only OpenStreetMap.
+        const geonames = preview(page).getByRole("link", { name: "GeoNames", exact: true });
+        if (item.geonames) assert.equal(await geonames.getAttribute("href"), item.geonames, `${locale} ${item.id}: GeoNames credit`);
+        else assert.equal(await geonames.count(), 0, `${locale} ${item.id}: no GeoNames credit`);
+        await preview(page).getByRole("button", { name: tr("landingDismissPreview") }).tap();
+        await preview(page).waitFor({ state: "hidden" });
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width);
+      assert.deepEqual(clips, []);
+    } finally { await context.close(); }
+  }
 });

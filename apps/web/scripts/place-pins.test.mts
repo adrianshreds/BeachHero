@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { centerFor, fitPadding } from "../src/lib/maps/surf-style.ts";
-import { PIN_HEIGHT, isUsable, labelWidth, placePins, type PinPlacement } from "../src/lib/maps/place-pins.ts";
+import { LABEL_MAX_WIDTH, PIN_HEIGHT, isUsable, labelWidth, layoutLabels, markerDotBox, pinLabel, placePins, type PinPlacement } from "../src/lib/maps/place-pins.ts";
 
 const IDS = ["tamarindo", "santa-teresa", "dominical", "uvita", "pavones"] as const;
 const NAMES: Record<string, string> = {
-  tamarindo: "Tamarindo", "santa-teresa": "Santa Teresa", dominical: "Playa Dominical", uvita: "Playa Chamon", pavones: "Pavones",
+  tamarindo: "Tamarindo", "santa-teresa": "Santa Teresa", dominical: "Dominical", uvita: "Playa Chaman", pavones: "Pavones",
 };
 
 // The points a map fitted to the five beaches would report (a linear stand-in for the projection).
@@ -25,7 +25,7 @@ function fitted(w: number, h: number) {
 function boxes(pins: ReturnType<typeof fitted>, placed: Record<string, PinPlacement>) {
   return pins.map((pin) => {
     const { side, dy } = placed[pin.id];
-    const width = labelWidth(pin.name);
+    const width = labelWidth(pinLabel(pin.name));
     const left = side === "right" ? pin.x + 11 : pin.x - 11 - width;
     const top = pin.y + dy - PIN_HEIGHT / 2;
     return { pin, left, top, right: left + width, bottom: top + PIN_HEIGHT };
@@ -88,4 +88,37 @@ test("beaches under the cover or out of sight are not placed and take no room", 
   const placed = placePins([{ id: "a", name: "Pavones", x: 560, y: 100 }], size);
   // Beside its point it would reach under the cover, so the label hangs on the other side.
   assert.equal(placed.a.side, "left");
+});
+
+test("a pin shows the short form of a bracketed name and is measured by it", () => {
+  assert.equal(pinLabel("Playa Chaman (Punta Uvita)"), "Playa Chaman");
+  assert.equal(pinLabel("Playa Hermosa - Osa Peninsula"), "Playa Hermosa - Osa Peninsula");
+  assert.equal(pinLabel("Dominical"), "Dominical");
+  assert.equal(pinLabel("(only brackets)"), "(only brackets)");
+  const area = { w: 284, h: 400 };
+  const full = placePins([{ id: "uvita", name: "Playa Chaman (Punta Uvita)", x: 270, y: 200 }], area);
+  const short = placePins([{ id: "uvita", name: "Playa Chaman", x: 270, y: 200 }], area);
+  assert.deepEqual(full, short);
+});
+
+test("QA of 539eed9: a label never covers a neighbouring marker's dot, and a long name is measured at the label's width", () => {
+  // Playa Hermosa South chosen on a 320 px phone, with the Playa Hermosa dot just above it.
+  const area = { w: 292, h: 330, margin: 8, center: true };
+  const chosen = { id: "south", name: "Playa Hermosa South", x: 146, y: 165 };
+  const neighbour = { x: 150, y: 118 };
+  const { placed, clean } = layoutLabels([chosen], { ...area, blocked: [markerDotBox(neighbour)] }, "left");
+  assert.ok(clean);
+  const { side, dy } = placed.south;
+  const width = labelWidth(chosen.name);
+  const left = side === "right" ? chosen.x + 11 : side === "left" ? chosen.x - 11 - width : chosen.x - width / 2;
+  const top = chosen.y + dy - PIN_HEIGHT / 2;
+  const dot = markerDotBox(neighbour);
+  assert.ok(left >= dot.right || left + width <= dot.left || top >= dot.bottom || top + PIN_HEIGHT <= dot.top,
+    `label ${JSON.stringify({ side, dy })} clears the neighbouring dot`);
+  // Without the neighbour it would sit straight over that dot (the defect).
+  const alone = layoutLabels([chosen], area, "left").placed.south;
+  assert.notDeepEqual(alone, placed.south);
+  // A name longer than the label wraps inside it; the layout reserves the same width the CSS allows.
+  assert.equal(labelWidth("Playa Hermosa - Osa Peninsula"), LABEL_MAX_WIDTH);
+  assert.equal(LABEL_MAX_WIDTH, 190);
 });

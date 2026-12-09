@@ -124,7 +124,7 @@ test("home map: which view a location result opens", () => {
   assert.deepEqual([...OSA_BEACH_IDS], ["dominical", "uvita"]);
 });
 
-test("Playa Chamon (id uvita) is pinned on the Colonia/Chamán surf shore, not in Uvita village", () => {
+test("Playa Chaman (id uvita) is pinned on the Colonia/Chamán surf shore, not in Uvita village", () => {
   const metres = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
     const rad = Math.PI / 180;
     const x = (b.lng - a.lng) * rad * Math.cos(((a.lat + b.lat) / 2) * rad);

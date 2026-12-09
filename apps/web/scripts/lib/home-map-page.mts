@@ -33,7 +33,7 @@ export async function assertVisibleFocus(element: Locator) {
   assert.equal(await element.evaluate((node) => document.activeElement === node), true);
   const box = await element.boundingBox();
   const size = element.page().viewportSize();
-  assert.ok(box && size && box.y > 0 && box.y + box.height < size.height, "focused control fits inside the viewport");
+  assert.ok(box && size && box.y > 0 && box.y + box.height < size.height, `focused control fits inside the viewport (${JSON.stringify(box)} in ${JSON.stringify(size)})`);
 }
 
 export async function stubLocation(page: Page) {

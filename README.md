@@ -10,7 +10,7 @@ BeachHero helps surfers find photos and short clips from their sessions on Costa
 
 ## Try the live app
 
-1. **Find a session.** Open [Find footage](https://beachhero.app/gallery), choose a beach such as Playa Dominical, and pick a date. Anyone can browse and watch published captures without signing in.
+1. **Find a session.** Open [Find footage](https://beachhero.app/gallery), choose a beach such as Dominical, and pick a date. Anyone can browse and watch published captures without signing in.
 2. **Explore the coast.** Open [Beach activity](https://beachhero.app/map) to browse the five supported beaches and see how many surfers and camera operators are checked in. Switch between English and Spanish from the header.
 3. **See how photographers share a capture.** [Publish a capture](https://beachhero.app/upload) opens the sign-in flow. The same account can publish and download captures.
 

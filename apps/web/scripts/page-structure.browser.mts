@@ -168,7 +168,7 @@ test("HERO-2: the map preview becomes a named region when a beach is selected", 
     assert.equal(await preview.isVisible(), false);
     assert.equal(await page.getByRole("region").and(preview).count(), 0);
     await discovery.locator('nav button[data-beach="uvita"]').press("Enter");
-    const namedPreview = discovery.getByRole("region", { name: "Playa Chamon", exact: true });
+    const namedPreview = discovery.getByRole("region", { name: "Playa Chaman", exact: true });
     await namedPreview.waitFor();
     assert.equal(await namedPreview.getAttribute("id"), "landing-beach-preview");
     assert.equal(await page.getByRole("region", { name: section, exact: true }).count(), 1);

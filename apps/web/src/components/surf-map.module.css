@@ -41,6 +41,8 @@
   width: 11px;
   height: 2px;
   background: var(--coastal-ink);
+  /* Decorative: a tap on it goes to whatever is under it, never to this label. */
+  pointer-events: none;
 }
 .slot[data-shift][data-side="right"] > button::after { right: 100%; }
 .slot[data-shift][data-side="left"] > button::after { left: 100%; }
@@ -53,8 +55,11 @@
   align-items: center;
   min-width: 44px;
   min-height: 44px;
+  /* LABEL_MAX_WIDTH in place-pins.ts. A longer name wraps to a second line within the 44 px height. */
   max-width: 190px;
-  padding: 0 14px;
+  /* Shrink-to-fit inside the zero-width slot would wrap at every word; size to the name, up to the cap. */
+  width: max-content;
+  padding: 3px 14px;
   border: 1px solid var(--coastal-control);
   border-radius: 999px;
   background: var(--coastal-paper);
@@ -62,7 +67,10 @@
   box-shadow: var(--coastal-shadow);
   font: 600 13px/1.2 Geist, system-ui, sans-serif;
   text-align: left;
-  white-space: nowrap;
+  white-space: normal;
+  /* Focus that returns to a label scrolls it fully into view, clear of the edge. */
+  scroll-margin-block: 14px;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 .pin:hover:not(:disabled) { background: color-mix(in srgb, var(--coastal-seafoam) 54%, var(--coastal-paper)); border-color: var(--coastal-ink); }

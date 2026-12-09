@@ -34,6 +34,6 @@ export async function weeklyBeachClips(db: Db) {
 }
 
 const fallbackNames: Record<LandingBeachId, string> = {
-  tamarindo: "Tamarindo", "santa-teresa": "Santa Teresa", dominical: "Playa Dominical",
-  uvita: "Playa Chamon", pavones: "Pavones",
+  tamarindo: "Tamarindo", "santa-teresa": "Santa Teresa", dominical: "Dominical",
+  uvita: "Playa Chaman", pavones: "Pavones",
 };
