@@ -56,7 +56,9 @@ test("map discovery: location requires permission, never loads footage, and wait
     assert.equal(await locationCalls(page), 1);
     await resolveLocation(page);
     await scope.getByText(copy.near, { exact: true }).waitFor();
-    assert.equal(await scope.locator("nav button").count(), 2);
+    // Within 50 km, nearest first: Playa Hermosa - Osa Peninsula lies between Dominical and Playa Chaman.
+    assert.deepEqual(await scope.locator("nav button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach"))),
+      ["dominical", "playa-hermosa-osa-peninsula-r14207463", "uvita"]);
     assert.equal((await mapsState(page)).cameras.length, before);
     assert.deepEqual(clips, []);
     await scope.getByRole("button", { name: copy.map, exact: true }).click();

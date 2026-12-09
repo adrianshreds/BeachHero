@@ -129,6 +129,8 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   assert.equal(await page.getByRole("button", { name: /Check in at|Use my location/ }).count(), 0);
 
   await pin(page, "Dominical").waitFor();
+  // The long name keeps its full accessible name; the pin shows the short one so it fits a phone map.
+  assert.equal(await pin(page, "Playa Hermosa - Osa Peninsula").textContent(), "Playa Hermosa");
   // Google gets only the public beach positions: the page fits the six beaches (and nothing else is
   // marked), restricts the map to the Pacific coast, styles the base map and uses no demo map id.
   const maps = await mapsState(page);
@@ -158,7 +160,7 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   assert.ok(frame);
   for (const button of await page.getByRole("region", { name: "Map of beaches" }).getByRole("button").all()) {
     const box = await button.boundingBox();
-    assert.ok(box && box.x >= frame.x && box.x + box.width <= frame.x + frame.width && box.y >= frame.y && box.y + box.height <= frame.y + frame.height, "every beach label is fully on the map");
+    assert.ok(box && box.x >= frame.x && box.x + box.width <= frame.x + frame.width && box.y >= frame.y && box.y + box.height <= frame.y + frame.height, `every beach label is fully on the map: ${await button.getAttribute("aria-label") ?? await button.textContent()} ${JSON.stringify(box)} in ${JSON.stringify(frame)}`);
   }
 
   await pin(page, "Dominical").focus();
@@ -230,6 +232,15 @@ test("HERO-5: the list and quick view keep working when Google fails or refuses 
   await fakeGoogle(hermosa);
   await hermosa.goto(`${app}/map?beach=playa-hermosa-osa-peninsula-r14207463`);
   await selectedHeading(hermosa, "Playa Hermosa - Osa Peninsula").waitFor();
+  // Its selected pin and both neighbours stay whole on a 390 px map (QA of 0983896: the full name ran 83.5 px off).
+  await pin(hermosa, "Playa Hermosa - Osa Peninsula").waitFor();
+  const hermosaFrame = await hermosa.getByRole("region", { name: "Map of beaches" }).boundingBox();
+  assert.ok(hermosaFrame);
+  for (const name of ["Dominical", "Playa Hermosa - Osa Peninsula", "Playa Chaman"]) {
+    const box = await pin(hermosa, name).boundingBox();
+    assert.ok(box && box.x >= hermosaFrame.x && box.x + box.width <= hermosaFrame.x + hermosaFrame.width
+      && box.y >= hermosaFrame.y && box.y + box.height <= hermosaFrame.y + hermosaFrame.height, `${name} is fully on the map: ${JSON.stringify(box)} in ${JSON.stringify(hermosaFrame)}`);
+  }
 });
 
 // Synthetic accounts and published photos on one beach, removed after the test.

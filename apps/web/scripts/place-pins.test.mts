@@ -122,3 +122,29 @@ test("QA of 539eed9: a label never covers a neighbouring marker's dot, and a lon
   assert.equal(labelWidth("Playa Hermosa - Osa Peninsula"), LABEL_MAX_WIDTH);
   assert.equal(LABEL_MAX_WIDTH, 190);
 });
+
+test("dots that all but coincide do not block each other's labels: Dominical, Playa Hermosa and Playa Chaman on a 390 px /map", () => {
+  // The points the check-in map reports at 390 × 844 once it fits the six beaches (QA of 0983896).
+  const pins = [
+    { id: "tamarindo", name: "Tamarindo", x: 28, y: 136.9 }, { id: "santa-teresa", name: "Santa Teresa", x: 96.4, y: 204.9 },
+    { id: "dominical", name: "Dominical", x: 230, y: 245.6 }, { id: "hermosa", name: "Playa Hermosa", x: 239.5, y: 252.7 },
+    { id: "uvita", name: "Playa Chaman", x: 242.5, y: 255.8 }, { id: "pavones", name: "Pavones", x: 304, y: 333.8 },
+  ];
+  const area = { w: 358, h: 472.625 };
+  const { placed, clean } = layoutLabels(pins, area);
+  assert.equal(clean, true);
+  const boxes = pins.map((pin) => {
+    const { side, dy } = placed[pin.id];
+    const width = labelWidth(pinLabel(pin.name));
+    const left = side === "right" ? pin.x + 11 : side === "left" ? pin.x - 11 - width : pin.x - width / 2;
+    return { id: pin.id, left, right: left + width, top: pin.y + dy - PIN_HEIGHT / 2, bottom: pin.y + dy + PIN_HEIGHT / 2 };
+  });
+  for (const box of boxes) {
+    assert.ok(box.left >= 4 && box.right <= area.w - 4 && box.top >= 4 && box.bottom <= area.h - 4, `${box.id} stays on the map`);
+    for (const other of boxes) {
+      if (other !== box) assert.ok(box.right <= other.left || other.right <= box.left || box.bottom <= other.top || other.bottom <= box.top, `${box.id} clear of ${other.id}`);
+    }
+  }
+  // The three Osa labels read north to south, like the list.
+  assert.ok(boxes[2].top < boxes[3].top && boxes[3].top < boxes[4].top);
+});

@@ -345,9 +345,9 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
     focusPreview.current = true;
     setPreview({ id, isSpot });
     // A spot opens at the map's closest zoom: the closest catalogue spots (the two Playa Hermosa breaks,
-    // 1.6 km apart) would still merge into one marker at 12. So does a featured catalogue beach (Playa Hermosa -
-    // Osa Peninsula, about 4.6 km from Playa Chaman, shares a marker with it at the name zoom).
-    const close = isSpot || SURF_SPOTS.some((item) => item.id === id);
+    // 1.6 km apart) would still merge into one marker at 12. So do the three Osa beaches: Playa Hermosa - Osa
+    // Peninsula, about 4.6 km from Playa Chaman, shares a marker with it (and Dominical) at the name zoom.
+    const close = isSpot || SURF_SPOTS.some((item) => item.id === id) || OSA_BEACH_IDS.some((item) => item === id);
     if (recenter) setCamera({ position: recenter, zoom: Math.max(map.zoom ?? 0, close ? MAX_ZOOM : NAME_ZOOM) });
   }
 

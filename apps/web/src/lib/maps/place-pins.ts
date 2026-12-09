@@ -89,10 +89,15 @@ export function layoutLabels(pins: PinInput[], size: PinArea, prefer?: "left"): 
     const centred = size.center ? SHIFTS.filter((dy) => dy !== 0).map((dy) => ({ side: "center" as const, dy, cost: Math.abs(dy) / STEP + 0.5 })) : [];
     return [...sides, ...centred].sort((a, b) => a.cost - b.cost);
   };
+  // Dots drawn over this beach's own dot (beaches a few hundred metres apart at this zoom, such as Playa Hermosa
+  // and Playa Chaman on a phone) may be crossed by its stem, which hides nothing more; a label never covers them.
+  const under = new Map(pins.map((pin) => [pin.id, new Set(pins.filter((other) =>
+    other !== pin && Math.hypot(other.x - pin.x, other.y - pin.y) < 2 * DOT).map((other) => other.id))]));
   const clashes = (pin: PinInput, choice: Choice, taken: { id: string; box: Box }[]) => {
     const box = labelBox(pin, choice.side, choice.dy, size.width);
     const stem = stemBox(pin, choice.dy);
-    return taken.filter((other) => other.id !== pin.id && (overlaps(box, other.box, GAP) || (stem !== null && overlaps(stem, other.box)))).length;
+    return taken.filter((other) => other.id !== pin.id
+      && (overlaps(box, other.box, GAP) || (stem !== null && !under.get(pin.id)?.has(other.id) && overlaps(stem, other.box)))).length;
   };
   const outside = (pin: PinInput, choice: Choice) => {
     const box = labelBox(pin, choice.side, choice.dy, size.width);

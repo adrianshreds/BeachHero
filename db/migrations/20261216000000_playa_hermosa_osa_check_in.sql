@@ -7,7 +7,7 @@
 -- * Guarded: it touches only that id, only while the flag is off. On a database without the row (before the
 --   catalogue migration) it does nothing, and running it again changes nothing.
 -- * Rollback: `update public.beaches set check_in_enabled = false where id = 'playa-hermosa-osa-peninsula-r14207463';`
---   after deleting any of its live check-ins, together with the app revert (see DEVELOPMENT.md).
+--   together with the app revert (see DEVELOPMENT.md). Its check-ins are kept, out of the totals.
 
 update public.beaches set check_in_enabled = true
 where id = 'playa-hermosa-osa-peninsula-r14207463' and not check_in_enabled;

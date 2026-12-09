@@ -14,6 +14,8 @@ const FEATURED = ["tamarindo", "santa-teresa", "dominical", "playa-hermosa-osa-p
 // Playa Hermosa - Osa Peninsula is featured, so it is listed once, with the featured beaches.
 const ALL_IDS = [...FEATURED, ...SURF_SPOTS.map(({ id }) => id).filter((id) => !FEATURED.includes(id))];
 const HERMOSA = ["playa-hermosa-osa-peninsula-r14207463", "playa-hermosa-n390096365", "playa-hermosa-w25925238"];
+// Within 50 km of the location fix near Dominical, nearest first.
+const NEARBY = ["dominical", "playa-hermosa-osa-peninsula-r14207463", "uvita"];
 const OSA = SURF_SPOTS.find(({ id }) => id === "playa-hermosa-osa-peninsula-r14207463")!;
 const BURICA = SURF_SPOTS.at(-1)!;
 const PAVONES = { lat: 8.39513, lng: -83.13609 };
@@ -188,14 +190,14 @@ test("beach search: reaches all 59 after a location match, and clearing it bring
   await discovery(page).getByRole("button", { name: tr("landingLocQAllowName") }).click();
   await page.evaluate(() => (window as unknown as { mapLocationTest: { resolve: PositionCallback } }).mapLocationTest
     .resolve({ coords: { latitude: 9.251234567, longitude: -83.864321987, accuracy: 25 }, timestamp: Date.now() } as GeolocationPosition));
-  await discovery(page).getByText("Se muestran Dominical y Playa Chaman, cerca de usted.", { exact: true }).waitFor();
-  assert.deepEqual(await rowIds(page), ["dominical", "uvita"]);
+  await discovery(page).getByText("Se muestran 3 playas cerca de usted.", { exact: true }).waitFor();
+  assert.deepEqual(await rowIds(page), NEARBY);
   await searchBox(page, "es-CR").fill("hermosa");
   assert.deepEqual(await rowIds(page), HERMOSA, "search is not limited to the nearby beaches");
   await searchBox(page, "es-CR").fill("pavo");
   assert.deepEqual(await rowIds(page), ["pavones"], "a featured beach outside the match");
   await searchBox(page, "es-CR").fill(" ");
-  assert.deepEqual(await rowIds(page), ["dominical", "uvita"], "a blank query keeps the nearby list");
+  assert.deepEqual(await rowIds(page), NEARBY, "a blank query keeps the nearby list");
   assert.deepEqual(clips, []);
 });
 
@@ -472,7 +474,7 @@ test("beach search: without the map, or when it fails, search and the preview ke
       await assertVisibleFocus(preview(page).getByRole("heading", { name: "Pavones", exact: true }));
       await searchBox(page, locale).fill("herm");
       assert.deepEqual(await rowIds(page), HERMOSA);
-      await listBeach(page, HERMOSA[1]).click();
+      await listBeach(page, HERMOSA[2]).click();
       await assertVisibleFocus(preview(page).getByRole("heading", { name: "Playa Hermosa South", exact: true }));
       assert.deepEqual(clips, []);
     } finally { await failing.context.close(); }

@@ -71,7 +71,7 @@ export default async function MapPage({ searchParams }: Props) {
   } : null;
 
   const pins: MapPin[] = beaches.flatMap(({ id, name }) =>
-    BEACH_PLACES[id] ? [{ id, name, position: BEACH_PLACES[id].position }] : []);
+    BEACH_PLACES[id] ? [{ id, name, label: BEACH_PLACES[id].mapLabel, position: BEACH_PLACES[id].position }] : []);
 
   return (
     <CoastalShell active="map" guest={!user} returnTo={returnTo}>

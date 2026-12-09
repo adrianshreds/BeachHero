@@ -8,7 +8,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
 import styles from "./map.module.css";
 
-export type MapPin = { id: string; name: string; position: { lat: number; lng: number } };
+// `label`: the shorter text the pin shows instead of the full name (BEACH_PLACES mapLabel).
+export type MapPin = { id: string; name: string; label?: string; position: { lat: number; lng: number } };
+
+const shownName = (pin: MapPin) => pin.label ?? pinLabel(pin.name);
 
 // Only the surf beaches are on the map. Selecting one (here or in the list) moves
 // the map to it and shows its quick view.
@@ -18,7 +21,8 @@ export function BeachMap({ apiKey, pins, selected }: { apiKey: string | null; pi
   const map = useSurfMap({ apiKey, pins });
   const shown = useRef(selected);
   const { status, panTo } = map;
-  const placements = layoutPins(pins, map.positions, map.size);
+  // Laid out by the text each pin shows, so a short label is placed at its own width.
+  const placements = layoutPins(pins.map((pin) => ({ id: pin.id, name: shownName(pin) })), map.positions, map.size);
 
   // The map is created once. A later selection only moves it.
   useEffect(() => {
@@ -44,8 +48,8 @@ export function BeachMap({ apiKey, pins, selected }: { apiKey: string | null; pi
         {pins.map((pin) => (
           <PinSlot key={pin.id} point={map.positions[pin.id]} placement={placements[pin.id]} selected={pin.id === selected}>
             <button type="button" className={pinClass} data-selected={String(pin.id === selected)}
-              aria-label={pinLabel(pin.name) === pin.name ? undefined : pin.name}
-              aria-pressed={pin.id === selected} onClick={() => router.replace(`/map?beach=${pin.id}`, { scroll: false })}>{pinLabel(pin.name)}</button>
+              aria-label={shownName(pin) === pin.name ? undefined : pin.name}
+              aria-pressed={pin.id === selected} onClick={() => router.replace(`/map?beach=${pin.id}`, { scroll: false })}>{shownName(pin)}</button>
           </PinSlot>
         ))}
       </SurfMapFrame>
