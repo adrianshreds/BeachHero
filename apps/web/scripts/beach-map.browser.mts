@@ -241,6 +241,32 @@ test("HERO-5: the list and quick view keep working when Google fails or refuses 
     assert.ok(box && box.x >= hermosaFrame.x && box.x + box.width <= hermosaFrame.x + hermosaFrame.width
       && box.y >= hermosaFrame.y && box.y + box.height <= hermosaFrame.y + hermosaFrame.height, `${name} is fully on the map: ${JSON.stringify(box)} in ${JSON.stringify(hermosaFrame)}`);
   }
+
+  // On a 320 × 640 phone no clean layout exists. As first drawn, before any scroll or tap, every label is still
+  // whole on the map, clear of the others and tappable at its centre (review of 98f3608: Pavones was pushed off).
+  const narrow = await newMobilePage(browser, { width: 320, height: 640 });
+  await fakeGoogle(narrow);
+  await narrow.goto(`${app}/map`);
+  await pin(narrow, "Pavones").waitFor();
+  await pin(narrow, "Playa Hermosa - Osa Peninsula").waitFor();
+  const settled = await narrow.getByRole("region", { name: "Map of beaches" }).evaluate(async (frame) => {
+    await document.fonts.ready;
+    for (let count = 0; count < 30; count++) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const area = frame.getBoundingClientRect();
+    return [...frame.querySelectorAll("button")].map((button) => {
+      const box = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return { name: button.getAttribute("aria-label") ?? button.textContent ?? "", left: box.left, right: box.right, top: box.top, bottom: box.bottom,
+        inside: box.left >= area.left && box.right <= area.right && box.top >= area.top && box.bottom <= area.bottom, hits: !!hit && button.contains(hit) };
+    });
+  });
+  assert.deepEqual(settled.map((item) => item.name).sort(), [...LIST].sort(), "the six beaches have pins at 320 px");
+  for (const item of settled) {
+    assert.ok(item.inside && item.hits, `${item.name} is whole and tappable on a 320 px map: ${JSON.stringify(item)}`);
+    for (const other of settled) {
+      if (other !== item) assert.ok(item.right <= other.left || other.right <= item.left || item.bottom <= other.top || other.bottom <= item.top, `${item.name} and ${other.name} do not overlap at 320 px`);
+    }
+  }
 });
 
 // Synthetic accounts and published photos on one beach, removed after the test.

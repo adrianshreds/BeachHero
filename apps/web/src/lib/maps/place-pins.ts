@@ -83,21 +83,25 @@ export function layoutLabels(pins: PinInput[], size: PinArea, prefer?: "left"): 
   const dots = [...pins.map((pin) => ({ id: pin.id, box: dotBox(pin) })),
     ...(size.blocked ?? []).map((box, index) => ({ id: `blocked:${index}`, box }))];
 
-  const candidates = (pin: PinInput) => {
+  const candidates = (pin: PinInput, loose = false) => {
     const roomier = prefer === "left" || pin.x > (size.w - (size.right ?? 0)) / 2 ? ["left", "right"] as const : ["right", "left"] as const;
     const sides = SHIFTS.flatMap((dy) => roomier.map((side, rank) => ({ side: side as Choice["side"], dy, cost: Math.abs(dy) / STEP + rank * 0.25 })));
-    const centred = size.center ? SHIFTS.filter((dy) => dy !== 0).map((dy) => ({ side: "center" as const, dy, cost: Math.abs(dy) / STEP + 0.5 })) : [];
+    const centred = size.center || loose ? SHIFTS.filter((dy) => dy !== 0).map((dy) => ({ side: "center" as const, dy, cost: Math.abs(dy) / STEP + 0.5 })) : [];
     return [...sides, ...centred].sort((a, b) => a.cost - b.cost);
   };
   // Dots drawn over this beach's own dot (beaches a few hundred metres apart at this zoom, such as Playa Hermosa
   // and Playa Chaman on a phone) may be crossed by its stem, which hides nothing more; a label never covers them.
   const under = new Map(pins.map((pin) => [pin.id, new Set(pins.filter((other) =>
     other !== pin && Math.hypot(other.x - pin.x, other.y - pin.y) < 2 * DOT).map((other) => other.id))]));
-  const clashes = (pin: PinInput, choice: Choice, taken: { id: string; box: Box }[]) => {
+  const isDot = new Set(pins.map((pin) => pin.id));
+  // `loose` (only when no clean layout exists): stems neither block nor are kept clear, and a label may come
+  // closer to another beach's dot without covering it, so every label can stay on the map and clear of the others.
+  const clashes = (pin: PinInput, choice: Choice, taken: { id: string; box: Box }[], loose = false) => {
     const box = labelBox(pin, choice.side, choice.dy, size.width);
-    const stem = stemBox(pin, choice.dy);
-    return taken.filter((other) => other.id !== pin.id
-      && (overlaps(box, other.box, GAP) || (stem !== null && !under.get(pin.id)?.has(other.id) && overlaps(stem, other.box)))).length;
+    const stem = loose ? null : stemBox(pin, choice.dy);
+    return taken.filter((other) => other.id !== pin.id && !(loose && other.id.endsWith(":stem"))
+      && (overlaps(box, other.box, loose && isDot.has(other.id) ? 0 : GAP)
+        || (stem !== null && !under.get(pin.id)?.has(other.id) && overlaps(stem, other.box)))).length;
   };
   const outside = (pin: PinInput, choice: Choice) => {
     const box = labelBox(pin, choice.side, choice.dy, size.width);
@@ -111,26 +115,35 @@ export function layoutLabels(pins: PinInput[], size: PinArea, prefer?: "left"): 
   };
 
   // The least movement that keeps every label clear and inside the map, searched with a budget.
-  let best: { cost: number; choices: Choice[] } | null = null;
-  let nodes = 0;
-  const search = (index: number, taken: { id: string; box: Box }[], chosen: Choice[], cost: number) => {
-    if (nodes++ > 60000 || (best && cost >= best.cost)) return;
-    if (index === order.length) { best = { cost, choices: chosen }; return; }
-    const pin = order[index];
-    for (const choice of candidates(pin)) {
-      if (outside(pin, choice) > 0 || clashes(pin, choice, taken) > 0) continue;
-      search(index + 1, remember(pin, choice, taken), [...chosen, { side: choice.side, dy: choice.dy }], cost + choice.cost);
-    }
+  const solve = (loose: boolean) => {
+    let best: { cost: number; choices: Choice[] } | null = null;
+    let nodes = 0;
+    const search = (index: number, taken: { id: string; box: Box }[], chosen: Choice[], cost: number) => {
+      if (nodes++ > 60000 || (best && cost >= best.cost)) return;
+      if (index === order.length) { best = { cost, choices: chosen }; return; }
+      const pin = order[index];
+      for (const choice of candidates(pin, loose)) {
+        if (outside(pin, choice) > 0 || clashes(pin, choice, taken, loose) > 0) continue;
+        // Loose layouts weigh long moves more, so a label stays near its own beach rather than another's.
+        search(index + 1, remember(pin, choice, taken), [...chosen, { side: choice.side, dy: choice.dy }], cost + (loose ? choice.cost ** 2 : choice.cost));
+      }
+    };
+    search(0, dots, [], 0);
+    const found = best as { cost: number; choices: Choice[] } | null;
+    return found && Object.fromEntries(order.map((pin, index) => [pin.id, found.choices[index]]));
   };
-  search(0, dots, [], 0);
-  const found = best as { cost: number; choices: Choice[] } | null;
-  if (found) return { placed: Object.fromEntries(order.map((pin, index) => [pin.id, found.choices[index]])), clean: true };
+  const clean = solve(false);
+  if (clean) return { placed: clean, clean: true };
+  // On the smallest maps (Dominical, Playa Hermosa, Playa Chaman and Pavones on a 320 px phone) labels that
+  // can be read and tapped matter more than the stems drawn to them; a label may then also sit above or below its dot.
+  const readable = solve(true);
+  if (readable) return { placed: readable, clean: false };
 
-  // No clean layout exists (a tiny map): place each label where it hurts least.
+  // Not even that (a tiny map): place each label where it hurts least.
   const placed: Record<string, PinPlacement> = {};
   let taken = dots;
   for (const pin of order) {
-    const options = candidates(pin).map((choice) => ({ choice, penalty: clashes(pin, choice, taken) * 1000 + outside(pin, choice) * 10 + choice.cost }));
+    const options = candidates(pin).map((choice) => ({ choice, penalty: clashes(pin, choice, taken, true) * 1000 + outside(pin, choice) * 10 + choice.cost }));
     const pick = options.reduce((a, b) => (b.penalty < a.penalty ? b : a)).choice;
     placed[pin.id] = { side: pick.side, dy: pick.dy };
     taken = remember(pin, pick, taken);
