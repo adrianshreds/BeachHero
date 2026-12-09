@@ -8,7 +8,8 @@ import { ProfileAvatar } from "@/components/profile-avatar";
 import { loginPath } from "@/lib/auth-links";
 import { useTranslations } from "@/lib/i18n/client";
 import type { MessageKey } from "@/lib/i18n/messages";
-import { profilePath, type OwnProfile } from "@/lib/profile/data";
+import { ownAvatarPath, profilePath, type OwnProfile } from "@/lib/profile/data";
+import { announceOwnAvatar } from "@/lib/profile/own-avatar-signal";
 import { parseInstagramHandle } from "@/lib/profile/instagram";
 import { AVATAR_TYPES, countBioCharacters, isAvatarType, MAX_AVATAR_INPUT_BYTES, MAX_BIO_LENGTH, validateBio } from "@/lib/profile/rules";
 
@@ -60,6 +61,17 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
   function signIn() {
     router.replace(loginPath("/settings"));
   }
+
+  // The header's Account button shows this account's public photo. When a change saved here moves its address (a
+  // new, replaced or removed photo, hiding or showing the profile, a new username) the button is told directly.
+  // Nothing is refetched, so this form stays mounted with everything typed even if a later read would fail.
+  const headerPhoto = ownAvatarPath(profile);
+  const toldHeader = useRef(headerPhoto);
+  useEffect(() => {
+    if (toldHeader.current === headerPhoto) return;
+    toldHeader.current = headerPhoto;
+    announceOwnAvatar(headerPhoto);
+  }, [headerPhoto]);
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

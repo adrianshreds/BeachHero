@@ -13,10 +13,11 @@
 //   phone (< 700): Skip, logo, language, account, Home, Footage, Beaches, Publish, page
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 import { LanguageSwitch } from "@/components/language-switch";
 import { loginPath } from "@/lib/auth-links";
 import { useTranslations } from "@/lib/i18n/client";
+import { onOwnAvatar } from "@/lib/profile/own-avatar-signal";
 
 export type NavRole = "guest" | "member" | "moderator";
 type Place = "home" | "footage" | "beaches" | "publish";
@@ -83,7 +84,29 @@ function shownPhoneBar() {
   return style.display !== "none" && style.position === "fixed" ? bar : null;
 }
 
-function AccountMenu({ role, pathname }: { role: Exclude<NavRole, "guest">; pathname: string }) {
+/**
+ * The signed-in viewer's own profile photo in the Account button's circle (the layout reads it for the viewer, never
+ * for the page being viewed). No photo, a hidden profile or an image that does not load keeps the person icon. The
+ * button's name stays "Account menu", so the photo is decoration. The caller keys it by `src`, so a failure belongs
+ * to one rendering of one address: a new address, or the same one again after none (hide, then show), tries again.
+ */
+function AccountAvatar({ src }: { src: string | null }) {
+  const [failed, setFailed] = useState(false);
+  // An image that failed before React attached its handlers (during hydration) reports itself here.
+  const inspect = useCallback((image: HTMLImageElement | null) => {
+    if (image?.complete && image.naturalWidth === 0) setFailed(true);
+  }, []);
+  const photo = src && !failed ? src : null;
+  return (
+    <span className="site-avatar" aria-hidden="true" data-photo={photo ? "" : undefined}>
+      {/* eslint-disable-next-line @next/next/no-img-element -- the app serves the normalized avatar directly */}
+      {photo ? <img ref={inspect} src={photo} alt="" width={28} height={28} decoding="async" onError={() => setFailed(true)} />
+        : <Icon name="account" />}
+    </span>
+  );
+}
+
+function AccountMenu({ role, pathname, avatar }: { role: Exclude<NavRole, "guest">; pathname: string; avatar: string | null }) {
   const t = useTranslations();
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
@@ -91,6 +114,12 @@ function AccountMenu({ role, pathname }: { role: Exclude<NavRole, "guest">; path
   const panel = useRef<HTMLDivElement>(null);
   const menuId = useId();
   const here = ACCOUNT_ROUTES.find((route) => pathname === route);
+
+  // Settings announces a photo address it just changed. The announcement holds only while the layout still sends
+  // the address it replaced, so any newer address from the server (a later refresh, another account) wins.
+  const [announced, setAnnounced] = useState<{ from: string | null; to: string | null } | null>(null);
+  useEffect(() => onOwnAvatar((to) => setAnnounced({ from: avatar, to })), [avatar]);
+  const photo = announced && announced.from === avatar ? announced.to : avatar;
 
   // A new page closes the panel.
   const [shownFor, setShownFor] = useState(pathname);
@@ -151,7 +180,7 @@ function AccountMenu({ role, pathname }: { role: Exclude<NavRole, "guest">; path
       <button ref={button} type="button" className="site-account is-member" aria-expanded={open} aria-controls={menuId}
         aria-label={t("accountMenu")} aria-current={here && !open ? "page" : undefined} data-here={here ? "" : undefined}
         onClick={() => setOpen((value) => !value)}>
-        <span className="site-avatar" aria-hidden="true"><Icon name="account" /></span>
+        <AccountAvatar key={photo ?? ""} src={photo} />
         <span className="site-account-text">{t("account")}</span>
         <Icon name="chevron" />
       </button>
@@ -319,7 +348,7 @@ function useTabFromTopOnPageChange(pathname: string) {
   }, [pathname]);
 }
 
-export function SiteNav({ role }: { role: NavRole }) {
+export function SiteNav({ role, avatar = null }: { role: NavRole; avatar?: string | null }) {
   const t = useTranslations();
   const pathname = usePathname() ?? "/";
   const params = useSearchParams();
@@ -348,7 +377,7 @@ export function SiteNav({ role }: { role: NavRole }) {
               aria-label={t("accountSignIn")} aria-current={pathname === "/login" ? "page" : undefined}>
               <Icon name="account" /><span className="site-account-text">{t("navSignIn")}</span>
             </Link>
-          ) : <AccountMenu role={role} pathname={pathname} />}
+          ) : <AccountMenu role={role} pathname={pathname} avatar={avatar} />}
         </div>
         <Destinations slot="phone" guest={guest} pathname={pathname} wideHome={false} />
       </header>

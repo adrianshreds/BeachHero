@@ -18,13 +18,13 @@ export async function generateMetadata(): Promise<Metadata> {
 export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const [{ user, isModerator }, locale] = await Promise.all([getViewer(), getLocale()]);
+  const [{ user, isModerator, avatar }, locale] = await Promise.all([getViewer({ avatar: true }), getLocale()]);
   const t = translations(locale);
   return (
     <html lang={locale}>
       <body>
         <LocaleProvider locale={locale}>
-          <SiteNav role={user ? (isModerator ? "moderator" : "member") : "guest"} />
+          <SiteNav role={user ? (isModerator ? "moderator" : "member") : "guest"} avatar={avatar} />
           <main id="main-content" tabIndex={-1}>{children}</main>
           <footer className="site-footer">
             {/* eslint-disable-next-line @next/next/no-img-element -- local brand rendition at a fixed size */}
