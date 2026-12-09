@@ -126,7 +126,7 @@ main { isolation: isolate; }
   cursor: pointer;
 }
 .site-account:hover { background: var(--nav-bg); }
-.site-account[aria-current="page"] { background: var(--nav-tint); border-color: var(--nav-deep); }
+.site-account[data-here] { background: var(--nav-tint); border-color: var(--nav-deep); }
 .site-account .site-icon { flex: none; width: 20px; height: 20px; }
 .site-account .site-account-text,
 .site-account .site-account-chevron { display: none; }
@@ -273,7 +273,8 @@ main { isolation: isolate; }
    this is a page below 340 px (the header's content box, less its 12 px padding); with larger text it starts wider. */
 @container site-top (width < 19.75em) {
   .site-nav-phone { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .site-nav-phone a { padding-inline: 2px; overflow-wrap: anywhere; }
+  /* Labels wrap between words only; a little smaller here so the longest word (Publicar) fits its column whole. */
+  .site-nav-phone a { padding-inline: 2px; overflow-wrap: break-word; font-size: min(var(--bar-label), 14px); }
 }
 /* Below 320 (outside the supported range) the language row drops under the logo instead of squeezing targets. */
 @media (max-width: 319.98px) {
@@ -291,7 +292,8 @@ main { isolation: isolate; }
      900-1099  icons on the tabs and Publish, still codes and avatar only
      1100+     language names, full member account (text and chevron), roomier spacing, divider before utilities */
 @media (min-width: 700px) {
-  html { scroll-padding-top: calc(var(--top-h) + 20px); }
+  /* Room for the sticky header from its measured height (site-nav.tsx), or none once a wrapped header scrolls. */
+  html { scroll-padding-top: calc(var(--site-top-block, var(--top-h)) + 20px); }
   .site-top {
     position: sticky;
     top: 0;
@@ -305,6 +307,7 @@ main { isolation: isolate; }
     padding: 0 16px;
     box-shadow: var(--nav-shadow-top);
   }
+  .site-top[data-scrolls] { position: relative; }
   .site-brand { padding-inline: 4px; border: 1px solid transparent; }
   .site-brand img { width: 100px; }
   .site-brand[aria-current] { background: var(--nav-tint); border-color: var(--nav-deep); }
@@ -392,7 +395,7 @@ main { isolation: isolate; }
 }
 @media (forced-colors: active) {
   .site-nav a, .site-account { border-color: CanvasText; }
-  .site-nav a[aria-current], .site-account[aria-current], .site-brand[aria-current] { border-color: Highlight; outline: 2px solid Highlight; }
+  .site-nav a[aria-current], .site-account[data-here], .site-brand[aria-current] { border-color: Highlight; outline: 2px solid Highlight; }
   .site-top .language-options button[aria-pressed="true"] { border-color: Highlight; outline: 2px solid Highlight; }
   .site-nav-disc, .site-avatar { forced-color-adjust: auto; border-color: CanvasText; }
 }

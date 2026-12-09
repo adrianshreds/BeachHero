@@ -490,3 +490,159 @@ test("switching the language keeps the page and relabels the navigation", { time
     await page.context().close();
   }
 });
+
+// Review of f0c36be (Reviewer B, finding 1): from 700 px the sticky header wraps at a much larger text size. On a
+// short window it must not cover the Upload file label, and the file error must still show whole; the one-row header
+// at the standard size stays sticky.
+test("a short window with 200% text: the wrapped header scrolls away and the Upload file error shows whole", { timeout: 180_000 }, async () => {
+  await ensure();
+  const classic = await launchTestBrowser({ after: (close: () => unknown) => closers.push(close) } as never, { scrollbars: true });
+  for (const locale of LOCALES) {
+    for (const [width, height, scale] of [[700, 320, 200], [700, 500, 200], [740, 320, 100], [1280, 800, 200]] as const) {
+      const where = `${locale} ${width}x${height} ${scale}%`;
+      const made = await fx.signedInContext(classic, accounts.member!, { viewport: { width, height } });
+      await made.addCookies([{ name: "bh-locale", value: locale, url: fx.origin }]);
+      const page = await made.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(fx.origin + "/upload");
+      await page.evaluate(() => document.fonts.ready);
+      if (scale !== 100) await page.evaluate((scale) => { document.documentElement.style.fontSize = `${scale}%`; }, scale);
+      await page.waitForTimeout(100);
+      const header = await page.evaluate(() => {
+        const element = document.querySelector<HTMLElement>(".site-top")!;
+        return { height: element.getBoundingClientRect().height, position: getComputedStyle(element).position };
+      });
+      if (scale === 100) assert.ok(header.height <= 73 && header.position === "sticky", `${where}: one sticky row (${JSON.stringify(header)})`);
+      if (width === 700 && height === 320) assert.equal(header.position, "relative", `${where}: the wrapped header scrolls with the page`);
+      if (height >= 500) assert.equal(header.position, "sticky", `${where}: a taller window keeps it sticky`);
+
+      await page.locator("input[type=file]").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("synthetic") });
+      await page.locator("#upload-error").waitFor();
+      await page.waitForFunction(() => document.activeElement?.matches("input[type=file]"));
+      const seen = await page.evaluate(() => {
+        const field = document.querySelector<HTMLInputElement>("input[type=file]")!;
+        const label = field.closest("label")!;
+        const text = [...label.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())!;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const words = range.getBoundingClientRect();
+        const head = document.querySelector<HTMLElement>(".site-top")!;
+        const top = head.getBoundingClientRect();
+        const box = (element: Element) => { const r = element.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; };
+        const hits = [[words.left + 4, words.top + 2], [words.left + 4, words.bottom - 2]]
+          .map(([x, y]) => document.elementFromPoint(x, y)).filter((hit) => hit && head.contains(hit)).length;
+        return { label: { top: words.top, bottom: words.bottom }, field: box(field), alert: box(document.getElementById("upload-error")!),
+          header: { top: top.top, bottom: top.bottom }, sticky: getComputedStyle(head).position === "sticky", hits, view: innerHeight };
+      });
+      const clear = seen.sticky ? seen.header.bottom : 0;
+      assert.equal(seen.hits, 0, `${where}: nothing of the header over the file label ${JSON.stringify(seen)}`);
+      assert.ok(seen.label.top >= clear && seen.field.top >= clear, `${where}: label and field below the header ${JSON.stringify(seen)}`);
+      assert.ok(seen.alert.bottom <= seen.view, `${where}: the whole message on screen ${JSON.stringify(seen)}`);
+      await made.close();
+    }
+  }
+});
+
+// Review of f0c36be (Reviewer B, finding 2): on an account page the open panel exposes one current page (its item),
+// the closed opener carries it otherwise, and choosing the page already shown returns focus to the opener, while
+// another page still starts the next Tab at Skip.
+test("Account on its own pages: one current marker open or closed, and the current item returns focus to the opener", { timeout: 120_000 }, async () => {
+  await ensure();
+  const current = (page: Page) => page.evaluate(() => [...document.querySelectorAll("[aria-current]")]
+    .filter((element) => (element as HTMLElement).checkVisibility())
+    .map((element) => `${element.getAttribute("aria-label") ?? element.textContent?.trim()}=${element.getAttribute("aria-current")}`));
+  for (const locale of LOCALES) {
+    const tr = translations(locale);
+    for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+      const where = `${locale} ${size.width}px`;
+      const page = await open("moderator", locale, "/settings", size);
+      const opener = page.getByRole("button", { name: tr("accountMenu"), exact: true });
+      assert.deepEqual(await current(page), [`${tr("accountMenu")}=page`], `${where}: closed, the opener is current`);
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      await page.locator(".site-account-menu:not([hidden])").waitFor();
+      assert.deepEqual(await current(page), [`${tr("settings")}=page`], `${where}: open, only the matching item is current`);
+      // Keyboard: Tab to Settings (after My uploads) and press Enter on the page already shown.
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), tr("settings"));
+      await page.keyboard.press("Enter");
+      await page.locator(".site-account-menu[hidden]").waitFor({ state: "attached" });
+      await page.waitForFunction(() => document.activeElement?.matches(".site-account"));
+      assert.ok(await opener.evaluate((button) => button.matches(":focus-visible") && button.checkVisibility()), `${where}: the opener has visible focus`);
+      assert.equal(new URL(page.url()).pathname, "/settings");
+      assert.deepEqual(await current(page), [`${tr("accountMenu")}=page`], `${where}: closed again, the opener is current`);
+      // From another page, choosing Settings goes there and the next Tab starts at Skip.
+      await page.goto(fx.origin + "/gallery");
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      await page.locator(".site-account-menu:not([hidden])").getByRole("link", { name: tr("settings"), exact: true }).focus();
+      // The page change resets the Tab start once the new page has rendered; wait for that, not just the URL.
+      await page.evaluate(() => document.addEventListener("focusin", (event) => {
+        if (event.target === document.body) document.documentElement.dataset.tabReset = "";
+      }, { once: false }));
+      await page.keyboard.press("Enter");
+      await page.waitForURL((url) => url.pathname === "/settings");
+      await page.waitForFunction(() => "tabReset" in document.documentElement.dataset);
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), tr("skip"), `${where}: a new page starts at Skip`);
+      await page.context().close();
+    }
+  }
+});
+
+// Review of f0c36be (Reviewer B, finding 3): a destination still focused when the window crosses 700 px hands focus
+// to the same destination; one the person dismissed with a press elsewhere stays dismissed.
+test("crossing 700 px: a focused destination hands over, a dismissed one does not come back", { timeout: 60_000 }, async () => {
+  await ensure();
+  const page = await open("member", "en", "/map", { width: 390, height: 844 });
+  await page.locator(".site-nav-phone .site-nav-footage").focus();
+  await page.setViewportSize({ width: 820, height: 800 });
+  await page.waitForFunction(() => document.activeElement?.matches(".site-nav-wide .site-nav-footage"));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => document.activeElement?.matches(".site-nav-phone .site-nav-footage"));
+  // Dismiss: press the blank top-left of the header.
+  await page.mouse.click(2, 2);
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true, "the press cleared focus");
+  await page.setViewportSize({ width: 820, height: 800 });
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true, "a resize leaves it cleared");
+  await page.context().close();
+});
+
+// QA of f0c36be: at the narrowest width with large text the bar labels wrap only between words ("Publicar" whole).
+test("narrow bar labels wrap between words only, at the standard size and with large text", { timeout: 120_000 }, async () => {
+  await ensure();
+  for (const locale of LOCALES) for (const scale of [100, 150, 200]) for (const width of [320, 360]) {
+    const where = `${locale} ${width}px ${scale}%`;
+    const page = await open("guest", locale, "/gallery", { width, height: 568 }, { isMobile: true, hasTouch: true });
+    if (scale !== 100) await page.addStyleTag({ content: `html { font-size: ${scale}% !important; }` });
+    await page.waitForTimeout(100);
+    const split = await page.evaluate(() => {
+      const broken: string[] = [];
+      for (const label of document.querySelectorAll<HTMLElement>(".site-nav-phone .site-nav-label")) {
+        const text = label.firstChild!;
+        const words = text.textContent!.split(/(\s+)/);
+        let at = 0;
+        for (const word of words) {
+          if (word.trim()) {
+            const range = document.createRange();
+            range.setStart(text, at);
+            range.setEnd(text, at + word.length);
+            const lines = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+            if (lines.size > 1) broken.push(word);
+          }
+          at += word.length;
+        }
+        const link = label.closest("a")!;
+        if (label.scrollWidth > link.clientWidth + 1) broken.push(`${label.textContent} spills`);
+      }
+      return broken;
+    });
+    assert.deepEqual(split, [], `${where}: words kept whole`);
+    const small = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".site-nav-phone a")]
+      .map((a) => a.getBoundingClientRect()).filter((r) => r.width < 44 || r.height < 44).length);
+    assert.equal(small, 0, `${where}: 44 px targets`);
+    await page.context().close();
+  }
+});

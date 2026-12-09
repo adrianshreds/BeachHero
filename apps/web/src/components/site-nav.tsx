@@ -13,7 +13,7 @@
 //   phone (< 700): Skip, logo, language, account, Home, Footage, Beaches, Publish, page
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 import { LanguageSwitch } from "@/components/language-switch";
 import { loginPath } from "@/lib/auth-links";
 import { useTranslations } from "@/lib/i18n/client";
@@ -134,15 +134,23 @@ function AccountMenu({ role, pathname }: { role: Exclude<NavRole, "guest">; path
     }
   }
 
+  // Choosing the page already shown changes no route, so nothing would take the focus the closing panel drops:
+  // it goes back to the opener. Another page starts from the top (useTabFromTopOnPageChange).
   const item = (href: (typeof ACCOUNT_ROUTES)[number], label: string) => (
-    <Link href={href} aria-current={here === href ? "page" : undefined} onClick={() => setOpen(false)}>{label}</Link>
+    <Link href={href} aria-current={here === href ? "page" : undefined} onClick={() => {
+      setOpen(false);
+      if (here === href) button.current?.focus();
+    }}>{label}</Link>
   );
 
   return (
     <div className="site-account-wrap" ref={wrap} onKeyDown={onKeyDown}
       onBlur={(event) => { if (open && !wrap.current?.contains(event.relatedTarget as Node | null)) setOpen(false); }}>
+      {/* One current page at a time: the opener while closed, its matching item while open (data-here keeps the
+          opener's look either way). */}
       <button ref={button} type="button" className="site-account is-member" aria-expanded={open} aria-controls={menuId}
-        aria-label={t("accountMenu")} aria-current={here ? "page" : undefined} onClick={() => setOpen((value) => !value)}>
+        aria-label={t("accountMenu")} aria-current={here && !open ? "page" : undefined} data-here={here ? "" : undefined}
+        onClick={() => setOpen((value) => !value)}>
         <span className="site-avatar" aria-hidden="true"><Icon name="account" /></span>
         <span className="site-account-text">{t("account")}</span>
         <Icon name="chevron" />
@@ -217,6 +225,10 @@ function useKeepFocusAcrossBreakpoint() {
       const target = event.target as HTMLElement | null;
       last = target?.closest?.(".site-nav a") ? target : null;
     };
+    // A deliberate press elsewhere (the link itself excepted) dismisses that focus; a later resize leaves it alone.
+    const pressed = (event: PointerEvent) => {
+      if (last && !last.contains(event.target as Node)) last = null;
+    };
     const query = matchMedia(WIDE);
     const moved = () => requestAnimationFrame(() => {
       const from = last;
@@ -230,23 +242,68 @@ function useKeepFocusAcrossBreakpoint() {
       document.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
     });
     document.addEventListener("focusin", track);
+    document.addEventListener("pointerdown", pressed, true);
     query.addEventListener("change", moved);
-    return () => { document.removeEventListener("focusin", track); query.removeEventListener("change", moved); };
+    return () => {
+      document.removeEventListener("focusin", track);
+      document.removeEventListener("pointerdown", pressed, true);
+      query.removeEventListener("change", moved);
+    };
   }, []);
+}
+
+/**
+ * From 700 px the header is a sticky row. Pages keep room for it (scroll-padding-top in site-nav.css) from its real
+ * height, which grows when much larger text wraps it. A wrapped header that would take more than a quarter of a
+ * short window stops sticking and scrolls away with the page, so a field and its message can show together; the
+ * ordinary one-row header always sticks.
+ */
+function useHeaderRoom(header: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const element = header.current;
+    if (!element) return;
+    const root = document.documentElement;
+    const query = matchMedia(WIDE);
+    const update = () => {
+      if (!query.matches) {
+        element.removeAttribute("data-scrolls");
+        root.style.removeProperty("--site-top-block");
+        return;
+      }
+      const height = element.getBoundingClientRect().height;
+      const row = parseFloat(getComputedStyle(root).getPropertyValue("--top-h")) || 72;
+      const scrolls = height > row + 4 && height > innerHeight / 4;
+      element.toggleAttribute("data-scrolls", scrolls);
+      root.style.setProperty("--site-top-block", scrolls ? "0px" : `${Math.ceil(height)}px`);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    addEventListener("resize", update);
+    query.addEventListener("change", update);
+    return () => {
+      observer.disconnect();
+      removeEventListener("resize", update);
+      query.removeEventListener("change", update);
+      element.removeAttribute("data-scrolls");
+      root.style.removeProperty("--site-top-block");
+    };
+  }, [header]);
 }
 
 /**
  * The nav lives in the root layout and survives page changes. When the link that started a page change went away
  * with the old page (a gallery card, say), the next Tab would otherwise continue from where that link was, deep in
  * the new page. Starting again from the top makes Skip the first stop, as after a full page load. Focus that is
- * still on something (a nav link, a field the new page focused) is left alone.
+ * still on something visible (a nav link, a field the new page focused) is left alone.
  */
 function useTabFromTopOnPageChange(pathname: string) {
   const first = useRef(true);
   useEffect(() => {
     if (first.current) { first.current = false; return; }
-    const active = document.activeElement;
-    if (active && active !== document.body && active.isConnected) return;
+    // A link inside a panel that just closed may still be reported as focused while hidden: that counts as lost.
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body && active.isConnected && active.checkVisibility()) return;
     const body = document.body;
     const had = body.hasAttribute("tabindex");
     if (!had) body.setAttribute("tabindex", "-1");
@@ -265,11 +322,13 @@ export function SiteNav({ role }: { role: NavRole }) {
   const onHome = pathname === "/";
   useKeepFocusAcrossBreakpoint();
   useTabFromTopOnPageChange(pathname);
+  const header = useRef<HTMLElement>(null);
+  useHeaderRoom(header);
 
   return (
     <>
       <a className="site-skip" href="#main-content">{t("skip")}</a>
-      <header className="site-top" data-nav={role}>
+      <header className="site-top" data-nav={role} ref={header}>
         <Link href="/" className="site-brand" aria-current={isWide && onHome ? "page" : undefined}>
           {/* eslint-disable-next-line @next/next/no-img-element -- local brand rendition at a fixed size */}
           <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
