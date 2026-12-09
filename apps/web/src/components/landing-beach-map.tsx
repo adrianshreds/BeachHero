@@ -234,9 +234,10 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
   }, [preview, mapVisible]);
 
   // Every render while a chosen row waits (after the preview took focus above): the first one scrolls at once,
-  // and the camera has moved once its beach's button is at the map's middle.
+  // and the camera has moved once its beach's button is at the map's middle. A failed map ends the wait.
   useLayoutEffect(() => {
-    if (reveal.current) showChosen(reveal.current.started ? "pin" : "start");
+    if (reveal.current && unavailable) cancelReveal();
+    else if (reveal.current) showChosen(reveal.current.started ? "pin" : "start");
   });
   useEffect(() => () => cancelReveal(), []);
 
@@ -280,7 +281,9 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
 
   // Shows the chosen row's beach on the map with its preview. At the `start` (the choice itself) the page
   // scrolls at once for a button at the map's middle, where the camera puts the beach; when the real button is
-  // there (`pin`), or the camera is `late`, it settles on what it measures. A switch to the List, a closed
+  // there (`pin`), or the camera is `late` with a drawn map, it settles on what it measures. While Maps is still
+  // loading, `late` shows the heading and keeps waiting for the first real button (Maps' own load deadline turns
+  // a load that never ends into a failure). A person's scroll, touch or key, a switch to the List, a closed
   // preview or a failed map ends the wait instead.
   function showChosen(stage: "start" | "pin" | "late") {
     const pending = reveal.current;
@@ -297,6 +300,11 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
     if (!pin && stage === "start") {
       const middle = frame.getBoundingClientRect().top + frame.clientTop + frame.clientHeight / 2;
       revealOnMap(frame, { top: middle - 28, bottom: middle + 28 }, row);
+      return;
+    }
+    // Read from the page, as the timer's own render may be older.
+    if (!pin && frame.getAttribute("aria-busy") === "true") {
+      revealOnMap(frame, null, row);
       return;
     }
     cancelReveal();

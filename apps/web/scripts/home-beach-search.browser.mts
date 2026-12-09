@@ -7,7 +7,7 @@ import { translations } from "../src/lib/i18n/messages.ts";
 import { SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
 import { launchTestBrowser } from "./lib/browser-harness.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
-import { mapsState } from "./lib/fake-google-maps.mts";
+import { MAPS_URL, mapsState } from "./lib/fake-google-maps.mts";
 import { assertVisibleFocus, DESKTOP, discovery, listBeach, mapFrame, openDiscovery, PHONE, preview, stubLocation, type Locale } from "./lib/home-map-page.mts";
 
 const FEATURED = ["tamarindo", "santa-teresa", "dominical", "uvita", "pavones"];
@@ -360,7 +360,83 @@ test("beach search: a fast switch back to the List stops the pending scroll, and
   }
 });
 
-test("beach search: without the map, or when it fails, search and the preview keep working", { timeout: 90_000 }, async (t) => {
+// Maps is still loading when a row is chosen, and arrives (or fails) only after the reveal's 1.5 s wait. With no
+// further input the first real draw still brings the chosen pin into view; after a person's own wheel or key the
+// page and focus stay where they put them; a failure leaves the preview heading focused.
+const LATE_MAP = [
+  { size: { width: 667, height: 375 }, locale: "en", then: "draw" },
+  { size: { width: 667, height: 375 }, locale: "en", then: "wheel" },
+  { size: PHONE, locale: "es-CR", large: true, then: "draw" },
+  { size: PHONE, locale: "es-CR", large: true, then: "key" },
+  { size: PHONE, locale: "es-CR", large: true, then: "fail" },
+] as const;
+
+test("beach search: a map ready after the wait still shows the chosen pin, unless the person moved on or it failed", { timeout: 120_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  for (const screen of LATE_MAP) {
+    const { size, locale, then } = screen;
+    const what = `${size.width}x${size.height}${"large" in screen ? " 200% text" : ""} ${locale} ${then}`;
+    const tr = translations(locale);
+    const { page, context, app, clips } = await openDiscovery(browser, size, locale);
+    let release!: (load: boolean) => void;
+    const held = new Promise<boolean>((done) => { release = done; });
+    try {
+      await page.route(MAPS_URL, async (route) => { if (await held) await route.fallback(); else await route.abort(); });
+      await page.goto(app, { waitUntil: "domcontentloaded" });
+      if ("large" in screen) await page.addStyleTag({ content: "html { font-size: 200% }" });
+      await viewButton(page, locale, "landingBeachList").click();
+      await searchBox(page, locale).fill("hermosa osa");
+      await press(listBeach(page, OSA.id), "keyboard");
+      assert.equal(await mapFrame(page).getAttribute("aria-busy"), "true", `${what}: Maps still loading`);
+      await page.waitForTimeout(1_700);
+      const heading = preview(page).getByRole("heading", { name: OSA.name, exact: true });
+      // The wait shows the focused heading meanwhile.
+      await assertVisibleFocus(heading);
+      if (then === "wheel") {
+        const y = await page.evaluate(() => scrollY);
+        await page.mouse.move(size.width / 2, size.height / 2);
+        await page.mouse.wheel(0, -150);
+        await settle(page);
+        assert.notEqual(await page.evaluate(() => scrollY), y, `${what}: the wheel moved the page`);
+      }
+      if (then === "key") await page.keyboard.press("Tab");
+      await settle(page);
+      const left = () => page.evaluate(() => ({ y: scrollY, focus: document.activeElement?.outerHTML.slice(0, 120) }));
+      const before = await left();
+      release(then !== "fail");
+      if (then === "fail") {
+        await discovery(page).getByRole("status").filter({ hasText: tr("mapUnavailable") }).waitFor();
+        assert.equal(await mapFrame(page).count(), 0, what);
+        await assertVisibleFocus(heading);
+        await searchBox(page, locale).fill("pav");
+        assert.deepEqual(await rowIds(page), ["pavones"], what);
+      } else {
+        await page.waitForFunction(({ lat, lng }) => {
+          const last = (window as unknown as { __maps?: { cameras: { center: { lat: number; lng: number } }[] } }).__maps?.cameras.at(-1);
+          return last && Math.abs(last.center.lat - lat) < 1e-6 && Math.abs(last.center.lng - lng) < 1e-6;
+        }, OSA.position);
+        await mapFrame(page).locator(`button[data-beach="${OSA.id}"][aria-pressed="true"]`).waitFor();
+        await page.waitForTimeout(300);
+        await settle(page);
+        const shown = await handoff(page, OSA.id);
+        t.diagnostic(`${what}: focus ${shown.focused}; safe y ${Math.round(shown.band.top)}–${Math.round(shown.band.bottom)}, pin button y ${Math.round(shown.pin.top)}–${Math.round(shown.pin.bottom)}, heading y ${Math.round(shown.heading.top)}–${Math.round(shown.heading.bottom)}`);
+        if (then === "draw") {
+          assert.ok(within(shown.pin, shown.band, shown.width), `the first real draw shows the chosen button: ${what} ${JSON.stringify(shown)}`);
+          if (shown.focused === "heading") assert.ok(within(shown.heading, shown.band, shown.width), `${what} ${JSON.stringify(shown)}`);
+          else {
+            assert.equal(shown.focused, "pin", what);
+            assert.equal(shown.pinOutline, "solid 3px", what);
+          }
+        } else {
+          assert.deepEqual(await left(), before, `${what}: nothing moves the page or focus after the person's own input`);
+        }
+      }
+      assert.deepEqual(clips, [], what);
+    } finally { release(true); await context.close(); }
+  }
+});
+
+test("beach search: without the map, or when it fails, search and the preview keep working",{ timeout: 90_000 }, async (t) => {
   const browser = await launchTestBrowser(t);
   for (const locale of ["en", "es-CR"] as const) {
     const tr = translations(locale);
