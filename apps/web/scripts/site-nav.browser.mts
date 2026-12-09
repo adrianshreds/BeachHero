@@ -610,6 +610,46 @@ test("crossing 700 px: a focused destination hands over, a dismissed one does no
   await page.context().close();
 });
 
+// Review of 058824a (Reviewer B): on a short window with much larger text the wide header scrolls with the page.
+// A destination focused in the phone bar of a scrolled page, handed over when the window crosses 700 px, must end
+// in view with its focus ring; when the header still sticks (standard text) the page must not move at all.
+test("crossing 700 px on a scrolled short page: the handed-over destination is in view, the page moves only if needed", { timeout: 180_000 }, async () => {
+  await ensure();
+  const classic = await launchTestBrowser({ after: (close: () => unknown) => closers.push(close) } as never, { scrollbars: true });
+  for (const locale of LOCALES) for (const scale of [100, 200]) for (const [from, to] of [["home", ".site-brand"], ["footage", ".site-nav-wide .site-nav-footage"]]) {
+    const where = `${locale} ${scale}% ${from}`;
+    const made = await classic.newContext({ viewport: { width: 390, height: 320 } });
+    await made.addCookies([{ name: "bh-locale", value: locale, url: fx.origin }]);
+    const page = await made.newPage();
+    page.setDefaultTimeout(10_000);
+    await page.goto(fx.origin + "/privacy");
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--site-bar-block") !== "");
+    if (scale !== 100) await page.evaluate((scale) => { document.documentElement.style.fontSize = `${scale}%`; }, scale);
+    const phone = page.locator(`.site-nav-phone .site-nav-${from}`);
+    await phone.focus();
+    await page.evaluate(() => window.scrollTo(0, 400));
+    await page.waitForFunction(() => scrollY >= 300);
+    assert.equal(await phone.evaluate((node) => node === document.activeElement), true, `${where}: focused before`);
+    await page.setViewportSize({ width: 700, height: 320 });
+    await page.waitForFunction((to) => document.activeElement?.matches(to), to);
+    await page.waitForTimeout(150);
+    const seen = await page.evaluate(() => {
+      const element = document.activeElement as HTMLElement;
+      const style = getComputedStyle(element);
+      const ring = parseFloat(style.outlineWidth) + Math.max(0, parseFloat(style.outlineOffset));
+      const box = element.getBoundingClientRect();
+      const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+      return { top: box.top - ring, bottom: box.bottom + ring, view: innerHeight, hit: Boolean(hit && element.contains(hit)),
+        visible: element.matches(":focus-visible"), header: getComputedStyle(document.querySelector(".site-top")!).position, scrollY };
+    });
+    assert.ok(seen.top >= 0 && seen.bottom <= seen.view && seen.hit && seen.visible, `${where}: in view with its ring ${JSON.stringify(seen)}`);
+    if (seen.header === "sticky") assert.ok(seen.scrollY >= 300, `${where}: a sticky header needs no scroll ${JSON.stringify(seen)}`);
+    else assert.equal(scale, 200, `${where}: only much larger text lets the header scroll ${JSON.stringify(seen)}`);
+    await made.close();
+  }
+});
+
 // QA of f0c36be: at the narrowest width with large text the bar labels wrap only between words ("Publicar" whole).
 test("narrow bar labels wrap between words only, at the standard size and with large text", { timeout: 120_000 }, async () => {
   await ensure();

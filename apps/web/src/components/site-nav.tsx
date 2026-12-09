@@ -239,7 +239,14 @@ function useKeepFocusAcrossBreakpoint() {
       const place = [...from.classList].find((name) => /^site-nav-(home|footage|beaches|publish)$/.test(name));
       const shown = query.matches ? ".site-nav-wide" : ".site-nav-phone";
       const target = place === "site-nav-home" ? ".site-brand" : `${shown} .${place}`;
-      document.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
+      const to = document.querySelector<HTMLElement>(target);
+      if (!to) return;
+      to.focus({ preventScroll: true });
+      // The page stays where it is when the destination already shows (a sticky header, the phone bar). A header
+      // that scrolls with the page (much larger text on a short window) may be out of view: bring it just into view,
+      // inside the page's scroll padding, so the focus ring shows.
+      const box = to.getBoundingClientRect();
+      if (box.top < 0 || box.bottom > innerHeight) to.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
     document.addEventListener("focusin", track);
     document.addEventListener("pointerdown", pressed, true);
