@@ -107,10 +107,12 @@ function AccountAvatar({ src }: { src: string | null }) {
 }
 
 /**
- * The viewer's own photo as one server render saw it: `viewer` is an opaque tag for the signed-in account and
- * `snapshot` is new on every server render of the layout (a refresh, a language switch, a sign-in).
+ * The viewer's own photo as one server render saw it; `viewer` is an opaque tag for the signed-in account. The
+ * object itself is the render's identity: every server render of the layout (a refresh, a language switch, a sign-in)
+ * arrives in the browser as a new object, while a page kept from an earlier render keeps the same one. Nothing
+ * random is serialized, so the same viewer's pages stay identical.
  */
-export type OwnAvatar = { avatar: string | null; viewer: string | null; snapshot: string };
+export type OwnAvatar = { avatar: string | null; viewer: string | null };
 
 function AccountMenu({ role, pathname, account }: { role: Exclude<NavRole, "guest">; pathname: string; account: OwnAvatar }) {
   const t = useTranslations();
@@ -125,19 +127,19 @@ function AccountMenu({ role, pathname, account }: { role: Exclude<NavRole, "gues
   // only for the viewer this server render named, only for a write that started under this render, and only if it
   // started after the write taken last. The next server render always wins: the update is dropped then and can never
   // come back, and a response still in flight when that render arrived is ignored (even for the same viewer).
-  const [announced, setAnnounced] = useState<{ snapshot: string; order: number; avatar: string | null } | null>(null);
-  if (announced && announced.snapshot !== account.snapshot) setAnnounced(null);
+  const [announced, setAnnounced] = useState<{ render: OwnAvatar; order: number; avatar: string | null } | null>(null);
+  if (announced && announced.render !== account) setAnnounced(null);
   useLayoutEffect(() => {
-    showingRender(account.viewer, account.snapshot);
-    return () => showingRender(null, "");
-  }, [account.viewer, account.snapshot]);
+    showingRender(account.viewer, account);
+    return () => showingRender(null, null);
+  }, [account]);
   useEffect(() => onOwnAvatar((answer) => setAnnounced((previous) => {
-    const taken = previous?.snapshot === account.snapshot ? previous.order : 0;
-    return takesAnswer({ viewer: account.viewer, snapshot: account.snapshot, taken }, answer)
-      ? { snapshot: account.snapshot, order: answer.write.order, avatar: answer.avatar }
+    const taken = previous?.render === account ? previous.order : 0;
+    return takesAnswer({ viewer: account.viewer, render: account, taken }, answer)
+      ? { render: account, order: answer.write.order, avatar: answer.avatar }
       : previous;
-  })), [account.viewer, account.snapshot]);
-  const photo = announced?.snapshot === account.snapshot ? announced.avatar : account.avatar;
+  })), [account]);
+  const photo = announced?.render === account ? announced.avatar : account.avatar;
 
   // A new page closes the panel.
   const [shownFor, setShownFor] = useState(pathname);
@@ -366,7 +368,7 @@ function useTabFromTopOnPageChange(pathname: string) {
   }, [pathname]);
 }
 
-const NO_OWN_AVATAR: OwnAvatar = { avatar: null, viewer: null, snapshot: "" };
+const NO_OWN_AVATAR: OwnAvatar = { avatar: null, viewer: null };
 
 export function SiteNav({ role, account = NO_OWN_AVATAR }: { role: NavRole; account?: OwnAvatar }) {
   const t = useTranslations();

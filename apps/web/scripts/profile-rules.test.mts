@@ -128,29 +128,33 @@ test("a write answer counts only for the viewer and server render it started und
   const stop = onOwnAvatar((answer) => answers.push(answer));
   const reply = new Response(null, { headers: { "BeachHero-Viewer": "alice", "BeachHero-Own-Avatar": "none" } });
 
-  showingRender("alice", "render-1");
+  // Renders are told apart by object identity only: two renders with equal data are still two renders.
+  const render1 = { avatar: null, viewer: "alice" };
+  const render2 = { avatar: null, viewer: "alice" };
+  showingRender("alice", render1);
   const hide = startOwnAvatarWrite();
   const show = startOwnAvatarWrite();
-  showingRender("alice", "render-2");
+  showingRender("alice", render2);
   const later = startOwnAvatarWrite();
   for (const write of [hide, show, later]) announceOwnAvatar(reply, write);
   stop();
-  assert.deepEqual(answers.map((answer) => answer.write.snapshot), ["render-1", "render-1", "render-2"]);
+  assert.deepEqual(answers.map((answer) => answer.write.render), [render1, render1, render2]);
+  assert.ok(answers[0].write.render === render1 && answers[2].write.render === render2);
   assert.ok(answers.every((answer) => answer.viewer === "alice" && answer.avatar === null));
 
   const [early, second, fresh] = answers;
-  const showing = (snapshot: string, taken = 0, viewer: string | null = "alice") => ({ viewer, snapshot, taken });
+  const showing = (render: object, taken = 0, viewer: string | null = "alice") => ({ viewer, render, taken });
   // A newer render wins over any answer to a write that started before it, even for the same viewer.
-  assert.equal(takesAnswer(showing("render-2"), early), false);
-  assert.equal(takesAnswer(showing("render-2"), fresh), true);
+  assert.equal(takesAnswer(showing(render2), early), false);
+  assert.equal(takesAnswer(showing(render2), fresh), true);
   // Within one render, a write that started earlier never overrides one that started later and already answered.
-  assert.equal(takesAnswer(showing("render-1"), early), true);
-  assert.equal(takesAnswer(showing("render-1", second.write.order), early), false);
-  assert.equal(takesAnswer(showing("render-1", early.write.order), second), true);
+  assert.equal(takesAnswer(showing(render1), early), true);
+  assert.equal(takesAnswer(showing(render1, second.write.order), early), false);
+  assert.equal(takesAnswer(showing(render1, early.write.order), second), true);
   // Another viewer, a signed-out header, or a response for another viewer: never.
-  assert.equal(takesAnswer(showing("render-2", 0, "bob"), fresh), false);
-  assert.equal(takesAnswer(showing("render-2", 0, null), fresh), false);
-  assert.equal(takesAnswer(showing("render-2"), { ...fresh, viewer: "bob" }), false);
-  assert.equal(takesAnswer(showing("render-2"), { ...fresh, write: { ...fresh.write, viewer: "bob" } }), false);
-  showingRender(null, "");
+  assert.equal(takesAnswer(showing(render2, 0, "bob"), fresh), false);
+  assert.equal(takesAnswer(showing(render2, 0, null), fresh), false);
+  assert.equal(takesAnswer(showing(render2), { ...fresh, viewer: "bob" }), false);
+  assert.equal(takesAnswer(showing(render2), { ...fresh, write: { ...fresh.write, viewer: "bob" } }), false);
+  showingRender(null, null);
 });
