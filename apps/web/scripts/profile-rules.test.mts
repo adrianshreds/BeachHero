@@ -8,7 +8,9 @@ import { countBioCharacters, MAX_AVATAR_INPUT_BYTES, parseUsername, validateBio 
 import sharp from "sharp";
 import { readProfileBody } from "../src/lib/profile/body.ts";
 import { ownAvatarPath } from "../src/lib/profile/own-avatar.ts";
-import { ownAvatarUpdate } from "../src/lib/profile/own-avatar-signal.ts";
+import {
+  announceOwnAvatar, onOwnAvatar, ownAvatarUpdate, showingRender, startOwnAvatarWrite, takesAnswer,
+} from "../src/lib/profile/own-avatar-signal.ts";
 
 test("usernames opt in with explicit ASCII text and bios count Unicode characters", () => {
   assert.deepEqual(parseUsername("  New_Surfer  "), { username: "new_surfer" });
@@ -119,4 +121,36 @@ test("a write response tells the Account button the viewer's photo address only 
     { "BeachHero-Viewer": "tag", "BeachHero-Own-Avatar": "/api/profile/avatar/wave_rider?v=1" }]) {
     assert.equal(read(values), null, JSON.stringify(values));
   }
+});
+
+test("a write answer counts only for the viewer and server render it started under, newest write first", () => {
+  const answers: Parameters<typeof takesAnswer>[1][] = [];
+  const stop = onOwnAvatar((answer) => answers.push(answer));
+  const reply = new Response(null, { headers: { "BeachHero-Viewer": "alice", "BeachHero-Own-Avatar": "none" } });
+
+  showingRender("alice", "render-1");
+  const hide = startOwnAvatarWrite();
+  const show = startOwnAvatarWrite();
+  showingRender("alice", "render-2");
+  const later = startOwnAvatarWrite();
+  for (const write of [hide, show, later]) announceOwnAvatar(reply, write);
+  stop();
+  assert.deepEqual(answers.map((answer) => answer.write.snapshot), ["render-1", "render-1", "render-2"]);
+  assert.ok(answers.every((answer) => answer.viewer === "alice" && answer.avatar === null));
+
+  const [early, second, fresh] = answers;
+  const showing = (snapshot: string, taken = 0, viewer: string | null = "alice") => ({ viewer, snapshot, taken });
+  // A newer render wins over any answer to a write that started before it, even for the same viewer.
+  assert.equal(takesAnswer(showing("render-2"), early), false);
+  assert.equal(takesAnswer(showing("render-2"), fresh), true);
+  // Within one render, a write that started earlier never overrides one that started later and already answered.
+  assert.equal(takesAnswer(showing("render-1"), early), true);
+  assert.equal(takesAnswer(showing("render-1", second.write.order), early), false);
+  assert.equal(takesAnswer(showing("render-1", early.write.order), second), true);
+  // Another viewer, a signed-out header, or a response for another viewer: never.
+  assert.equal(takesAnswer(showing("render-2", 0, "bob"), fresh), false);
+  assert.equal(takesAnswer(showing("render-2", 0, null), fresh), false);
+  assert.equal(takesAnswer(showing("render-2"), { ...fresh, viewer: "bob" }), false);
+  assert.equal(takesAnswer(showing("render-2"), { ...fresh, write: { ...fresh.write, viewer: "bob" } }), false);
+  showingRender(null, "");
 });

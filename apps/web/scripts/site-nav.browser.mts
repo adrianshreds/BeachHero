@@ -1126,3 +1126,63 @@ test("after another tab signs in as a different account, the next server render 
   assert.equal(await page.getByRole("button", { name: translations("es-CR")("accountMenu"), exact: true }).count(), 1);
   await made.close();
 });
+
+// Release hold on e35c223: an answer that was still on its way when a newer server render arrived is older than
+// that render, even for the same viewer.
+test("a late answer to an earlier Hide never overrides a newer server render that shows the photo again", { timeout: 120_000 }, async () => {
+  await ensure();
+  const tr = translations("en");
+  const es = translations("es-CR");
+  const name = `navphotol${Date.now().toString(36)}`;
+  const { made, page, headers } = await namedWithPhoto(await fx.account("nav-photo-late"), name, await solid(250, 220, 40));
+  await page.goto(`${fx.origin}/settings`);
+  const path = await waitPhoto(page, name);
+  await page.locator("[name=bio]").fill("Typed, not saved");
+  await page.evaluate(() => { (window as never as { kept: boolean }).kept = true; });
+
+  // Hide reaches the server and is saved there, but its answer is held back on the way to this tab.
+  const committed = Promise.withResolvers<number>();
+  const deliver = Promise.withResolvers<void>();
+  const visibility = (url: URL) => url.pathname === "/api/profile/visibility";
+  await page.route(visibility, async (route) => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    const response = await route.fetch();
+    committed.resolve(response.status());
+    await deliver.promise;
+    await route.fulfill({ response });
+  });
+  await page.getByRole("button", { name: tr("profileHide"), exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: tr("profileHide"), exact: true }).click();
+  assert.equal(await committed.promise, 204, "Hide was saved");
+  assert.equal((await made.request.get(`${fx.origin}${path}`)).status(), 404, "hidden on the server");
+
+  // Another tab shows the profile again; then this tab's language switch brings a server render with the photo.
+  assert.equal((await made.request.put(`${fx.origin}/api/profile/visibility`, { headers })).status(), 204, "shown in another tab");
+  const flight = page.waitForResponse((item) => new URL(item.url()).pathname === "/settings" && Boolean(item.request().headers()["next-action"]));
+  await switchLanguage(page, "es-CR");
+  assert.ok((await (await flight).text()).includes(`"avatar":"${path}"`), "the newer server render carries the photo");
+  assert.equal(await waitPhoto(page, name), path);
+
+  // The held Hide answer arrives last. Settings reports it; the Account button keeps the newer render's photo.
+  deliver.resolve();
+  await page.getByRole("status").filter({ hasText: es("profileHidden") }).waitFor();
+  await page.waitForTimeout(500);
+  assert.deepEqual(await navPhoto(page), { src: path, loaded: true, icon: false }, "the late Hide answer is ignored");
+  assert.equal((await made.request.get(`${fx.origin}${path}`)).status(), 200, "the photo is public");
+  await page.unroute(visibility);
+
+  // Writes started under this render still count: Show keeps the photo, Hide clears it, Remove leaves the icon.
+  for (const [action, done] of [["profileShow", "profileShown"], ["profileHide", "profileHidden"]] as const) {
+    await page.getByRole("button", { name: es(action), exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: es(action), exact: true }).click();
+    await page.getByRole("status").filter({ hasText: es(done) }).waitFor();
+    if (action === "profileShow") assert.equal((await navPhoto(page)).src, path, "Show keeps the photo");
+  }
+  await waitIcon(page);
+  await page.getByRole("button", { name: es("profileAvatarRemove"), exact: true }).click();
+  await page.getByRole("status").filter({ hasText: es("profileAvatarRemoved") }).waitFor();
+  assert.deepEqual(await navPhoto(page), ICON);
+  assert.ok(await page.evaluate(() => (window as never as { kept?: boolean }).kept === true), "no full reload");
+  assert.equal(await page.locator("[name=bio]").inputValue(), "Typed, not saved");
+  await made.close();
+});
