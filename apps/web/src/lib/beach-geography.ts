@@ -11,6 +11,9 @@ export type BeachPlace = {
   // Absent when no mapped beach clearly matches: the beach is manual-only.
   outline?: readonly Point[];
   source: string;
+  // A shorter name for the /map pin when the full one does not fit a phone map; the pin's accessible name,
+  // the list and the headings keep the full name.
+  mapLabel?: string;
 };
 
 export const BEACH_PLACES: Record<string, BeachPlace> = {
@@ -52,9 +55,16 @@ export const BEACH_PLACES: Record<string, BeachPlace> = {
     position: { lat: 9.15132, lng: -83.73958 },
     source: "OpenStreetMap coastline way 1009167810; SINAC Marino Ballena public-use map (surf, sector Colonia)",
   },
+  "playa-hermosa-osa-peninsula-r14207463": {
+    // Playa Hermosa between Dominical and Playa Chaman, the catalogue beach of the same id (src/data/surf-spots):
+    // the pin is the catalogue's own point, so the map, the list and the catalogue agree. No outline: like
+    // Playa Chaman it is manual-only for location suggestions. Its full name runs off a 390 px phone map, and
+    // /map has no other Playa Hermosa, so the pin shows the short name.
+    position: { lat: 9.18141, lng: -83.76893 }, source: "OpenStreetMap relation 14207463", mapLabel: "Playa Hermosa",
+  },
 };
 
-// Check-ins, the /map activity page and its location suggestion stay at the five pilot beaches placed here. The
-// database enforces the same five (public.beaches.check_in_enabled, 20261215000000_catalogue_beaches.sql); the
-// other catalogue beaches take captures only.
+// Check-ins, the /map activity page and its location suggestion stay at the six beaches placed here. The
+// database enforces the same six (public.beaches.check_in_enabled, 20261215000000_catalogue_beaches.sql and
+// 20261216000000_playa_hermosa_osa_check_in.sql); the other catalogue beaches take captures only.
 export const isCheckInBeach = (id: string) => Object.hasOwn(BEACH_PLACES, id);

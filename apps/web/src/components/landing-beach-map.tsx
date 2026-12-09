@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PinSlot, pinClass, SurfMapFrame, useRescueFocus } from "./surf-map";
 import { useLocale, useTranslations } from "@/lib/i18n/client";
 import { formatList, messageParts, plural, type MessageKey } from "@/lib/i18n/messages";
@@ -21,15 +21,18 @@ const MARKER_MARGIN = 28;
 const MAP_INSET = () => ({ right: 0, bottom: ATTRIBUTION_BAND });
 const OSM_CREDIT = "https://www.openstreetmap.org/copyright";
 
-// beaches: the five featured beaches, with their pins. spots: the catalogue surf spots the database lists as
-// BeachHero beaches; they take clips like the five. A catalogue spot missing from spots is reference only.
+// beaches: the featured beaches, with their pins. spots: the catalogue surf spots the database lists as
+// BeachHero beaches; they take clips like the featured ones. A catalogue spot missing from spots is reference only.
+// A featured beach that is also a catalogue spot (Playa Hermosa - Osa Peninsula) is drawn, listed and found once,
+// as featured, and keeps its catalogue place line and credits.
 type Props = { beaches: LandingBeach[]; spots: LandingSpot[]; failed: boolean; apiKey: string | null };
 type View = "map" | "list";
 type Position = LandingBeach["position"];
 type Preview = { id: string; isSpot: boolean };
 type LocationResult = { outcome: LocationOutcome; ids: string[] };
 type CameraRequest = { area: MapArea } | { position: Position; zoom: number };
-// One row of the beach list: a featured beach (status only) or a catalogue spot (place line and status).
+// One row of the beach list: a featured beach (status, and a place line if it is in the catalogue) or a catalogue
+// spot (place line and status).
 type Row = { id: string; isSpot: boolean; name: string; place?: string; status: string; position: Position };
 
 const locationMessages: Record<Exclude<LocationOutcome, "match" | "none">, MessageKey> = {
@@ -111,7 +114,8 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
   // A spot across the border (Punta Burica) names its country; the rest are in Costa Rica.
   const spotPlace = ({ area, province, country }: SurfSpot) =>
     country === "PA" ? t("spotInPanama", { area, province }) : `${area}, ${province}`;
-  const map = useSurfMap({ apiKey: beaches.length > 0 ? apiKey : null, pins: beaches, inset: MAP_INSET, world: true, spots: SURF_SPOTS });
+  const catalogueSpots = useMemo(() => SURF_SPOTS.filter(({ id }) => !beaches.some((item) => item.id === id)), [beaches]);
+  const map = useSurfMap({ apiKey: beaches.length > 0 ? apiKey : null, pins: beaches, inset: MAP_INSET, world: true, spots: catalogueSpots });
   const unavailable = map.status === "off" || map.status === "failed";
   const [view, setView] = useState<View>("map");
   const mapVisible = view === "map" && !unavailable;
@@ -200,7 +204,8 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
 
   const listedSpots = new Map(spots.map((item) => [item.id, item]));
   const beach = preview?.isSpot === false ? beaches.find(({ id }) => id === preview.id) : undefined;
-  const spot = preview?.isSpot ? SURF_SPOTS.find(({ id }) => id === preview.id) : undefined;
+  // The catalogue entry of the preview's beach: a spot, or a featured beach that is also in the catalogue.
+  const spot = preview ? SURF_SPOTS.find(({ id }) => id === preview.id) : undefined;
   // The beach whose weekly clip and footage the preview offers: a featured beach or a listed spot.
   const clipBeach = beach ?? (spot ? listedSpots.get(spot.id) : undefined);
   const clip = !failed ? clipBeach?.clip : null;
@@ -340,8 +345,10 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
     focusPreview.current = true;
     setPreview({ id, isSpot });
     // A spot opens at the map's closest zoom: the closest catalogue spots (the two Playa Hermosa breaks,
-    // 1.6 km apart) would still merge into one marker at 12.
-    if (recenter) setCamera({ position: recenter, zoom: Math.max(map.zoom ?? 0, isSpot ? MAX_ZOOM : NAME_ZOOM) });
+    // 1.6 km apart) would still merge into one marker at 12. So do the three Osa beaches: Playa Hermosa - Osa
+    // Peninsula, about 4.6 km from Playa Chaman, shares a marker with it (and Dominical) at the name zoom.
+    const close = isSpot || SURF_SPOTS.some((item) => item.id === id) || OSA_BEACH_IDS.some((item) => item === id);
+    if (recenter) setCamera({ position: recenter, zoom: Math.max(map.zoom ?? 0, close ? MAX_ZOOM : NAME_ZOOM) });
   }
 
   function closePreview() {
@@ -384,14 +391,17 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
   const nearby = location?.ids ?? [];
   const browseBeaches = nearby.length
     ? nearby.flatMap((id) => beaches.find((item) => item.id === id) ?? []) : beaches;
-  // One list of every beach: the five featured ones, then the catalogue spots north to south. A location match
+  // One list of every beach: the featured ones, then the other catalogue spots north to south. A location match
   // lists only the matched featured beaches, as the status line says; Show all brings back all. A search looks
   // through all 59, whatever the location found, and clearing it brings back the list as it was.
   const words = searchWords(query);
   const searching = words.length > 0;
   const rows: Row[] = [
-    ...(searching ? beaches : browseBeaches).map(({ id, name, position, ...item }): Row => ({ id, isSpot: false, name, position, status: beachStatus(item) })),
-    ...(searching || !nearby.length ? SURF_SPOTS.map((item): Row => ({ id: item.id, isSpot: true, name: listedSpots.get(item.id)?.name ?? item.name,
+    ...(searching ? beaches : browseBeaches).map(({ id, name, position, ...item }): Row => {
+      const entry = SURF_SPOTS.find((other) => other.id === id);
+      return { id, isSpot: false, name, place: entry && spotPlace(entry), position, status: beachStatus(item) };
+    }),
+    ...(searching || !nearby.length ? catalogueSpots.map((item): Row => ({ id: item.id, isSpot: true, name: listedSpots.get(item.id)?.name ?? item.name,
       place: spotPlace(item), status: spotStatus(item.id), position: item.position })) : []),
   ].filter(({ name, place }) => !searching || matchesSearch(words, place ? [name, place] : [name]));
   let locationText = checking ? t("landingLocationChecking") : "";
@@ -419,7 +429,7 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
   const secondary = clusterSpots(spotPoints, (map.zoom ?? 0) >= MAX_ZOOM ? 44 : 56);
   const clusters = [...featured.clusters, ...secondary.filter((marker) => marker.kind === "cluster")];
   const primary = new Map(beaches.map((item) => [String(item.id), item]));
-  const otherSpots = new Map(SURF_SPOTS.map((item) => [item.id, item]));
+  const otherSpots = new Map(catalogueSpots.map((item) => [item.id, item]));
   const singlePoints = [...featuredSingles, ...secondary.filter((marker) => marker.kind === "spot")];
   const labelCandidates = singlePoints.flatMap((point) => {
     const item = primary.get(point.id) ?? otherSpots.get(point.id);

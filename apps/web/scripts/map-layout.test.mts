@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
-import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
+import { LANDING_BEACH_IDS, OSA_BEACH_IDS } from "../src/lib/landing-beach.ts";
 import { between, fitCamera, toScreen, WORLD_LAT, worldCamera, worldStage } from "../src/lib/maps/camera.ts";
 import { clusterPins, inCostaRica, mergeClosest, mergeUntilClean, type Group } from "../src/lib/maps/cluster-pins.ts";
 import { isUsable, labelWidth, layoutLabels, pinLabel, placePins, type PinArea } from "../src/lib/maps/place-pins.ts";
@@ -87,12 +87,12 @@ test("clusters: one Costa Rica marker at world zoom, every beach on its own from
   assert.ok(positions.every(inCostaRica));
   assert.ok(!inCostaRica({ lat: 12.1, lng: -86.3 }), "Nicaragua is not Costa Rica");
 
-  // The coast camera at the failing live size, a tablet and phones: five separate beaches.
+  // The coast camera at the failing live size, a tablet and phones: every featured beach on its own.
   for (const [w, h, right, bottom] of [[1238, 650, 436, 36], [820, 620, 316, 36], [390, 680, 28, 266], [320, 680, 24, 266]]) {
     const coast = fitCamera(positions, { w, h }, { top: 36, left: 52, right, bottom }, { maxZoom: 11 });
     assert.ok(coast && coast.zoom >= 6, `${w}px coast zoom ${coast?.zoom}`);
     const split = clusterPins(positions.map((p) => ({ id: p.id, ...toScreen(p, coast, { w, h }) })), coast.zoom);
-    assert.equal(split.singles.length, 5, `${w}px: five beaches after expanding`);
+    assert.equal(split.singles.length, LANDING_BEACH_IDS.length, `${w}px: every beach after expanding`);
   }
   // Just below the label zoom, close beaches merge and far ones stay apart.
   const pairs = clusterPins([{ id: "a", x: 0, y: 0 }, { id: "b", x: 55, y: 0 }, { id: "c", x: 300, y: 0 }], 5);
@@ -130,7 +130,8 @@ test("zoom buttons: no beach dot or label under them, and the coast camera keeps
 });
 
 test("labels: a narrow phone map merges the closest beaches until every label is clean", () => {
-  const names: Record<string, string> = { tamarindo: "Tamarindo", "santa-teresa": "Santa Teresa", dominical: "Dominical", uvita: "Playa Chaman", pavones: "Pavones" };
+  const names: Record<string, string> = { tamarindo: "Tamarindo", "santa-teresa": "Santa Teresa", dominical: "Dominical",
+    "playa-hermosa-osa-peninsula-r14207463": "Playa Hermosa - Osa Peninsula", uvita: "Playa Chaman", pavones: "Pavones" };
   // About the drawn width of a 13 px label with its tick, padding and border.
   const width = (name: string) => Math.ceil(name.length * 6.6 + 8) + 37;
   for (const [w, h, top, right] of [[353, 472, 180, 0], [353, 472, 0, 0], [296, 420, 180, 0], [296, 420, 0, 0], [1238, 650, 0, 436], [742, 600, 0, 0]]) {
@@ -149,7 +150,10 @@ test("labels: a narrow phone map merges the closest beaches until every label is
     const where = `${w}x${h} card ${top}`;
     assert.ok(labels.clean, `${where}: clean labels`);
     assert.deepEqual([...grouping.singles, ...grouping.groups.flatMap(({ ids }) => ids)].sort(), [...LANDING_BEACH_IDS].sort(), `${where}: every beach is a label or in a group`);
-    if (w >= 742 || top === 0 && w >= 353) assert.equal(grouping.groups.length, 0, `${where}: all five labelled at once`);
+    // Where all five used to be named at once, every beach outside Osa still is; the three close Osa pins
+    // (Dominical, Playa Hermosa - Osa Peninsula, Playa Chaman) may share one count until the map zooms in.
+    if (w >= 742 || top === 0 && w >= 353) assert.ok(grouping.groups.length <= 1 && grouping.groups.every(({ ids }) =>
+      ids.every((id) => (OSA_BEACH_IDS as readonly string[]).includes(id))), `${where}: only the Osa pins share a count`);
   }
   // Merging takes the closest pair and never joins two groups.
   const merged = mergeClosest(["a", "b", "c"], [], { a: { x: 0, y: 0 }, b: { x: 10, y: 0 }, c: { x: 100, y: 0 } });

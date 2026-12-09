@@ -4,7 +4,11 @@ import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright";
 import { translations } from "../src/lib/i18n/messages.ts";
+import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
 import { SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
+
+/** The featured beaches, in the order Home lists them. */
+const FEATURED: readonly string[] = LANDING_BEACH_IDS;
 import { launchTestBrowser } from "./lib/browser-harness.mts";
 import { mapsState } from "./lib/fake-google-maps.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
@@ -28,11 +32,11 @@ test("map discovery: location requires permission, never loads footage, and wait
   for (const locale of ["en", "es-CR"] as const) {
     const copy = locale === "en" ? {
       locate: "Use my location", allow: "Allow location check", list: "List", map: "Map",
-      near: "Showing Dominical and Playa Chaman, near you.", all: "Show all beaches",
+      near: "Showing 3 beaches near you.", all: "Show all beaches",
       notice: /exact location is never sent or saved.*Google Maps receives the public beach area/,
     } : {
       locate: "Usar mi ubicación", allow: "Permitir la verificación de ubicación", list: "Lista", map: "Mapa",
-      near: "Se muestran Dominical y Playa Chaman, cerca de usted.", all: "Ver todas las playas",
+      near: "Se muestran 3 playas cerca de usted.", all: "Ver todas las playas",
       notice: /ubicación exacta nunca se envía ni se guarda.*Google Maps recibe la zona de playas públicas/,
     };
     const { page, context, app, clips } = await openDiscovery(browser, PHONE, locale);
@@ -52,7 +56,9 @@ test("map discovery: location requires permission, never loads footage, and wait
     assert.equal(await locationCalls(page), 1);
     await resolveLocation(page);
     await scope.getByText(copy.near, { exact: true }).waitFor();
-    assert.equal(await scope.locator("nav button").count(), 2);
+    // Within 50 km, nearest first: Playa Hermosa - Osa Peninsula lies between Dominical and Playa Chaman.
+    assert.deepEqual(await scope.locator("nav button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach"))),
+      ["dominical", "playa-hermosa-osa-peninsula-r14207463", "uvita"]);
     assert.equal((await mapsState(page)).cameras.length, before);
     assert.deepEqual(clips, []);
     await scope.getByRole("button", { name: copy.map, exact: true }).click();
@@ -210,9 +216,9 @@ test("map discovery: short phone at 200% text can open and close every one of th
   await discovery(page).getByRole("button", { name: "Lista", exact: true }).click();
   assert.equal(await mapFrame(page).isVisible(), false);
   const ids = await discovery(page).locator("nav button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-beach")));
-  assert.deepEqual(ids, ["tamarindo", "santa-teresa", "dominical", "uvita", "pavones", ...SURF_SPOTS.map(({ id }) => id)]);
-  const names = Object.fromEntries([["tamarindo", "Tamarindo"], ["santa-teresa", "Santa Teresa"], ["dominical", "Dominical"],
-    ["uvita", "Playa Chaman"], ["pavones", "Pavones"], ...SURF_SPOTS.map(({ id, name }) => [id, name])]);
+  assert.deepEqual(ids, [...LANDING_BEACH_IDS, ...SURF_SPOTS.map(({ id }) => id).filter((id) => !FEATURED.includes(id))]);
+  const names = Object.fromEntries([...SURF_SPOTS.map(({ id, name }) => [id, name]), ["tamarindo", "Tamarindo"], ["santa-teresa", "Santa Teresa"],
+    ["dominical", "Dominical"], ["uvita", "Playa Chaman"], ["pavones", "Pavones"]]);
   for (const id of ids as string[]) {
     const row = listBeach(page, id);
     await row.press("Enter");
@@ -251,7 +257,7 @@ const markerIds = (page: Page) => mapFrame(page).locator("button[data-beach], bu
 
 test("map discovery: each catalogue spot is one marker, opens by touch, and reads in both languages", { timeout: 240_000 }, async (t) => {
   const browser = await launchTestBrowser(t);
-  const known = new Set([...SURF_SPOTS.map(({ id }) => id), "tamarindo", "santa-teresa", "dominical", "uvita", "pavones"]);
+  const known = new Set<string>([...SURF_SPOTS.map(({ id }) => id), ...LANDING_BEACH_IDS]);
   for (const locale of ["en", "es-CR"] as const) {
     const tr = translations(locale);
     const { page, context, app, clips } = await openDiscovery(browser, PHONE, locale);
@@ -261,8 +267,9 @@ test("map discovery: each catalogue spot is one marker, opens by touch, and read
       const overview = await markerIds(page);
       assert.equal(new Set(overview).size, overview.length, `${locale}: no id in two markers`);
       assert.ok(overview.every((id) => known.has(id)), `${locale}: markers are only clip beaches and catalogue spots`);
-      assert.ok(overview.some((id) => !["tamarindo", "santa-teresa", "dominical", "uvita", "pavones"].includes(id)), `${locale}: spots drawn at coast zoom`);
-      assert.equal(await discovery(page).locator("nav button[data-spot]").count(), SURF_SPOTS.length);
+      assert.ok(overview.some((id) => !FEATURED.includes(id)), `${locale}: spots drawn at coast zoom`);
+      // Playa Hermosa - Osa Peninsula is a featured beach now, listed once with them.
+      assert.equal(await discovery(page).locator("nav button[data-spot]").count(), SURF_SPOTS.length - 1);
       assert.equal(await discovery(page).locator("details").count(), 0, `${locale}: one list, no separate catalogue`);
       const source = new RegExp(`^${tr("spotSource").split("{source}")[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
       for (const item of SURF_SPOTS) {

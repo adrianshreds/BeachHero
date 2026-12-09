@@ -18,6 +18,9 @@ import { startBrowserStack, type Account, type BrowserStack } from "./lib/browse
 import { clipUrl, DESKTOP, discovery, listBeach, mapFrame, openDiscovery, PHONE, preview } from "./lib/home-map-page.mts";
 
 const MIGRATION = "20261215000000_catalogue_beaches.sql";
+// Applied after it, as the full set does: Playa Hermosa - Osa Peninsula joins the featured beaches with check-ins.
+const HERMOSA_MIGRATION = "20261216000000_playa_hermosa_osa_check_in.sql";
+const HERMOSA = "playa-hermosa-osa-peninsula-r14207463";
 const NOSARA = { id: "playa-nosara-w411846810", name: "Nosara" };
 const BURICA = { id: "punta-burica-n7567875499", name: "Punta Burica" };
 const DATE = "2000-03-02";
@@ -29,7 +32,7 @@ const prefix = join(mkdtempSync(join(tmpdir(), "bh-catalogue-browser-")), "migra
 let fx: BrowserStack;
 before(async () => {
   mkdirSync(prefix);
-  for (const file of readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name) && name !== MIGRATION)) {
+  for (const file of readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name) && name < MIGRATION)) {
     copyFileSync(join(migrationsDirectory, file), join(prefix, file));
   }
   fx = await startBrowserStack({ migrations: prefix });
@@ -132,6 +135,24 @@ test("catalogue beaches: the new app on the old database, then the migration app
   await t.test("the migration applies under the running app", async () => {
     copyFileSync(join(migrationsDirectory, MIGRATION), join(prefix, MIGRATION));
     assert.deepEqual(await migrate(fx.stack.postgres.adminUrl, { directory: prefix }), [MIGRATION.slice(0, 14)]);
+    copyFileSync(join(migrationsDirectory, HERMOSA_MIGRATION), join(prefix, HERMOSA_MIGRATION));
+    assert.deepEqual(await migrate(fx.stack.postgres.adminUrl, { directory: prefix }), [HERMOSA_MIGRATION.slice(0, 14)]);
+  });
+
+  await t.test("after: Playa Hermosa - Osa Peninsula is listed once on the homepage, as a featured beach", async () => {
+    const { page, app, context } = await openDiscovery(browser, DESKTOP, "en");
+    try {
+      await page.goto(app);
+      await mapFrame(page).locator("button[data-cluster], button[data-beach]").first().waitFor();
+      assert.equal(await discovery(page).locator("nav button[data-beach]").count(), 5 + SURF_SPOTS.length);
+      assert.equal(await discovery(page).locator(`nav button[data-beach="${HERMOSA}"]`).count(), 1);
+      await listBeach(page, HERMOSA).press("Enter");
+      const panel = preview(page);
+      await panel.getByRole("heading", { name: "Playa Hermosa - Osa Peninsula" }).waitFor();
+      assert.equal(await panel.getAttribute("data-preview-kind"), "featured");
+    } finally {
+      await context.close();
+    }
   });
 
   const published: { clip?: string; photo?: string } = {};

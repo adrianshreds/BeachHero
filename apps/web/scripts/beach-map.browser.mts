@@ -33,7 +33,11 @@ const fixtures = () => ({ guest: fx.stack.db.anon(), sql: fx.sql });
 type Totals = { beach_id: string; surfing: number; filming: number; lifetime_minutes: number };
 const IDS: Record<string, string> = {
   Pavones: "pavones", Dominical: "dominical", "Playa Chaman": "uvita", "Santa Teresa": "santa-teresa", Tamarindo: "tamarindo",
+  "Playa Hermosa - Osa Peninsula": "playa-hermosa-osa-peninsula-r14207463",
 };
+// The check-in beaches north to south, as the list shows them: the pilot five and Playa Hermosa - Osa Peninsula
+// (20261216000000_playa_hermosa_osa_check_in.sql) between Dominical and Playa Chaman.
+const LIST = ["Tamarindo", "Santa Teresa", "Dominical", "Playa Hermosa - Osa Peninsula", "Playa Chaman", "Pavones"];
 
 async function totals() {
   const { data, error } = await fixtures().guest.rpc("beach_activity");
@@ -125,10 +129,12 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   assert.equal(await page.getByRole("button", { name: /Check in at|Use my location/ }).count(), 0);
 
   await pin(page, "Dominical").waitFor();
-  // Google gets only the public beach positions: the page fits the five beaches (and nothing else is
+  // The long name keeps its full accessible name; the pin shows the short one so it fits a phone map.
+  assert.equal(await pin(page, "Playa Hermosa - Osa Peninsula").textContent(), "Playa Hermosa");
+  // Google gets only the public beach positions: the page fits the six beaches (and nothing else is
   // marked), restricts the map to the Pacific coast, styles the base map and uses no demo map id.
   const maps = await mapsState(page);
-  const ids = ["pavones", "dominical", "uvita", "santa-teresa", "tamarindo"];
+  const ids = Object.values(IDS);
   const lats = ids.map((id) => BEACH_PLACES[id].position.lat);
   const lngs = ids.map((id) => BEACH_PLACES[id].position.lng);
   assert.deepEqual(maps.fits.at(-1)?.bounds, { north: Math.max(...lats), south: Math.min(...lats), east: Math.max(...lngs), west: Math.min(...lngs) });
@@ -154,7 +160,7 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   assert.ok(frame);
   for (const button of await page.getByRole("region", { name: "Map of beaches" }).getByRole("button").all()) {
     const box = await button.boundingBox();
-    assert.ok(box && box.x >= frame.x && box.x + box.width <= frame.x + frame.width && box.y >= frame.y && box.y + box.height <= frame.y + frame.height, "every beach label is fully on the map");
+    assert.ok(box && box.x >= frame.x && box.x + box.width <= frame.x + frame.width && box.y >= frame.y && box.y + box.height <= frame.y + frame.height, `every beach label is fully on the map: ${await button.getAttribute("aria-label") ?? await button.textContent()} ${JSON.stringify(box)} in ${JSON.stringify(frame)}`);
   }
 
   await pin(page, "Dominical").focus();
@@ -168,9 +174,9 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   await assertSelected(page, "Tamarindo", "tamarindo");
   assert.deepEqual((await mapsState(page)).pans.at(-1), BEACH_PLACES.tamarindo.position);
   // Beaches the map has moved away from have no button to focus or tap; the list still reaches every beach.
-  await page.waitForFunction(() => document.querySelectorAll('[aria-label="Map of beaches"] button').length < 5);
+  await page.waitForFunction((all) => document.querySelectorAll('[aria-label="Map of beaches"] button').length < all, LIST.length);
   assert.equal(await pin(page, "Tamarindo").count(), 1);
-  assert.equal(await beachList(page).getByRole("link").count(), 5);
+  assert.deepEqual(await beachList(page).getByRole("link").allTextContents().then((texts) => texts.map((text) => LIST.find((name) => text.startsWith(name)))), LIST);
   await listItem(page, "Playa Chaman").tap();
   await assertSelected(page, "Playa Chaman", "uvita");
   await pin(page, "Playa Chaman").waitFor();
@@ -214,13 +220,53 @@ test("HERO-5: the list and quick view keep working when Google fails or refuses 
   await listItem(refused, "Playa Chaman").tap();
   await selectedHeading(refused, "Playa Chaman").waitFor();
 
-  // A catalogue beach takes clips but not check-ins: the check-in map keeps its five and opens on the default.
+  // A catalogue beach takes clips but not check-ins: the check-in map keeps its six and opens on the default.
   const spot = await newMobilePage(browser, VIEWPORT);
   await fakeGoogle(spot);
   await spot.goto(`${app}/map?beach=playa-nosara-w411846810`);
   await selectedHeading(spot, "Pavones").waitFor();
-  assert.equal(await beachList(spot).getByRole("link").count(), 5);
+  assert.equal(await beachList(spot).getByRole("link").count(), LIST.length);
   assert.equal(await spot.getByText("Nosara", { exact: true }).count(), 0);
+  // Playa Hermosa - Osa Peninsula keeps its catalogue id, so its existing link opens it on the check-in map.
+  const hermosa = await newMobilePage(browser, VIEWPORT);
+  await fakeGoogle(hermosa);
+  await hermosa.goto(`${app}/map?beach=playa-hermosa-osa-peninsula-r14207463`);
+  await selectedHeading(hermosa, "Playa Hermosa - Osa Peninsula").waitFor();
+  // Its selected pin and both neighbours stay whole on a 390 px map (QA of 0983896: the full name ran 83.5 px off).
+  await pin(hermosa, "Playa Hermosa - Osa Peninsula").waitFor();
+  const hermosaFrame = await hermosa.getByRole("region", { name: "Map of beaches" }).boundingBox();
+  assert.ok(hermosaFrame);
+  for (const name of ["Dominical", "Playa Hermosa - Osa Peninsula", "Playa Chaman"]) {
+    const box = await pin(hermosa, name).boundingBox();
+    assert.ok(box && box.x >= hermosaFrame.x && box.x + box.width <= hermosaFrame.x + hermosaFrame.width
+      && box.y >= hermosaFrame.y && box.y + box.height <= hermosaFrame.y + hermosaFrame.height, `${name} is fully on the map: ${JSON.stringify(box)} in ${JSON.stringify(hermosaFrame)}`);
+  }
+
+  // On a 320 × 640 phone no clean layout exists. As first drawn, before any scroll or tap, every label is still
+  // whole on the map, clear of the others and tappable at its centre (review of 98f3608: Pavones was pushed off).
+  const narrow = await newMobilePage(browser, { width: 320, height: 640 });
+  await fakeGoogle(narrow);
+  await narrow.goto(`${app}/map`);
+  await pin(narrow, "Pavones").waitFor();
+  await pin(narrow, "Playa Hermosa - Osa Peninsula").waitFor();
+  const settled = await narrow.getByRole("region", { name: "Map of beaches" }).evaluate(async (frame) => {
+    await document.fonts.ready;
+    for (let count = 0; count < 30; count++) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const area = frame.getBoundingClientRect();
+    return [...frame.querySelectorAll("button")].map((button) => {
+      const box = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return { name: button.getAttribute("aria-label") ?? button.textContent ?? "", left: box.left, right: box.right, top: box.top, bottom: box.bottom,
+        inside: box.left >= area.left && box.right <= area.right && box.top >= area.top && box.bottom <= area.bottom, hits: !!hit && button.contains(hit) };
+    });
+  });
+  assert.deepEqual(settled.map((item) => item.name).sort(), [...LIST].sort(), "the six beaches have pins at 320 px");
+  for (const item of settled) {
+    assert.ok(item.inside && item.hits, `${item.name} is whole and tappable on a 320 px map: ${JSON.stringify(item)}`);
+    for (const other of settled) {
+      if (other !== item) assert.ok(item.right <= other.left || other.right <= item.left || item.bottom <= other.top || other.bottom <= item.top, `${item.name} and ${other.name} do not overlap at 320 px`);
+    }
+  }
 });
 
 // Synthetic accounts and published photos on one beach, removed after the test.
@@ -784,8 +830,8 @@ test("HERO-5: /map opened in a background tab still draws its beaches when the v
   assert.equal(await page.getByText(FALLBACK, { exact: true }).count(), 0, "a hidden tab is not a failed map");
   assert.equal(await page.getByRole("region", { name: "Map of beaches" }).getByRole("button").count(), 0);
   await showTab(page);
-  await page.waitForFunction(() => document.querySelectorAll('[aria-label="Map of beaches"] button').length === 5, undefined, { timeout: 8_000 })
-    .catch(() => { throw new Error("the five beaches appear once the tab is shown"); });
+  await page.waitForFunction((all) => document.querySelectorAll('[aria-label="Map of beaches"] button').length === all, LIST.length, { timeout: 8_000 })
+    .catch(() => { throw new Error("the six beaches appear once the tab is shown"); });
   assert.equal(await page.getByText(FALLBACK, { exact: true }).count(), 0);
 });
 

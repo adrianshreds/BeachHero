@@ -1,6 +1,7 @@
 -- Run via scaled_back_mvp.sql. Clips at all 59 catalogue beaches (20261215000000_catalogue_beaches.sql):
--- the five pilot beaches are unchanged, the 54 placed surf spots are beaches that take captures but not
--- check-ins, nobody but the owner role can change the list, and replaying the migration changes nothing.
+-- the five pilot beaches are unchanged, the 54 placed surf spots are beaches that take captures, and only
+-- Playa Hermosa - Osa Peninsula of them also takes check-ins (20261216000000_playa_hermosa_osa_check_in.sql);
+-- nobody but the owner role can change the list, and replaying either migration changes nothing.
 -- The id/name pairs themselves are compared with the shipped catalogue by apps/web/scripts/catalogue-beaches.test.mts.
 -- Synthetic fixtures only; one transaction, rolled back.
 begin;
@@ -14,9 +15,10 @@ do $$ begin
     raise exception 'FAIL: two beaches share a name once case, accents and punctuation are ignored';
   end if;
   if (select array_agg(id || '=' || name || '=' || check_in_enabled order by id) from public.beaches where check_in_enabled)
-      is distinct from array['dominical=Dominical=true', 'pavones=Pavones=true', 'santa-teresa=Santa Teresa=true',
+      is distinct from array['dominical=Dominical=true', 'pavones=Pavones=true',
+        'playa-hermosa-osa-peninsula-r14207463=Playa Hermosa - Osa Peninsula=true', 'santa-teresa=Santa Teresa=true',
         'tamarindo=Tamarindo=true', 'uvita=Playa Chaman=true'] then
-    raise exception 'FAIL: check-ins are not limited to the five unchanged pilot beaches';
+    raise exception 'FAIL: check-ins are not limited to the five unchanged pilot beaches and Playa Hermosa - Osa Peninsula';
   end if;
   if (select name from public.beaches where id = 'punta-burica-n7567875499') is distinct from 'Punta Burica'
       or (select name from public.beaches where id = 'ollie-s-point-w469237087') is distinct from 'Ollie''s Point'
@@ -63,12 +65,13 @@ insert into auth.users (id, aud, role, email) values
   ('61500000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'catalogue-owner@example.test'),
   ('61500000-0000-4000-8000-000000000002', 'authenticated', 'authenticated', 'catalogue-fan@example.test');
 
--- Check-ins: guests see the same five totals as before; a new beach is refused at the one write path.
+-- Check-ins: guests see the five totals as before and Playa Hermosa - Osa Peninsula's; another catalogue beach
+-- is refused at the one write path.
 set local role anon;
 do $$ begin
   if (select array_agg(beach_id order by beach_id) from public.beach_activity())
-      is distinct from array['dominical', 'pavones', 'santa-teresa', 'tamarindo', 'uvita'] then
-    raise exception 'FAIL: beach_activity does not return exactly the five pilot beaches';
+      is distinct from array['dominical', 'pavones', 'playa-hermosa-osa-peninsula-r14207463', 'santa-teresa', 'tamarindo', 'uvita'] then
+    raise exception 'FAIL: beach_activity does not return exactly the six check-in beaches';
   end if;
 end $$;
 reset role;
@@ -91,6 +94,21 @@ do $$ begin
   perform public.check_in_to_beach('pavones', 'surfing', 2);
   if (select beach_id from public.my_beach_check_in()) is distinct from 'pavones' then
     raise exception 'FAIL: a check-in at a pilot beach no longer works';
+  end if;
+end $$;
+select set_config('request.jwt.claims', '{"role":"authenticated","sub":"61500000-0000-4000-8000-000000000002"}', true);
+do $$ begin
+  perform public.check_in_to_beach('playa-hermosa-osa-peninsula-r14207463', 'filming', 2);
+  if (select beach_id from public.my_beach_check_in()) is distinct from 'playa-hermosa-osa-peninsula-r14207463' then
+    raise exception 'FAIL: a check-in at Playa Hermosa - Osa Peninsula was not saved';
+  end if;
+end $$;
+reset role;
+set local role anon;
+do $$ begin
+  if (select array[surfing, filming] from public.beach_activity() where beach_id = 'playa-hermosa-osa-peninsula-r14207463')
+      is distinct from array[0, 1] then
+    raise exception 'FAIL: guests do not see the Playa Hermosa - Osa Peninsula check-in';
   end if;
 end $$;
 reset role;
@@ -141,6 +159,7 @@ select (select string_agg(id || '|' || name || '|' || check_in_enabled || '|' ||
   (select proacl::text from pg_proc where oid = 'beachhero_private.save_check_in(text,text,integer)'::regprocedure) save_acl,
   (select relacl::text from pg_class where oid = 'public.beaches'::regclass) beaches_acl;
 \ir ../migrations/20261215000000_catalogue_beaches.sql
+\ir ../migrations/20261216000000_playa_hermosa_osa_check_in.sql
 do $$ begin
   if exists (select 1 from catalogue_before b where
       b.beaches is distinct from (select string_agg(id || '|' || name || '|' || check_in_enabled || '|' || created_at, ',' order by id) from public.beaches)
@@ -149,11 +168,13 @@ do $$ begin
       or b.activity_acl is distinct from (select proacl::text from pg_proc where oid = 'public.beach_activity()'::regprocedure)
       or b.save_acl is distinct from (select proacl::text from pg_proc where oid = 'beachhero_private.save_check_in(text,text,integer)'::regprocedure)
       or b.beaches_acl is distinct from (select relacl::text from pg_class where oid = 'public.beaches'::regclass)) then
-    raise exception 'FAIL: replaying the catalogue migration changed something';
+    raise exception 'FAIL: replaying the catalogue migrations changed something';
   end if;
   if (select beach_id from beachhero_private.beach_check_ins where account_id = '61500000-0000-4000-8000-000000000001') is distinct from 'pavones'
+    or (select beach_id from beachhero_private.beach_check_ins where account_id = '61500000-0000-4000-8000-000000000002')
+      is distinct from 'playa-hermosa-osa-peninsula-r14207463'
     or (select count(*) from public.media where id::text like '61500000-0000-4000-8001-%') <> 2 then
-    raise exception 'FAIL: replaying the catalogue migration touched captures or check-ins';
+    raise exception 'FAIL: replaying the catalogue migrations touched captures or check-ins';
   end if;
 end $$;
 

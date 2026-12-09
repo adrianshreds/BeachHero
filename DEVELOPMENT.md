@@ -168,6 +168,19 @@ spots north to south), which is the keyboard path. Showing them sends nothing an
   reference only (the earlier neutral card, no Play or footage link) and the pickers list the five
   (`scripts/catalogue-upgrade.browser.mts`, which then applies the migration under the running app).
 
+### Playa Hermosa - Osa Peninsula check-ins (`20261216000000_playa_hermosa_osa_check_in.sql`)
+
+- Data only: sets `check_in_enabled` on the existing catalogue row `playa-hermosa-osa-peninsula-r14207463`,
+  only while it is off. Id, name, captures and links stay as they were; running it again changes nothing.
+- The app pins it at its catalogue point (`BEACH_PLACES`, manual check-in, no outline; the `/map` pin shows
+  "Playa Hermosa", its accessible name the full one) and lists it on `/map`
+  and the home map between Dominical and Playa Chaman (`LANDING_BEACH_IDS`); the home list and search show it
+  once, as a featured beach. On a database without its row the home map keeps it as a reference spot.
+- Rollback: revert the app, then
+  `update public.beaches set check_in_enabled = false where id = 'playa-hermosa-osa-peninsula-r14207463';`.
+  Existing check-ins there are kept (they drop out of the guest totals and new ones are refused), and its
+  captures and gallery are untouched.
+
 On the homepage the beach preview card floats over the Google map (a card on the right on a desktop, a sheet
 along the bottom on a phone). The map fits the five beaches into the part the card leaves free
 (`src/lib/maps/preview-inset.ts`, matching `landing.css`), centres a chosen beach there and moves Google's zoom

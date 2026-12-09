@@ -122,3 +122,52 @@ test("QA of 539eed9: a label never covers a neighbouring marker's dot, and a lon
   assert.equal(labelWidth("Playa Hermosa - Osa Peninsula"), LABEL_MAX_WIDTH);
   assert.equal(LABEL_MAX_WIDTH, 190);
 });
+
+// Label boxes on the check-in map, checked to stay on the map and clear of each other and of other dots.
+function wholeAndApart(pins: { id: string; name: string; x: number; y: number }[], area: { w: number; h: number }, placed: Record<string, PinPlacement>) {
+  const boxes = pins.map((pin) => {
+    const { side, dy } = placed[pin.id];
+    const width = labelWidth(pinLabel(pin.name));
+    const left = side === "right" ? pin.x + 11 : side === "left" ? pin.x - 11 - width : pin.x - width / 2;
+    return { id: pin.id, left, right: left + width, top: pin.y + dy - PIN_HEIGHT / 2, bottom: pin.y + dy + PIN_HEIGHT / 2 };
+  });
+  for (const box of boxes) {
+    assert.ok(box.left >= 4 && box.right <= area.w - 4 && box.top >= 4 && box.bottom <= area.h - 4, `${box.id} stays on the map`);
+    for (const other of boxes) {
+      if (other !== box) assert.ok(box.right <= other.left || other.right <= box.left || box.bottom <= other.top || other.bottom <= box.top, `${box.id} clear of ${other.id}`);
+    }
+    for (const pin of pins) {
+      if (pin.id !== box.id) assert.ok(box.right <= pin.x - 7 || pin.x + 7 <= box.left || box.bottom <= pin.y - 7 || pin.y + 7 <= box.top, `${box.id} does not cover ${pin.id}'s point`);
+    }
+  }
+  return boxes;
+}
+
+test("dots that all but coincide do not block each other's labels: Dominical, Playa Hermosa and Playa Chaman on a 390 px /map", () => {
+  // The points the check-in map reports at 390 × 844 once it fits the six beaches (QA of 0983896).
+  const pins = [
+    { id: "tamarindo", name: "Tamarindo", x: 28, y: 136.9 }, { id: "santa-teresa", name: "Santa Teresa", x: 96.4, y: 204.9 },
+    { id: "dominical", name: "Dominical", x: 230, y: 245.6 }, { id: "hermosa", name: "Playa Hermosa", x: 239.5, y: 252.7 },
+    { id: "uvita", name: "Playa Chaman", x: 242.5, y: 255.8 }, { id: "pavones", name: "Pavones", x: 304, y: 333.8 },
+  ];
+  const area = { w: 358, h: 472.625 };
+  const { placed, clean } = layoutLabels(pins, area);
+  assert.equal(clean, true);
+  // The layout reviewed at 98f3608: the three Osa labels stack on the left, north to south, like the list.
+  assert.deepEqual(placed, { tamarindo: { side: "right", dy: -52 }, "santa-teresa": { side: "right", dy: -52 }, dominical: { side: "left", dy: 0 },
+    hermosa: { side: "left", dy: 52 }, uvita: { side: "left", dy: 104 }, pavones: { side: "left", dy: 104 } });
+  wholeAndApart(pins, area, placed);
+});
+
+test("on a 320 px /map with no clean layout every label still stays whole, apart and off other dots", () => {
+  // The same six beaches as fitted on a 320 × 640 phone (review of 98f3608: Pavones was pushed off the map).
+  const pins = [
+    { id: "tamarindo", name: "Tamarindo", x: 23.7, y: 103.8 }, { id: "santa-teresa", name: "Santa Teresa", x: 82.8, y: 162.6 },
+    { id: "dominical", name: "Dominical", x: 198.1, y: 197.7 }, { id: "hermosa", name: "Playa Hermosa", x: 206.3, y: 203.8 },
+    { id: "uvita", name: "Playa Chaman", x: 208.9, y: 206.5 }, { id: "pavones", name: "Pavones", x: 262, y: 273.8 },
+  ];
+  const area = { w: 288, h: 380 };
+  const { placed, clean } = layoutLabels(pins, area);
+  assert.equal(clean, false);
+  wholeAndApart(pins, area, placed);
+});

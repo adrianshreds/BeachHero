@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { rename, writeFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { translations } from "../src/lib/i18n/messages.ts";
+import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
 import { SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
+
+/** The featured beaches, in the order Home lists them. */
+const FEATURED: readonly string[] = LANDING_BEACH_IDS;
 import { launchTestBrowser } from "./lib/browser-harness.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { mapsState } from "./lib/fake-google-maps.mts";
@@ -180,7 +184,7 @@ test("map discovery: a catalogue beach shows its weekly clip on request, its emp
   await seeds.publish(BURICA, "Synthetic Burica clip outside the week", 200);
   t.after(async () => { await setFault(null); await seeds.cleanup(); });
   const browser = await launchTestBrowser(t);
-  const ids = ["tamarindo", "santa-teresa", "dominical", "uvita", "pavones", ...SURF_SPOTS.map(({ id }) => id)];
+  const ids = [...LANDING_BEACH_IDS, ...SURF_SPOTS.map(({ id }) => id).filter((id) => !FEATURED.includes(id))];
   for (const [viewport, locale] of [[DESKTOP, "en"], [PHONE, "es-CR"]] as const) {
     await t.test(`${locale} ${viewport.width}px`, async () => {
       const tr = translations(locale);
