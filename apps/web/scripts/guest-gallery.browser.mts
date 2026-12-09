@@ -247,7 +247,7 @@ test("HERO-24: a signed-out clip page offers one Back to results, above the play
       assert.ok(box && box.width >= 44 && box.height >= 44, `${where}: 44 px target (${JSON.stringify(box)})`);
       const layout = await back.evaluate((link) => {
         const player = document.querySelector("main video")!;
-        const bar = document.querySelector<HTMLElement>(".coastal-navigation")!;
+        const bar = document.querySelector<HTMLElement>(".site-nav-phone")!;
         return {
           beforePlayer: Boolean(link.compareDocumentPosition(player) & Node.DOCUMENT_POSITION_FOLLOWING),
           inSideColumn: Boolean(link.closest(".coastal-side-stack")),

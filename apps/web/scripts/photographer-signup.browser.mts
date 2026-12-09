@@ -41,8 +41,15 @@ const PASSWORD_ERROR = "Could not sign in with that email and password. Use an e
 const NOTICE = /^We sent a code to your email\./;
 const PROXY_HEADERS = { "x-forwarded-host": "0.0.0.0:3000", "x-forwarded-proto": "http" };
 
+/** Opens the header's Account menu (My uploads, Settings, Reports for moderators, Sign out). */
+async function openAccount(page: Page) {
+  const button = page.getByRole("banner").getByRole("button", { name: "Account menu", exact: true });
+  if (await button.getAttribute("aria-expanded") !== "true") await button.tap();
+  return page.locator(`[id="${await button.getAttribute("aria-controls")}"]`);
+}
+
 async function signOut(page: Page) {
-  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Sign out" }).tap();
+  await (await openAccount(page)).getByRole("button", { name: "Sign out" }).tap();
   await page.waitForURL((url) => url.pathname === "/");
   await page.getByRole("main").getByRole("link", { name: "Share a capture", exact: true }).tap();
   await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/upload");
@@ -71,16 +78,14 @@ async function fillPassword(page: Page, value: string, button: string) {
   await form.getByRole("button", { name: button }).tap();
 }
 
-async function followContextSignIn(page: Page, app: string, destination: string, entry: "account" | "profile") {
+// The header's one Sign in door returns to the page it was chosen on.
+async function followContextSignIn(page: Page, app: string, destination: string) {
   await page.goto(app + destination);
-  const profile = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Sign in", exact: true });
-  const account = page.getByRole("link", { name: "BeachHero account sign in", exact: true });
-  for (const control of [profile, account]) {
-    const href = await control.getAttribute("href");
-    assert.ok(href);
-    assert.equal(new URL(href, app).searchParams.get("next"), destination);
-  }
-  await (entry === "profile" ? profile : account).click();
+  const door = page.getByRole("banner").getByRole("link", { name: "BeachHero account sign in", exact: true });
+  const href = await door.getAttribute("href");
+  assert.ok(href);
+  assert.equal(new URL(href, app).searchParams.get("next"), destination);
+  await door.click();
   await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === destination);
 }
 
@@ -277,7 +282,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   const { mediaId, owner } = await publishedDownloadFixture(t);
   const publicCapture = `/media/${mediaId}`;
   await page.setViewportSize({ width: 1440, height: 900 });
-  await followContextSignIn(page, app, publicCapture, "account");
+  await followContextSignIn(page, app, publicCapture);
   // Exercise the real Shaka return using the same sign-in request. The local
   // browser suite shares a single client mail allowance.
   await page.goto(app + publicCapture);
@@ -308,7 +313,7 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
   await page.getByRole("link", { name: "Download photo", exact: true }).waitFor();
   await verifyShaka(page, guest, app + publicCapture);
   await page.setViewportSize(VIEWPORT);
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Publish a capture", exact: true }).tap();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Publish", exact: true }).tap();
   const upload = page.getByRole("heading", { name: "Publish a capture", exact: true });
   await upload.waitFor();
   await page.reload();
@@ -353,14 +358,14 @@ test("HERO-1/2/6: local Better Auth signup and contextual return, Shakas and Set
 
   const filtered = "/gallery?beach=pavones&date=2000-03-02";
   await page.setViewportSize({ width: 320, height: 568 });
-  await followContextSignIn(page, app, filtered, "profile");
+  await followContextSignIn(page, app, filtered);
   assert.equal(await requestLink(page, email), notice);
   const returning = await mailLink(mail, app, email, first.id);
   await redeem(page, returning.link, filtered);
   const results = page.getByRole("list", { name: "Published media" });
   await results.locator(`a[href="${publicCapture}"]`).waitFor();
   await page.setViewportSize(VIEWPORT);
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Settings", exact: true }).tap();
+  await (await openAccount(page)).getByRole("link", { name: "Settings", exact: true }).tap();
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
   // Signing in by email already confirmed the mailbox: one code, not two. The password form is open right away.
   await page.getByRole("form", { name: "Set a password" }).waitFor();
@@ -424,12 +429,16 @@ async function assertLandingAccountLinks(page: Page, moderator: boolean) {
   assert.equal(await masthead.count(), 1);
   for (const viewport of [{ width: 320, height: 568 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(viewport);
-    for (const [name, href] of [["My uploads", "/me"], ["Settings", "/settings"], ["Publish a capture", "/upload"]]) {
-      const link = masthead.getByRole("link", { name, exact: true });
+    const publish = masthead.getByRole("link", { name: "Publish", exact: true });
+    await publish.waitFor();
+    assert.equal(await publish.getAttribute("href"), "/upload");
+    const menu = await openAccount(page);
+    for (const [name, href] of [["My uploads", "/me"], ["Settings", "/settings"]]) {
+      const link = menu.getByRole("link", { name, exact: true });
       await link.waitFor();
       assert.equal(await link.getAttribute("href"), href);
     }
-    const reports = masthead.getByRole("link", { name: "Reports", exact: true });
+    const reports = menu.getByRole("link", { name: "Reports", exact: true });
     if (moderator) {
       await reports.waitFor();
       assert.equal(await reports.getAttribute("href"), "/mod");
@@ -437,6 +446,8 @@ async function assertLandingAccountLinks(page: Page, moderator: boolean) {
       assert.equal(await reports.count(), 0);
     }
     await assertNoOverflow(page);
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
   }
 }
 
@@ -475,7 +486,7 @@ test("HERO-2: one BeachHero account can download, publish, and sign out", { time
 
   await page.goto(app);
   await assertLandingAccountLinks(page, false);
-  await page.getByRole("banner").getByRole("link", { name: "Publish a capture", exact: true }).tap();
+  await page.getByRole("banner").getByRole("link", { name: "Publish", exact: true }).tap();
   await page.waitForURL((url) => url.pathname === "/upload");
   await page.getByLabel("Photo or short clip").setInputFiles(PHOTO);
   await page.getByRole("combobox", { name: "Beach", exact: true }).selectOption("pavones");
@@ -487,8 +498,8 @@ test("HERO-2: one BeachHero account can download, publish, and sign out", { time
   await page.getByRole("heading", { name: "Your upload", exact: true }).waitFor();
 
   await page.goto(app);
-  await page.getByRole("button", { name: "Sign out", exact: true }).tap();
-  await page.getByRole("link", { name: "Sign in", exact: true }).waitFor();
+  await (await openAccount(page)).getByRole("button", { name: "Sign out", exact: true }).tap();
+  await page.getByRole("link", { name: "BeachHero account sign in", exact: true }).waitFor();
   await page.goto(app + detail);
   await page.getByRole("link", { name: "Sign in to download" }).waitFor();
   assert.equal((await page.request.get(app + downloadPath, { maxRedirects: 0 })).status(), 303);
@@ -560,7 +571,7 @@ test("HERO-1: an email link signs the existing account back in, with its private
 
   await page.goto(app);
   await assertLandingAccountLinks(page, true);
-  await page.getByRole("banner").getByRole("link", { name: "Reports", exact: true }).click();
+  await (await openAccount(page)).getByRole("link", { name: "Reports", exact: true }).click();
   await page.getByRole("heading", { name: "Open reports", exact: true }).waitFor();
   await signOut(page);
   await page.goto(`${app}/login?next=%2Fme`);

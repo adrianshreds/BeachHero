@@ -1,20 +1,21 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
-import { LanguageSwitch } from "@/components/language-switch";
+import { SiteNav } from "@/components/site-nav";
 import { LocaleProvider } from "@/lib/i18n/client";
 import { translations } from "@/lib/i18n/messages";
 import { getLocale, getTranslations } from "@/lib/i18n/server";
-import { loginPath } from "@/lib/auth-links";
 import { getViewer } from "@/lib/auth";
 import { INSTAGRAM_HANDLE, INSTAGRAM_URL } from "@/lib/contact";
 import "./globals.css";
 import "./coastal.css";
+import "./site-nav.css";
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: "BeachHero", description: (await getTranslations())("description") };
 }
 
-export const viewport: Viewport = { width: "device-width", initialScale: 1 };
+// viewportFit "cover" lets the phone bar sit over the home indicator area; site-nav.css adds the safe-area insets.
+export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const [{ user, isModerator }, locale] = await Promise.all([getViewer(), getLocale()]);
@@ -23,40 +24,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     <html lang={locale}>
       <body>
         <LocaleProvider locale={locale}>
-          <a className="coastal-skip site-landing-skip" href="#landing-hero">{t("skip")}</a>
-          <a className="coastal-skip site-skip" href="#main-content">{t("skip")}</a>
-          {/* data-nav picks the header's row widths (globals.css); it depends on who is signed in, never on the language. */}
-          <header className="site" data-nav={user ? (isModerator ? "moderator" : "member") : "guest"}>
-            <div className="site-brand-row">
-              <Link href="/" className="brand">
-                {/* eslint-disable-next-line @next/next/no-img-element -- local brand rendition at a fixed size */}
-                <img src="/coastal/beachhero-logo.png" width="512" height="84" alt="BeachHero" />
-              </Link>
-              <LanguageSwitch />
-            </div>
-            <nav aria-label={t("mainNav")}>
-              <Link href="/gallery" className="site-gallery-link">{t("findFootage")}</Link>
-              <Link href="/map" prefetch={false}>{t("beachActivity")}</Link>
-              {user ? (
-                <>
-                  <Link href="/upload">{t("publishCapture")}</Link>
-                  <Link href="/me">{t("myUploads")}</Link>
-                  <Link href="/settings">{t("settings")}</Link>
-                  {isModerator ? <Link href="/mod">{t("reports")}</Link> : null}
-                  <form action="/auth/signout" method="post">
-                    <button type="submit" className="secondary">
-                      {t("signOut")}
-                    </button>
-                  </form>
-                </>
-              ) : (
-                <>
-                  <Link href="/upload" className="site-landing-publish" prefetch={false}>{t("publishCapture")}</Link>
-                  <Link href={loginPath("/gallery")}>{t("navSignIn")}</Link>
-                </>
-              )}
-            </nav>
-          </header>
+          <SiteNav role={user ? (isModerator ? "moderator" : "member") : "guest"} />
           <main id="main-content" tabIndex={-1}>{children}</main>
           <footer className="site-footer">
             {/* eslint-disable-next-line @next/next/no-img-element -- local brand rendition at a fixed size */}

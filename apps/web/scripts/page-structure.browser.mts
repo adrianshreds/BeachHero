@@ -26,7 +26,7 @@ after(async () => { await fx?.stop(); });
 
 const PHOTO = fileURLToPath(new URL("./fixtures/synthetic-photo.jpg", import.meta.url));
 const SKIP = /^(Skip to content|Ir al contenido)$/;
-const SKIP_TARGETS = ["main-content", "coastal-content", "landing-hero"];
+const SKIP_TARGETS = ["main-content"];
 
 const TITLES = {
   en: { gallery: "Find your footage · BeachHero", detail: "Footage detail · BeachHero", privacy: "Privacy · BeachHero", login: "Sign in · BeachHero",

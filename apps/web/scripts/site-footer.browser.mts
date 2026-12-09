@@ -133,7 +133,7 @@ test("HERO-16: Tab and Shift+Tab into the footer on short screens keep the whole
               if (index === 0) footer.tabIndex = -1;
               previous.focus({ preventScroll: true });
               if (index === 0) footer.removeAttribute("tabindex");
-              const bar = document.querySelector(".coastal-navigation");
+              const bar = document.querySelector(".site-nav-phone");
               const barBox = bar && getComputedStyle(bar).position === "fixed" ? bar.getBoundingClientRect() : null;
               const floor = barBox && barBox.height > 0 && barBox.top > window.innerHeight / 2 ? barBox.top : document.documentElement.clientHeight;
               window.scrollBy({ top: links[index].getBoundingClientRect().bottom - floor - 2, behavior: "instant" });
@@ -145,7 +145,7 @@ test("HERO-16: Tab and Shift+Tab into the footer on short screens keep the whole
               const style = getComputedStyle(link);
               const spread = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
               // The fixed phone bar, when it sits at the bottom, is the lowest place a ring may reach.
-              const bar = document.querySelector(".coastal-navigation");
+              const bar = document.querySelector(".site-nav-phone");
               const barBox = bar && getComputedStyle(bar).position === "fixed" ? bar.getBoundingClientRect() : null;
               const floor = barBox && barBox.height > 0 && barBox.top > window.innerHeight / 2 ? barBox.top : document.documentElement.clientHeight;
               return { href: link.getAttribute("href"), footer: Boolean(link.closest("footer.site-footer")),
@@ -179,7 +179,7 @@ test("HERO-16: Tab and Shift+Tab into the footer on short screens keep the whole
               const box = link.getBoundingClientRect();
               const style = getComputedStyle(link);
               const spread = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
-              const bar = document.querySelector(".coastal-navigation");
+              const bar = document.querySelector(".site-nav-phone");
               const barBox = bar && getComputedStyle(bar).position === "fixed" ? bar.getBoundingClientRect() : null;
               const floor = barBox && barBox.height > 0 && barBox.top > window.innerHeight / 2 ? barBox.top : document.documentElement.clientHeight;
               return { href: link.getAttribute("href"), footer: Boolean(link.closest("footer.site-footer")),

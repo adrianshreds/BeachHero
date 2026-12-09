@@ -86,8 +86,8 @@ async function assertFooterReachable(page: Page, label: string) {
     await page.evaluate(() => window.scrollTo(0, 0));
     await link.focus();
     const clear = await link.evaluate((anchor) => {
-      const bar = document.querySelector(".coastal-navigation");
-      if (!bar || getComputedStyle(bar).position !== "fixed") return true;
+      const bar = document.querySelector(".site-nav-phone");
+      if (!bar || getComputedStyle(bar).position !== "fixed" || !bar.checkVisibility()) return true;
       return anchor.getBoundingClientRect().bottom <= bar.getBoundingClientRect().top + 0.5;
     });
     if (!clear) problems.push(`${name}: focus leaves it under the bottom navigation`);

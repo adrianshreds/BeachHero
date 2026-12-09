@@ -1,0 +1,401 @@
+/* The one site navigation (components/site-nav.tsx): responsive Coastal navigation, design 06, Standard density.
+   Phone < 700: a compact header (logo, language, account) and a labelled bar fixed to the bottom of the screen.
+   >= 700 (tablet and desktop): ONE sticky row: logo (= Home) | Footage, Beaches, Publish | language, account.
+   Roles: tabs = places (outlined; current = tint fill, border and underline); Publish = the one action (seafoam,
+   raised); utilities = language and account (separate, quieter). Coral is never used here.
+   Colours are the Coastal brand colours and mixes of them only. */
+
+:root {
+  --nav-bg: color-mix(in srgb, var(--coastal-teal) 6%, var(--coastal-surface));
+  --nav-raised: var(--coastal-paper);
+  --nav-tint: color-mix(in srgb, var(--coastal-teal) 18%, var(--coastal-surface));
+  --nav-line: color-mix(in srgb, var(--coastal-slate) 36%, var(--coastal-surface));
+  --nav-control: color-mix(in srgb, var(--coastal-slate) 80%, var(--coastal-surface));
+  --nav-deep: color-mix(in srgb, var(--coastal-ink) 80%, var(--coastal-teal));
+  --nav-foam-soft: color-mix(in srgb, var(--coastal-seafoam) 54%, var(--coastal-surface));
+  --nav-foam-press: color-mix(in srgb, var(--coastal-seafoam) 80%, var(--coastal-teal));
+  --nav-shadow-up: 0 3px 8px rgb(31 50 59 / 16%);
+  --nav-shadow-bar: 0 -4px 16px rgb(31 50 59 / 10%);
+  --nav-shadow-top: 0 4px 16px rgb(31 50 59 / 8%);
+
+  /* Standard sizes. */
+  --bar-h: 72px;              /* phone bottom bar, without the safe area */
+  --bar-item-h: 56px;         /* one destination inside the bar */
+  --bar-label: .75rem;        /* 12 px */
+  --bar-icon: 22px;
+  --disc: 28px;               /* the Publish disc, also the height of every tab icon box */
+  --top-h: 72px;              /* top bar, one row from 700 px */
+  --tab-h: 48px;
+  --pub-h: 52px;
+  --brand-w: 160px;
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  /* The phone bar's block size with the safe area. site-nav.tsx writes the measured value (labels can wrap at a
+     large text size); until then, the designed one. */
+  --site-bar: var(--site-bar-block, calc(var(--bar-h) + var(--sab)));
+}
+
+/* viewport-fit=cover (layout.tsx) lets the phone bar reach the screen edges; the page itself keeps clear of side
+   insets (a phone held sideways), as it did before. */
+body { padding-inline: var(--sal) var(--sar); }
+/* Google Maps and other page layers stack inside the page, under the sticky header and the phone bar. */
+main { isolation: isolate; }
+
+.site-icon { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+.site-skip {
+  position: fixed;
+  z-index: 60;
+  top: 12px;
+  left: max(12px, var(--sal));
+  padding: 12px 16px;
+  border: 1px solid var(--nav-control);
+  border-radius: 12px;
+  background: var(--nav-raised);
+  color: var(--coastal-ink);
+  font-weight: 650;
+  transform: translateY(calc(-100% - 20px));
+}
+.site-skip:focus { transform: none; }
+
+/* ---------- header (phone: logo and utilities) ---------- */
+.site-top {
+  /* A query container in its own text size: the bar's equal-column fallback below follows a larger text setting too. */
+  container: site-top / inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 64px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--nav-line);
+  background: var(--nav-raised);
+  color: var(--coastal-ink);
+}
+.site-brand { display: flex; align-items: center; min-height: 44px; border-radius: 12px; }
+.site-brand img { display: block; width: clamp(100px, 30vw, var(--brand-w)); height: auto; }
+.site-utilities { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
+.site-nav-wide { display: none; }
+
+.site-top .language-options {
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--nav-control);
+  border-radius: 12px;
+  background: var(--nav-raised);
+}
+.site-top .language-options button { gap: 4px; min-width: 44px; min-height: 44px; padding: 0 6px; font-size: .75rem; }
+.site-top .language-options button img { width: 17px; height: 12px; outline: 1px solid var(--nav-line); }
+.site-top .language-options button:hover:not(:disabled) { background: var(--nav-bg); }
+.site-top .language-options button[aria-pressed="true"] {
+  background: var(--nav-foam-soft);
+  border-color: var(--coastal-ink);
+}
+.site-top .language-options button[aria-pressed="true"] > span { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+/* Language codes under 480 px and from 700 to 1099 px; names from 480 to 699 px and from 1100 px. The name stays
+   the button's accessible name either way: when the code shows, the name is only hidden from view. */
+.site-top .lcode { display: inline; }
+.site-top .lname {
+  position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+@media (min-width: 480px) and (max-width: 699.98px) {
+  .site-top .lname { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip-path: none; }
+  .site-top .lcode { display: none; }
+}
+
+.site-account-wrap { position: relative; }
+.site-account {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--nav-control);
+  border-radius: var(--coastal-radius);
+  background: var(--nav-raised);
+  box-shadow: var(--coastal-shadow);
+  color: var(--coastal-ink);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 650;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.site-account:hover { background: var(--nav-bg); }
+.site-account[data-here] { background: var(--nav-tint); border-color: var(--nav-deep); }
+.site-account .site-icon { flex: none; width: 20px; height: 20px; }
+.site-account .site-account-text,
+.site-account .site-account-chevron { display: none; }
+.site-account.is-member { padding: 0 7px; }
+.site-avatar {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--coastal-ink);
+  border-radius: 50%;
+  background: var(--coastal-seafoam);
+}
+.site-avatar .site-icon { width: 18px; height: 18px; stroke-width: 1.8; }
+.site-account .site-account-chevron { width: 14px; height: 14px; }
+.site-account[aria-expanded="true"] .site-account-chevron { transform: rotate(180deg); }
+
+/* The Account disclosure. On a short screen it ends above the phone bar (when the bar shows, its measured height
+   already holds the bottom safe area) or above the bottom safe area, and scrolls inside itself; site-nav.tsx writes
+   --menu-room, the room from the panel's top to that edge. Padding keeps every focus ring inside the panel. */
+.site-account-menu {
+  position: absolute;
+  z-index: 50;
+  top: calc(100% + 8px);
+  inset-inline-end: 0;
+  width: min(280px, calc(100vw - 24px - var(--sal) - var(--sar)));
+  max-height: calc(var(--menu-room, 70vh) - var(--sab));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 10px;
+  padding: 10px;
+  border: 1px solid var(--nav-control);
+  border-radius: 16px;
+  background: var(--nav-raised);
+  box-shadow: 0 10px 24px rgb(31 50 59 / 18%);
+}
+.site-account-menu[data-bar="fixed"] { max-height: var(--menu-room, 70vh); }
+.site-account-menu[hidden] { display: none; }
+.site-account-menu form { margin: 0; }
+.site-account-menu :is(a, button) {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--coastal-ink);
+  font: inherit;
+  font-size: .9375rem;
+  font-weight: 550;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+.site-account-menu :is(a, button):hover { background: var(--nav-bg); border-color: var(--nav-line); }
+.site-account-menu a[aria-current="page"] { background: var(--nav-tint); border-color: var(--nav-deep); font-weight: 650; }
+.site-account-menu .site-account-out { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--nav-line); }
+
+/* ---------- destinations: labelled bottom bar (phone) ---------- */
+.site-nav-phone {
+  position: fixed;
+  z-index: 30;
+  inset: auto 0 0;
+  min-height: calc(var(--bar-h) + var(--sab));
+  padding: 8px max(10px, var(--sar)) calc(8px + var(--sab)) max(10px, var(--sal));
+  display: grid;
+  grid-template-columns: repeat(4, minmax(max-content, 1fr));
+  align-items: center;
+  gap: 6px;
+  border-top: 1px solid var(--nav-line);
+  border-radius: 22px 22px 0 0;
+  background: var(--nav-raised);
+  box-shadow: var(--nav-shadow-bar);
+}
+.site-nav-tabs { display: contents; }
+/* The guest Publish hint sits at the bar's left edge; without the shared -1px margin it stays inside the page. */
+.site-nav > .visually-hidden { margin: 0; inset: 0 auto auto 0; }
+.site-nav-phone a {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 44px;
+  min-height: var(--bar-item-h);
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--coastal-radius);
+  color: var(--coastal-ink);
+  text-align: center;
+  text-decoration: none;
+  /* Labels follow a larger text setting up to 16 px, as phone tab bars do; past that the fixed bar would cover a
+     third of a short phone (Spanish at 200% on 320x568 measured 163 px). Browser zoom still scales everything. */
+  font-size: min(var(--bar-label), 16px);
+  font-weight: 550;
+  line-height: 1.15;
+}
+.site-nav-phone a:hover { background: var(--nav-bg); border-color: var(--nav-line); }
+.site-nav-phone a:active { background: var(--nav-tint); }
+.site-nav-phone .site-icon { flex: none; width: var(--bar-icon); height: var(--bar-icon); color: var(--coastal-slate); }
+.site-nav-phone .site-nav-tab .site-icon { margin-block: calc((var(--disc) - var(--bar-icon)) / 2); }
+.site-nav-phone a[aria-current] { border-color: var(--nav-deep); background: var(--nav-tint); font-weight: 650; }
+.site-nav-phone a[aria-current] .site-icon { color: var(--coastal-ink); }
+.site-nav a[aria-current] .site-nav-label { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.site-nav-disc {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--disc);
+  height: var(--disc);
+  border: 1px solid var(--coastal-ink);
+  border-radius: 50%;
+  background: var(--coastal-seafoam);
+  box-shadow: var(--nav-shadow-up);
+}
+.site-nav-phone .site-nav-disc .site-icon { width: calc(var(--disc) - 12px); height: calc(var(--disc) - 12px); color: var(--coastal-ink); stroke-width: 2; }
+.site-nav-phone .site-nav-publish { font-weight: 650; }
+.site-nav-phone .site-nav-publish[aria-current] {
+  border-color: var(--coastal-ink);
+  background: color-mix(in srgb, var(--coastal-seafoam) 45%, var(--coastal-paper));
+}
+
+/* Content clearance: the last thing on every page ends above the bar, with the safe area added once. */
+@media (max-width: 699.98px) {
+  html { scroll-padding-bottom: calc(var(--site-bar) + 20px); }
+  footer.site-footer { padding-bottom: calc(var(--site-bar) + 24px); }
+  /* A clip and its controls fit between the header and the bar. */
+  .viewer :is(img, video) { max-height: min(68vh, calc(100dvh - var(--site-bar) - 96px)); }
+}
+
+/* A phone held sideways (still < 700 wide, very short): the compact bar keeps room for playback and forms;
+   every target stays 44 px or more. */
+@media (max-width: 699.98px) and (max-height: 480px) {
+  :root { --bar-h: 56px; --bar-item-h: 48px; --bar-label: .6875rem; --bar-icon: 18px; --disc: 24px; --top-h: 56px; }
+  .site-top { min-height: 56px; padding-block: 4px; }
+  .site-nav-phone { padding-block: 4px calc(4px + var(--sab)); }
+  .site-nav-phone a { gap: 1px; line-height: 1.1; }
+  .site-nav-phone .site-nav-disc .site-icon { width: calc(var(--disc) - 10px); height: calc(var(--disc) - 10px); }
+}
+
+/* Narrow: four equal columns whose labels may wrap, instead of running off the screen. At the standard text size
+   this is a page below 340 px (the header's content box, less its 12 px padding); with larger text it starts wider. */
+@container site-top (width < 19.75em) {
+  .site-nav-phone { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  /* Labels wrap between words only; a little smaller here so the longest word (Publicar) fits its column whole. */
+  .site-nav-phone a { padding-inline: 2px; overflow-wrap: break-word; font-size: min(var(--bar-label), 14px); }
+}
+/* Below 320 (outside the supported range) the language row drops under the logo instead of squeezing targets. */
+@media (max-width: 319.98px) {
+  .site-top { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; }
+  .site-utilities { display: contents; }
+  .site-top .language-switch { grid-column: 1 / -1; grid-row: 2; }
+  .site-top .language-options { display: grid; grid-template-columns: 1fr 1fr; }
+  .site-top .site-account-wrap, .site-top > .site-utilities > .site-account { grid-column: 2; grid-row: 1; }
+  .site-brand { grid-column: 1; grid-row: 1; }
+}
+
+/* ---------- top bar (tablet and desktop): ONE row from 700 up ----------
+   Three width tiers keep that one row at 700 px in both languages:
+     700-899   text-only tabs and Publish pill, language as flag and code, guest "Sign in" text, member avatar only
+     900-1099  icons on the tabs and Publish, still codes and avatar only
+     1100+     language names, full member account (text and chevron), roomier spacing, divider before utilities */
+@media (min-width: 700px) {
+  /* Room for the sticky header from its measured height (site-nav.tsx), or none once a wrapped header scrolls. */
+  html { scroll-padding-top: calc(var(--site-top-block, var(--top-h)) + 20px); }
+  .site-top {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    /* One row at the standard text size; with much larger text the groups wrap onto more rows instead of overlapping. */
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 10px;
+    min-height: var(--top-h);
+    padding: 0 16px;
+    box-shadow: var(--nav-shadow-top);
+  }
+  .site-top[data-scrolls] { position: relative; }
+  .site-brand { padding-inline: 4px; border: 1px solid transparent; }
+  .site-brand img { width: 100px; }
+  .site-brand[aria-current] { background: var(--nav-tint); border-color: var(--nav-deep); }
+  .site-nav-phone { display: none; }
+  .site-brand { flex: none; }
+  .site-nav-wide { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-block: 6px; }
+  .site-utilities { margin-inline-start: auto; }
+  .site-nav-wide .site-nav-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid var(--nav-line);
+    border-radius: 16px;
+    background: var(--nav-bg);
+  }
+  .site-nav-wide a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 44px;
+    min-height: var(--tab-h);
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    color: var(--coastal-ink);
+    text-decoration: none;
+    font-size: .875rem;
+    font-weight: 550;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .site-nav-wide a:hover { background: var(--nav-raised); border-color: var(--nav-control); }
+  .site-nav-wide a[aria-current] { border-color: var(--nav-deep); background: var(--nav-tint); font-weight: 650; }
+  .site-nav-wide .site-nav-tab .site-icon { display: none; color: var(--coastal-slate); }
+  .site-nav-wide a[aria-current] .site-icon { color: var(--coastal-ink); }
+  .site-nav-wide .site-nav-publish {
+    min-height: var(--pub-h);
+    padding: 0 12px;
+    gap: 4px;
+    border-color: var(--coastal-ink);
+    background: var(--coastal-seafoam);
+    box-shadow: var(--nav-shadow-up);
+    font-weight: 650;
+  }
+  .site-nav-wide .site-nav-publish:hover { background: var(--nav-foam-press); border-color: var(--coastal-ink); }
+  .site-nav-wide .site-nav-publish[aria-current] { background: var(--nav-foam-press); border-color: var(--coastal-ink); }
+  .site-nav-wide .site-nav-disc { display: none; }   /* 700-899: the pill is text only; the icon returns at 900 */
+  .site-utilities { gap: 8px; }
+  .site-top .language-options button { font-size: .8125rem; padding: 0 6px; gap: 4px; }
+  .site-top .language-options button img { width: 19px; height: 13px; }
+  .site-account { padding: 0 10px; }
+  .site-account .site-account-text { display: inline; }
+  .site-account:not(.is-member) .site-icon { display: none; }
+  .site-account.is-member { padding: 0 6px; }
+  .site-account.is-member .site-account-text,
+  .site-account.is-member .site-account-chevron { display: none; }
+  .site-account-menu { width: 280px; }
+}
+@media (min-width: 900px) {
+  .site-top { padding-inline: 24px; gap: 0 18px; }
+  .site-brand img { width: clamp(112px, 14vw, var(--brand-w)); }
+  .site-nav-wide .site-nav-tab .site-icon { display: block; width: 20px; height: 20px; }
+  .site-nav-wide .site-nav-disc { display: grid; width: 20px; height: 20px; border: 0; background: transparent; box-shadow: none; }
+  .site-nav-wide .site-nav-disc .site-icon { width: 18px; height: 18px; color: var(--coastal-ink); stroke-width: 2; }
+  .site-nav-wide a { padding: 0 14px; font-size: .9375rem; }
+}
+@media (min-width: 1100px) {
+  .site-top { padding-inline: 40px; gap: 0 28px; }
+  .site-brand img { width: var(--brand-w); }
+  .site-top .lname { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip-path: none; }
+  .site-top .lcode { display: none; }
+  .site-top .language-options button { padding: 0 10px; gap: 6px; }
+  .site-account.is-member { padding: 0 10px; }
+  .site-account.is-member .site-account-text { display: inline; }
+  .site-account.is-member .site-account-chevron { display: block; }
+  .site-utilities { min-height: 44px; padding-inline-start: 20px; border-inline-start: 1px solid var(--nav-line); gap: 10px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .site-nav a, .site-account, .site-top .language-options button, .site-account-menu :is(a, button) {
+    transition: background-color .12s ease, border-color .12s ease;
+  }
+}
+@media (forced-colors: active) {
+  .site-nav a, .site-account { border-color: CanvasText; }
+  .site-nav a[aria-current], .site-account[data-here], .site-brand[aria-current] { border-color: Highlight; outline: 2px solid Highlight; }
+  .site-top .language-options button[aria-pressed="true"] { border-color: Highlight; outline: 2px solid Highlight; }
+  .site-nav-disc, .site-avatar { forced-color-adjust: auto; border-color: CanvasText; }
+}
