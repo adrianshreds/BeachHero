@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { loginPath } from "@/lib/auth-links";
+import { isCheckInBeach } from "@/lib/beach-geography";
 import { currentAccount } from "@/lib/better-auth/viewer";
 import { isActivity, parseCheckInHours } from "@/lib/check-in-hours";
 import { isBeachId } from "@/lib/media/rules";
@@ -18,7 +19,8 @@ const FAILED = "checkInFailed";
 export async function checkInAction(_prev: CheckInState, formData: FormData): Promise<CheckInState> {
   const beach = formData.get("beach");
   const activity = formData.get("activity");
-  if (typeof beach !== "string" || !isBeachId(beach)) return { error: "beachFromList" };
+  // Only the five pilot beaches take check-ins; the database refuses any other beach too.
+  if (typeof beach !== "string" || !isBeachId(beach) || !isCheckInBeach(beach)) return { error: "beachFromList" };
   if (!isActivity(activity)) return { error: "chooseActivity" };
   const hours = parseCheckInHours(activity, formData.get("hours"));
   if (hours === null) return { error: "chooseDuration" };

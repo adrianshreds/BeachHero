@@ -1,6 +1,8 @@
-// Surf spots from the reference catalogue (src/data/surf-spots, ODbL, see its README): places to surf
-// with no BeachHero clips, under the labels on the list BeachHero was given, placed with OpenStreetMap. The home map shows them as neutral markers under the clip beaches' labels, and
-// the List view names them all. They are bundled with the page, so showing them sends nothing anywhere.
+// Surf spots from the catalogue (src/data/surf-spots, ODbL, see its README), under the labels on the list
+// BeachHero was given, placed with OpenStreetMap. Each is also a BeachHero beach under the same id and name
+// (20261215000000_catalogue_beaches.sql), so it takes clips like the five pilot beaches. The home map draws them
+// as smaller markers under the pilot beaches' labels, and the List view names them all. Their positions are
+// bundled with the page, so showing them sends nothing anywhere.
 import catalogue from "../../data/surf-spots/cr-pacific.json" with { type: "json" };
 
 // geonames: the spot was placed from a GeoNames point (CC BY 4.0), which the spot's preview credits.

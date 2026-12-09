@@ -234,6 +234,8 @@ test("HERO-8: account settings and capture credits lead to a bilingual public pr
   await guest.goto(app + detail);
   await guest.getByRole("link", { name: `Publicado por @${renamed}` }).waitFor();
 
+  // Sign out is in the header's Account menu.
+  await owner.getByRole("banner").getByRole("button", { name: "Menú de la cuenta", exact: true }).click();
   await owner.getByRole("button", { name: "Cerrar sesión", exact: true }).click();
   await owner.waitForURL(app + "/");
   await choose(owner, "en");

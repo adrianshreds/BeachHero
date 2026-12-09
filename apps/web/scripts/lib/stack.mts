@@ -144,6 +144,8 @@ export async function startApp(stack: Stack, { extraEnv = {} as Record<string, s
   const origin = `http://127.0.0.1:${port}`;
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: "production",
+    // The test runner and its app use the same scratch filesystem for large media fixtures.
+    TMPDIR: process.env.TMPDIR,
     BEACHHERO_DEPLOYMENT: "local", APP_ORIGIN: origin,
     BEACHHERO_DB_URL: stack.dataUrl, BEACHHERO_AUTH_DB_URL: stack.authUrl, BEACHHERO_MEDIA_ROOT: stack.mediaRoot,
     BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET, BEACHHERO_TEST_SMTP_PORT: process.env.BEACHHERO_TEST_SMTP_PORT,

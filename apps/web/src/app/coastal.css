@@ -1,117 +1,20 @@
-body:has(> main > .coastal[data-guest]) > .site { display: none; }
-main:has(> .coastal[data-guest]) { max-width: none; padding: 0; }
+/* Pages in the Coastal shell lay out their own content width (all roles alike); the site navigation is shared. */
+main:has(> .coastal) { max-width: none; padding: 0; }
 
 .coastal {
   --coastal-inset: inset 0 1px 5px rgb(31 50 59 / 6%);
   min-width: 0;
 }
 
-.coastal[data-guest] { min-height: 100dvh; }
 .coastal a:focus-visible { outline-offset: 3px; }
 
-.coastal-skip {
-  position: fixed;
-  z-index: 3;
-  top: 12px;
-  left: 12px;
-  padding: 12px 16px;
-  border-radius: 12px;
-  background: var(--coastal-paper);
-  transform: translateY(calc(-100% - 20px));
-}
-.coastal-skip:focus { transform: none; }
 .coastal dl, .coastal dd { margin: 0; }
 
-.coastal-header {
-  min-height: 64px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: clamp(8px, 3vw, 16px);
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--coastal-line);
-  background: var(--coastal-paper);
-}
-/* The brand and the controls share a row only while both fit. Media queries cannot say that: a classic
-   scrollbar takes 15 px from the page but not from the viewport they measure, so the controls wrap instead. */
-.coastal-header { flex-wrap: wrap; }
-.coastal-brand { display: flex; align-items: center; min-height: 44px; }
-.coastal-brand img { display: block; width: clamp(108px, 34.6vw, 164px); height: auto; }
-.coastal-account {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border: 1px solid var(--coastal-control);
-  border-radius: var(--coastal-radius);
-  color: var(--coastal-ink);
-  text-decoration: none;
-}
-.coastal-account span { display: none; }
-
-.coastal-navigation {
-  position: fixed;
-  z-index: 2;
-  inset: auto 0 0;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-  padding: 12px 16px max(20px, env(safe-area-inset-bottom));
-  border-radius: 24px 24px 0 0;
-  border-top: 1px solid var(--coastal-line);
-  background: var(--coastal-paper);
-  box-shadow: var(--coastal-shadow);
-}
-
-.coastal-navigation a {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-height: 56px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: var(--coastal-radius);
-  color: var(--coastal-ink);
-  text-decoration: none;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 18px;
-}
-
-.coastal-navigation a[aria-current] {
-  border-color: var(--coastal-link);
-  background: #e1f3ef;
-  font-weight: 600;
-}
-
-.coastal-navigation a[aria-current] > span {
-  text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 3px;
-}
-
 .coastal-content {
-  padding: 0;
-  min-width: 0;
-}
-
-.coastal[data-guest] .coastal-content {
   width: 100%;
   max-width: 1200px;
   margin-inline: auto;
   padding: 20px var(--coastal-space);
-}
-
-/* The phone navigation is fixed to the bottom of the screen and the site footer comes after the content,
-   so the footer carries the room for it: scrolled to the end, its link sits above the bar. */
-body:has(> main > .coastal[data-guest]) > footer.site-footer {
-  padding-bottom: calc(112px + env(safe-area-inset-bottom));
-}
-/* Keyboard focus scrolls an item clear of the fixed bar too. */
-@media (max-width: 699.98px) {
-  html:has(.coastal[data-guest]) { scroll-padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
 }
 
 .coastal-heading,
@@ -238,32 +141,7 @@ body:has(> main > .coastal[data-guest]) > footer.site-footer {
 .coastal-empty h2 { font-size: 1.125rem; }
 
 @media (min-width: 700px) {
-  .coastal[data-guest] {
-    display: grid;
-    grid-template-areas: "header" "navigation" "content";
-    grid-template-rows: 72px 72px 1fr;
-  }
-  .coastal-header { grid-area: header; padding-inline: 32px; }
-  .coastal-brand img { width: 164px; }
-  .coastal-account { width: auto; padding-inline: 16px; font-weight: 600; box-shadow: none; border-radius: 12px; }
-  .coastal-account span { display: block; }
-  .coastal-account img { display: none; }
-  .coastal-navigation {
-    grid-area: navigation;
-    position: static;
-    display: flex;
-    gap: 32px;
-    align-items: center;
-    padding: 0 32px;
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
-  }
-  .coastal-navigation a { flex-direction: row; padding-inline: 14px; font-size: .875rem; }
-  .coastal-navigation img,
-  .coastal-navigation a[aria-current] { box-shadow: none; }
-  .coastal[data-guest] .coastal-content { grid-area: content; padding: 32px; }
-  body:has(> main > .coastal[data-guest]) > footer.site-footer { padding-bottom: 2rem; }
+  .coastal .coastal-content { padding: 32px; }
   .coastal-heading { margin-bottom: 28px; }
   .coastal-columns { grid-template-columns: minmax(0, 1.43fr) minmax(0, 1fr); gap: 32px; }
   .coastal-results { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
@@ -273,29 +151,5 @@ body:has(> main > .coastal[data-guest]) > footer.site-footer {
 }
 
 @media (min-width: 1100px) {
-  .coastal[data-guest] {
-    grid-template-areas: "navigation header" "navigation content";
-    grid-template-columns: 208px minmax(0, 1fr);
-    grid-template-rows: 72px 1fr;
-  }
-  .coastal-navigation {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-    padding: 72px 20px 24px;
-    border-right: 1px solid var(--coastal-line);
-  }
-  .coastal-navigation a {
-    display: flex;
-    min-height: 50px;
-    justify-content: flex-start;
-    padding-inline: 14px;
-    border-radius: 12px;
-  }
   .coastal-columns { grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); }
-}
-
-@media (forced-colors: active) {
-  .coastal-navigation a { border-color: Canvas; }
-  .coastal-navigation a[aria-current] { border-color: LinkText; }
 }

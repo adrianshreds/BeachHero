@@ -5,7 +5,7 @@ import Link from "next/link";
 import { CoastalShell } from "@/components/coastal-shell";
 import { getViewer } from "@/lib/auth";
 import { loginPath } from "@/lib/auth-links";
-import { BEACH_PLACES } from "@/lib/beach-geography";
+import { BEACH_PLACES, isCheckInBeach } from "@/lib/beach-geography";
 import { listBeaches } from "@/lib/beaches";
 import { mapsKey } from "@/lib/maps/key";
 import { isBeachId } from "@/lib/media/rules";
@@ -35,7 +35,9 @@ export default async function MapPage({ searchParams }: Props) {
   const t = translations(locale);
   const params = await searchParams;
   const { db, user } = await getViewer();
-  const [beaches, activity] = await Promise.all([listBeaches(db), db.rpc("beach_activity")]);
+  const [listed, activity] = await Promise.all([listBeaches(db), db.rpc("beach_activity")]);
+  // Check-ins stay at the five pilot beaches; the catalogue beaches take captures only (see isCheckInBeach).
+  const beaches = listed.filter(({ id }) => isCheckInBeach(id));
   const beach = (isBeachId(params.beach) ? beaches.find((b) => b.id === params.beach) : undefined)
     ?? beaches.find((b) => b.id === "pavones") ?? beaches[0];
   const returnTo = beach ? `/map?beach=${beach.id}` : "/map";

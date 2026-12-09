@@ -49,10 +49,12 @@ export async function assertNoOverflow(page: Page) {
   );
 }
 
+/** Signed out: the header shows its one Sign in door and no Account menu (English pages). */
 export async function assertGuest(page: Page) {
-  const nav = page.getByRole("navigation", { name: "Main" });
-  await nav.getByRole("link", { name: "Sign in", exact: true }).waitFor();
-  assert.equal(await nav.getByRole("link", { name: /^(Publish a capture|My uploads|Settings|Reports)$/ }).count(), 0);
+  const header = page.getByRole("banner");
+  await header.getByRole("link", { name: "BeachHero account sign in", exact: true }).waitFor();
+  assert.equal(await header.getByRole("button", { name: "Account menu", exact: true }).count(), 0);
+  assert.equal(await header.getByRole("link", { name: /^(My uploads|Settings|Reports)$/ }).count(), 0);
 }
 
 export async function assertDecodedFixturePhoto(photo: Locator) {

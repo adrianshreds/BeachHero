@@ -24,10 +24,11 @@ export type DraftOptions = {
 const fixtureBytes = (kind: "photo" | "clip") =>
   readFileSync(new URL(`../fixtures/synthetic-${kind}.${kind === "photo" ? "jpg" : "mp4"}`, import.meta.url));
 
-export async function startBrowserStack({ extraEnv = {} as Record<string, string> } = {}) {
+/** `migrations`: as for startStack, a directory (trailing slash) of an older release's migrations. */
+export async function startBrowserStack({ extraEnv = {} as Record<string, string>, migrations = undefined as string | undefined } = {}) {
   const inbox: Inbox = await startPlainInbox();
   process.env.BEACHHERO_TEST_SMTP_PORT = String(inbox.port);
-  const stack = await startStack();
+  const stack = await startStack({ migrations });
   // The app process loads a fault preload that a test steers through one private file; see db-fault.mjs.
   const faultDir = mkdtempSync(join(tmpdir(), "bh-fault-"));
   const faultPath = join(faultDir, "faults.json");

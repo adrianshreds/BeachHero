@@ -6,7 +6,7 @@ import { PinSlot, pinClass, SurfMapFrame, useRescueFocus } from "./surf-map";
 import { useLocale, useTranslations } from "@/lib/i18n/client";
 import { formatList, messageParts, plural, type MessageKey } from "@/lib/i18n/messages";
 import { nearbyLandingBeaches, OSA_BEACH_IDS, type LocationOutcome } from "@/lib/landing-beach";
-import type { LandingBeach } from "@/lib/landing";
+import type { LandingBeach, LandingSpot } from "@/lib/landing";
 import { clusterPins } from "@/lib/maps/cluster-pins";
 import { isUsable, layoutLabels, markerDotBox, pinLabel } from "@/lib/maps/place-pins";
 import { ATTRIBUTION_BAND, zoomBox } from "@/lib/maps/preview-inset";
@@ -20,7 +20,9 @@ const MARKER_MARGIN = 28;
 const MAP_INSET = () => ({ right: 0, bottom: ATTRIBUTION_BAND });
 const OSM_CREDIT = "https://www.openstreetmap.org/copyright";
 
-type Props = { beaches: LandingBeach[]; failed: boolean; apiKey: string | null };
+// beaches: the five featured beaches, with their pins. spots: the catalogue surf spots the database lists as
+// BeachHero beaches; they take clips like the five. A catalogue spot missing from spots is reference only.
+type Props = { beaches: LandingBeach[]; spots: LandingSpot[]; failed: boolean; apiKey: string | null };
 type View = "map" | "list";
 type Position = LandingBeach["position"];
 type Preview = { id: string; isSpot: boolean };
@@ -40,7 +42,7 @@ const precisionMessages: Record<SpotPrecision, MessageKey> = {
   approximate: "spotPrecisionApproximate",
 };
 
-export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
+export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
   const t = useTranslations();
   const locale = useLocale();
   // A spot across the border (Punta Burica) names its country; the rest are in Costa Rica.
@@ -66,7 +68,6 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
   const mapSwitch = useRef<HTMLButtonElement>(null);
   const locateButton = useRef<HTMLButtonElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
-  const catalogueToggle = useRef<HTMLElement>(null);
   const groupTitle = useRef<HTMLHeadingElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const playButton = useRef<HTMLButtonElement>(null);
@@ -123,13 +124,20 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     };
   }, [cancelLocation, invalidateLocation]);
 
+  const listedSpots = new Map(spots.map((item) => [item.id, item]));
   const beach = preview?.isSpot === false ? beaches.find(({ id }) => id === preview.id) : undefined;
   const spot = preview?.isSpot ? SURF_SPOTS.find(({ id }) => id === preview.id) : undefined;
-  const clip = !failed ? beach?.clip : null;
+  // The beach whose weekly clip and footage the preview offers: a featured beach or a listed spot.
+  const clipBeach = beach ?? (spot ? listedSpots.get(spot.id) : undefined);
+  const clip = !failed ? clipBeach?.clip : null;
   const hasVideo = Boolean(clip && playingClip === clip.id && brokenClip !== clip.id);
   const total = (count: number) => plural(locale, count, "landingWeeklyShakaOne", "landingWeeklyShakaOther");
-  const beachStatus = (item: LandingBeach) => failed ? t("landingPinUnavailable")
+  const beachStatus = (item: Pick<LandingBeach, "clip">) => failed ? t("landingPinUnavailable")
     : item.clip ? total(item.clip.shakas) : t("landingPinEmpty");
+  const spotStatus = (id: string) => {
+    const listed = listedSpots.get(id);
+    return listed ? beachStatus(listed) : t("spotNoClips");
+  };
 
   useLayoutEffect(() => {
     if (preview && focusPreview.current) {
@@ -141,8 +149,8 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
     const id = CSS.escape(closing.id);
     restorePreviewFocus.current = null;
     // Closing the preview can replace a named map button with its dot.
-    const replacements = workspace.current?.querySelectorAll<HTMLButtonElement>(`button[data-beach="${id}"], button[data-spot="${id}"]`) ?? [];
-    const fallback = closing.isSpot ? catalogueToggle.current : mapVisible ? mapSwitch.current : title.current;
+    const replacements = workspace.current?.querySelectorAll<HTMLButtonElement>(`button[data-beach="${id}"]`) ?? [];
+    const fallback = mapVisible ? mapSwitch.current : title.current;
     for (const target of [opener.current, ...replacements, fallback]) {
       if (!target?.isConnected || !target.getClientRects().length) continue;
       target.focus();
@@ -346,8 +354,9 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
             if (!item) return null;
             const isSpot = !primary.has(id);
             const selected = preview?.id === id;
-            const label = isSpot ? t("spotName", { name: item.name })
-              : t("landingBeachPin", { beach: item.name, state: beachStatus(primary.get(id)!) });
+            const listed = listedSpots.get(id);
+            const label = !isSpot ? t("landingBeachPin", { beach: item.name, state: beachStatus(primary.get(id)!) })
+              : listed ? t("landingBeachPin", { beach: listed.name, state: beachStatus(listed) }) : t("spotName", { name: item.name });
             const placement = named?.clean ? named.placed[id] : undefined;
             const select = (origin: HTMLButtonElement) => choose(id, isSpot, origin);
             return placement ? <PinSlot key={id} point={{ x, y }} placement={placement} selected={selected}>
@@ -360,20 +369,22 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
         </SurfMapFrame>}
         <div className={styles.results}>
           <div className={styles.preview} id="landing-beach-preview" role="region" hidden={!beach && !spot} aria-labelledby="landing-preview-title"
+            data-preview-kind={beach ? "featured" : clipBeach ? "spot" : spot ? "reference" : undefined}
             onKeyDown={(event) => {
               if (event.key !== "Escape") return;
               event.stopPropagation();
               closePreview();
             }}>
             <div className={styles.previewHeading}>
-              <h3 id="landing-preview-title" tabIndex={-1} ref={previewTitle}>{beach?.name ?? spot?.name}</h3>
+              <h3 id="landing-preview-title" tabIndex={-1} ref={previewTitle}>{clipBeach?.name ?? spot?.name}</h3>
               <button type="button" className="secondary" aria-label={t("landingDismissPreview")} onClick={closePreview}>×</button>
             </div>
-            {beach && <>
+            {spot && <p>{spotPlace(spot)}</p>}
+            {clipBeach && <>
               {failed ? <p role="alert">{t("landingWeeklyFailed")}</p>
                 : clip ? <p>{total(clip.shakas)}</p> : <p>{t("landingWeeklyEmpty")}</p>}
               {clip && brokenClip === clip.id && <p role="alert">{t("landingClipUnavailable")}</p>}
-              {hasVideo && clip && <video key={clip.id} ref={video} aria-label={t("landingClipLabel", { beach: beach.name })} tabIndex={0}
+              {hasVideo && clip && <video key={clip.id} ref={video} aria-label={t("landingClipLabel", { beach: clipBeach.name })} tabIndex={0}
                 src={`/api/landing-clip/${clip.id}`} controls autoPlay muted playsInline preload="none"
                 onError={(event) => {
                   focusVideo.current = document.activeElement === event.currentTarget;
@@ -387,12 +398,11 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                 }}>{t(brokenClip === clip.id ? "tryAgain" : "landingPlayNearbyClip")}</button>}
                 {failed && <button className="secondary" type="button" onClick={() => window.location.reload()}>{t("tryAgain")}</button>}
                 {clip && <Link prefetch={false} href={`/media/${clip.id}`}>{t("landingOpenClip")}</Link>}
-                <Link prefetch={false} href={`/gallery?edit=1&beach=${beach.id}`}>{t("landingFindBeachFootage")}</Link>
+                <Link prefetch={false} href={`/gallery?edit=1&beach=${encodeURIComponent(clipBeach.id)}`}>{t("landingFindBeachFootage")}</Link>
               </div>
             </>}
             {spot && <>
-              <p>{spotPlace(spot)}</p>
-              <p>{t("spotNoClips")}</p>
+              {!clipBeach && <p>{t("spotNoClips")}</p>}
               <p data-precision={spot.precision}>{t(precisionMessages[spot.precision])}</p>
               <p className={styles.source}>{messageParts(t("spotSource"), { source: credit })}</p>
               {spot.geonames && <p className={styles.source}>{messageParts(t("spotGeoNames"), {
@@ -416,7 +426,7 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                   <button type="button" data-beach={id} aria-pressed={preview?.id === id}
                     aria-controls="landing-beach-preview" onClick={(event) => choose(id, !primary.has(id), event.currentTarget)}>
                     <strong>{item.name}</strong>
-                    <span>{primary.has(id) ? beachStatus(primary.get(id)!) : t("spotNoClips")}</span>
+                    <span>{primary.has(id) ? beachStatus(primary.get(id)!) : spotStatus(id)}</span>
                   </button>
                 </li>;
               })}
@@ -431,21 +441,17 @@ export function LandingBeachMap({ beaches, failed, apiKey }: Props) {
                   <strong>{item.name}</strong><span>{beachStatus(item)}</span>
                 </button>
               </li>)}
-            </ul>
-          </nav>
-          <details className={styles.catalogue}>
-            <summary ref={catalogueToggle}>{t("spotListTitle")}</summary>
-            <p>{t("spotListNote")}</p>
-            <ul className={styles.beaches}>
-              {SURF_SPOTS.map((item) => <li key={item.id}>
-                <button type="button" data-spot={item.id}
+              {/* One list of every beach: the five featured ones, then the catalogue spots north to south. A location
+                  match lists only the matched featured beaches, as the status line says; Show all brings back all. */}
+              {!nearby.length && SURF_SPOTS.map((item) => <li key={item.id}>
+                <button type="button" data-beach={item.id} data-spot
                   aria-pressed={preview?.id === item.id} aria-controls="landing-beach-preview"
                   onClick={(event) => choose(item.id, true, event.currentTarget, item.position)}>
-                  <strong>{item.name}</strong><span>{spotPlace(item)}</span>
+                  <strong>{listedSpots.get(item.id)?.name ?? item.name}</strong><span>{spotPlace(item)}</span><span>{spotStatus(item.id)}</span>
                 </button>
               </li>)}
             </ul>
-          </details>
+          </nav>
         </div>
       </div>
       <p className={styles.credit}>{messageParts(t("mapCredit"), { source: credit })} {messageParts(t("spotCredit"), {

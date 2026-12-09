@@ -109,7 +109,7 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   const requests: URL[] = [];
   await fakeGoogle(page, requests);
   await page.goto(`${app}/`);
-  await page.getByRole("banner").getByRole("link", { name: "Beach activity", exact: true }).tap();
+  await page.getByRole("banner").getByRole("link", { name: "Beaches", exact: true }).tap();
   await page.getByRole("heading", { level: 1, name: "Beach activity", exact: true }).waitFor();
   await selectedHeading(page, "Pavones").waitFor();
   assert.equal(await page.getByRole("navigation", { name: "Main" })
@@ -213,6 +213,14 @@ test("HERO-5: the list and quick view keep working when Google fails or refuses 
   await refused.getByText(FALLBACK, { exact: true }).waitFor();
   await listItem(refused, "Playa Chaman").tap();
   await selectedHeading(refused, "Playa Chaman").waitFor();
+
+  // A catalogue beach takes clips but not check-ins: the check-in map keeps its five and opens on the default.
+  const spot = await newMobilePage(browser, VIEWPORT);
+  await fakeGoogle(spot);
+  await spot.goto(`${app}/map?beach=playa-nosara-w411846810`);
+  await selectedHeading(spot, "Pavones").waitFor();
+  assert.equal(await beachList(spot).getByRole("link").count(), 5);
+  assert.equal(await spot.getByText("Nosara", { exact: true }).count(), 0);
 });
 
 // Synthetic accounts and published photos on one beach, removed after the test.
@@ -568,7 +576,7 @@ test("HERO-5: late permission and location answers never override the person", {
   // Leaving the map drops both: nothing navigates back.
   await open();
   await locate.tap();
-  await page.getByRole("banner").getByRole("link", { name: "Find footage", exact: true }).tap();
+  await page.getByRole("banner").getByRole("link", { name: "Footage", exact: true }).tap();
   await page.waitForURL((url) => url.pathname === "/gallery");
   await geo.grant();
   await geo.answer();

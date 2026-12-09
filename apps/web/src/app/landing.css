@@ -14,63 +14,7 @@ body:has(> main > .coastal-landing) {
   --coastal-media: var(--coastal-ink);
 }
 
-body:has(> main > .coastal-landing) > .site {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  width: min(1240px, 90%);
-  min-height: 78px;
-  margin-inline: auto;
-  padding: 5px 0;
-  gap: 0 10px;
-  border-color: var(--landing-line);
-  background: var(--landing-paper);
-  color: var(--landing-ink);
-  font-family: Geist, system-ui, sans-serif;
-}
-
 body:has(> main > .coastal-landing) { background: var(--landing-paper); }
-body:has(> main > .coastal-landing) > .site .brand img { width: clamp(104px, 23vw, 157px); }
-body:has(> main > .coastal-landing) > .site nav { gap: 6px clamp(10px, 2vw, 27px); }
-body:has(> main > .coastal-landing) > .site nav :is(a, button) {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font-size: .875rem;
-  font-weight: 590;
-  text-decoration: none;
-}
-body:has(> main > .coastal-landing) > .site nav :is(a, button):hover { text-decoration: underline; }
-body:has(> main > .coastal-landing) > .site nav a[href^="/login"] {
-  border: 1px solid var(--coastal-slate);
-  border-radius: 100px;
-  padding-inline: 17px;
-}
-body:has(> main > .coastal-landing) > .site nav .site-landing-publish { display: none; }
-/* The landing's own header rows (see "Header rows" in globals.css): its header is narrower and its labels lighter.
-   Signed-in links keep the app's 14 px gap so that six fit beside the brand; with the moderator's seven they never do
-   within the landing's 1240 px, so a moderator always gets two rows here, in both languages. */
-body:has(> main > .coastal-landing) > .site:not([data-nav="guest"]) nav { gap: 6px 14px; }
-@container site-header (width >= 29.0625em) {
-  body:has(> main > .coastal-landing) > .site[data-nav="guest"] > nav { display: flex; }
-}
-@container site-header (width >= 51.5em) {
-  body:has(> main > .coastal-landing) > .site[data-nav="guest"] > nav { flex: 0 1 auto; justify-content: flex-end; }
-}
-@container site-header (width >= 52.3125em) {
-  body:has(> main > .coastal-landing) > .site[data-nav="member"] > nav { display: flex; }
-}
-@container site-header (width >= 74.75em) {
-  body:has(> main > .coastal-landing) > .site[data-nav="member"] > nav { flex: 0 1 auto; justify-content: flex-end; }
-}
-@container site-header (width >= 57.0625em) {
-  body:has(> main > .coastal-landing) > .site[data-nav="moderator"] > nav { display: flex; }
-}
-body:has(> main > .coastal-landing) > .site-landing-skip { display: block; }
 main:has(> .coastal-landing) { max-width: none; padding: 0; }
 
 .coastal-landing {
@@ -81,7 +25,7 @@ main:has(> .coastal-landing) { max-width: none; padding: 0; }
   font-family: Geist, system-ui, sans-serif;
 }
 .coastal-landing a { color: inherit; }
-body:has(> main > .coastal-landing) > .site :focus-visible,
+body:has(> main > .coastal-landing) > .site-top :focus-visible,
 .coastal-landing :focus-visible { outline: 3px solid var(--landing-sea); outline-offset: 4px; }
 .landing-width { width: min(1240px, 90%); margin-inline: auto; }
 .landing-content { padding-bottom: 64px; }
@@ -154,10 +98,7 @@ body:has(> main > .coastal-landing) > .site :focus-visible,
   .landing-hero h1 { font-size: clamp(3.25rem, 7.7vw, 4.75rem); }
 }
 @media (max-width: 675px) {
-  body:has(> main > .coastal-landing) > .site, .landing-width { width: 91%; }
-  body:has(> main > .coastal-landing) > .site { min-height: 57px; }
-  body:has(> main > .coastal-landing) > .site nav :is(a, button) { font-size: .75rem; }
-  body:has(> main > .coastal-landing) > .site nav a[href^="/login"] { padding-inline: 12px; }
+  .landing-width { width: 91%; }
   .landing-hero { display: flex; flex-direction: column; align-items: stretch; gap: 20px; padding: 24px 0 22px; }
   .landing-hero h1 { font-size: clamp(2.25rem, 11.5vw, 4.0625rem); }
   .landing-hero h1 span { display: inline; }
