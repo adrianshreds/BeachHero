@@ -109,6 +109,9 @@
 .marker[aria-pressed="true"] { z-index: 1; }
 .marker[aria-pressed="true"] > span { background: var(--coastal-coral); }
 .marker:focus-visible { z-index: 2; }
+/* A short screen that cannot show a List choice's pin with its preview gives the pin focus (after a tap or a
+   click too): the ring shows whatever moved focus there. */
+.map button[aria-pressed="true"]:focus { z-index: 2; outline: 3px solid var(--coastal-focus); outline-offset: 2px; }
 
 .listColumn { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 
