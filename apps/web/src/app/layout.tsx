@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import { SiteNav } from "@/components/site-nav";
@@ -22,8 +21,9 @@ export const viewport: Viewport = { width: "device-width", initialScale: 1, view
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const [{ user, isModerator, avatar }, locale] = await Promise.all([getViewer({ avatar: true }), getLocale()]);
   const t = translations(locale);
-  // A new snapshot on every render: the Account button drops any in-tab photo update once the server speaks again.
-  const account = { avatar, viewer: user ? viewerTag(user.id) : null, snapshot: randomUUID() };
+  // Deterministic: the same viewer and photo serialize to the same page, so private 404s stay identical. The browser
+  // tells renders apart by this object's identity (each server render arrives as a new object; see site-nav.tsx).
+  const account = { avatar, viewer: user ? viewerTag(user.id) : null };
   return (
     <html lang={locale}>
       <body>

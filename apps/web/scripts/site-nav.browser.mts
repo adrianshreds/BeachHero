@@ -1065,6 +1065,13 @@ test("a newer server render that says hidden wins over an earlier in-tab photo u
   await page.getByRole("button", { name: tr("profileAvatarUpload"), exact: true }).click();
   const path = await waitPhoto(page, name);
 
+  // Moving to another page inside the app is not a new render of the header: the confirmed photo stays, no full load.
+  await page.evaluate(() => { (window as never as { kept: boolean }).kept = true; });
+  await page.locator('a[href="/gallery"]:visible').first().click();
+  await page.waitForURL((url) => url.pathname === "/gallery");
+  assert.equal(await waitPhoto(page, name), path, "a soft navigation keeps the confirmed photo");
+  assert.ok(await page.evaluate(() => (window as never as { kept?: boolean }).kept === true), "no full load");
+
   // A fresh server render with the photo; then another tab hides the profile; then a fresh render says null again.
   await switchLanguage(page, "es-CR");
   assert.equal(await waitPhoto(page, name), path);
