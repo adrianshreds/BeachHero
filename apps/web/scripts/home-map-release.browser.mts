@@ -8,7 +8,7 @@ import { SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
 import { launchTestBrowser } from "./lib/browser-harness.mts";
 import { mapsState } from "./lib/fake-google-maps.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
-import { assertVisibleFocus, discovery, listBeach, mapFrame, openDiscovery, PHONE, preview, stubLocation } from "./lib/home-map-page.mts";
+import { assertVisibleFocus, discovery, listBeach, mapFrame, openDiscovery, PHONE, preview, reachChosenHeading, stubLocation } from "./lib/home-map-page.mts";
 
 // The List names every beach once: the five pilot beaches, then the 54 catalogue spots (all of them take clips).
 const ALL = 5 + SURF_SPOTS.length;
@@ -216,7 +216,7 @@ test("map discovery: short phone at 200% text can open and close every one of th
   for (const id of ids as string[]) {
     const row = listBeach(page, id);
     await row.press("Enter");
-    await assertVisibleFocus(preview(page).getByRole("heading", { name: names[id], exact: true }));
+    await reachChosenHeading(page, preview(page).getByRole("heading", { name: names[id], exact: true }));
     // No clips in this fixture: every beach, spot or not, shows the true empty state and its footage search.
     await preview(page).getByText(es("landingWeeklyEmpty"), { exact: true }).waitFor();
     assert.equal(await preview(page).getByText(es("spotNoClips"), { exact: true }).count(), 0, id);

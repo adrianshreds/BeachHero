@@ -8,7 +8,7 @@ import { launchTestBrowser } from "./lib/browser-harness.mts";
 import { startBrowserStack, type BrowserStack } from "./lib/browser-stack.mts";
 import { mapsState } from "./lib/fake-google-maps.mts";
 import { weeklyClipFixtures } from "./lib/weekly-clip-fixture.mts";
-import { assertVisibleFocus, clipUrl, DESKTOP, discovery, listBeach, mapFrame, openDiscovery, PHONE, preview, stubLocation } from "./lib/home-map-page.mts";
+import { assertVisibleFocus, clipUrl, DESKTOP, discovery, listBeach, mapFrame, openDiscovery, PHONE, preview, reachChosenHeading, stubLocation } from "./lib/home-map-page.mts";
 
 let fx: BrowserStack;
 before(async () => { fx = await startBrowserStack(); });
@@ -140,6 +140,7 @@ test("map discovery: Play fits at doubled text and Allow closes the old clip", {
   await page.addStyleTag({ content: "html { font-size: 200% }" });
   await mapFrame(page).locator("button[data-cluster]").first().press("Enter");
   await listBeach(page, "uvita").press("Enter");
+  await reachChosenHeading(page, preview(page).getByRole("heading", { name: "Playa Chaman", exact: true }));
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   const panel = preview(page);

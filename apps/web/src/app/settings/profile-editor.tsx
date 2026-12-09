@@ -9,6 +9,7 @@ import { loginPath } from "@/lib/auth-links";
 import { useTranslations } from "@/lib/i18n/client";
 import type { MessageKey } from "@/lib/i18n/messages";
 import { profilePath, type OwnProfile } from "@/lib/profile/data";
+import { announceOwnAvatar, startOwnAvatarWrite } from "@/lib/profile/own-avatar-signal";
 import { parseInstagramHandle } from "@/lib/profile/instagram";
 import { AVATAR_TYPES, countBioCharacters, isAvatarType, MAX_AVATAR_INPUT_BYTES, MAX_BIO_LENGTH, validateBio } from "@/lib/profile/rules";
 
@@ -94,6 +95,7 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
   // profile: the form takes it for every detail that was sent or left unedited, and keeps
   // what was typed elsewhere. Typed values also stay in the form when a save is refused.
   async function saveDetails(patch: Patch, done: MessageKey) {
+    const write = startOwnAvatarWrite();
     const response = await fetch("/api/profile", {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
     });
@@ -105,6 +107,10 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
       setNotice({ message: error, error: true, field });
       return;
     }
+    // The header's Account button takes the current photo address the server sent with a successful write (see
+    // own-avatar-signal.ts); nothing is refetched, so this form keeps its state even if a later read would fail.
+    // The ticket taken before sending lets a newer server render win over this answer if it arrives late.
+    announceOwnAvatar(response, write);
     const result = await response.json() as { verified?: false; username?: string; bio?: string | null; instagram?: string | null };
     // The save went through but the saved profile could not be read back. Take only the
     // details this request wrote, keep everything typed, and ask for a refresh to verify.
@@ -149,6 +155,7 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
   }
 
   async function changeAvatar(file: File | null) {
+    const write = startOwnAvatarWrite();
     const response = await fetch("/api/profile/avatar", file
       ? { method: "PUT", headers: { "Content-Type": file.type }, body: file }
       : { method: "DELETE" });
@@ -162,6 +169,7 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
       setNotice({ message, error: true, field: "avatar" });
       return false;
     }
+    announceOwnAvatar(response, write);
     const version: string | null = file ? (await response.json()).version : null;
     setProfile((previous) => ({ ...previous, avatar_version: version }));
     setNotice({ message: file ? "profileAvatarSaved" : "profileAvatarRemoved" });
@@ -190,12 +198,14 @@ export function ProfileEditor({ initial }: { initial: OwnProfile }) {
     visibilityDialog.current?.close();
     const hidden = !profile.hidden;
     void run("visibility", async () => {
+      const write = startOwnAvatarWrite();
       const response = await fetch("/api/profile/visibility", { method: hidden ? "DELETE" : "PUT" });
       if (response.status === 401) return signIn();
       if (!response.ok) {
         setNotice({ message: "profileVisibilityFailed", error: true });
         return;
       }
+      announceOwnAvatar(response, write);
       setProfile((previous) => ({ ...previous, hidden }));
       setNotice({ message: hidden ? "profileHidden" : "profileShown" });
     });

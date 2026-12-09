@@ -6,6 +6,7 @@ import { translations } from "@/lib/i18n/messages";
 import { getLocale, getTranslations } from "@/lib/i18n/server";
 import { getViewer } from "@/lib/auth";
 import { INSTAGRAM_HANDLE, INSTAGRAM_URL } from "@/lib/contact";
+import { viewerTag } from "@/lib/profile/own-avatar-headers";
 import "./globals.css";
 import "./coastal.css";
 import "./site-nav.css";
@@ -18,13 +19,16 @@ export async function generateMetadata(): Promise<Metadata> {
 export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const [{ user, isModerator }, locale] = await Promise.all([getViewer(), getLocale()]);
+  const [{ user, isModerator, avatar }, locale] = await Promise.all([getViewer({ avatar: true }), getLocale()]);
   const t = translations(locale);
+  // Deterministic: the same viewer and photo serialize to the same page, so private 404s stay identical. The browser
+  // tells renders apart by this object's identity (each server render arrives as a new object; see site-nav.tsx).
+  const account = { avatar, viewer: user ? viewerTag(user.id) : null };
   return (
     <html lang={locale}>
       <body>
         <LocaleProvider locale={locale}>
-          <SiteNav role={user ? (isModerator ? "moderator" : "member") : "guest"} />
+          <SiteNav role={user ? (isModerator ? "moderator" : "member") : "guest"} account={account} />
           <main id="main-content" tabIndex={-1}>{children}</main>
           <footer className="site-footer">
             {/* eslint-disable-next-line @next/next/no-img-element -- local brand rendition at a fixed size */}

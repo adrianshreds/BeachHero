@@ -2,6 +2,7 @@ import { betterAuthRuntime } from "@/lib/better-auth/config";
 import { PhotoResolutionError } from "@/lib/media/photo-input";
 import { isUuid } from "@/lib/media/rules";
 import { renderAvatar } from "@/lib/profile/avatar";
+import { ownAvatarHeaders, readOwnAvatar } from "@/lib/profile/own-avatar-headers";
 import { isAvatarType, MAX_AVATAR_INPUT_BYTES, type AvatarError } from "@/lib/profile/rules";
 
 import { readProfileBody } from "@/lib/profile/body";
@@ -19,8 +20,10 @@ async function writeAvatar(subject: string, webp: Buffer | null) {
   );
   if (result === "inactive") return new Response(null, { headers, status: 401 });
   if (result === "username_required") return failed("profileAvatarNeedsUsername", 409);
-  if (result === "removed") return new Response(null, { headers, status: 204 });
-  if (isUuid(result)) return Response.json({ version: result }, { headers });
+  // A successful write also names the viewer's current photo address for this tab's Account button: none after a
+  // removal, else read back, so the current username and visibility count (another tab may have changed them).
+  if (result === "removed") return new Response(null, { headers: { ...headers, ...await ownAvatarHeaders(null) }, status: 204 });
+  if (isUuid(result)) return Response.json({ version: result }, { headers: { ...headers, ...await ownAvatarHeaders(await readOwnAvatar()) } });
   return failed("profileAvatarFailed", 503);
 }
 

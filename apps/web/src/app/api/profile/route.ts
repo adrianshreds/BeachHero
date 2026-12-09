@@ -3,6 +3,8 @@ import { parseUsername, validateBio } from "@/lib/profile/rules";
 import { readProfileBody } from "@/lib/profile/body";
 import { authorizedProfileSubject, profileResponseHeaders as headers } from "@/lib/profile/request";
 import { createClient } from "@/lib/db/server";
+import { ownAvatarPath, type OwnProfile } from "@/lib/profile/data";
+import { ownAvatarHeaders } from "@/lib/profile/own-avatar-headers";
 
 const MAX_PROFILE_BYTES = 8_192;
 
@@ -74,7 +76,9 @@ export async function PATCH(request: Request) {
         ...changesInstagram ? { instagram: handle } : {},
       }, { headers });
     }
-    return Response.json({ username: saved.username, bio: saved.bio, instagram: saved.instagram }, { headers });
+    // The read-back also gives this tab's Account button the photo address under the current username.
+    const avatar = await ownAvatarHeaders(ownAvatarPath(current as OwnProfile));
+    return Response.json({ username: saved.username, bio: saved.bio, instagram: saved.instagram }, { headers: { ...headers, ...avatar } });
   } catch {
     return failed("profileSaveFailed", 503);
   }

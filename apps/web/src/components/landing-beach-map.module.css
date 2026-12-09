@@ -109,6 +109,19 @@
 .marker[aria-pressed="true"] { z-index: 1; }
 .marker[aria-pressed="true"] > span { background: var(--coastal-coral); }
 .marker:focus-visible { z-index: 2; }
+/* A short screen that cannot show a List choice's pin with its preview gives the pin focus (after a tap or a
+   click too): the ring shows whatever moved focus there. */
+.map button[aria-pressed="true"]:focus { z-index: 2; outline: 3px solid var(--coastal-focus); outline-offset: 2px; }
+
+.listColumn { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+/* The search stays above the results pane: it never scrolls away with the list. */
+.search { display: grid; gap: 6px; min-width: 0; }
+.search label { font-size: 1rem; }
+.search input { min-height: 48px; }
+.search input::placeholder { color: var(--coastal-slate); opacity: 1; }
+.search input:focus-visible { border-color: var(--coastal-focus); outline-offset: 2px; }
+.empty { margin: 0; padding: 16px; color: var(--coastal-slate); overflow-wrap: anywhere; }
 
 .results {
   min-width: 0;
@@ -178,7 +191,10 @@
 @media (min-width: 800px) {
   .workspace[data-map-visible="true"] { grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); }
   .map { height: clamp(470px, 64svh, 650px); }
-  .workspace[data-map-visible="true"] .results { max-height: clamp(470px, 64svh, 650px); overflow-y: auto; }
+  /* Beside the map, the search and the results pane together are as tall as the map; the pane scrolls. */
+  .workspace[data-map-visible="true"] .listColumn { max-height: clamp(470px, 64svh, 650px); }
+  .workspace[data-map-visible="true"] .results { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+  .workspace[data-map-visible="false"] .search { max-width: 480px; }
   .workspace[data-map-visible="false"] .beaches { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workspace[data-map-visible="false"] .beaches li:nth-child(2) { border-top: 0; padding-top: 0; }
 }
