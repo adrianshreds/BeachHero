@@ -17,7 +17,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSy
 import { LanguageSwitch } from "@/components/language-switch";
 import { loginPath } from "@/lib/auth-links";
 import { useTranslations } from "@/lib/i18n/client";
-import { onOwnAvatar } from "@/lib/profile/own-avatar-signal";
+import { onOwnAvatar, showingRender, takesAnswer } from "@/lib/profile/own-avatar-signal";
 
 export type NavRole = "guest" | "member" | "moderator";
 type Place = "home" | "footage" | "beaches" | "publish";
@@ -121,14 +121,22 @@ function AccountMenu({ role, pathname, account }: { role: Exclude<NavRole, "gues
   const menuId = useId();
   const here = ACCOUNT_ROUTES.find((route) => pathname === route);
 
-  // Settings passes on the current photo address a successful write returned. It counts only for the viewer this
-  // server render named, and only within this render: the next server render always wins, and the update is
-  // dropped then, so it can never come back (even when the server sends the same address or null again).
-  const [announced, setAnnounced] = useState<{ snapshot: string; avatar: string | null } | null>(null);
+  // Settings passes on the current photo address a successful write returned (see own-avatar-signal.ts). It counts
+  // only for the viewer this server render named, only for a write that started under this render, and only if it
+  // started after the write taken last. The next server render always wins: the update is dropped then and can never
+  // come back, and a response still in flight when that render arrived is ignored (even for the same viewer).
+  const [announced, setAnnounced] = useState<{ snapshot: string; order: number; avatar: string | null } | null>(null);
   if (announced && announced.snapshot !== account.snapshot) setAnnounced(null);
-  useEffect(() => onOwnAvatar((update) => {
-    if (account.viewer && update.viewer === account.viewer) setAnnounced({ snapshot: account.snapshot, avatar: update.avatar });
-  }), [account.viewer, account.snapshot]);
+  useLayoutEffect(() => {
+    showingRender(account.viewer, account.snapshot);
+    return () => showingRender(null, "");
+  }, [account.viewer, account.snapshot]);
+  useEffect(() => onOwnAvatar((answer) => setAnnounced((previous) => {
+    const taken = previous?.snapshot === account.snapshot ? previous.order : 0;
+    return takesAnswer({ viewer: account.viewer, snapshot: account.snapshot, taken }, answer)
+      ? { snapshot: account.snapshot, order: answer.write.order, avatar: answer.avatar }
+      : previous;
+  })), [account.viewer, account.snapshot]);
   const photo = announced?.snapshot === account.snapshot ? announced.avatar : account.avatar;
 
   // A new page closes the panel.
