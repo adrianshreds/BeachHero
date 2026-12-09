@@ -109,7 +109,7 @@ test("HERO-5: guests use synchronized, keyboard-operable pins and list on phone 
   const requests: URL[] = [];
   await fakeGoogle(page, requests);
   await page.goto(`${app}/`);
-  await page.getByRole("banner").getByRole("link", { name: "Beach activity", exact: true }).tap();
+  await page.getByRole("banner").getByRole("link", { name: "Beaches", exact: true }).tap();
   await page.getByRole("heading", { level: 1, name: "Beach activity", exact: true }).waitFor();
   await selectedHeading(page, "Pavones").waitFor();
   assert.equal(await page.getByRole("navigation", { name: "Main" })
@@ -568,7 +568,7 @@ test("HERO-5: late permission and location answers never override the person", {
   // Leaving the map drops both: nothing navigates back.
   await open();
   await locate.tap();
-  await page.getByRole("banner").getByRole("link", { name: "Find footage", exact: true }).tap();
+  await page.getByRole("banner").getByRole("link", { name: "Footage", exact: true }).tap();
   await page.waitForURL((url) => url.pathname === "/gallery");
   await geo.grant();
   await geo.answer();

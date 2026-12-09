@@ -98,7 +98,7 @@ test("HERO-7: first paint, keyboard, mobile routes, history and connection failu
     await choose(page, "es-CR");
   }
 
-  const gallery = "/gallery?beach=pavones&date=2000-03-01&edit=1#coastal-content";
+  const gallery = "/gallery?beach=pavones&date=2000-03-01&edit=1#main-content";
   await page.goto(app + gallery);
   await page.locator("select[name='beach']").selectOption("tamarindo");
   await page.locator("input[name='date']").fill(DATE);
@@ -308,6 +308,8 @@ test("HERO-7: one account, bilingual emails, retained forms and a single mid-swi
   await owner.getByRole("alert").filter({ hasText: "Enter the same password in both fields." }).waitFor();
   await choose(owner, "es-CR");
   await owner.getByRole("alert").filter({ hasText: "Ingrese la misma contraseña en los dos campos." }).waitFor();
+  // Sign out is in the header's Account menu.
+  await owner.getByRole("banner").getByRole("button", { name: "Menú de la cuenta", exact: true }).click();
   await owner.getByRole("button", { name: "Cerrar sesión" }).click();
   await owner.waitForURL(app + "/");
   await languageIs(owner, "es-CR");

@@ -34,6 +34,17 @@
   max-width: 30ch;
 }
 
+/* Where sign-in returns (for example "After you sign in, you go to: Publish."). */
+.heading .returnNote {
+  max-width: none;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--coastal-slate) 36%, var(--coastal-surface));
+  border-radius: 12px;
+  background: var(--coastal-paper);
+  font-size: .9375rem;
+  font-weight: 650;
+}
+
 .mark {
   display: grid;
   place-items: center;

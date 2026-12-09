@@ -1,4 +1,5 @@
 import { pageTitle } from "@/lib/i18n/page-title";
+import type { MessageKey } from "@/lib/i18n/messages";
 import { getTranslations } from "@/lib/i18n/server";
 import { redirect } from "next/navigation";
 import { getViewer } from "@/lib/auth";
@@ -8,6 +9,18 @@ import { LoginForms } from "./login-forms";
 import styles from "./login.module.css";
 
 type Props = { searchParams: Promise<{ next?: string; error?: string }> };
+
+// Where sign-in returns, in words: the destination's own navigation name, or what kind of page it is.
+const RETURN_NAMES: Record<string, MessageKey> = {
+  "/upload": "publish", "/gallery": "footage", "/map": "beaches", "/me": "myUploads", "/settings": "settings", "/mod": "reports",
+};
+function returnPlace(next: string): MessageKey {
+  const { pathname } = new URL(next, "https://beachhero.invalid");
+  if (RETURN_NAMES[pathname]) return RETURN_NAMES[pathname];
+  if (pathname.startsWith("/media/")) return "returnCapture";
+  if (pathname.startsWith("/u/")) return "returnProfile";
+  return "returnPage";
+}
 
 export default async function LoginPage({ searchParams }: Props) {
   const t = await getTranslations();
@@ -27,6 +40,7 @@ export default async function LoginPage({ searchParams }: Props) {
           </div>
           <h1 id="login-heading">{t("continueHeading")}</h1>
           <p className="muted">{t("loginHelp")}</p>
+          <p className={styles.returnNote} id="login-return">{t("signInReturnTo", { place: t(returnPlace(next)) })}</p>
         </div>
         <LoginForms next={next} awaitingCode={awaiting} waitSeconds={waitSeconds}
           showGooglePreview={process.env.BEACHHERO_DEPLOYMENT === "local"}

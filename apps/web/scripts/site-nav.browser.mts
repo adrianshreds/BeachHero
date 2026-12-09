@@ -1,0 +1,492 @@
+// Responsive Coastal navigation (design 06, Standard density, Beaches / Playas): one site navigation on every page.
+// Phones (< 700 px) get a compact header and a labelled bar fixed to the bottom; from 700 px one sticky row.
+// Checked here, in English and Costa Rican Spanish, for a guest, a member and a moderator: one exposed navigation,
+// one Publish, one guest sign-in door, one current marker, 44 px targets, the keyboard order, the same-page Skip,
+// the Account disclosure (Escape, short landscape screens), guest Publish through the local sign-in to Upload,
+// sign-out as the existing POST, clearance of the footer, upload actions and media, and the language switch.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import type { Browser, BrowserContext, Page } from "playwright";
+import { mailLink, requestLink, typeCode } from "./lib/browser-email-auth.mts";
+import { launchTestBrowser } from "./lib/browser-harness.mts";
+import { startBrowserStack, type Account, type BrowserStack } from "./lib/browser-stack.mts";
+import { fakeGoogle } from "./lib/fake-google-maps.mts";
+import { translations } from "../src/lib/i18n/messages.ts";
+
+type Locale = "en" | "es-CR";
+type Who = "guest" | "member" | "moderator";
+const LOCALES: Locale[] = ["en", "es-CR"];
+
+let fx: BrowserStack;
+const closers: (() => unknown)[] = [];
+let browser: Browser;
+let accounts: Record<Who, Account | null>;
+let photoId: string;
+let clipId: string;
+
+before(async () => { fx = await startBrowserStack(); });
+after(async () => { for (const close of closers.splice(0)) await close(); await fx?.stop(); });
+
+async function ensure() {
+  // One browser for the whole file, closed in after().
+  browser ??= await launchTestBrowser({ after: (close: () => unknown) => closers.push(close) } as never);
+  if (!accounts) {
+    const member = await fx.account("nav-member");
+    accounts = { guest: null, member, moderator: await fx.account("nav-moderator", { moderator: true }) };
+    photoId = (await fx.published(member, { kind: "photo" })).id;
+    clipId = (await fx.published(member, { kind: "clip" })).id;
+  }
+}
+
+async function context(who: Who | Account, locale: Locale, options: Parameters<Browser["newContext"]>[0] = {}): Promise<BrowserContext> {
+  const account = typeof who === "string" ? accounts[who] : who;
+  const made = account ? await fx.signedInContext(browser, account, options) : await browser.newContext(options);
+  await made.addCookies([{ name: "bh-locale", value: locale, url: fx.origin }]);
+  return made;
+}
+
+async function open(who: Who | Account, locale: Locale, path: string, viewport: { width: number; height: number }, options = {}) {
+  const made = await context(who, locale, { viewport, ...options });
+  const page = await made.newPage();
+  page.setDefaultTimeout(10_000);
+  await fakeGoogle(page);
+  await page.goto(fx.origin + path);
+  await page.evaluate(() => document.fonts.ready);
+  return page;
+}
+
+const MAIN = (locale: Locale) => translations(locale)("mainNav");
+
+type Snapshot = {
+  navs: number; header: { height: number; position: string; bottom: number };
+  current: { text: string; value: string }[]; publish: { href: string; describedBy: string }[];
+  loginLinks: { name: string; href: string }[]; controls: { name: string; top: number; bottom: number; left: number; right: number; width: number; height: number }[];
+  problems: string[]; bar: { position: string; top: number; bottom: number; height: number; items: number } | null; view: { width: number; height: number };
+};
+
+/** Everything the chrome shows at this size: what is exposed, current, where, and anything clipped or overlapping. */
+function snapshot(page: Page): Promise<Snapshot> {
+  return page.evaluate(() => {
+    const header = document.querySelector<HTMLElement>("header.site-top")!;
+    const visible = (element: Element) => element.checkVisibility({ visibilityProperty: true } as never);
+    const name = (element: HTMLElement) => {
+      if (element.getAttribute("aria-label")) return element.getAttribute("aria-label")!.trim();
+      const copy = element.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll("[aria-hidden='true']").forEach((hidden) => hidden.remove());
+      return (copy.textContent?.trim() || copy.querySelector("img")?.alt || "").trim();
+    };
+    const controls = [...header.querySelectorAll<HTMLElement>("a, button")].filter((element) => visible(element) && !element.closest("[hidden]"));
+    const problems: string[] = [];
+    const doc = document.documentElement;
+    if (Math.max(doc.scrollWidth, document.body.scrollWidth) > doc.clientWidth) problems.push(`page overflow ${doc.scrollWidth} > ${doc.clientWidth}`);
+    const boxes = controls.map((element) => {
+      const rect = element.getBoundingClientRect();
+      const label = name(element);
+      if (rect.width < 44 || rect.height < 44) problems.push(`"${label}" is ${rect.width.toFixed(1)}x${rect.height.toFixed(1)}`);
+      if (rect.left < -0.5 || rect.right > doc.clientWidth + 0.5) problems.push(`"${label}" leaves the page`);
+      if (element.scrollWidth > element.clientWidth + 1) problems.push(`"${label}" is cropped`);
+      return { element, name: label, rect };
+    });
+    boxes.forEach((a, index) => boxes.slice(index + 1).forEach((b) => {
+      if (a.element.contains(b.element) || b.element.contains(a.element)) return;
+      const x = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+      const y = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+      if (x > 0.5 && y > 0.5) problems.push(`"${a.name}" overlaps "${b.name}"`);
+    }));
+    const barElement = document.querySelector<HTMLElement>(".site-nav-phone");
+    const bar = barElement && visible(barElement) ? barElement : null;
+    const box = header.getBoundingClientRect();
+    return {
+      navs: [...document.querySelectorAll("nav")].filter(visible).filter((nav) => nav.getAttribute("aria-label") === document.querySelector(".site-nav")!.getAttribute("aria-label")).length,
+      header: { height: box.height, position: getComputedStyle(header).position, bottom: box.bottom },
+      current: controls.filter((element) => element.hasAttribute("aria-current")).map((element) => ({ text: name(element), value: element.getAttribute("aria-current")! })),
+      publish: controls.filter((element) => element.matches(".site-nav-publish")).map((element) => ({ href: element.getAttribute("href")!, describedBy: element.getAttribute("aria-describedby") ? document.getElementById(element.getAttribute("aria-describedby")!)?.textContent ?? "missing" : "" })),
+      loginLinks: controls.filter((element) => element.getAttribute("href")?.startsWith("/login")).map((element) => ({ name: name(element), href: element.getAttribute("href")! })),
+      controls: boxes.map(({ name: label, rect }) => ({ name: label, top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height })),
+      problems,
+      bar: bar ? (() => { const rect = bar.getBoundingClientRect(); return { position: getComputedStyle(bar).position, top: rect.top, bottom: rect.bottom, height: rect.height, items: bar.querySelectorAll("a").length }; })() : null,
+      view: { width: doc.clientWidth, height: window.innerHeight },
+    };
+  });
+}
+
+const next = (href: string) => new URL(href, "https://x.invalid").searchParams.get("next");
+
+const PAGES: Record<Who, { path: string; current: string | null; kind?: string; signInNext?: string }[]> = {
+  guest: [
+    { path: "/", current: "home", signInNext: "/gallery" },
+    { path: "/gallery?beach=pavones&date=2025-12-04", current: "footage", signInNext: "/gallery?beach=pavones&date=2025-12-04" },
+    { path: "/map", current: "beaches", signInNext: "/map" },
+    { path: "/media/:photo", current: "footage", kind: "location", signInNext: "/media/:photo" },
+    { path: "/login?next=%2Fupload", current: "signIn", signInNext: "/upload" },
+    { path: "/privacy", current: null, signInNext: "/privacy" },
+  ],
+  member: [
+    { path: "/", current: "home" }, { path: "/gallery", current: "footage" }, { path: "/map", current: "beaches" },
+    { path: "/media/:photo", current: "footage", kind: "location" }, { path: "/upload", current: "publish" },
+    { path: "/me", current: "account" }, { path: "/settings", current: "account" },
+  ],
+  moderator: [
+    { path: "/", current: "home" }, { path: "/gallery", current: "footage" }, { path: "/upload", current: "publish" },
+    { path: "/mod", current: "account" }, { path: "/settings", current: "account" },
+  ],
+};
+const WIDTHS = [320, 390, 699, 700, 820, 1099, 1100, 1280];
+
+test("one navigation, one Publish, one sign-in door and one current place at every size, in both languages", { timeout: 900_000 }, async () => {
+  await ensure();
+  for (const who of ["guest", "member", "moderator"] as Who[]) {
+    for (const locale of LOCALES) {
+      const tr = translations(locale);
+      for (const item of PAGES[who]) {
+        const path = item.path.replace(":photo", photoId);
+        const page = await open(who, locale, path, { width: 1280, height: 800 });
+        assert.equal(await page.evaluate(() => document.documentElement.lang), locale);
+        for (const width of WIDTHS) {
+          await page.setViewportSize({ width, height: 800 });
+          await page.waitForFunction((wide) => matchMedia("(min-width: 700px)").matches === wide, width >= 700);
+          await page.waitForTimeout(30);
+          const where = `${who} ${locale} ${path} at ${width}px`;
+          const shot = await snapshot(page);
+          assert.deepEqual(shot.problems, [], where);
+          assert.equal(shot.navs, 1, `${where}: one exposed navigation`);
+          assert.equal(await page.getByRole("navigation", { name: MAIN(locale), exact: true }).count(), 1, `${where}: one navigation landmark`);
+          assert.equal(shot.publish.length, 1, `${where}: one Publish`);
+          if (who === "guest") {
+            assert.equal(next(shot.publish[0].href), "/upload", `${where}: guest Publish signs in, then Upload`);
+            assert.equal(shot.publish[0].describedBy, tr("publishSignInHint"), `${where}: guest Publish says so`);
+            assert.equal(shot.loginLinks.length, 2, `${where}: Publish and one sign-in door lead to sign-in`);
+            const door = shot.loginLinks.find(({ name }) => name === tr("accountSignIn"));
+            assert.ok(door, `${where}: the sign-in door is named`);
+            assert.equal(next(door.href), item.signInNext!.replace(":photo", photoId), `${where}: sign-in returns here`);
+          } else {
+            assert.equal(shot.publish[0].href, "/upload", `${where}: Publish`);
+            assert.equal(shot.loginLinks.length, 0, `${where}: no sign-in door when signed in`);
+            assert.ok(shot.controls.some(({ name }) => name === tr("accountMenu")), `${where}: Account menu`);
+          }
+          // Exactly one meaningful current place (none on pages outside the navigation, such as Privacy).
+          const wide = width >= 700;
+          const expected = item.current === null ? null : {
+            home: wide ? "BeachHero" : tr("home"), footage: tr("footage"), beaches: tr("beaches"), publish: tr("publish"),
+            account: tr("accountMenu"), signIn: tr("accountSignIn"),
+          }[item.current]!;
+          assert.deepEqual(shot.current, expected === null ? [] : [{ text: expected, value: item.kind ?? "page" }], `${where}: current place`);
+          if (wide) {
+            assert.equal(shot.bar, null, `${where}: no phone bar`);
+            assert.equal(shot.header.position, "sticky", `${where}: sticky top bar`);
+            assert.ok(shot.header.height <= 73, `${where}: one row (${shot.header.height}px)`);
+            for (const control of shot.controls) assert.ok(control.top >= 0 && control.bottom <= shot.header.bottom, `${where}: "${control.name}" in the row`);
+          } else {
+            assert.ok(shot.bar, `${where}: phone bar`);
+            assert.equal(shot.bar.position, "fixed", `${where}: bar fixed`);
+            assert.equal(Math.round(shot.bar.bottom), shot.view.height, `${where}: bar at the bottom`);
+            assert.equal(shot.bar.items, 4, `${where}: Home, Footage, Beaches, Publish`);
+            // Standard 72 px; below 340 px a long label (Fotos y videos) may wrap to a second line, as designed.
+            assert.ok(shot.bar.height >= 72 && shot.bar.height <= (width < 340 ? 92 : 74), `${where}: Standard bar height (${shot.bar.height})`);
+            const row = shot.controls.filter(({ bottom }) => bottom <= shot.bar!.top);
+            const tops = row.map(({ top: y }) => y);
+            assert.ok(Math.max(...tops) - Math.min(...tops) < 24, `${where}: one compact header row ${JSON.stringify(row)}`);
+            assert.ok(shot.header.height <= 72, `${where}: compact header (${shot.header.height}px)`);
+          }
+        }
+        await page.context().close();
+      }
+    }
+  }
+});
+
+/** The accessible names of the stops Tab visits from the top of the page to the first one past the header. */
+async function tabStops(page: Page, count: number, key = "Tab") {
+  const names: string[] = [];
+  for (let index = 0; index < count; index++) {
+    await page.keyboard.press(key);
+    names.push(await page.evaluate(() => {
+      const element = document.activeElement as HTMLElement;
+      if (element.id === "main-content") return "#main";
+      if (!element.closest("header, .site-skip") && !element.matches(".site-skip")) return "page";
+      if (element.getAttribute("aria-label")) return element.getAttribute("aria-label")!.trim();
+      const copy = element.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll("[aria-hidden='true']").forEach((hidden) => hidden.remove());
+      return (copy.textContent?.trim() || copy.querySelector("img")?.alt || "").trim();
+    }));
+  }
+  return names;
+}
+
+test("Tab follows what is seen: phone header, then the bottom destinations, then the page; wide: one row", { timeout: 240_000 }, async () => {
+  await ensure();
+  for (const [who, locale] of [["member", "es-CR"], ["guest", "en"], ["moderator", "en"]] as [Who, Locale][]) {
+    const tr = translations(locale);
+    const account = who === "guest" ? tr("accountSignIn") : tr("accountMenu");
+    const phone = [tr("skip"), "BeachHero", "English", "Español", account, tr("home"), tr("footage"), tr("beaches"), tr("publish"), "page"];
+    const wide = [tr("skip"), "BeachHero", tr("footage"), tr("beaches"), tr("publish"), "English", "Español", account, "page"];
+    for (const [size, order] of [[{ width: 320, height: 568 }, phone], [{ width: 390, height: 844 }, phone], [{ width: 740, height: 600 }, wide], [{ width: 1280, height: 800 }, wide]] as const) {
+      const page = await open(who, locale, "/gallery?beach=pavones&date=2025-12-04", size);
+      const where = `${who} ${locale} at ${size.width}px`;
+      // The language buttons are named by their full name at every width (a short code shows on narrow widths).
+      assert.deepEqual(await tabStops(page, order.length), order, `${where}: Tab`);
+      // Shift+Tab walks back the same way.
+      assert.deepEqual(await tabStops(page, order.length - 1, "Shift+Tab"), [...order].reverse().slice(1), `${where}: Shift+Tab`);
+      assert.equal(await page.evaluate(() => document.querySelectorAll("[tabindex]:not([tabindex='-1']):not([tabindex='0'])").length), 0, `${where}: no positive tabindex`);
+      await page.context().close();
+    }
+  }
+  // Crossing 700 px with a destination focused keeps focus on the same destination (the phone's Home on the logo).
+  const page = await open("member", "en", "/map", { width: 390, height: 844 });
+  await page.locator(".site-nav-phone .site-nav-footage").focus();
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.waitForFunction(() => document.activeElement?.matches(".site-nav-wide .site-nav-footage"));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => document.activeElement?.matches(".site-nav-phone .site-nav-footage"));
+  await page.locator(".site-nav-phone .site-nav-home").focus();
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.waitForFunction(() => document.activeElement?.matches(".site-brand"));
+  await page.context().close();
+});
+
+test("Skip leaves a filtered Gallery where it is and moves focus to its content, in both languages", { timeout: 120_000 }, async () => {
+  await ensure();
+  const path = "/gallery?beach=pavones&date=2025-12-04";
+  for (const locale of LOCALES) {
+    for (const [who, size] of [["member", { width: 320, height: 568 }], ["member", { width: 820, height: 568 }], ["guest", { width: 390, height: 844 }]] as [Who, { width: number; height: number }][]) {
+      const page = await open(who, locale, path, size);
+      const heading = await page.getByRole("heading", { level: 1 }).textContent();
+      await page.keyboard.press("Tab");
+      const skip = page.getByRole("link", { name: translations(locale)("skip"), exact: true });
+      assert.ok(await skip.evaluate((element) => element === document.activeElement && element.getBoundingClientRect().top >= 0), `${locale} ${size.width}: Skip shows first`);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.activeElement?.id === "main-content");
+      const url = new URL(page.url());
+      assert.equal(url.pathname + url.search, path, `${locale} ${size.width}: same page and filter`);
+      assert.equal(await page.getByRole("heading", { level: 1 }).textContent(), heading, `${locale} ${size.width}: same heading`);
+      await page.context().close();
+    }
+  }
+});
+
+test("a guest goes from Gallery through Publish and the local email code to Upload; the note says where", { timeout: 180_000 }, async (t) => {
+  await ensure();
+  // The sign-in page says where sign-in returns, in both languages.
+  for (const locale of LOCALES) {
+    const tr = translations(locale);
+    for (const [target, place] of [["/upload", tr("publish")], ["/map", tr("beaches")], [`/media/${photoId}`, tr("returnCapture")], ["/privacy", tr("returnPage")]]) {
+      const page = await open("guest", locale, `/login?next=${encodeURIComponent(target)}`, { width: 390, height: 844 });
+      await page.getByText(tr("signInReturnTo", { place }), { exact: true }).waitFor();
+      await page.context().close();
+    }
+  }
+
+  // Phone, by touch: Gallery, then Publish in the bottom bar.
+  const email = `nav-publish-${Date.now()}@example.test`;
+  const made = await context("guest", "en", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const page = await made.newPage();
+  await fakeGoogle(page);
+  await page.goto(`${fx.origin}/gallery`);
+  await page.locator(".site-nav-phone").getByRole("link", { name: "Publish", exact: true }).tap();
+  await page.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/upload");
+  await page.getByText("After you sign in, you go to: Publish.", { exact: true }).waitFor();
+  await requestLink(page, email);
+  const { code } = await mailLink(fx.inbox, fx.origin, email);
+  await typeCode(page, code, "/upload");
+  await page.getByRole("button", { name: "Account menu" }).waitFor();
+  const owner = (await fx.sql(`select i.account_id from beachhero_private.better_auth_identities i join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email })).trim();
+  if (owner) t.after(() => fx.cleanup(owner));
+  await made.close();
+
+  // Wide, by keyboard only: Publish in the top bar, the code, Enter, Upload.
+  const email2 = `nav-publish-kb-${Date.now()}@example.test`;
+  const desk = await open("guest", "en", "/gallery", { width: 1280, height: 800 });
+  await desk.locator(".site-nav-wide .site-nav-publish").focus();
+  await desk.keyboard.press("Enter");
+  await desk.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/upload");
+  await desk.getByRole("form", { name: "Sign in with an email code" }).getByLabel("Email", { exact: true }).focus();
+  await desk.keyboard.type(email2);
+  await desk.keyboard.press("Enter");
+  await desk.getByRole("heading", { name: "Check your email" }).waitFor();
+  const second = await mailLink(fx.inbox, fx.origin, email2);
+  await desk.getByRole("form", { name: "Check your email" }).getByLabel("Login code").focus();
+  await desk.keyboard.type(second.code);
+  await desk.keyboard.press("Enter");
+  await desk.waitForURL((url) => url.pathname === "/upload");
+  const owner2 = (await fx.sql(`select i.account_id from beachhero_private.better_auth_identities i join better_auth."user" u on u.id = i.subject where u.email = :'email';`, { email: email2 })).trim();
+  if (owner2) t.after(() => fx.cleanup(owner2));
+  await desk.context().close();
+
+  // The header door on a filtered Gallery returns to that same Gallery.
+  const spanish = await open("guest", "es-CR", "/gallery?beach=pavones&date=2025-12-04", { width: 820, height: 700 });
+  await spanish.getByRole("link", { name: translations("es-CR")("accountSignIn") }).click();
+  await spanish.waitForURL((url) => url.pathname === "/login" && url.searchParams.get("next") === "/gallery?beach=pavones&date=2025-12-04");
+  await spanish.getByText(translations("es-CR")("signInReturnTo", { place: translations("es-CR")("footage") }), { exact: true }).waitFor();
+  await spanish.context().close();
+});
+
+test("the Account disclosure: role-aware items, Escape returns focus, Tab out closes, outside click closes", { timeout: 180_000 }, async () => {
+  await ensure();
+  for (const who of ["member", "moderator"] as Who[]) {
+    for (const locale of LOCALES) {
+      const tr = translations(locale);
+      for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+        const where = `${who} ${locale} ${size.width}px`;
+        const page = await open(who, locale, "/gallery", size);
+        const button = page.getByRole("button", { name: tr("accountMenu"), exact: true });
+        assert.equal(await button.getAttribute("aria-haspopup"), null, `${where}: a disclosure, not a menu`);
+        assert.equal(await button.getAttribute("aria-expanded"), "false");
+        const panel = page.locator(`[id="${await button.getAttribute("aria-controls")}"]`);
+        await button.focus();
+        await page.keyboard.press("Enter");
+        assert.equal(await button.getAttribute("aria-expanded"), "true", `${where}: opens`);
+        const items = [tr("myUploads"), tr("settings"), ...(who === "moderator" ? [tr("reports")] : []), tr("signOut")];
+        assert.deepEqual((await panel.locator("a, button").allTextContents()).map((text) => text.trim()), items, `${where}: items`);
+        for (const item of items) {
+          await page.keyboard.press("Tab");
+          assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), item, `${where}: Tab to ${item}`);
+        }
+        await page.keyboard.press("Escape");
+        assert.equal(await panel.isHidden(), true, `${where}: Escape closes`);
+        assert.ok(await button.evaluate((element) => element === document.activeElement), `${where}: Escape returns focus`);
+        assert.equal(await button.getAttribute("aria-expanded"), "false");
+        // Shift+Tab from the first item returns to the button and leaves the panel open; Tab past Sign out closes it.
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Shift+Tab");
+        assert.equal(await panel.isVisible(), true, `${where}: still open on the button`);
+        for (let index = 0; index <= items.length; index++) await page.keyboard.press("Tab");
+        assert.equal(await panel.isHidden(), true, `${where}: Tab past the last item closes`);
+        // An outside click closes without moving focus back.
+        await button.click();
+        await page.getByRole("heading", { level: 1 }).click({ position: { x: 4, y: 4 } });
+        assert.equal(await panel.isHidden(), true, `${where}: outside click closes`);
+        assert.ok(await button.evaluate((element) => element !== document.activeElement), `${where}: outside click does not pull focus back`);
+        await page.context().close();
+      }
+    }
+  }
+  // Signing out is the existing POST and lands on Home, signed out.
+  const leaving = await fx.account("nav-sign-out");
+  const page = await open(leaving, "en", "/settings", { width: 390, height: 844 });
+  await page.getByRole("button", { name: "Account menu" }).click();
+  const posted = page.waitForRequest((request) => new URL(request.url()).pathname === "/auth/signout");
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  assert.equal((await posted).method(), "POST");
+  await page.waitForURL(`${fx.origin}/`);
+  await page.getByRole("link", { name: "BeachHero account sign in" }).waitFor();
+  await page.context().close();
+});
+
+test("short landscape screens: compact 44 px bar, and the open Account panel scrolls above it", { timeout: 240_000 }, async () => {
+  await ensure();
+  for (const locale of LOCALES) {
+    const tr = translations(locale);
+    for (const size of [{ width: 568, height: 320 }, { width: 667, height: 320 }, { width: 740, height: 320 }]) {
+      for (const safe of [0, 34]) {
+        const where = `moderator ${locale} ${size.width}x${size.height}, bottom inset ${safe}`;
+        const page = await open("moderator", locale, "/gallery", size);
+        // Headless Chromium has no home indicator; the same custom property that env() feeds simulates one.
+        if (safe) await page.evaluate((value) => document.documentElement.style.setProperty("--sab", `${value}px`), safe);
+        await page.waitForTimeout(50);
+        const bar = await page.evaluate(() => {
+          const element = document.querySelector<HTMLElement>(".site-nav-phone")!;
+          if (!element.checkVisibility()) return null;
+          const rect = element.getBoundingClientRect();
+          return { top: rect.top, height: rect.height, items: [...element.querySelectorAll("a")].map((a) => a.getBoundingClientRect().height) };
+        });
+        if (size.width < 700) {
+          assert.ok(bar, `${where}: bar`);
+          assert.ok(bar.height >= 56 + safe && bar.height <= 58 + safe, `${where}: compact bar with the inset once (${bar.height})`);
+          for (const height of bar.items) assert.ok(height >= 44 && height <= 50, `${where}: compact 44 px targets (${height})`);
+        } else assert.equal(bar, null, `${where}: top bar only`);
+        const button = page.getByRole("button", { name: tr("accountMenu"), exact: true });
+        await button.focus();
+        await page.keyboard.press("Enter");
+        const items = [tr("myUploads"), tr("settings"), tr("reports"), tr("signOut")];
+        for (const item of items) {
+          await page.keyboard.press("Tab");
+          const fit = await page.evaluate((inset) => {
+            const focused = document.activeElement as HTMLElement;
+            const panel = focused.closest<HTMLElement>(".site-account-menu")!;
+            const ring = focused.getBoundingClientRect();
+            const box = panel.getBoundingClientRect();
+            const barElement = document.querySelector<HTMLElement>(".site-nav-phone")!;
+            const limit = barElement.checkVisibility() ? barElement.getBoundingClientRect().top : window.innerHeight - inset;
+            return { text: focused.textContent?.trim(), ringTop: ring.top - 6, ringBottom: ring.bottom + 6, top: box.top, bottom: box.bottom, limit, height: ring.height,
+              scrolls: panel.scrollHeight > panel.clientHeight };
+          }, safe);
+          assert.equal(fit.text, item);
+          assert.ok(fit.height >= 44, `${where}: ${item} is 44 px`);
+          assert.ok(fit.ringTop >= fit.top && fit.ringBottom <= fit.bottom, `${where}: ${item} focus ring inside the panel ${JSON.stringify(fit)}`);
+          assert.ok(fit.bottom <= fit.limit + 0.5, `${where}: panel ends above the bar or inset ${JSON.stringify(fit)}`);
+        }
+        if (size.width < 700) {
+          // All four destinations stay tappable while the panel is open.
+          const hits = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".site-nav-phone a")].map((a) => {
+            const rect = a.getBoundingClientRect();
+            return a.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+          }));
+          assert.deepEqual(hits, [true, true, true, true], `${where}: bar reachable`);
+        }
+        await page.keyboard.press("Escape");
+        assert.ok(await button.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          return element === document.activeElement && rect.top >= 0 && rect.bottom <= window.innerHeight;
+        }), `${where}: Escape leaves the visible Account button focused`);
+        await page.context().close();
+      }
+    }
+  }
+});
+
+test("on phones the footer, upload actions and media end above the bar", { timeout: 180_000 }, async () => {
+  await ensure();
+  const clear = async (page: Page, where: string, selector: string) => {
+    const locator = page.locator(selector).last();
+    await locator.focus();
+    const fit = await locator.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const bar = document.querySelector<HTMLElement>(".site-nav-phone")!.getBoundingClientRect();
+      return { bottom: rect.bottom + 6, bar: bar.top };
+    });
+    assert.ok(fit.bottom <= fit.bar, `${where}: ${selector} focus ring above the bar ${JSON.stringify(fit)}`);
+  };
+  for (const locale of LOCALES) {
+    for (const [who, path] of [["guest", "/gallery"], ["guest", "/"], ["member", "/upload"], ["member", `/media/${"CLIP"}`], ["moderator", "/mod"]] as [Who, string][]) {
+      const resolved = path.replace("CLIP", clipId);
+      for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }]) {
+        const where = `${who} ${locale} ${resolved} ${size.width}px`;
+        const page = await open(who, locale, resolved, size);
+        await clear(page, where, "footer.site-footer a");
+        await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        await page.waitForTimeout(50);
+        const end = await page.evaluate(() => ({
+          footer: [...document.querySelectorAll("footer.site-footer a")].map((a) => a.getBoundingClientRect().bottom),
+          bar: document.querySelector<HTMLElement>(".site-nav-phone")!.getBoundingClientRect().top,
+        }));
+        for (const bottom of end.footer) assert.ok(bottom <= end.bar, `${where}: footer above the bar when scrolled to the end`);
+        if (resolved === "/upload") await clear(page, where, "main form button[type=submit]");
+        if (resolved.startsWith("/media/")) {
+          const video = await page.locator("video").first().evaluate((element) => {
+            element.scrollIntoView({ block: "end" });
+            const bar = document.querySelector<HTMLElement>(".site-nav-phone")!.getBoundingClientRect().top;
+            return { height: element.getBoundingClientRect().height, room: bar - document.querySelector("header")!.getBoundingClientRect().height };
+          });
+          assert.ok(video.height <= video.room, `${where}: the clip and its controls fit between header and bar ${JSON.stringify(video)}`);
+        }
+        await page.context().close();
+      }
+    }
+  }
+});
+
+test("switching the language keeps the page and relabels the navigation", { timeout: 60_000 }, async () => {
+  await ensure();
+  for (const size of [{ width: 320, height: 568 }, { width: 820, height: 700 }]) {
+    const page = await open("member", "en", "/gallery?beach=pavones&date=2025-12-04", size);
+    await page.getByRole("button", { name: "Español", exact: true }).click();
+    await page.waitForFunction(() => document.documentElement.lang === "es-CR");
+    const url = new URL(page.url());
+    assert.equal(url.pathname + url.search, "/gallery?beach=pavones&date=2025-12-04");
+    await page.getByRole("navigation", { name: MAIN("es-CR"), exact: true }).getByRole("link", { name: "Playas", exact: true }).waitFor();
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await page.waitForFunction(() => document.documentElement.lang === "en");
+    await page.context().close();
+  }
+});

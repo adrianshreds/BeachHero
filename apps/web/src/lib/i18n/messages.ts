@@ -22,6 +22,13 @@ export const messages = {
   home: ["Home", "Inicio"],
   footage: ["Footage", "Fotos y videos"],
   beaches: ["Beaches", "Playas"],
+  // Site navigation: Account disclosure, guest Publish and where sign-in returns
+  accountMenu: ["Account menu", "Menú de la cuenta"],
+  publishSignInHint: ["If you are not signed in, you will sign in first and come back to Publish.", "Si no ha iniciado sesión, primero ingresará y volverá a Publicar."],
+  signInReturnTo: ["After you sign in, you go to: {place}.", "Al ingresar, irá a: {place}."],
+  returnCapture: ["this capture", "esta captura"],
+  returnProfile: ["this profile", "este perfil"],
+  returnPage: ["the page you were on", "la página donde estaba"],
   tryAgain: ["Try again", "Intentar de nuevo"],
   photo: ["Photo", "Foto"],
   clip: ["Clip", "Video"],

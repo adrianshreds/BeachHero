@@ -6,8 +6,8 @@ import { useLocale, useTranslations } from "@/lib/i18n/client";
 import { DEFAULT_LOCALE, LOCALE_COOKIE, LOCALE_MAX_AGE, parseLocale, readLocaleCookie, SPANISH_LOCALE, type Locale } from "@/lib/i18n/locale";
 
 const OPTIONS = [
-  { locale: DEFAULT_LOCALE, label: "English", flag: "us" },
-  { locale: SPANISH_LOCALE, label: "Español", flag: "cr" },
+  { locale: DEFAULT_LOCALE, label: "English", code: "EN", flag: "us" },
+  { locale: SPANISH_LOCALE, label: "Español", code: "ES", flag: "cr" },
 ] as const;
 
 function writePreference(locale: Locale, maxAge = LOCALE_MAX_AGE) {
@@ -58,12 +58,14 @@ export function LanguageSwitch() {
   return (
     <div className="language-switch">
       <div className="language-options" role="group" aria-label={t("language")}>
-        {OPTIONS.map(({ locale: option, label, flag }) => (
+        {OPTIONS.map(({ locale: option, label, code, flag }) => (
           <button key={option} type="button" lang={option} aria-pressed={locale === option}
             aria-disabled={pending || undefined} onClick={() => select(option)}>
             {/* eslint-disable-next-line @next/next/no-img-element -- tiny first-party flag icon */}
             <img src={`/coastal/flag-${flag}.svg`} width="19" height="13" alt="" aria-hidden="true" />
-            {label}
+            {/* The site navigation shows the short code on narrow widths; the full name stays the button's name. */}
+            <span className="lname">{label}</span>
+            <span className="lcode" aria-hidden="true">{code}</span>
           </button>
         ))}
       </div>
