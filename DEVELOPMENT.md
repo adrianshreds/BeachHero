@@ -111,9 +111,9 @@ Deploying, DNS, HTTPS ingress, backups and the restore drill belong to the VPS r
 ## Google map of the surf beaches
 
 The homepage and `/map` show a real Google map (Maps JavaScript API) of the five
-MVP surf beaches with clips: Tamarindo, Santa Teresa, Dominical, Playa Chamon and
+MVP surf beaches with clips: Tamarindo, Santa Teresa, Dominical, Playa Chaman and
 Pavones (public positions in `src/lib/beach-geography.ts`, OpenStreetMap
-contributors; Playa Chamon keeps the id `uvita` and its point is the surf beach SINAC's
+contributors; Playa Chaman keeps the id `uvita` and its point is the surf beach SINAC's
 Marino Ballena map calls "Playa Colonia o Chamán", on the OpenStreetMap coastline; OSM's
 "Playa Colonia" outline also covers the Playa Uvita shore, so it is not used). The map is
 a styled raster map in the Coastal palette. Its style (`src/lib/maps/surf-style.ts`) hides
@@ -126,14 +126,18 @@ a blocked script, a refused key, or no first draw within one 10 second deadline 
 library and the first draw), the page says so, moves focus to the heading if a beach button had it, and shows the
 plain beach list, which selects beaches and plays clips exactly like the map.
 
-The homepage map also marks other surf beaches on Costa Rica's Pacific coast that have no BeachHero clips. This
-is the first coverage area and holds 36 beaches, not every surf spot. They come from a separate reference
-catalogue, `apps/web/src/data/surf-spots/cr-pacific.json` (OpenStreetMap data under the ODbL, each one also
-marked for surfing in the ICT/UNA *Atlas de Playas*; sources, rules, the unresolved list and the rebuild steps
-are in that folder's README). It is bundled with the page and is not in the database, so a spot cannot hold
+The homepage map also marks other surf spots on Costa Rica's Pacific coast that have no BeachHero clips. This
+is the first coverage area: of the 62 spots on the list Adrian supplied, 54 are drawn, 5 are the clip beaches and
+3 stay unplaced, so it is not every surf spot. One drawn spot, Punta Burica, is just across the border in Panama;
+its card and list entry say Panama, never Costa Rica. They come from a separate reference catalogue,
+`apps/web/src/data/surf-spots/cr-pacific.json` (OpenStreetMap data under the ODbL, a few points from GeoNames
+under CC BY 4.0; every name and point is backed by open or official geographic sources, and each spot says
+whether it marks the feature, the beach as a whole or an approximate place; sources, rules, the unresolved list
+and the rebuild steps are in that folder's README). It is bundled with the page and is not in the database, so a spot cannot hold
 clips, check-ins or uploads; beaches that already have a pin are linked there and never repeated. From the coast
 zoom on, spots are small hollow dots under the beach labels, merged into a count where they crowd (a count
-zooms in). A tap opens a card with the name, canton and province, "No BeachHero clips here yet" and the source.
+zooms in). A tap opens a card with the name, canton and province (district, province and Panama for Punta Burica), "No BeachHero clips here yet", how precise the
+marker is and the source.
 The dots are not in the Tab order: the List view names every spot, which is the keyboard path. Showing them
 sends nothing anywhere.
 

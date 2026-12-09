@@ -73,7 +73,7 @@ test("map discovery: only explicit Play requests the selected weekly clip, and p
     assert.deepEqual(clips, []);
     await row.press("Enter");
     const panel = preview(page);
-    const heading = panel.getByRole("heading", { name: "Playa Chamon" });
+    const heading = panel.getByRole("heading", { name: "Playa Chaman" });
     await assertVisibleFocus(heading);
     assert.equal(await row.getAttribute("aria-pressed"), "true");
     assert.deepEqual(clips, []);
@@ -81,7 +81,9 @@ test("map discovery: only explicit Play requests the selected weekly clip, and p
     const marked = mapFrame(page).locator('button[data-beach="uvita"]');
     await marked.waitFor();
     assert.equal(await marked.getAttribute("aria-pressed"), "true");
-    assert.equal(await marked.textContent(), "Playa Chamon");
+    // The pin shows the beach name; its accessible name starts with the same name.
+    assert.equal(await marked.textContent(), "Playa Chaman");
+    assert.match(await marked.getAttribute("aria-label") ?? "", /^Playa Chaman · /);
     const requested = page.waitForRequest((request) => request.url().endsWith(clipUrl(weekly)));
     await panel.getByRole("button", { name: copy.play, exact: true }).press("Enter");
     const video = panel.locator("video");

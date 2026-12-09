@@ -4,7 +4,7 @@ import { BEACH_PLACES } from "../src/lib/beach-geography.ts";
 import { LANDING_BEACH_IDS } from "../src/lib/landing-beach.ts";
 import { between, fitCamera, toScreen, WORLD_LAT, worldCamera, worldStage } from "../src/lib/maps/camera.ts";
 import { clusterPins, inCostaRica, mergeClosest, mergeUntilClean, type Group } from "../src/lib/maps/cluster-pins.ts";
-import { isUsable, labelWidth, layoutLabels, placePins, type PinArea } from "../src/lib/maps/place-pins.ts";
+import { isUsable, labelWidth, layoutLabels, pinLabel, placePins, type PinArea } from "../src/lib/maps/place-pins.ts";
 import { placePopover, type Box } from "../src/lib/maps/popover-place.ts";
 import { zoomBox, ZOOM_KEEP_OUT, ZOOM_SIDE_PADDING } from "../src/lib/maps/preview-inset.ts";
 
@@ -113,7 +113,7 @@ test("zoom buttons: no beach dot or label under them, and the coast camera keeps
   // A label that would hang right, into the buttons, goes left or moves up instead.
   const pin = { id: "pavones", name: "Pavones", x: 300, y: 380 };
   const placed = placePins([pin], area)[pin.id];
-  const width = labelWidth(pin.name);
+  const width = labelWidth(pinLabel(pin.name));
   const left = placed.side === "right" ? pin.x + 11 : pin.x - 11 - width;
   const label = { left, right: left + width, top: pin.y + placed.dy - 22, bottom: pin.y + placed.dy + 22 };
   assert.ok(label.right <= zoom.left || label.bottom <= zoom.top, `label ${JSON.stringify(label)} clears the zoom buttons`);
@@ -130,7 +130,7 @@ test("zoom buttons: no beach dot or label under them, and the coast camera keeps
 });
 
 test("labels: a narrow phone map merges the closest beaches until every label is clean", () => {
-  const names: Record<string, string> = { tamarindo: "Tamarindo", "santa-teresa": "Santa Teresa", dominical: "Playa Dominical", uvita: "Playa Chamon", pavones: "Pavones" };
+  const names: Record<string, string> = { tamarindo: "Tamarindo", "santa-teresa": "Santa Teresa", dominical: "Dominical", uvita: "Playa Chaman", pavones: "Pavones" };
   // About the drawn width of a 13 px label with its tick, padding and border.
   const width = (name: string) => Math.ceil(name.length * 6.6 + 8) + 37;
   for (const [w, h, top, right] of [[353, 472, 180, 0], [353, 472, 0, 0], [296, 420, 180, 0], [296, 420, 0, 0], [1238, 650, 0, 436], [742, 600, 0, 0]]) {

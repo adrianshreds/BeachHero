@@ -1,13 +1,23 @@
 {
  "catalogue": "costa-rica-pacific-surf-spots",
- "version": 1,
- "generated": "2026-12-07",
- "coverage": "Costa Rica, Pacific coast. Beaches that the ICT/UNA Atlas de Playas de Costa Rica (2024, maps from 2018) marks with its surf symbol and that OpenStreetMap maps as a beach of that name. Not every surf spot: reefs, points and breaks the atlas does not mark, or that OSM does not name, are missing.",
- "precision": "Beach level. Each point is on the mapped sand of the named beach, near where the atlas puts its symbol; it is not a surveyed peak.",
+ "version": 2,
+ "generated": "2026-12-08",
+ "coverage": "Costa Rica, Pacific coast. The surf spots on the list BeachHero was given, under the labels on that list, each placed with OpenStreetMap data. name_source says what independently backs each name. Spots that open data cannot place are listed in unresolved, not drawn. Not every surf spot. One listed spot, Punta Burica, is just across the border in Panama: its country is PA, and its area and province are Panamanian. Every other spot is in Costa Rica.",
+ "precision": "Per spot, see precision: feature is at the named point, river mouth, breakwater or islet; beach is somewhere on the mapped sand of the named beach, and the break can be anywhere along it; approximate is on the coastline near a named place or reference point, and the break is not confirmed (see note). None is a surveyed peak.",
  "sources": [
   {
    "id": "osm",
-   "role": "coordinates and names",
+   "role": "coordinates of added spots; canton and province; name evidence",
+   "text": "© OpenStreetMap contributors",
+   "licence": "ODbL 1.0",
+   "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+   "url": "https://www.openstreetmap.org/copyright",
+   "extract": "Geofabrik costa-rica-latest.osm.pbf, replication timestamp 2026-12-08T21:21Z",
+   "extract_sha256": "462c8778a00a25722982b6e1ac49a95388559ea72323c4d5bf771a959cf314da"
+  },
+  {
+   "id": "osm-v1",
+   "role": "coordinates of v1 spots (provenance v1), unchanged from catalogue version 1",
    "text": "© OpenStreetMap contributors",
    "licence": "ODbL 1.0",
    "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
@@ -23,76 +33,213 @@
   },
   {
    "id": "sinac",
-   "role": "Playa Chamon (uvita) only",
+   "role": "uvita (Playa Chaman) only: surf on \"Playa Colonia o Chaman\"; name evidence",
    "text": "SINAC, Parque Nacional Marino Ballena public-use brochure (2015)",
    "sha256": "7bba113a676714290340fdc102eb8d9e8c016c89583b0149d587fed97dcefae3"
+  },
+  {
+   "id": "ict-plan-puntarenas",
+   "role": "identity check: Tivives at the Rio Jesus Maria mouth (p. 98); no coordinates",
+   "text": "ICT, Plan de Uso del Suelo y Desarrollo Turistico, Unidad de planeamiento Puntarenas e Islas del Golfo (2007)",
+   "url": "https://ict.go.cr/es/documentos-institucionales/plan-nacional-y-planes-generales/planes-generales-por-unidad-de-planeamiento/puntarenas-e-islas-del-golfo/174-plan-5.html",
+   "sha256": "907097d1b9fb80011804515eac192f213010eb87894188c83d17ef2d3dda7920"
+  },
+  {
+   "id": "sinac-asp-services",
+   "role": "identity check: Playa El Rey between the Naranjo and Savegre mouths (p. 211); no coordinates",
+   "text": "SINAC, Estudios para preparar los carteles de los servicios no esenciales en varias ASP",
+   "url": "https://www.sinac.go.cr/ES/docu/coop/proy/Estudios%20para%20preparar%20los%20carteles%20de%20los%20servicios%20no%20esenciales%20en%20varias%20ASP.pdf"
+  },
+  {
+   "id": "ict-drake",
+   "role": "identity check: Punta Rio Claro on the Drake Bay coast, apart from Sirena (p. 16, figure 4); no coordinates",
+   "text": "ICT, Programa de Gestion Integral de Destinos, CDT Bahia Drake",
+   "url": "https://www.ict.go.cr/es/root-documentos-no-apagar/gidt/3151-programa-gesti%C3%B3n-integral-de-destinos-cdt-bah%C3%ADa-drake-final/file.html",
+   "sha256": "0a2bf09ad678a4a97c8adac1de5a8938e6a2b003dfcf2b80c80f1e20d4ef3bca"
+  },
+  {
+   "id": "ign-guapinol",
+   "role": "identity check: the Punta Guapinol headland south of Playa Jaco (Roca Loca); no coordinates copied",
+   "text": "Instituto Geografico Nacional, Aviso N. 2019-002, delimitacion de zona publica de varios sectores costeros de Punta Guapinol, La Gaceta 69 (8 April 2019)",
+   "url": "https://www.imprentanacional.go.cr/pub/2019/04/08/COMP_08_04_2019.html",
+   "sha256": "bc6803dcdb196a0ce728e6adc53b4db11e3ee1d5c97b555d99af62998cf62b01"
+  },
+  {
+   "id": "marviva-burica",
+   "role": "identity check: Las Penas on the coast between Punta Banco and Punta Burica (figure 17, p. 26); surf at Cabo Matapalo and occasionally at Punta Burica (p. 41, figure 37); no coordinates",
+   "text": "MarViva, Ordenamiento Espacial Marino, Proyecto Piloto Cabo Matapalo-Punta Burica (2014)",
+   "url": "https://marviva.net/wp-content/uploads/2021/11/piloto_cabo_matapalo_punta_burica.pdf",
+   "sha256": "2880ce2371941eae6b0796af3c39facf521cddae59f1c68cdc10747b47c78b19"
+  },
+  {
+   "id": "garabito-actas",
+   "role": "name evidence: Playa Roca Loca (p. 12); no coordinates",
+   "text": "Municipalidad de Garabito, acta de la sesion ordinaria del 15 de mayo de 2019",
+   "url": "https://www.munigarabito.go.cr/transparencia-municipal/actas-municipales/31-actas-municipales-2019/32-ordinarias-2019?download=312%3Aacta-sesion-ordinaria-del-15-de-mayo-2019&start=20"
+  },
+  {
+   "id": "osm-panama",
+   "role": "Punta Burica only: the cape point, and its Panamanian district and province (admin_source)",
+   "text": "© OpenStreetMap contributors",
+   "licence": "ODbL 1.0",
+   "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+   "url": "https://www.openstreetmap.org/copyright",
+   "extract": "Geofabrik panama-latest.osm.pbf, replication timestamp 2026-12-08T21:21:32Z",
+   "extract_sha256": "8e400f2ae57514638b3e5e72af53ac9beae9dadfc7fbd0eb5438d3c298996ac8"
+  },
+  {
+   "id": "geonames",
+   "role": "reference point of spots with method shore-of-ref (the spot then lies on the OSM coastline next to it); name evidence; Punta Burica province and country",
+   "text": "GeoNames",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "url": "https://www.geonames.org/"
   }
  ],
- "count": 36,
+ "requested": 62,
+ "count": 54,
  "spots": [
   {
-   "id": "playa-naranjo-n5612804699",
-   "name": "Playa Naranjo",
-   "area": "Liberia",
-   "province": "Guanacaste",
-   "lat": 10.78826,
-   "lng": -85.67325,
-   "osm": {
-    "type": "node",
-    "id": 5612804699,
-    "version": 2
+   "id": "ollie-s-point-w469237087",
+   "name": "Ollie's Point",
+   "name_source": {
+    "basis": "none",
+    "evidence": "No open or official source found that uses this label. The place is backed as OSM Río Potrero Grande (w469237087), Playa Potrero Grande (n4636241862) and Bahía Potrero Grande (r10316872)."
    },
-   "ict": [
-    {
-     "map": "3P",
-     "page": 36,
-     "label": "Playa Naranjo"
-    }
-   ]
-  },
-  {
-   "id": "playa-hermosa-w113048698",
-   "name": "Playa Hermosa",
-   "area": "Carrillo",
+   "area": "La Cruz",
    "province": "Guanacaste",
-   "lat": 10.57373,
-   "lng": -85.67987,
+   "lat": 10.84856,
+   "lng": -85.79007,
    "osm": {
     "type": "way",
-    "id": 113048698,
-    "version": 4
+    "id": 469237087,
+    "version": 1
    },
-   "ict": [
-    {
-     "map": "3P",
-     "page": 36,
-     "label": "Playa Hermosa"
-    }
-   ]
+   "osm_name": "Río Potrero Grande",
+   "provenance": "added",
+   "method": "river-mouth",
+   "precision": "feature",
+   "river_end_to_coast_m": 374,
+   "coastline_way": 384908759,
+   "note": "Point and river mouth at the Rio Potrero Grande; public surf guides call the break Potrero Grande (Ollie's Point)."
   },
   {
-   "id": "playa-ventanas-n4301409237",
-   "name": "Playa Ventanas",
+   "id": "witches-rock-r11803796",
+   "name": "Witches Rock",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "English rendering of OSM Roca Bruja (r11803796; its name:en tag is also Roca Bruja). No open source found that uses the English label itself."
+   },
+   "area": "Liberia",
+   "province": "Guanacaste",
+   "lat": 10.79475,
+   "lng": -85.67916,
+   "osm": {
+    "type": "relation",
+    "id": 11803796,
+    "version": 1
+   },
+   "osm_name": "Roca Bruja",
+   "provenance": "added",
+   "method": "shore-facing",
+   "precision": "feature",
+   "shore_to_feature_m": 533,
+   "coastline_way": 19782378,
+   "note": "Beach break on Playa Naranjo facing the islet Roca Bruja (Witches Rock); point is the mainland shore nearest the islet, the islet's own coastline excluded."
+  },
+  {
+   "id": "playa-del-coco-w104449687",
+   "name": "Playa Del Coco",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa del Coco (w104449687)."
+   },
+   "area": "Carrillo",
+   "province": "Guanacaste",
+   "lat": 10.55264,
+   "lng": -85.69749,
+   "osm": {
+    "type": "way",
+    "id": 104449687,
+    "version": 13
+   },
+   "osm_name": "Playa del Coco",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach"
+  },
+  {
+   "id": "playa-flamingo-w90493942",
+   "name": "Playa Flamingo",
+   "name_source": {
+    "basis": "official",
+    "evidence": "ICT/UNA Atlas de Playas labels the beach Flamingo (Blanca); OSM names it Playa Blanca (w90493942) and has Marina Flamingo (w108215987) beside it."
+   },
    "area": "Santa Cruz",
    "province": "Guanacaste",
-   "lat": 10.3429,
-   "lng": -85.85545,
+   "lat": 10.4353,
+   "lng": -85.79275,
    "osm": {
-    "type": "node",
-    "id": 4301409237,
-    "version": 2
+    "type": "way",
+    "id": 90493942,
+    "version": 4
    },
-   "ict": [
-    {
-     "map": "4P",
-     "page": 43,
-     "label": "Playa Ventanas"
-    }
-   ]
+   "osm_name": "Playa Blanca",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach",
+   "note": "OSM names the beach Playa Blanca, its other common name; the ICT atlas labels it Flamingo (Blanca)."
+  },
+  {
+   "id": "playa-brasilito-w90453614",
+   "name": "Playa Brasilito",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Brasilito (w90453614)."
+   },
+   "area": "Santa Cruz",
+   "province": "Guanacaste",
+   "lat": 10.41264,
+   "lng": -85.79529,
+   "osm": {
+    "type": "way",
+    "id": 90453614,
+    "version": 5
+   },
+   "osm_name": "Playa Brasilito",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach"
+  },
+  {
+   "id": "playa-grande-r6905150",
+   "name": "Playa Grande",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Grande (r6905150)."
+   },
+   "area": "Santa Cruz",
+   "province": "Guanacaste",
+   "lat": 10.33281,
+   "lng": -85.84749,
+   "osm": {
+    "type": "relation",
+    "id": 6905150,
+    "version": 3
+   },
+   "osm_name": "Playa Grande",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach",
+   "note": "The Playa Grande by Tamarindo (Santa Cruz, Guanacaste), not the Caribbean beach of that name in Limon."
   },
   {
    "id": "playa-langosta-r6905153",
    "name": "Playa Langosta",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Langosta; ICT atlas Playa Langosta."
+   },
    "area": "Santa Cruz",
    "province": "Guanacaste",
    "lat": 10.28029,
@@ -102,6 +249,10 @@
     "id": 6905153,
     "version": 4
    },
+   "osm_name": "Playa Langosta",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "5P",
@@ -112,7 +263,11 @@
   },
   {
    "id": "playa-avellanas-w518442272",
-   "name": "Playa Avellanas",
+   "name": "Avellanas",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Avellanas; ICT atlas Playa Avellanas."
+   },
    "area": "Santa Cruz",
    "province": "Guanacaste",
    "lat": 10.23406,
@@ -122,6 +277,10 @@
     "id": 518442272,
     "version": 4
    },
+   "osm_name": "Playa Avellanas",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "5P",
@@ -133,6 +292,10 @@
   {
    "id": "playa-negra-r6997819",
    "name": "Playa Negra",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Negra; ICT atlas Playa Negra."
+   },
    "area": "Santa Cruz",
    "province": "Guanacaste",
    "lat": 10.19552,
@@ -142,6 +305,10 @@
     "id": 6997819,
     "version": 2
    },
+   "osm_name": "Playa Negra",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "5P",
@@ -151,48 +318,55 @@
    ]
   },
   {
-   "id": "playa-coco-r6997830",
-   "name": "Playa Coco",
+   "id": "marbella-n6418229042",
+   "name": "Marbella",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM hamlet Marbella (n3293534761) behind the beach; OSM names the beach Playa Frijolar."
+   },
    "area": "Santa Cruz",
    "province": "Guanacaste",
-   "lat": 10.09127,
-   "lng": -85.78333,
+   "lat": 10.0856,
+   "lng": -85.77881,
    "osm": {
-    "type": "relation",
-    "id": 6997830,
-    "version": 1
+    "type": "node",
+    "id": 6418229042,
+    "version": 2
    },
-   "ict": [
-    {
-     "map": "5P",
-     "page": 51,
-     "label": "Playa Coco"
-    }
-   ]
+   "osm_name": "Playa Frijolar",
+   "provenance": "added",
+   "method": "node",
+   "precision": "beach",
+   "note": "OSM has no beach named Marbella; the beach node Playa Frijolar is the beach in front of the hamlet Marbella that public surf guides call Playa Marbella (Playa Frijolar). Beach-level match."
   },
   {
-   "id": "playa-cementerio-r6997832",
-   "name": "Playa Cementerio",
+   "id": "ostional-w430734091",
+   "name": "Ostional",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Ostional (w430734091)."
+   },
    "area": "Santa Cruz",
    "province": "Guanacaste",
-   "lat": 10.07819,
-   "lng": -85.77495,
+   "lat": 10.00472,
+   "lng": -85.71157,
    "osm": {
-    "type": "relation",
-    "id": 6997832,
-    "version": 1
+    "type": "way",
+    "id": 430734091,
+    "version": 3
    },
-   "ict": [
-    {
-     "map": "5P",
-     "page": 51,
-     "label": "Playa Cementerio"
-    }
-   ]
+   "osm_name": "Playa Ostional",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach"
   },
   {
    "id": "playa-nosara-w411846810",
-   "name": "Playa Nosara",
+   "name": "Nosara",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Nosara; ICT atlas Playa Nosara."
+   },
    "area": "Nicoya",
    "province": "Guanacaste",
    "lat": 9.97968,
@@ -202,6 +376,10 @@
     "id": 411846810,
     "version": 7
    },
+   "osm_name": "Playa Nosara",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "6P",
@@ -213,6 +391,10 @@
   {
    "id": "playa-chacarita-w529283856",
    "name": "Playa Chacarita",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Chacarita; ICT atlas Playa Chacarita."
+   },
    "area": "Puntarenas",
    "province": "Puntarenas",
    "lat": 9.97955,
@@ -222,6 +404,10 @@
     "id": 529283856,
     "version": 4
    },
+   "osm_name": "Playa Chacarita",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "11P",
@@ -232,7 +418,11 @@
   },
   {
    "id": "playa-boca-de-barranca-w363530536",
-   "name": "Playa Boca de Barranca",
+   "name": "Boca Barranca",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Boca de Barranca (neighbourhood n332771715) and Playa Boca de Barranca (w363530536); ICT atlas Playa Boca de Barranca."
+   },
    "area": "Puntarenas",
    "province": "Puntarenas",
    "lat": 9.96316,
@@ -242,37 +432,26 @@
     "id": 363530536,
     "version": 4
    },
+   "osm_name": "Playa Boca de Barranca",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "11P",
      "page": 92,
      "label": "Playa Boca de Barranca"
     }
-   ]
-  },
-  {
-   "id": "playa-pelada-r6911876",
-   "name": "Playa Pelada",
-   "area": "Nicoya",
-   "province": "Guanacaste",
-   "lat": 9.95723,
-   "lng": -85.67664,
-   "osm": {
-    "type": "relation",
-    "id": 6911876,
-    "version": 5
-   },
-   "ict": [
-    {
-     "map": "6P",
-     "page": 57,
-     "label": "Playa Pelada"
-    }
-   ]
+   ],
+   "note": "River mouth left at the Rio Barranca; v1 point is on OSM Playa Boca de Barranca."
   },
   {
    "id": "playa-guiones-w468979654",
-   "name": "Playa Guiones",
+   "name": "Guiones",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Guiones; ICT atlas Playa Guiones."
+   },
    "area": "Nicoya",
    "province": "Guanacaste",
    "lat": 9.9348,
@@ -282,6 +461,10 @@
     "id": 468979654,
     "version": 5
    },
+   "osm_name": "Playa Guiones",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "6P",
@@ -291,89 +474,78 @@
    ]
   },
   {
-   "id": "playa-barrigona-w147683406",
-   "name": "Playa Barrigona",
+   "id": "samara-w54645026",
+   "name": "Samara",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM Playa Sámara (w54645026), written without the accent as listed."
+   },
    "area": "Nicoya",
    "province": "Guanacaste",
-   "lat": 9.8824,
-   "lng": -85.57797,
+   "lat": 9.87823,
+   "lng": -85.51749,
    "osm": {
     "type": "way",
-    "id": 147683406,
-    "version": 3
+    "id": 54645026,
+    "version": 22
    },
-   "ict": [
-    {
-     "map": "6P",
-     "page": 57,
-     "label": "Playa Barrigona"
-    }
-   ]
+   "osm_name": "Playa Sámara",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach"
   },
   {
-   "id": "playa-bajamar-w896259856",
-   "name": "Playa Bajamar",
-   "area": "Garabito",
+   "id": "tivives-w384430258",
+   "name": "Tivives",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM hamlet Tivives (n1609231171); the ICT Puntarenas land-use plan (2007, p. 98) names Playa Tivives."
+   },
+   "area": "Esparza",
    "province": "Puntarenas",
-   "lat": 9.8525,
-   "lng": -84.69071,
+   "lat": 9.86404,
+   "lng": -84.69704,
    "osm": {
     "type": "way",
-    "id": 896259856,
-    "version": 1
+    "id": 384430258,
+    "version": 2
    },
-   "ict": [
-    {
-     "map": "11P",
-     "page": 92,
-     "label": "Playa Bajamar"
-    }
-   ]
+   "osm_name": "Río Jesús María",
+   "provenance": "added",
+   "method": "river-mouth",
+   "precision": "feature",
+   "river_end_to_coast_m": 0,
+   "coastline_way": 384430062,
+   "note": "Placed at the mouth of the Rio Jesus Maria. The ICT land-use plan for Puntarenas e Islas del Golfo (2007, p. 98) places Playa Tivives at this river mouth, a 3.6 km dark-sand beach where surf is practised; OSM's beach runs north-west of the mouth and Playa Bajamar lies about 1 km south-east."
   },
   {
-   "id": "playa-bejuco-w430493153",
-   "name": "Playa Bejuco",
+   "id": "camaronal-w469277427",
+   "name": "Camaronal",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Camaronal (w469277427)."
+   },
    "area": "Nandayure",
    "province": "Guanacaste",
-   "lat": 9.83605,
-   "lng": -85.35309,
+   "lat": 9.86149,
+   "lng": -85.44129,
    "osm": {
     "type": "way",
-    "id": 430493153,
-    "version": 6
+    "id": 469277427,
+    "version": 2
    },
-   "ict": [
-    {
-     "map": "7P",
-     "page": 63,
-     "label": "Playa Bejuco"
-    }
-   ]
-  },
-  {
-   "id": "playa-san-miguel-w469268533",
-   "name": "Playa San Miguel",
-   "area": "Nandayure",
-   "province": "Guanacaste",
-   "lat": 9.811,
-   "lng": -85.30983,
-   "osm": {
-    "type": "way",
-    "id": 469268533,
-    "version": 3
-   },
-   "ict": [
-    {
-     "map": "7P",
-     "page": 63,
-     "label": "Playa San Miguel de Jabilla"
-    }
-   ],
-   "ict_name": "Playa San Miguel de Jabilla"
+   "osm_name": "Playa Camaronal",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach"
   },
   {
    "id": "playa-coyote-w469266719",
    "name": "Playa Coyote",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Coyote; ICT atlas Playa Coyote."
+   },
    "area": "Nandayure",
    "province": "Guanacaste",
    "lat": 9.7939,
@@ -383,6 +555,10 @@
     "id": 469266719,
     "version": 3
    },
+   "osm_name": "Playa Coyote",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "7P",
@@ -394,6 +570,10 @@
   {
    "id": "playa-caletas-w1143701147",
    "name": "Playa Caletas",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Caletas; ICT atlas Playa Caletas."
+   },
    "area": "Nandayure",
    "province": "Guanacaste",
    "lat": 9.75573,
@@ -403,6 +583,10 @@
     "id": 1143701147,
     "version": 1
    },
+   "osm_name": "Playa Caletas",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "7P",
@@ -412,28 +596,55 @@
    ]
   },
   {
-   "id": "playa-hermosa-w932522416",
-   "name": "Playa Hermosa",
+   "id": "playa-manzanillo-w932522418",
+   "name": "Playa Manzanillo",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Manzanillo (w932522418)."
+   },
    "area": "Puntarenas",
    "province": "Puntarenas",
-   "lat": 9.66878,
-   "lng": -85.19621,
+   "lat": 9.68962,
+   "lng": -85.20283,
    "osm": {
     "type": "way",
-    "id": 932522416,
+    "id": 932522418,
+    "version": 3
+   },
+   "osm_name": "Playa Manzanillo",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach",
+   "note": "The Playa Manzanillo near Ario on the Nicoya Peninsula, not the Caribbean or Guanacaste beaches of that name."
+  },
+  {
+   "id": "herradura-r9697993",
+   "name": "Herradura",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Herradura (r9697993)."
+   },
+   "area": "Garabito",
+   "province": "Puntarenas",
+   "lat": 9.64742,
+   "lng": -84.65657,
+   "osm": {
+    "type": "relation",
+    "id": 9697993,
     "version": 1
    },
-   "ict": [
-    {
-     "map": "8P",
-     "page": 70,
-     "label": "Playa Hermosa"
-    }
-   ]
+   "osm_name": "Playa Herradura",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach"
   },
   {
    "id": "playa-cedro-w932628137",
-   "name": "Playa Cedro",
+   "name": "Cedros",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "OSM and the ICT atlas name the beach Playa Cedro (singular); the plural Cedros has no independent source near Montezuma."
+   },
    "area": "Puntarenas",
    "province": "Puntarenas",
    "lat": 9.63226,
@@ -443,17 +654,26 @@
     "id": 932628137,
     "version": 3
    },
+   "osm_name": "Playa Cedro",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "8P",
      "page": 70,
      "label": "Playa Cedro"
     }
-   ]
+   ],
+   "note": "OSM Playa Cedro, the reef beach near Montezuma; public surf guides put Cedros about 9 km from Playa Carmen, which fits."
   },
   {
    "id": "playa-del-carmen-w378235947",
-   "name": "Playa del Carmen",
+   "name": "Playa Carmen",
+   "name_source": {
+    "basis": "official",
+    "evidence": "ICT atlas Playa Carmen; OSM names it Playa del Carmen."
+   },
    "area": "Puntarenas",
    "province": "Puntarenas",
    "lat": 9.62854,
@@ -463,6 +683,10 @@
     "id": 378235947,
     "version": 3
    },
+   "osm_name": "Playa del Carmen",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "8P",
@@ -473,8 +697,34 @@
    "ict_name": "Playa Carmen"
   },
   {
+   "id": "playa-escondida-w1390268841",
+   "name": "Playa Escondida",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Escondida (w1390268841)."
+   },
+   "area": "Garabito",
+   "province": "Puntarenas",
+   "lat": 9.62257,
+   "lng": -84.64402,
+   "osm": {
+    "type": "way",
+    "id": 1390268841,
+    "version": 1
+   },
+   "osm_name": "Playa Escondida",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach",
+   "note": "The Playa Escondida between Herradura and Jaco (Garabito), not other beaches of that name."
+  },
+  {
    "id": "playa-jaco-r14467835",
-   "name": "Playa Jacó",
+   "name": "Playa Jaco",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM Playa Jacó, written without the accent as listed; ICT atlas Playa Jacó."
+   },
    "area": "Garabito",
    "province": "Puntarenas",
    "lat": 9.61168,
@@ -484,6 +734,10 @@
     "id": 14467835,
     "version": 4
    },
+   "osm_name": "Playa Jacó",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "13P",
@@ -493,28 +747,110 @@
    ]
   },
   {
-   "id": "playa-cabuya-w932628138",
-   "name": "Playa Cabuya",
+   "id": "punta-barigona-w19778914",
+   "name": "Punta Barigona",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "GeoNames 12261314 spells the point Punta Barrigona (double r); the listed spelling Barigona has no independent source."
+   },
    "area": "Puntarenas",
    "province": "Puntarenas",
-   "lat": 9.60084,
-   "lng": -85.08455,
+   "lat": 9.60954,
+   "lng": -85.14597,
    "osm": {
     "type": "way",
-    "id": 932628138,
+    "id": 19778914,
+    "version": 16
+   },
+   "osm_name": null,
+   "provenance": "added",
+   "method": "shore-of-ref",
+   "precision": "approximate",
+   "ref_to_coast_m": 12,
+   "coastline_way": 19778914,
+   "geonames": {
+    "id": 12261314,
+    "name": "Punta Barrigona",
+    "lat": 9.60948,
+    "lng": -85.14606,
+    "url": "https://www.geonames.org/12261314/punta-barrigona.html"
+   },
+   "note": "GeoNames point Punta Barrigona (12261314, CC BY 4.0), moved to the nearest OSM coastline, at the end of the Mar Azul road (OSM Calle Mar Azul, w307164259) south of Mal Pais where surf guides put the break. One guide puts it about 1.8 km further south, so the exact break is not confirmed."
+  },
+  {
+   "id": "mal-pais-w932044135",
+   "name": "Mal Pais",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Listed as Mal Pies. OSM hamlet Mal País (n1212835121) and beach Playa Malpaís (w932044135) back Mal Pais (accent dropped); no source spells it Mal Pies."
+   },
+   "listed": "Mal Pies",
+   "area": "Puntarenas",
+   "province": "Puntarenas",
+   "lat": 9.60072,
+   "lng": -85.14275,
+   "osm": {
+    "type": "way",
+    "id": 932044135,
+    "version": 3
+   },
+   "osm_name": "Playa Malpaís",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach",
+   "note": "OSM beach Playa Malpaís, in front of the hamlet Mal País."
+  },
+  {
+   "id": "roca-loca-n3062303233",
+   "name": "Roca Loca",
+   "name_source": {
+    "basis": "official",
+    "evidence": "Garabito municipal council minutes (ordinary session of 15 May 2019, p. 12) use Playa Roca Loca. The headland is Punta Guapinol (IGN notice 2019-002, La Gaceta 69, 8 April 2019)."
+   },
+   "area": "Garabito",
+   "province": "Puntarenas",
+   "lat": 9.59128,
+   "lng": -84.62667,
+   "osm": {
+    "type": "node",
+    "id": 3062303233,
     "version": 1
    },
-   "ict": [
-    {
-     "map": "8P",
-     "page": 70,
-     "label": "Playa Cabuya"
-    }
-   ]
+   "osm_name": null,
+   "provenance": "added",
+   "method": "node",
+   "precision": "approximate",
+   "note": "Westernmost vertex of the OSM coastline (w697824984) on the Punta Guapinol headland, about 0.8 km south of the end of Playa Jaco. The IGN delimitation of the Punta Guapinol coastal sectors (notice 2019-002, La Gaceta 69, 8 April 2019) puts the headland here, the Garabito council minutes (15 May 2019) name Playa Roca Loca, and public surf guides put Roca Loca on the headland about 1 km south of Jaco, next to the break called Perro Fino or El Gato. Headland reference, approximate: the exact rock is not mapped and both breaks are nearby."
+  },
+  {
+   "id": "playa-hermosa-n390096365",
+   "name": "Playa Hermosa",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach node Playa Hermosa (n390096365)."
+   },
+   "area": "Garabito",
+   "province": "Puntarenas",
+   "lat": 9.576,
+   "lng": -84.60674,
+   "osm": {
+    "type": "node",
+    "id": 390096365,
+    "version": 4
+   },
+   "osm_name": "Playa Hermosa",
+   "provenance": "added",
+   "method": "node",
+   "precision": "beach",
+   "note": "The Playa Hermosa south of Jaco (Garabito), 1.6 km northwest of Playa Hermosa South. Not the Playa Hermosa near Cobano or the one north of Uvita (listed as Playa Hermosa - Osa Peninsula)."
   },
   {
    "id": "playa-hermosa-w25925238",
-   "name": "Playa Hermosa",
+   "name": "Playa Hermosa South",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "Playa Hermosa is backed (OSM w25925238, ICT atlas); South is a descriptor that tells it from the Playa Hermosa entry."
+   },
    "area": "Garabito",
    "province": "Puntarenas",
    "lat": 9.56799,
@@ -524,37 +860,49 @@
     "id": 25925238,
     "version": 2
    },
+   "osm_name": "Playa Hermosa",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "13P",
      "page": 105,
      "label": "Playa Hermosa"
     }
-   ]
+   ],
+   "note": "The v1 point is already the southeast (south) end of OSM Playa Hermosa; the sand runs on further southeast than OSM maps, so read it as the south end of the mapped beach."
   },
   {
-   "id": "playa-esterillos-este-w320579796",
-   "name": "Playa Esterillos Este",
+   "id": "boca-tusubres-w359659887",
+   "name": "Boca Tusubres",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "Tusubres is backed (OSM Río Tusubres w359659887, hamlet Tusubres n8339780933); Boca (Spanish for river mouth) is a descriptor."
+   },
    "area": "Parrita",
    "province": "Puntarenas",
-   "lat": 9.5248,
-   "lng": -84.45651,
+   "lat": 9.54499,
+   "lng": -84.56258,
    "osm": {
     "type": "way",
-    "id": 320579796,
+    "id": 359659887,
     "version": 4
    },
-   "ict": [
-    {
-     "map": "13P",
-     "page": 105,
-     "label": "Playa Esterillos Este"
-    }
-   ]
+   "osm_name": "Río Tusubres",
+   "provenance": "added",
+   "method": "river-mouth",
+   "precision": "feature",
+   "river_end_to_coast_m": 0,
+   "coastline_way": 384429227
   },
   {
    "id": "playa-esterillos-oeste-w1086829186",
-   "name": "Playa Esterillos Oeste",
+   "name": "Playa Esterillos",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Common part of OSM Playa Esterillos Oeste and Playa Esterillos Este; ICT atlas Playa Esterillos Oeste."
+   },
    "area": "Parrita",
    "province": "Puntarenas",
    "lat": 9.52403,
@@ -564,17 +912,26 @@
     "id": 1086829186,
     "version": 1
    },
+   "osm_name": "Playa Esterillos Oeste",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "13P",
      "page": 105,
      "label": "Playa Esterillos Oeste"
     }
-   ]
+   ],
+   "note": "Placed on Playa Esterillos Oeste, which the ICT atlas marks for surf; v1 Playa Esterillos Este is dropped so the name is shown once."
   },
   {
    "id": "playa-bejuco-w320578997",
-   "name": "Playa Bejuco",
+   "name": "Bejuco",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Bejuco; ICT atlas Playa Bejuco."
+   },
    "area": "Parrita",
    "province": "Puntarenas",
    "lat": 9.51712,
@@ -584,159 +941,347 @@
     "id": 320578997,
     "version": 5
    },
+   "osm_name": "Playa Bejuco",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "13P",
      "page": 105,
      "label": "Playa Bejuco"
     }
-   ]
+   ],
+   "note": "The Playa Bejuco in Parrita, not the one in Nandayure (Guanacaste)."
   },
   {
-   "id": "playa-palma-w819231138",
-   "name": "Playa Palma",
-   "area": "Parrita",
-   "province": "Puntarenas",
-   "lat": 9.50497,
-   "lng": -84.38614,
-   "osm": {
-    "type": "way",
-    "id": 819231138,
-    "version": 8
+   "id": "boca-damas-w410673406",
+   "name": "Boca Damas",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "Damas is backed (OSM Estero Damas w410673406, hamlets Estero Damas and Isla Damas); Boca (river mouth) is a descriptor."
    },
-   "ict": [
-    {
-     "map": "14P",
-     "page": 111,
-     "label": "Playa Palma"
-    }
-   ]
-  },
-  {
-   "id": "playa-palo-seco-w819219942",
-   "name": "Playa Palo Seco",
-   "area": "Parrita",
-   "province": "Puntarenas",
-   "lat": 9.48511,
-   "lng": -84.29704,
-   "osm": {
-    "type": "way",
-    "id": 819219942,
-    "version": 4
-   },
-   "ict": [
-    {
-     "map": "14P",
-     "page": 111,
-     "label": "Playa Palo Seco"
-    }
-   ]
-  },
-  {
-   "id": "playa-espadilla-w25440208",
-   "name": "Playa Espadilla",
    "area": "Quepos",
    "province": "Puntarenas",
-   "lat": 9.3955,
-   "lng": -84.15755,
+   "lat": 9.46642,
+   "lng": -84.22507,
+   "osm": {
+    "type": "way",
+    "id": 410673406,
+    "version": 2
+   },
+   "osm_name": "Estero Damas",
+   "provenance": "added",
+   "method": "river-mouth",
+   "precision": "feature",
+   "river_end_to_coast_m": 155,
+   "coastline_way": 410964007,
+   "note": "Mouth of the Estero Damas, between the mangrove headland and the Isla Damas spit."
+  },
+  {
+   "id": "quepos-jetty-w670571278",
+   "name": "Quepos Jetty",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "Quepos is backed (OSM town Quepos n276982572); Jetty is a generic English descriptor."
+   },
+   "area": "Quepos",
+   "province": "Puntarenas",
+   "lat": 9.42413,
+   "lng": -84.17194,
+   "osm": {
+    "type": "way",
+    "id": 670571278,
+    "version": 2
+   },
+   "osm_name": null,
+   "provenance": "added",
+   "method": "structure",
+   "precision": "approximate",
+   "note": "Unnamed OSM breakwater of Marina Pez Vela, Quepos. Surf guides place the break at the marina, but not on a particular arm: the second marina breakwater (w670571277) and the Muelle de Quepos pier (w1099635605) are within 300 m."
+  },
+  {
+   "id": "playitas-w150318739",
+   "name": "Playitas",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Playitas (w150318739)."
+   },
+   "area": "Quepos",
+   "province": "Puntarenas",
+   "lat": 9.39703,
+   "lng": -84.16435,
+   "osm": {
+    "type": "way",
+    "id": 150318739,
+    "version": 3
+   },
+   "osm_name": "Playa Playitas",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach"
+  },
+  {
+   "id": "manuel-antonio-w25440208",
+   "name": "Manuel Antonio",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM hamlet Manuel Antonio (n12100653086) and Parque Nacional Manuel Antonio (r2175048)."
+   },
+   "area": "Quepos",
+   "province": "Puntarenas",
+   "lat": 9.39228,
+   "lng": -84.15202,
    "osm": {
     "type": "way",
     "id": 25440208,
     "version": 17
    },
-   "ict": [
-    {
-     "map": "15P",
-     "page": 118,
-     "label": "Playa Espadilla Norte"
-    }
-   ],
-   "ict_name": "Playa Espadilla Norte"
+   "osm_name": "Playa Espadilla",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach",
+   "note": "Placed on OSM Playa Espadilla, the public beach outside the park where surf guides put the Manuel Antonio break. Playa Manuel Antonio (w25440532), inside the national park, is not the surf beach. Playitas, at the north end of Espadilla, is listed separately."
   },
   {
-   "id": "playa-guapil-r14576481",
-   "name": "Playa Guápil",
+   "id": "playa-el-rey-n5209513554",
+   "name": "Playa El Rey",
+   "name_source": {
+    "basis": "official",
+    "evidence": "SINAC services study (p. 211) names Playa El Rey; OSM has the place Rey (n5209513554)."
+   },
    "area": "Quepos",
    "province": "Puntarenas",
-   "lat": 9.2759,
-   "lng": -83.89751,
+   "lat": 9.35691,
+   "lng": -84.05817,
+   "osm": {
+    "type": "node",
+    "id": 5209513554,
+    "version": 2
+   },
+   "osm_name": "Rey",
+   "provenance": "added",
+   "method": "shore-of-node",
+   "precision": "beach",
+   "node_to_coast_m": 1039,
+   "coastline_way": 12421713,
+   "note": "Beach-level only: Playa El Rey is a long beach (SINAC study, p. 211: about 14 km between the Naranjo and Savegre river mouths) and OSM maps it only through the place Rey; the point is the shore nearest that place and can be several km from the break."
+  },
+  {
+   "id": "dominicalito-r13566460",
+   "name": "Dominicalito",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM hamlet Dominicalito (n1236926576) and beach Playa Dominicalito (r13566460)."
+   },
+   "area": "Osa",
+   "province": "Puntarenas",
+   "lat": 9.23581,
+   "lng": -83.84426,
    "osm": {
     "type": "relation",
-    "id": 14576481,
-    "version": 3
-   },
-   "ict": [
-    {
-     "map": "16P",
-     "page": 125,
-     "label": "Playa Guapil"
-    }
-   ],
-   "ict_name": "Playa Guapil"
-  },
-  {
-   "id": "playa-baru-w538678659",
-   "name": "Playa Barú",
-   "area": "Quepos",
-   "province": "Puntarenas",
-   "lat": 9.26377,
-   "lng": -83.88269,
-   "osm": {
-    "type": "way",
-    "id": 538678659,
+    "id": 13566460,
     "version": 1
    },
-   "ict": [
-    {
-     "map": "16P",
-     "page": 125,
-     "label": "Playa Barú"
-    }
-   ]
+   "osm_name": "Playa Dominicalito",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach"
   },
   {
-   "id": "playa-langostino-w138758569",
-   "name": "Playa Langostino",
-   "area": "Golfito",
-   "province": "Puntarenas",
-   "lat": 8.46714,
-   "lng": -83.09909,
-   "osm": {
-    "type": "way",
-    "id": 138758569,
-    "version": 5
+   "id": "punta-dominical-w162630062",
+   "name": "Punta Dominical",
+   "name_source": {
+    "basis": "geonames",
+    "evidence": "GeoNames 3623904 Punta Dominical (CC BY 4.0)."
    },
-   "ict": [
-    {
-     "map": "23P",
-     "page": 168,
-     "label": "Playa Langostino"
-    }
-   ]
-  },
-  {
-   "id": "playa-sombrero-w162719989",
-   "name": "Playa Sombrero",
-   "area": "Puerto Jiménez",
+   "area": "Osa",
    "province": "Puntarenas",
-   "lat": 8.42202,
-   "lng": -83.27646,
+   "lat": 9.2226,
+   "lng": -83.84373,
    "osm": {
     "type": "way",
-    "id": 162719989,
+    "id": 162630062,
     "version": 8
    },
-   "ict": [
-    {
-     "map": "20P",
-     "page": 150,
-     "label": "Playa Sombrero"
-    }
-   ]
+   "osm_name": null,
+   "provenance": "added",
+   "method": "shore-of-ref",
+   "precision": "approximate",
+   "ref_to_coast_m": 80,
+   "coastline_way": 162630062,
+   "geonames": {
+    "id": 3623904,
+    "name": "Punta Dominical",
+    "lat": 9.2219,
+    "lng": -83.8439,
+    "url": "https://www.geonames.org/3623904/punta-dominical.html"
+   },
+   "note": "GeoNames point Punta Dominical (3623904, CC BY 4.0), moved to the nearest OSM coastline. OSM draws the headland south of Dominical here but leaves it unnamed. The exact break on the headland is not confirmed."
+  },
+  {
+   "id": "playa-hermosa-osa-peninsula-r14207463",
+   "name": "Playa Hermosa - Osa Peninsula",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "Playa Hermosa is backed (OSM r14207463) and so is the peninsula (OSM Península de Osa r10323972); the joined label is a descriptor."
+   },
+   "area": "Osa",
+   "province": "Puntarenas",
+   "lat": 9.18141,
+   "lng": -83.76893,
+   "osm": {
+    "type": "relation",
+    "id": 14207463,
+    "version": 4
+   },
+   "osm_name": "Playa Hermosa",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach",
+   "note": "The Playa Hermosa north of Uvita (Osa canton), not the Garabito or Cobano beaches of that name."
+  },
+  {
+   "id": "playa-ballena-r13511281",
+   "name": "Playa Ballena",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Ballena (r13511281)."
+   },
+   "area": "Osa",
+   "province": "Puntarenas",
+   "lat": 9.1174,
+   "lng": -83.70378,
+   "osm": {
+    "type": "relation",
+    "id": 13511281,
+    "version": 3
+   },
+   "osm_name": "Playa Ballena",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach"
+  },
+  {
+   "id": "rio-sierpe-rivermouth-w622457177",
+   "name": "Rio Sierpe Rivermouth",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "Río Sierpe is backed (OSM w622457177); Rivermouth is a generic English descriptor."
+   },
+   "area": "Osa",
+   "province": "Puntarenas",
+   "lat": 8.77714,
+   "lng": -83.63702,
+   "osm": {
+    "type": "way",
+    "id": 622457177,
+    "version": 5
+   },
+   "osm_name": "Río Sierpe",
+   "provenance": "added",
+   "method": "river-mouth",
+   "precision": "feature",
+   "river_end_to_coast_m": 0,
+   "coastline_way": 416486221
+  },
+  {
+   "id": "punta-rio-claro-n2717560854",
+   "name": "Punta Río Claro",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM place Punta Rio Claro (n2717560854); the ICT Bahía Drake programme (p. 16) names Punta Río Claro."
+   },
+   "area": "Osa",
+   "province": "Puntarenas",
+   "lat": 8.67814,
+   "lng": -83.71211,
+   "osm": {
+    "type": "node",
+    "id": 2717560854,
+    "version": 1
+   },
+   "osm_name": "Punta Rio Claro",
+   "provenance": "added",
+   "method": "shore-of-node",
+   "precision": "approximate",
+   "node_to_coast_m": 59,
+   "coastline_way": 416630104,
+   "note": "Medium confidence: shore next to the OSM place Punta Rio Claro (Drake Bay coast), with the mouth of the Rio Claro (w165795269) about 230 m north. The ICT Bahia Drake destination programme (p. 16, figure 4) lists Punta Rio Claro as a refuge on this coast, apart from Sirena. Not the Sirena cape of the same name (n7567875516), which is next to Rio Claro Rivermouth."
+  },
+  {
+   "id": "zancudo-w75000887",
+   "name": "Zancudo",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Zancudo (w75000887)."
+   },
+   "area": "Golfito",
+   "province": "Puntarenas",
+   "lat": 8.51256,
+   "lng": -83.13332,
+   "osm": {
+    "type": "way",
+    "id": 75000887,
+    "version": 5
+   },
+   "osm_name": "Playa Zancudo",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach"
+  },
+  {
+   "id": "rio-claro-rivermouth-w87551421",
+   "name": "Rio Claro Rivermouth",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "Río Claro is backed (OSM w87551421); Rivermouth is a generic English descriptor."
+   },
+   "area": "Puerto Jiménez",
+   "province": "Puntarenas",
+   "lat": 8.46462,
+   "lng": -83.59368,
+   "osm": {
+    "type": "way",
+    "id": 87551421,
+    "version": 5
+   },
+   "osm_name": "Rio Claro",
+   "provenance": "added",
+   "method": "river-mouth",
+   "precision": "feature",
+   "river_end_to_coast_m": 259,
+   "coastline_way": 12442446,
+   "note": "The Rio Claro at Sirena in Corcovado (OSM w87551421), not the Rio Claro beside Punta Rio Claro at Drake Bay (listed as Punta Río Claro) or the Rio Claro beach near Pavones. Which Rio Claro the list means rests on the private identity cross-check; open sources found describe surf at the Drake Bay mouth instead."
+  },
+  {
+   "id": "carate-w162719988",
+   "name": "Carate",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Carate (w162719988)."
+   },
+   "area": "Puerto Jiménez",
+   "province": "Puntarenas",
+   "lat": 8.44098,
+   "lng": -83.45612,
+   "osm": {
+    "type": "way",
+    "id": 162719988,
+    "version": 3
+   },
+   "osm_name": "Playa Carate",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach"
   },
   {
    "id": "playa-pan-dulce-w162630014",
-   "name": "Playa Pan Dulce",
+   "name": "Pan Dulce",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Pan Dulce; ICT atlas Playa Pan Dulce."
+   },
    "area": "Puerto Jiménez",
    "province": "Puntarenas",
    "lat": 8.39716,
@@ -746,6 +1291,10 @@
     "id": 162630014,
     "version": 3
    },
+   "osm_name": "Playa Pan Dulce",
+   "provenance": "v1",
+   "method": "v1-beach",
+   "precision": "beach",
    "ict": [
     {
      "map": "20P",
@@ -753,6 +1302,120 @@
      "label": "Playa Pan Dulce"
     }
    ]
+  },
+  {
+   "id": "matapalo-w505238674",
+   "name": "Matapalo",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "Short form of OSM Playa Matapalo (w505238674)."
+   },
+   "area": "Puerto Jiménez",
+   "province": "Puntarenas",
+   "lat": 8.37833,
+   "lng": -83.30335,
+   "osm": {
+    "type": "way",
+    "id": 505238674,
+    "version": 1
+   },
+   "osm_name": "Playa Matapalo",
+   "provenance": "added",
+   "method": "beach",
+   "precision": "beach",
+   "note": "Playa Matapalo at Cabo Matapalo, tip of the Osa Peninsula. Not the Matapalo villages near Quepos and in Guanacaste, nor Guanacaste's Playa Matapalo (w107155987)."
+  },
+  {
+   "id": "hog-hole-n1745562386",
+   "name": "Hog Hole",
+   "name_source": {
+    "basis": "none",
+    "evidence": "No open or official source found that uses this label; surf guides and a local lodge's guide use it for the outer point at Cabo Matapalo."
+   },
+   "area": "Puerto Jiménez",
+   "province": "Puntarenas",
+   "lat": 8.37475,
+   "lng": -83.29143,
+   "osm": {
+    "type": "node",
+    "id": 1745562386,
+    "version": 4
+   },
+   "osm_name": "Cabo Matapalo",
+   "provenance": "added",
+   "method": "node",
+   "precision": "approximate",
+   "note": "OSM cape Cabo Matapalo (natural=cape), the tip of the Osa Peninsula, about 1.4 km east of the Matapalo marker on Playa Matapalo. A local lodge's guide puts Hog Hole at the very tip of the peninsula, a surf guide calls it the outside point of the Cabo Matapalo reefs, and the MarViva coastal study (2014, p. 41) lists Cabo Matapalo as a surf area. Another guide treats Hog Hole as another name for Matapalo, so this is a cape-level marker, not the exact reef."
+  },
+  {
+   "id": "punta-banco-n7567875505",
+   "name": "Punta Banco",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM cape Punta Banco (n7567875505)."
+   },
+   "area": "Golfito",
+   "province": "Puntarenas",
+   "lat": 8.36632,
+   "lng": -83.14547,
+   "osm": {
+    "type": "node",
+    "id": 7567875505,
+    "version": 1
+   },
+   "osm_name": "Punta Banco",
+   "provenance": "added",
+   "method": "node",
+   "precision": "feature",
+   "note": "OSM point (natural=cape) Punta Banco."
+  },
+  {
+   "id": "eclipse-w185575742",
+   "name": "Eclipse",
+   "name_source": {
+    "basis": "none",
+    "evidence": "No open or official source found that uses this label. The place is backed as Las Peñas (MarViva 2014, figure 17) and OSM Río La Peña, hamlet Peñas."
+   },
+   "area": "Golfito",
+   "province": "Puntarenas",
+   "lat": 8.20644,
+   "lng": -82.95122,
+   "osm": {
+    "type": "way",
+    "id": 185575742,
+    "version": 2
+   },
+   "osm_name": "Río La Peña",
+   "provenance": "added",
+   "method": "river-mouth",
+   "precision": "approximate",
+   "river_end_to_coast_m": 0,
+   "coastline_way": 907563674,
+   "note": "Placed at the mouth of the Rio La Peña by the hamlet Peñas, between Punta Banco and Punta Burica. A surf guide puts Eclipse at Las Peñas (a river-mouth peak and rocky point), and the MarViva coastal study (2014, figure 17) locates Las Peñas on this coast. Another guide puts it nearer Punta Burica, about 13 km away, so the identity is medium confidence."
+  },
+  {
+   "id": "punta-burica-n7567875499",
+   "name": "Punta Burica",
+   "name_source": {
+    "basis": "geonames",
+    "evidence": "GeoNames Punta Burica (3624581), a cape in Chiriquí, Panama; OSM names the same cape Punta de Burica (n7567875499), about 0.3 km away."
+   },
+   "country": "PA",
+   "area": "Barú",
+   "province": "Chiriquí",
+   "admin_source": "In Panama, not Costa Rica: in the OSM Panama extract (Geofabrik, 2026-12-08T21:21:32Z) the cape lies in Limones (r8416932), Barú district (r8389496), Chiriquí province (r5740681); GeoNames 3624581 gives Chiriquí Province, Panama.",
+   "lat": 8.03106,
+   "lng": -82.8744,
+   "osm": {
+    "type": "node",
+    "id": 7567875499,
+    "version": 1
+   },
+   "osm_name": "Punta de Burica",
+   "provenance": "added",
+   "method": "node",
+   "precision": "approximate",
+   "note": "Panama, not Costa Rica: the OSM cape Punta de Burica, about 3.4 km south-east of the Costa Rica-Panama border marker (Mojón Punta Burica, n9820204746). The MarViva coastal study (2014, p. 41) reports occasional surf at Punta Burica, and a surf guide describes a point break at Punta Burica, Panama. Border-area marker: the exact break is not mapped."
   }
  ],
  "linked_beaches": [
@@ -768,7 +1431,12 @@
    ],
    "aliases": [
     "Dominical"
-   ]
+   ],
+   "name": "Dominical",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM hamlet Dominical (n5218305741) and Playa Dominical (r13566222); ICT atlas Playa Dominical."
+   }
   },
   {
    "beach": "pavones",
@@ -798,7 +1466,12 @@
    "note": "No atlas symbol is labelled Playa Pavones; these labels are 0.3-1.1 km from that OSM beach.",
    "aliases": [
     "Playa Pavones"
-   ]
+   ],
+   "name": "Pavones",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Pavones (w138761614)."
+   }
   },
   {
    "beach": "santa-teresa",
@@ -812,7 +1485,12 @@
    ],
    "aliases": [
     "Playa Santa Teresa"
-   ]
+   ],
+   "name": "Santa Teresa",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Santa Teresa (w503227829) and hamlet Santa Teresa (n1252746712); ICT atlas Playa Santa Teresa."
+   }
   },
   {
    "beach": "tamarindo",
@@ -826,7 +1504,12 @@
    ],
    "aliases": [
     "Playa Tamarindo"
-   ]
+   ],
+   "name": "Tamarindo",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM beach Playa Tamarindo (r6905151); ICT atlas Playa Tamarindo."
+   }
   },
   {
    "beach": "uvita",
@@ -841,145 +1524,49 @@
     "Punta Uvita",
     "Chamán",
     "Colonia"
-   ]
+   ],
+   "name": "Playa Chaman",
+   "name_source": {
+    "basis": "osm",
+    "evidence": "OSM streets Calle Playa Chamán (w253891108) and Camino a Playa Chamán (w269464170); the SINAC Marino Ballena brochure (2015) names Playa Colonia o Chamán. Written without the accent as listed."
+   }
   }
  ],
  "unresolved": [
   {
-   "map": "5P",
-   "page": 51,
-   "label": "Playa Cóncavas",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Cementerio (382 m)"
+   "name": "Caldera Jetty",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "Caldera is backed (OSM Playa Caldera w90271086, neighbourhood Caldera n3123312081); Jetty is a generic English descriptor."
+   },
+   "reason": "Sources disagree on the structure. A Puntarenas tourism guide puts the break by a jetty and river mouth near the port, about 3 km south of Boca Barranca; another surf guide describes the port breakwater with a river mouth and a bridge beside it, which better fits the Mata de Limon estuary. None names a specific structure, so no single breakwater is drawn.",
+   "osm_candidates": [
+    "w1011836009 (cargo port breakwater)",
+    "w1015119007 (structure 1.4 km northeast, by Playa Caldera)",
+    "w363536290 (Estero Mata de Limon mouth, 2.4 km northeast)"
+   ]
   },
   {
-   "map": "5P",
-   "page": 51,
-   "label": "Playa Estero",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Junquillal (1125 m)"
+   "name": "Quepos Bombie",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "Quepos is backed; Bombie (surfers' word for an offshore reef) has no independent source."
+   },
+   "reason": "An offshore reef near Quepos. No open source found names or places it, and OSM maps no reef or rock that identifies it.",
+   "osm_candidates": []
   },
   {
-   "map": "8P",
-   "page": 70,
-   "label": "Playa Cocal del Peñón",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Hermosa (879 m)"
-  },
-  {
-   "map": "11P",
-   "page": 92,
-   "label": "Playa El Roble",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa San Isidro (584 m)"
-  },
-  {
-   "map": "13P",
-   "page": 105,
-   "label": "Playa Esterillos Centro",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Esterillos Este (1006 m)"
-  },
-  {
-   "map": "14P",
-   "page": 111,
-   "label": "Playa Cocal",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol"
-  },
-  {
-   "map": "20P",
-   "page": 150,
-   "label": "Playa Bacuas",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "unnamed (607 m)"
-  },
-  {
-   "map": "20P",
-   "page": 150,
-   "label": "Playa Carbonera",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Sombrero (542 m)"
-  },
-  {
-   "map": "20P",
-   "page": 150,
-   "label": "Playa Cabo Matapalo",
-   "reason": "only a partial name match (Playa Matapalo, 2066 m)",
-   "nearest_osm_beach": "Playa Matapalo (2066 m)"
-  },
-  {
-   "map": "23P",
-   "page": 168,
-   "label": "Playa La Yerba",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "unnamed (555 m)"
-  },
-  {
-   "map": "23P",
-   "page": 168,
-   "label": "Playa La Estrechura",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Banco (692 m)"
-  },
-  {
-   "map": "23P",
-   "page": 168,
-   "label": "Playa Pta. Salea",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Langostino (1302 m)"
-  },
-  {
-   "map": "23P",
-   "page": 168,
-   "label": "Playa Arena Alta",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Zancudo (711 m)"
-  },
-  {
-   "map": "23P",
-   "page": 168,
-   "label": "Playa Pta. Banco",
-   "reason": "only a partial name match (Playa Banco, 1754 m)",
-   "nearest_osm_beach": "Playa Banco (1754 m)"
-  },
-  {
-   "map": "23P",
-   "page": 168,
-   "label": "Playa Chocoaco",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Pavones (449 m)",
-   "covered_by_beach": "pavones"
-  },
-  {
-   "map": "23P",
-   "page": 168,
-   "label": "Playa La Nicaragua",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Pavones (2256 m)"
-  },
-  {
-   "map": "23P",
-   "page": 168,
-   "label": "Playa Río Claro",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Pavones (347 m)",
-   "covered_by_beach": "pavones"
-  },
-  {
-   "map": "23P",
-   "page": 168,
-   "label": "Playa La Piña",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Pavones (753 m)",
-   "covered_by_beach": "pavones"
-  },
-  {
-   "map": "23P",
-   "page": 168,
-   "label": "Playa Rancho del Mar",
-   "reason": "no OpenStreetMap beach of this name near the atlas symbol",
-   "nearest_osm_beach": "Playa Pavones (1015 m)",
-   "covered_by_beach": "pavones"
+   "name": "Drake's Bay",
+   "name_source": {
+    "basis": "partial",
+    "evidence": "English rendering of OSM Bahía Drake (n3611901926); OSM also uses Drake Bay in business names, not the possessive form."
+   },
+   "reason": "Area only. Open sources name several surf places around the bay (the Agujitas, Drake, Claro and Llorona river mouths, Playa Rincon) but none as the break called Drake Bay, so the bay (OSM Bahía Drake, n3611901926) is listed as an area and not drawn as one spot. Punta Río Claro is listed separately.",
+   "osm_candidates": [
+    "n3611901926 (Bahía Drake bay label)",
+    "w162376495 (Rio Agujitas mouth)"
+   ],
+   "precision": "area"
   }
  ]
 }

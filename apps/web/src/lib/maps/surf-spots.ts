@@ -1,16 +1,29 @@
-// Surf beaches from the reference catalogue (src/data/surf-spots, ODbL, see its README): places to surf
-// with no BeachHero clips. The home map shows them as neutral markers under the clip beaches' labels, and
+// Surf spots from the reference catalogue (src/data/surf-spots, ODbL, see its README): places to surf
+// with no BeachHero clips, under the labels on the list BeachHero was given, placed with OpenStreetMap. The home map shows them as neutral markers under the clip beaches' labels, and
 // the List view names them all. They are bundled with the page, so showing them sends nothing anywhere.
 import catalogue from "../../data/surf-spots/cr-pacific.json" with { type: "json" };
 
-export type SurfSpot = { id: string; name: string; area: string; province: string; position: { lat: number; lng: number } };
+// geonames: the spot was placed from a GeoNames point (CC BY 4.0), which the spot's preview credits.
+// precision: how close the marker is to the break, which the preview says: at the named point, river mouth or
+// structure (feature), somewhere on the named beach (beach), or near the named place, break not confirmed (approximate).
+// country: set only for the one listed spot across the border (Punta Burica, in Panama), whose area and province are
+// Panamanian; the page then names the country. Every other spot is in Costa Rica.
+export type SpotPrecision = "feature" | "beach" | "approximate";
+export type SurfSpot = { id: string; name: string; area: string; province: string; position: { lat: number; lng: number };
+  precision: SpotPrecision; geonames?: string; country?: "PA" };
 
 // Where the page offers the catalogue file itself (ODbL 1.0 section 4.6), and its exact text: the bundled
 // file is written with one-space indents and no final newline, so this gives back the same bytes.
 export const SURF_SPOT_CATALOGUE_URL = "/data/surf-spots/cr-pacific.json";
 export const surfSpotCatalogueText = () => JSON.stringify(catalogue, null, 1);
 
-export const SURF_SPOTS: SurfSpot[] = catalogue.spots.map(({ id, name, area, province, lat, lng }) => ({ id, name, area, province, position: { lat, lng } }));
+export const SURF_SPOTS: SurfSpot[] = catalogue.spots.map((spot) => {
+  const { id, name, area, province, lat, lng, precision, geonames } = spot;
+  const country = "country" in spot ? spot.country : undefined;
+  if (country !== undefined && country !== "PA") throw new Error(`surf spot ${id}: unexpected country ${country}`);
+  return { id, name, area, province, position: { lat, lng }, precision: precision as SpotPrecision,
+    ...(geonames && { geonames: geonames.url }), ...(country && { country }) };
+});
 
 // From this zoom on (the coast, where clip beaches get their own labels) the spots appear.
 export const SPOT_ZOOM = 6;
