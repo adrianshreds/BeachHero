@@ -33,6 +33,45 @@ async function assertInViewport(element: Locator, what: string) {
     `${what} is on screen (${JSON.stringify(box)} in ${JSON.stringify(size)})`);
 }
 
+// Waits until the page has stopped scrolling (smooth scrolling included).
+const settle = (page: Page) => page.evaluate(() => new Promise<void>((done) => {
+  let last = -1;
+  let still = 0;
+  let frames = 0;
+  const tick = () => {
+    still = scrollY === last ? still + 1 : 0;
+    last = scrollY;
+    if (still >= 8 || ++frames > 400) done(); else requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}));
+
+type Box = { top: number; bottom: number; left: number; right: number };
+// Measured independently of the component: the room between the real sticky header (wide screens) and the real
+// phone bar; the chosen beach's actual map button (its own, or its group's) and the preview heading row; what
+// has focus, and the focused button's outline.
+async function handoff(page: Page, id: string) {
+  return page.evaluate((id) => {
+    const pinned = (node: HTMLElement | null): node is HTMLElement => Boolean(node && node.getClientRects().length
+      && ["sticky", "fixed"].includes(getComputedStyle(node).position));
+    const header = document.querySelector<HTMLElement>(".site-top");
+    const bar = document.querySelector<HTMLElement>(".site-nav-phone");
+    const band = { top: pinned(header) ? Math.max(0, header.getBoundingClientRect().bottom) : 0,
+      bottom: pinned(bar) ? Math.min(innerHeight, bar.getBoundingClientRect().top) : innerHeight };
+    const frame = document.querySelector<HTMLElement>("[data-surf-map]")!;
+    const pin = [...frame.querySelectorAll<HTMLElement>("button[data-beach], button[data-cluster]")]
+      .find((button) => button.dataset.beach === id || button.dataset.cluster?.split(" ").includes(id))!;
+    const heading = document.getElementById("landing-preview-title")!;
+    const box = (node: Element) => { const { top, bottom, left, right } = node.getBoundingClientRect(); return { top, bottom, left, right }; };
+    const style = getComputedStyle(pin);
+    return { band, width: innerWidth, pin: box(pin), heading: box(heading.parentElement!), pinPressed: pin.getAttribute("aria-pressed"),
+      focused: document.activeElement === heading ? "heading" : document.activeElement === pin ? "pin" : String(document.activeElement?.outerHTML.slice(0, 90)),
+      pinOutline: `${style.outlineStyle} ${style.outlineWidth}` };
+  }, id);
+}
+const within = (box: Box, band: { top: number; bottom: number }, width: number) =>
+  box.top >= band.top - 0.5 && box.bottom <= band.bottom + 0.5 && box.left >= -0.5 && box.right <= width + 0.5;
+
 // The chosen beach's marker is on the map, selected, at the map's middle and on screen; the camera went to its
 // exact position at least at `zoom`; the preview heading has visible focus; nothing was played.
 async function assertShownOnMap(page: Page, locale: Locale, id: string, name: string, position: { lat: number; lng: number }, zoom: number, clips: string[]) {
@@ -62,6 +101,11 @@ async function assertShownOnMap(page: Page, locale: Locale, id: string, name: st
   assert.ok(at.screenY > 0 && at.screenY < at.innerHeight, `${id}: marker on screen (${JSON.stringify(at)})`);
   await pin.waitFor({ state: "visible" });
   const heading = preview(page).getByRole("heading", { name, exact: true });
+  // The marker's real button and the focused heading are both between the header and the phone bar.
+  await settle(page);
+  const shown = await handoff(page, id);
+  assert.ok(shown.focused === "heading" && within(shown.pin, shown.band, shown.width) && within(shown.heading, shown.band, shown.width),
+    `${id}: marker button and heading in the safe area (${JSON.stringify(shown)})`);
   await assertVisibleFocus(heading);
   assert.equal(await preview(page).getByRole("link", { name: tr("landingFindBeachFootage"), exact: true }).getAttribute("href"), `/gallery?edit=1&beach=${id}`);
   assert.equal(await preview(page).locator("video").count(), 0, `${id}: no automatic playback`);
@@ -195,6 +239,123 @@ test("beach search: a row shows its beach zoomed in on the map, by mouse, touch 
         await assertInViewport(mapFrame(page), "the whole map");
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width);
+    } finally { await context.close(); }
+  }
+});
+
+// HOLD on fce1278 (review and QA): on short screens the selected pin ended up below the viewport. Each case:
+// the chosen beach's real map button ends inside the safe area. Where it fits with the preview heading, the
+// heading keeps focus there too; where it cannot (short, stacked screens), the button itself is focused with a
+// visible ring, and pressing it (the same input) brings the focused preview heading into the safe area.
+const SHORT_SCREENS = [
+  { size: { width: 844, height: 390 }, locale: "en", input: "click", fits: true },
+  { size: { width: 844, height: 390 }, locale: "es-CR", input: "keyboard", fits: true, motion: "no-preference" },
+  { size: { width: 1280, height: 500 }, locale: "en", input: "keyboard", fits: true, motion: "no-preference" },
+  { size: { width: 1280, height: 500 }, locale: "es-CR", input: "click", fits: true },
+  { size: { width: 667, height: 375 }, locale: "es-CR", input: "tap", fits: false },
+  { size: { width: 667, height: 375 }, locale: "en", input: "keyboard", fits: false, motion: "no-preference" },
+  { size: { width: 568, height: 320 }, locale: "en", input: "tap", fits: false },
+  { size: { width: 568, height: 320 }, locale: "es-CR", input: "keyboard", fits: false },
+  { size: PHONE, locale: "en", input: "tap", large: true },
+  { size: PHONE, locale: "es-CR", input: "keyboard", large: true, motion: "no-preference" },
+] as const;
+
+async function press(target: Locator, input: "click" | "tap" | "keyboard") {
+  if (input === "click") await target.click();
+  else if (input === "tap") await target.tap();
+  else { await target.focus(); await target.press("Enter"); }
+}
+
+test("beach search: on short screens a chosen row's pin is in view, with its preview or as the focused route to it", { timeout: 240_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  for (const screen of SHORT_SCREENS) {
+    const { size, locale, input } = screen;
+    const what = `${size.width}x${size.height}${"large" in screen ? " 200% text" : ""} ${locale} ${input}${"motion" in screen ? " normal motion" : ""}`;
+    const tr = translations(locale);
+    const { page, context, app, clips } = await openDiscovery(browser, size, locale, false, "motion" in screen ? screen.motion : "reduce");
+    try {
+      await page.goto(app);
+      if ("large" in screen) await page.addStyleTag({ content: "html { font-size: 200% }" });
+      await mapFrame(page).locator("button[data-cluster], button[data-beach]").first().waitFor();
+      await viewButton(page, locale, "landingBeachList").click();
+      for (const [query, id, name, position, zoom] of [["pavones", "pavones", "Pavones", PAVONES, 9], ["hermosa osa", OSA.id, OSA.name, OSA.position, 13]] as const) {
+        await searchBox(page, locale).fill(query);
+        await press(listBeach(page, id), input);
+        await page.waitForFunction(({ lat, lng }) => {
+          const last = (window as unknown as { __maps: { cameras: { center: { lat: number; lng: number } }[] } }).__maps.cameras.at(-1);
+          return last && Math.abs(last.center.lat - lat) < 1e-6 && Math.abs(last.center.lng - lng) < 1e-6;
+        }, position);
+        assert.ok((await mapsState(page)).cameras.at(-1)!.zoom >= zoom, `${what} ${id}: zoom`);
+        await page.waitForFunction(() => document.activeElement?.closest("[data-surf-map]") || document.activeElement?.id === "landing-preview-title");
+        await settle(page);
+        const shown = await handoff(page, id);
+        const why = `${what} ${id}: ${JSON.stringify(shown)}`;
+        const round = ({ top, bottom }: { top: number; bottom: number }) => `${Math.round(top)}–${Math.round(bottom)}`;
+        t.diagnostic(`${what} ${id}: focus ${shown.focused}; safe y ${round(shown.band)}, pin button y ${round(shown.pin)}, heading y ${round(shown.heading)}`);
+        assert.equal(shown.pinPressed, "true", why);
+        assert.ok(within(shown.pin, shown.band, shown.width), `the selected map button is in the safe area: ${why}`);
+        if ("fits" in screen) assert.equal(shown.focused, screen.fits ? "heading" : "pin", why);
+        if (shown.focused === "heading") {
+          assert.ok(within(shown.heading, shown.band, shown.width), `the focused heading is in the safe area too: ${why}`);
+        } else {
+          assert.equal(shown.focused, "pin", why);
+          assert.equal(shown.pinOutline, "solid 3px", `a visible focus ring: ${why}`);
+          // Only when the two really cannot share the room: at closest the page keeps 4 px clear of the header and
+          // the bar and room for the button's 3 px focus ring.
+          const span = Math.max(shown.pin.bottom, shown.heading.bottom) - Math.min(shown.pin.top, shown.heading.top);
+          assert.ok(span > shown.band.bottom - shown.band.top - 24, `pin and heading cannot fit together: ${why}`);
+          await press(mapFrame(page).locator(`button[data-beach="${id}"]`), input);
+          await assertVisibleFocus(preview(page).getByRole("heading", { name, exact: true }));
+          await settle(page);
+          const opened = await handoff(page, id);
+          assert.ok(opened.focused === "heading" && within(opened.heading, opened.band, opened.width), `the pin opens its preview heading: ${JSON.stringify(opened)}`);
+          // The pin was only the way back: closing still returns to the row that chose the beach.
+          await press(preview(page).getByRole("button", { name: tr("landingDismissPreview"), exact: true }), input);
+          await assertVisibleFocus(listBeach(page, id));
+          await press(listBeach(page, id), input);
+          await settle(page);
+          assert.equal((await handoff(page, id)).focused, "pin", `${why}: chosen again`);
+        }
+        assert.equal(await preview(page).getByRole("link", { name: tr("landingFindBeachFootage"), exact: true }).getAttribute("href"), `/gallery?edit=1&beach=${id}`);
+        assert.equal(await preview(page).locator("video").count(), 0);
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), size.width, what);
+      assert.deepEqual(clips, [], what);
+    } finally { await context.close(); }
+  }
+});
+
+test("beach search: a fast switch back to the List stops the pending scroll, and a failed map hands focus to the preview", { timeout: 90_000 }, async (t) => {
+  const browser = await launchTestBrowser(t);
+  for (const [size, locale, motion] of [[{ width: 844, height: 390 }, "en", "no-preference"], [{ width: 667, height: 375 }, "es-CR", "reduce"]] as const) {
+    const { page, context, app, clips } = await openDiscovery(browser, size, locale, false, motion);
+    try {
+      await page.goto(app);
+      await mapFrame(page).locator("button[data-cluster], button[data-beach]").first().waitFor();
+      await viewButton(page, locale, "landingBeachList").click();
+      await searchBox(page, locale).fill("hermosa osa");
+      // Chosen, then straight back to the List before the camera's scroll: nothing scrolls the page afterwards.
+      await listBeach(page, OSA.id).click();
+      await viewButton(page, locale, "landingBeachList").click();
+      await settle(page);
+      const before = await page.evaluate(() => scrollY);
+      await page.waitForTimeout(1_800);
+      assert.equal(await page.evaluate(() => scrollY), before, `${locale}: no late scroll`);
+      assert.equal(await mapFrame(page).isVisible(), false);
+      assert.equal(await preview(page).getByRole("heading", { name: OSA.name, exact: true }).isVisible(), true, "the preview stays");
+
+      // The map fails while the chosen pin has focus (or the heading does): the preview heading ends with focus.
+      await listBeach(page, OSA.id).click();
+      await page.waitForFunction(() => document.activeElement?.closest("[data-surf-map]") || document.activeElement?.id === "landing-preview-title");
+      await settle(page);
+      const focus = (await handoff(page, OSA.id)).focused;
+      assert.equal(focus, size.width < 700 ? "pin" : "heading", locale);
+      await page.evaluate(() => (window as unknown as { gm_authFailure(): void }).gm_authFailure());
+      await mapFrame(page).waitFor({ state: "detached" });
+      await assertVisibleFocus(preview(page).getByRole("heading", { name: OSA.name, exact: true }));
+      await searchBox(page, locale).fill("pav");
+      assert.deepEqual(await rowIds(page), ["pavones"]);
+      assert.deepEqual(clips, []);
     } finally { await context.close(); }
   }
 });
