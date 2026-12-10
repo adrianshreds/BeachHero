@@ -1,14 +1,15 @@
 import { pageTitle } from "@/lib/i18n/page-title";
 import { getLocale } from "@/lib/i18n/server";
-import { mediaStatuses, messageForCode, reportReasons, translations, type MessageKey } from "@/lib/i18n/messages";
+import { mediaStatuses, messageForCode, messageParts, reportReasons, translations, type MessageKey } from "@/lib/i18n/messages";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { dismissReportAction, retryRevokeLinksAction } from "@/app/actions/moderation";
+import { dismissReportAction, retryRevokeLinksAction, unhideMediaAction } from "@/app/actions/moderation";
+import { displayHiddenReason } from "@/lib/media/moderation-reasons";
 import { HideForm } from "@/components/hide-form";
 import { getViewer } from "@/lib/auth";
 import { intlLocale } from "@/lib/i18n/locale";
 
-type Props = { searchParams: Promise<{ mod?: string | string[]; before?: string | string[] }> };
+type Props = { searchParams: Promise<{ mod?: string | string[]; before?: string | string[]; hiddenBefore?: string | string[] }> };
 
 type ReportRow = {
   id: string;
@@ -21,11 +22,13 @@ type ReportRow = {
 
 type HiddenRow = { id: string; kind: string; caption: string | null; hidden_at: string };
 
+type RecentHiddenRow = HiddenRow & { hidden_reason: string; expired: boolean; deleting: boolean; relocation_pending: boolean };
+
 type ActionRow = { id: number; media_id: string | null; action: string; reason: string | null; created_at: string };
 
 const PAGE_SIZE = 50;
 const MOD_ACTIONS: Record<string, MessageKey> = {
-  hide_media: "actionHideMedia", dismiss_report: "actionDismissReport",
+  hide_media: "actionHideMedia", dismiss_report: "actionDismissReport", unhide_media: "actionUnhideMedia",
 };
 const HIDE_CURSOR = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))\|([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
@@ -40,7 +43,22 @@ const MESSAGES: Record<string, { key: MessageKey; error?: boolean }> = {
   reason: { key: "modReason", error: true },
   forbidden: { key: "modForbidden", error: true },
   failed: { key: "modFailed", error: true },
+  unhidden: { key: "modUnhidden" },
+  already_visible: { key: "modAlreadyVisible" },
+  unhide_expired: { key: "modUnhideExpired", error: true },
+  unhide_deleting: { key: "modUnhideDeleting", error: true },
+  unhide_pending: { key: "modUnhidePending", error: true },
+  unhide_unavailable: { key: "modUnhideUnavailable", error: true },
+  unhide_forbidden: { key: "modForbidden", error: true },
+  unhide_failed: { key: "modFailed", error: true },
 };
+
+// Keep Postgres's fractional seconds intact for the next comparison.
+function hideCursor(value: string | string[] | undefined) {
+  const raw = typeof value === "string" ? value : "";
+  const match = raw.match(HIDE_CURSOR);
+  return match && Number.isFinite(Date.parse(match[1])) ? { raw, at: match[1], id: match[2] } : null;
+}
 
 export default async function ModerationPage({ searchParams }: Props) {
   const locale = await getLocale();
@@ -60,10 +78,14 @@ export default async function ModerationPage({ searchParams }: Props) {
   }
 
   const before = typeof query.before === "string" ? query.before : "";
-  // Keep Postgres's fractional seconds intact for the next comparison.
-  const cursor = before.match(HIDE_CURSOR);
-  const validCursor = cursor && Number.isFinite(Date.parse(cursor[1])) ? cursor : null;
-  const [{ data: reports, error: reportsError }, { data: actions, error: actionsError }, { data: pendingHides, error: pendingError }] = await Promise.all([
+  const pendingCursor = hideCursor(query.before);
+  const hiddenCursor = hideCursor(query.hiddenBefore);
+  const [
+    { data: reports, error: reportsError },
+    { data: actions, error: actionsError },
+    { data: pendingHides, error: pendingError },
+    { data: recentHides, error: recentError },
+  ] = await Promise.all([
     db.query(
       `select r.id, r.media_id, r.reason, r.details, r.created_at,
               case when m.id is null then null
@@ -75,8 +97,16 @@ export default async function ModerationPage({ searchParams }: Props) {
         order by created_at desc limit 20`),
     db
       .rpc("pending_hidden_media", {
-        p_before_hidden_at: validCursor?.[1] ?? null,
-        p_before_id: validCursor?.[2] ?? null,
+        p_before_hidden_at: pendingCursor?.at ?? null,
+        p_before_id: pendingCursor?.id ?? null,
+        p_limit: PAGE_SIZE + 1,
+      })
+      .order("hidden_at", { ascending: false })
+      .order("id", { ascending: false }),
+    db
+      .rpc("recent_hidden_media", {
+        p_before_hidden_at: hiddenCursor?.at ?? null,
+        p_before_id: hiddenCursor?.id ?? null,
         p_limit: PAGE_SIZE + 1,
       })
       .order("hidden_at", { ascending: false })
@@ -88,6 +118,13 @@ export default async function ModerationPage({ searchParams }: Props) {
   const older = pending.length > PAGE_SIZE && last
     ? `/mod?before=${encodeURIComponent(`${last.hidden_at}|${last.id}`)}#unfinished-hides`
     : null;
+  const recentAll = (recentHides ?? []) as RecentHiddenRow[];
+  const recent = recentAll.slice(0, PAGE_SIZE);
+  const lastHidden = recent.at(-1);
+  const olderHidden = recentAll.length > PAGE_SIZE && lastHidden
+    ? `/mod?hiddenBefore=${encodeURIComponent(`${lastHidden.hidden_at}|${lastHidden.id}`)}#recent-hidden`
+    : null;
+  const dateTime = (value: string) => new Date(value).toLocaleString(intlLocale(locale));
   const open = (reports ?? []) as unknown as ReportRow[];
   const log = (actions ?? []) as ActionRow[];
   const msg = messageForCode(MESSAGES, query.mod);
@@ -138,7 +175,7 @@ export default async function ModerationPage({ searchParams }: Props) {
         {pendingError ? (
           <p className="error" role="alert">{t("unfinishedHidesFailed")}</p>
         ) : unrevoked.length === 0 ? (
-          <p className="muted">{validCursor ? t("olderHidesEmpty") : t("unfinishedHidesEmpty")}</p>
+          <p className="muted">{pendingCursor ? t("olderHidesEmpty") : t("unfinishedHidesEmpty")}</p>
         ) : (
           <>
             <p className="muted">{t("unfinishedHidesHelp")}</p>
@@ -148,7 +185,7 @@ export default async function ModerationPage({ searchParams }: Props) {
                   <Link href={`/media/${m.id}`}>{m.caption ?? (m.kind === "clip" ? t("clip") : t("photo"))}</Link>
                   <form action={retryRevokeLinksAction}>
                     <input type="hidden" name="media_id" value={m.id} />
-                    {validCursor ? <input type="hidden" name="before" value={before} /> : null}
+                    {pendingCursor ? <input type="hidden" name="before" value={before} /> : null}
                     <button type="submit">{t("finishFileMove")}</button>
                   </form>
                 </li>
@@ -156,10 +193,60 @@ export default async function ModerationPage({ searchParams }: Props) {
             </ul>
           </>
         )}
-        {validCursor || older ? (
+        {pendingCursor || older ? (
           <nav aria-label={t("unfinishedHidesPages")} className="action-row">
-            {validCursor ? <Link href="/mod#unfinished-hides">{t("newestHides")}</Link> : null}
+            {pendingCursor ? <Link href="/mod#unfinished-hides">{t("newestHides")}</Link> : null}
             {older ? <Link href={older}>{t("olderHides")}</Link> : null}
+          </nav>
+        ) : null}
+      </section>
+
+      <section className="workspace-section" aria-labelledby="recent-hidden">
+        <h2 id="recent-hidden">{t("recentHidden")}</h2>
+        {recentError ? (
+          <p className="error" role="alert">{t("recentHiddenFailed")}</p>
+        ) : recent.length === 0 ? (
+          <p className="muted">{hiddenCursor ? t("olderHiddenEmpty") : t("recentHiddenEmpty")}</p>
+        ) : (
+          <ul className="record-list">
+            {recent.map((m) => {
+              const kind = m.kind === "clip" ? t("clip") : t("photo");
+              const when = dateTime(m.hidden_at);
+              return (
+                <li key={m.id} className="panel">
+                  <p>
+                    <Link href={`/media/${m.id}`}>{m.caption ?? kind}</Link>{" "}
+                    <span className="badge">{kind}</span>
+                  </p>
+                  <p className="muted">
+                    {messageParts(t("hiddenOn"), { date: <time key="date" dateTime={m.hidden_at}>{when}</time> })}
+                  </p>
+                  <p>
+                    <strong>{t("reason")}:</strong> {displayHiddenReason(t, m.hidden_reason)}
+                  </p>
+                  {m.deleting ? (
+                    <p>{t("modUnhideDeleting")}</p>
+                  ) : m.expired ? (
+                    <p>{t("modUnhideExpired")}</p>
+                  ) : (
+                    <form action={unhideMediaAction}>
+                      <input type="hidden" name="media_id" value={m.id} />
+                      <input type="hidden" name="back" value="mod" />
+                      {hiddenCursor ? <input type="hidden" name="hiddenBefore" value={hiddenCursor.raw} /> : null}
+                      <button type="submit" aria-label={t("unhideItem", { item: `${m.caption ?? kind}, ${when}` })}>
+                        {t("unhide")}
+                      </button>
+                    </form>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {hiddenCursor || olderHidden ? (
+          <nav aria-label={t("recentHiddenPages")} className="action-row">
+            {hiddenCursor ? <Link href="/mod#recent-hidden">{t("newestHidden")}</Link> : null}
+            {olderHidden ? <Link href={olderHidden}>{t("olderHidden")}</Link> : null}
           </nav>
         ) : null}
       </section>
@@ -192,7 +279,7 @@ export default async function ModerationPage({ searchParams }: Props) {
                       </>
                     ) : null}
                   </td>
-                  <td>{a.reason ?? ""}</td>
+                  <td>{a.reason ? displayHiddenReason(t, a.reason) : ""}</td>
                 </tr>
               ))}
             </tbody>

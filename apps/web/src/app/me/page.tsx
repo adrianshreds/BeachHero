@@ -8,6 +8,7 @@ import { getViewer } from "@/lib/auth";
 import { formatDate } from "@/lib/beaches";
 import { mediaUrlError } from "@/lib/media/errors";
 import { expiresSoon, expiryDay, formatExpiryDate } from "@/lib/media/expiry";
+import { hiddenNotice } from "@/lib/media/moderation-reasons";
 import { DRAFT_RETENTION_DAYS, PUBLISHED_RETENTION_DAYS } from "@/lib/media/rules";
 
 type Props = { searchParams: Promise<{ error?: string; deleted?: string }> };
@@ -24,6 +25,8 @@ type Row = {
   /** Set once published; `expired` is the database's answer to "has it passed". */
   expires_at: string | null;
   expired: boolean;
+  /** Only for the owner's own hidden captures. */
+  hidden_reason: string | null;
 };
 
 export default async function MyUploadsPage({ searchParams }: Props) {
@@ -91,6 +94,12 @@ export default async function MyUploadsPage({ searchParams }: Props) {
                       return expiresSoon(r.expires_at) ? <strong>{text}</strong> : text;
                     })()}
                   </p>
+                ) : null}
+                {r.status === "hidden" ? (
+                  <div>
+                    <p>{hiddenNotice(t, r.hidden_reason)}</p>
+                    {!r.deleting_at && !r.expired ? <p>{t("hiddenReviewPromise")}</p> : null}
+                  </div>
                 ) : null}
               </div>
               <div className="action-row">

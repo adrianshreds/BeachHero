@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, linkSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,7 @@ import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { definitelyNotCommitted, putAndRegister } from "../src/lib/db/objects.ts";
 import type { Db, DbError } from "../src/lib/db/types.ts";
 import {
-  assertPrivateRoot, createObjectStore, ObjectExists, ObjectSizeMismatch, ObjectTooLarge, type ObjectStore,
+  assertPrivateRoot, createObjectStore, liveObjectPath, ObjectExists, ObjectSizeMismatch, ObjectTooLarge, type ObjectStore,
 } from "../src/lib/storage/object-store.ts";
 
 function fixture() {
@@ -384,4 +384,72 @@ test("HERO-18: only a PostgreSQL answer counts as a definite rollback", () => {
   for (const code of [undefined, "", "ABORT", "EPIPE", "EPERM", "ECONNRESET", "ETIMEDOUT", "08000", "08006", "08P01", "57P01", "57014", "58030", "XX000", "40003", "PGRST116"]) {
     assert.equal(definitelyNotCommitted({ code, message: "" }), false, String(code));
   }
+});
+
+test("HERO-33: unquarantine puts the very same bytes back live, repeats safely and never overwrites", async () => {
+  const { root, store, done } = fixture();
+  try {
+    const id = randomUUID();
+    const { etag } = await store.put("rendition", id, bodyOf(DATA), { maxBytes: 5000 });
+    const livePath = join(root, "renditions", id.slice(0, 2), id);
+    assert.equal(liveObjectPath(root, "rendition", id), livePath);
+    const inode = statSync(livePath).ino;
+    await store.quarantine("rendition", id);
+    assert.equal(await store.stat("rendition", id), null);
+    assert.equal(await store.unquarantine("rendition", id), "moved");
+    assert.equal(statSync(livePath).ino, inode, "the same file, not a copy");
+    assert.equal(statSync(livePath).mode & 0o777, 0o600);
+    assert.ok(!existsSync(join(root, "quarantine", "rendition", id)));
+    assert.deepEqual(await store.readAll("rendition", id, { size: DATA.length, etag }, new AbortController().signal), DATA);
+    assert.equal(await store.unquarantine("rendition", id), "moved", "a repeat is still a success");
+    assert.equal(await store.unquarantine("rendition", randomUUID()), "absent");
+    // hide, unhide, hide, unhide.
+    assert.equal(await store.quarantine("rendition", id), "moved");
+    assert.equal(await store.unquarantine("rendition", id), "moved");
+    assert.equal(statSync(livePath).ino, inode);
+
+    // A move interrupted between link and unlink: both names are the same file; the repeat finishes it.
+    await store.quarantine("rendition", id);
+    linkSync(join(root, "quarantine", "rendition", id), livePath);
+    assert.equal(await store.unquarantine("rendition", id), "moved");
+    assert.ok(!existsSync(join(root, "quarantine", "rendition", id)));
+
+    // A different live file under the same id is never replaced, and the quarantined copy is kept.
+    await store.quarantine("rendition", id);
+    writeFileSync(livePath, "other", { mode: 0o600 });
+    await assert.rejects(store.unquarantine("rendition", id));
+    assert.equal(readFileSync(livePath, "utf8"), "other");
+    assert.ok(existsSync(join(root, "quarantine", "rendition", id)));
+    rmSync(livePath);
+
+    // Never a symlink, from either side.
+    const secret = join(root, "secret.txt");
+    writeFileSync(secret, "secret", { mode: 0o600 });
+    const sneaky = randomUUID();
+    symlinkSync(secret, join(root, "quarantine", "rendition", sneaky));
+    await assert.rejects(store.unquarantine("rendition", sneaky));
+    assert.equal(await store.stat("rendition", sneaky), null);
+    symlinkSync(secret, livePath);
+    await assert.rejects(store.unquarantine("rendition", id));
+    assert.equal(readFileSync(secret, "utf8"), "secret");
+
+    // Invalid ids and kinds never reach the disk.
+    for (const bad of ["../x", "", "not-a-uuid", `${id}/..`]) await assert.rejects(store.unquarantine("rendition", bad));
+    await assert.rejects(store.unquarantine("other" as "rendition", id));
+    assert.throws(() => liveObjectPath(root, "rendition", "../x"));
+    assert.throws(() => liveObjectPath("relative", "rendition", id));
+  } finally { done(); }
+});
+
+test("HERO-33: unquarantine creates a missing live folder privately", async () => {
+  const { root, store, done } = fixture();
+  try {
+    const id = randomUUID();
+    await store.put("original", id, bodyOf(DATA), { maxBytes: 5000 });
+    await store.quarantine("original", id);
+    rmSync(join(root, "originals", id.slice(0, 2)), { recursive: true });
+    assert.equal(await store.unquarantine("original", id), "moved");
+    assert.equal(statSync(join(root, "originals", id.slice(0, 2))).mode & 0o077, 0);
+    assert.deepEqual(await store.stat("original", id), { size: DATA.length });
+  } finally { done(); }
 });

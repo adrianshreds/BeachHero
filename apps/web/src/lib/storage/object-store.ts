@@ -54,6 +54,10 @@ export interface ObjectStore {
   /** Idempotent move out of the live tree. New opens fail at once; a transfer that already holds the
    *  file open may finish (the caller's transfer deadline bounds it). */
   quarantine(kind: ObjectKind, id: string): Promise<"moved" | "absent">;
+  /** Idempotent move back into the live tree (an unhide). Never replaces a live file: link() refuses an
+   *  existing name, and a quarantined copy is only dropped when the live file is that same file.
+   *  "absent" when the file is in neither place. */
+  unquarantine(kind: ObjectKind, id: string): Promise<"moved" | "absent">;
   /** Removes stale temp files and files older than `olderThanMs` that `isKnown` does not accept. */
   sweep(isKnown: (kind: ObjectKind, id: string) => Promise<boolean>, olderThanMs: number,
     options?: { dryRun?: boolean }): Promise<number>;
@@ -251,6 +255,36 @@ export function createObjectStore(root: string): ObjectStore {
       }
     },
 
+    async unquarantine(kind, id) {
+      check(kind, id);
+      const target = live(kind, id);
+      const source = quarantined(kind, id);
+      await dir(join(/*turbopackIgnore: true*/ target, ".."));
+      // Only a regular file ever goes live: never a symlink or anything else found in quarantine.
+      const found = await lstat(source).catch((error: unknown) => { if (missing(error)) return null; throw error; });
+      if (found && !found.isFile()) throw new Error("quarantined object is not a regular file");
+      try {
+        // link() never replaces an existing name, so a live file is never overwritten.
+        await link(source, target);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") {
+          // A repeat of an earlier, finished move is still a success.
+          return await fileSize(target) !== null ? "moved" : "absent";
+        }
+        if (code !== "EEXIST") throw error;
+        // Something is already live under this id. Drop the quarantined name only when it is the very
+        // same file (a move interrupted between link and unlink); otherwise leave both for a person.
+        const [a, b] = await Promise.all([lstat(source).catch(() => null), lstat(target).catch(() => null)]);
+        if (!b?.isFile()) throw error;
+        if (a && (a.ino !== b.ino || a.dev !== b.dev)) throw error;
+      }
+      await unlink(source).catch((error: unknown) => { if (!missing(error)) throw error; });
+      const folder = await open(join(/*turbopackIgnore: true*/ target, ".."), constants.O_RDONLY | constants.O_DIRECTORY);
+      try { await folder.sync(); } finally { await folder.close(); }
+      return "moved";
+    },
+
     async sweep(isKnown, olderThanMs, options) {
       const dryRun = options?.dryRun === true;
       const cutoff = Date.now() - olderThanMs;
@@ -286,6 +320,14 @@ export function createObjectStore(root: string): ObjectStore {
       return removed;
     },
   };
+}
+
+/** Where a live object's file sits under `root`, for an operator tool that hands the path to a local
+ *  reviewer. Only an app-generated kind and UUID are ever joined into it. */
+export function liveObjectPath(root: string, kind: ObjectKind, id: string) {
+  if (!root.startsWith("/") || root.includes("\0")) throw new TypeError("The media root must be an absolute path");
+  check(kind, id);
+  return join(/*turbopackIgnore: true*/ root, DIRECTORY[kind], id.slice(0, 2).toLowerCase(), id.toLowerCase());
 }
 
 /** Throws unless the media root is a directory only the service account can enter. */

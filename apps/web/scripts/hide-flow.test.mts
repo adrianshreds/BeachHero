@@ -19,6 +19,7 @@ function fakeClient(script: { hide?: Step; pending?: Step; moveFails?: boolean; 
         return Promise.resolve(script.hide);
       }
       if (fn === "hidden_media_files") return Promise.resolve(script.pending ?? { data: [], error: null });
+      if (fn === "unhide_media_check") return Promise.resolve({ data: "unavailable", error: null });
       if (fn === "finish_hidden_media_relocation") {
         if (!script.finish) throw new Error("unexpected finish call");
         return Promise.resolve(script.finish);
@@ -29,6 +30,10 @@ function fakeClient(script: { hide?: Step; pending?: Step; moveFails?: boolean; 
       async quarantine(kind, id) {
         calls.push(`quarantine:${kind}:${id}`);
         if (script.moveFails) throw new Error("disk");
+        return "moved";
+      },
+      async unquarantine(kind, id) {
+        calls.push(`unquarantine:${kind}:${id}`);
         return "moved";
       },
     },
@@ -87,4 +92,45 @@ test("retry never calls hide_media, so it cannot hide published media", async ()
   const { client, calls } = fakeClient({ finish: { data: null, error: { code: "22023", message: "media is not hidden" } } });
   assert.deepEqual(await revokeHiddenMediaLinks(client, ID), { ok: false, stage: "revoke", code: "revoke_pending" });
   assert.ok(!calls.includes("hide_media"));
+});
+
+test("HERO-33: unhidden while the files moved: the files go back live and the hide reports failed", async () => {
+  const calls: string[] = [];
+  const client: HideClient = {
+    rpc(fn) {
+      calls.push(fn);
+      if (fn === "hidden_media_files") return Promise.resolve(PENDING);
+      if (fn === "finish_hidden_media_relocation") return Promise.resolve({ data: null, error: { code: "22023", message: "media is not hidden" } });
+      if (fn === "unhide_media_check") return Promise.resolve({ data: "already_visible", error: null });
+      throw new Error(`unexpected rpc ${fn}`);
+    },
+    store: {
+      async quarantine(kind) { calls.push(`quarantine:${kind}`); return "moved"; },
+      async unquarantine(kind) { calls.push(`unquarantine:${kind}`); return "moved"; },
+    },
+  };
+  assert.deepEqual(await revokeHiddenMediaLinks(client, ID), { ok: false, stage: "revoke", code: "failed" });
+  assert.deepEqual(calls, ["hidden_media_files", "quarantine:original", "quarantine:rendition", "finish_hidden_media_relocation",
+    "unhide_media_check", "unquarantine:original", "unquarantine:rendition"]);
+});
+
+test("HERO-33: a 22023 for any other reason moves nothing back and stays pending", async () => {
+  for (const state of [{ data: "deleting", error: null }, { data: null, error: { code: "42501" } }, { data: "ready", error: null }]) {
+    const calls: string[] = [];
+    const client: HideClient = {
+      rpc(fn) {
+        calls.push(fn);
+        if (fn === "hidden_media_files") return Promise.resolve(PENDING);
+        if (fn === "finish_hidden_media_relocation") return Promise.resolve({ data: null, error: { code: "22023" } });
+        if (fn === "unhide_media_check") return Promise.resolve(state);
+        throw new Error(`unexpected rpc ${fn}`);
+      },
+      store: {
+        async quarantine() { return "moved"; },
+        async unquarantine() { calls.push("unquarantine"); return "moved"; },
+      },
+    };
+    assert.deepEqual(await revokeHiddenMediaLinks(client, ID), { ok: false, stage: "revoke", code: "revoke_pending" });
+    assert.ok(!calls.includes("unquarantine"));
+  }
 });
