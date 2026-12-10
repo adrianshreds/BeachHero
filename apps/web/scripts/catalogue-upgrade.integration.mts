@@ -93,10 +93,11 @@ test("the catalogue migration upgrades a database with captures and check-ins wi
   mkdirSync(prefix);
   const migrations = readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name)).sort();
   const previous = migrations.filter((name) => name < MIGRATION);
-  // HERO-33's moderation migration came later and does not touch beaches; it is left out of the copied
-  // set and applied last, on top of the upgraded data, at the end of this test.
-  assert.deepEqual(migrations.filter((name) => name > MIGRATION), [HERMOSA_MIGRATION, "20261217000000_automated_moderation_hide_unhide.sql"],
-    "only the Hermosa check-in and HERO-33 moderation migrations follow");
+  // HERO-33's moderation migration and the HERO-34 capture activity migration came later and do not touch
+  // beaches; they are left out of the copied set and applied last, on top of the upgraded data, at the end of this test.
+  assert.deepEqual(migrations.filter((name) => name > MIGRATION), [HERMOSA_MIGRATION, "20261217000000_automated_moderation_hide_unhide.sql",
+    "20261218000000_profile_capture_activity.sql"],
+    "only the Hermosa check-in, HERO-33 moderation and HERO-34 capture activity migrations follow");
   for (const file of previous) copyFileSync(join(migrationsDirectory, file), join(prefix, file));
   stack = await startStack({ authSchema: false, migrations: prefix });
   const s = stack;
@@ -192,8 +193,8 @@ test("the catalogue migration upgrades a database with captures and check-ins wi
     assert.deepEqual(await schemaState(), state, file);
   }
   assert.deepEqual(await migrate(s.postgres.adminUrl, { directory: prefix }), []);
-  // Only HERO-33's later moderation migration is left in the full set; it applies on top of this data.
-  assert.deepEqual(await migrate(s.postgres.adminUrl), ["20261217000000"]);
+  // Only the later HERO-33 moderation and HERO-34 capture activity migrations are left in the full set; they apply on top of this data.
+  assert.deepEqual(await migrate(s.postgres.adminUrl), ["20261217000000", "20261218000000"]);
   assert.deepEqual(await migrate(s.postgres.adminUrl), [], "the full migration set is applied, with unchanged checksums");
   assert.equal((await rows("select count(*)::int as n from public.media where beach_id = $1 and status = 'published'", [BURICA]))[0].n, 1);
 });

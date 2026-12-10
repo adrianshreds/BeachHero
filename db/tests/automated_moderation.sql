@@ -87,6 +87,127 @@ begin
   end if;
 end $$;
 
+-- ---- beachhero_operator_moderator (20261218000000): NOLOGIN, no RLS bypass, EXECUTE on the seven operator_*
+-- functions and nothing else it can reach; no table, view or sequence privilege anywhere.
+do $$
+declare
+  v_operator constant text[] := array[
+    'beachhero_private.operator_finish_hidden_media_relocation(uuid)',
+    'beachhero_private.operator_finish_unhide_media(uuid,text)',
+    'beachhero_private.operator_hide_media(uuid,text,boolean)',
+    'beachhero_private.operator_hidden_media_files(uuid)',
+    'beachhero_private.operator_published_media(integer,timestamp with time zone,uuid)',
+    'beachhero_private.operator_unhide_media_check(uuid)',
+    'beachhero_private.operator_unhide_media_files(uuid)'];
+  v_found text[];
+  v_fn text;
+begin
+  if not exists (select 1 from pg_catalog.pg_roles where rolname = 'beachhero_operator_moderator'
+                   and not rolcanlogin and not rolbypassrls and not rolsuper and not rolcreaterole and not rolcreatedb
+                   and not rolreplication) then
+    raise exception 'FAIL: beachhero_operator_moderator is missing or can log in, bypass row security or administer';
+  end if;
+  if exists (select 1 from pg_catalog.pg_auth_members am join pg_catalog.pg_roles r on r.oid = am.member
+              where r.rolname = 'beachhero_operator_moderator') then
+    raise exception 'FAIL: beachhero_operator_moderator inherits another role';
+  end if;
+  -- Every function it can call (EXECUTE and schema USAGE), in every schema but the system and session-temporary
+  -- ones: exactly the seven.
+  select coalesce(array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text), '{}') into v_found
+    from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+   where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_%'
+     and has_function_privilege('beachhero_operator_moderator', p.oid, 'EXECUTE')
+     and has_schema_privilege('beachhero_operator_moderator', n.oid, 'USAGE');
+  if not (v_found @> v_operator and v_operator @> v_found and cardinality(v_found) = 7) then
+    raise exception 'FAIL: beachhero_operator_moderator can call %', v_found;
+  end if;
+  -- Its own grants (not PUBLIC's): exactly the seven functions, and USAGE on beachhero_private only.
+  select coalesce(array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text), '{}') into v_found
+    from pg_catalog.pg_proc p, aclexplode(p.proacl) a
+   where a.grantee = 'beachhero_operator_moderator'::regrole;
+  if not (v_found @> v_operator and v_operator @> v_found and cardinality(v_found) = 7) then
+    raise exception 'FAIL: functions granted to beachhero_operator_moderator: %', v_found;
+  end if;
+  if (select array_agg(n.nspname::text order by n.nspname) from pg_catalog.pg_namespace n
+       where has_schema_privilege('beachhero_operator_moderator', n.oid, 'USAGE,CREATE')
+         and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_%')
+     <> array['beachhero_private', 'public']
+     or has_schema_privilege('beachhero_operator_moderator', 'beachhero_private', 'CREATE')
+     or has_schema_privilege('beachhero_operator_moderator', 'public', 'CREATE')
+     or has_schema_privilege('beachhero_operator_moderator', 'storage', 'USAGE')
+     or has_database_privilege('beachhero_operator_moderator', current_database(), 'CREATE') then
+    raise exception 'FAIL: beachhero_operator_moderator schema or database privileges';
+  end if;
+  -- No table, view or sequence privilege in public, storage, beachhero_private (or anywhere else).
+  if exists (
+    select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+     where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_%'
+       and c.relkind in ('r', 'p', 'v', 'm', 'f')
+       and has_table_privilege('beachhero_operator_moderator', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+  ) or exists (
+    select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+     where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_%'
+       -- (the case keeps the planner from asking has_sequence_privilege about a non-sequence)
+       and case when c.relkind = 'S' then has_sequence_privilege('beachhero_operator_moderator', c.oid, 'USAGE,SELECT,UPDATE') else false end
+  ) then
+    raise exception 'FAIL: beachhero_operator_moderator holds a table or sequence privilege';
+  end if;
+  foreach v_fn in array array['public.media', 'public.moderation_actions', 'public.reports', 'public.profiles',
+                              'storage.objects', 'beachhero_private.media_renditions'] loop
+    if has_table_privilege('beachhero_operator_moderator', v_fn, 'SELECT,INSERT,UPDATE,DELETE') then
+      raise exception 'FAIL: beachhero_operator_moderator reaches %', v_fn;
+    end if;
+  end loop;
+  foreach v_fn in array array['beachhero_private.unhide_media_state(uuid)', 'beachhero_private.unhide_media_file_rows(uuid)',
+                              'beachhero_private.finish_unhide_media_as(uuid, text, uuid)',
+                              'public.hide_media(uuid, text)', 'public.finish_unhide_media(uuid, text)'] loop
+    if has_function_privilege('beachhero_operator_moderator', v_fn, 'EXECUTE') then
+      raise exception 'FAIL: beachhero_operator_moderator can execute %', v_fn;
+    end if;
+  end loop;
+end $$;
+
+-- Functional smoke check as the role (rolled back to the savepoint): list, hide, relocate, unhide; tables stay closed.
+savepoint operator_role;
+set local role beachhero_operator_moderator;
+do $$
+declare
+  r record;
+begin
+  if not exists (select 1 from beachhero_private.operator_published_media(1001) where media_id = '63300000-0000-4000-8001-000000000001') then
+    raise exception 'FAIL: as the role, operator_published_media misses a published item';
+  end if;
+  select * into r from beachhero_private.operator_hide_media('63300000-0000-4000-8001-000000000001', 'Synthetic role check');
+  if r.result <> 'hidden' then raise exception 'FAIL: as the role, operator_hide_media returned %', r.result; end if;
+  if (select count(*) from beachhero_private.operator_hidden_media_files('63300000-0000-4000-8001-000000000001')) < 2
+     or beachhero_private.operator_finish_hidden_media_relocation('63300000-0000-4000-8001-000000000001') <> 'revoked'
+     or beachhero_private.operator_unhide_media_check('63300000-0000-4000-8001-000000000001') <> 'ready'
+     or (select count(*) from beachhero_private.operator_unhide_media_files('63300000-0000-4000-8001-000000000001')) < 2 then
+    raise exception 'FAIL: as the role, the relocation and unhide check';
+  end if;
+  if beachhero_private.operator_finish_unhide_media('63300000-0000-4000-8001-000000000001', 'Synthetic role review') <> 'unhidden' then
+    raise exception 'FAIL: as the role, operator_finish_unhide_media';
+  end if;
+  begin
+    perform 1 from public.media limit 1;
+    raise exception 'FAIL: as the role, public.media was readable';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform beachhero_private.finish_unhide_media_as('63300000-0000-4000-8001-000000000001', 'Synthetic', null);
+    raise exception 'FAIL: as the role, finish_unhide_media_as was callable';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+rollback to savepoint operator_role;
+release savepoint operator_role;
+do $$
+begin
+  if exists (select 1 from public.moderation_actions where media_id = '63300000-0000-4000-8001-000000000001')
+     or not exists (select 1 from public.media where id = '63300000-0000-4000-8001-000000000001' and status = 'published') then
+    raise exception 'FAIL: the role smoke check was not rolled back';
+  end if;
+end $$;
+
 -- ---- Operator hide: no person named; reports closed; refusals.
 do $$
 declare

@@ -405,14 +405,14 @@ button.text-button {
 .clip-activity-weekday {
   grid-column: 1; align-self: center; color: var(--coastal-slate); font-size: .6875rem; line-height: 1;
 }
-button.clip-activity-day {
+.clip-activity-day {
   display: grid; place-items: center; width: 26px; height: 26px; min-height: 0; padding: 0;
   border: 0; border-radius: 50%; background: transparent;
 }
 button.clip-activity-day:hover:not(:disabled) { background: var(--coastal-surface); }
 button.clip-activity-day[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--coastal-ink); }
 button.clip-activity-day:focus-visible { outline: 3px solid var(--coastal-focus); outline-offset: 0; }
-/* One shared boundary on every dot (each date is an enabled button and the dot is its only mark): Coastal slate, 6.06:1 on the
+/* One shared boundary on every dot (the dot is each date's only mark, on a button or, in an empty window, a plain cell): Coastal slate, 6.06:1 on the
    #FBFCFA panel and 5.57:1 on the hover surface (WCAG 2.2 non-text contrast needs 3:1). The level is the fill inside it; the
    selected day keeps its 2px ink ring on the button edge and focus its 3px focus outline outside, so the three stay distinct. */
 .clip-activity { --clip-activity-dot-edge: var(--coastal-slate); }

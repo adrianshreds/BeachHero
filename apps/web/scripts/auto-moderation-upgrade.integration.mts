@@ -84,7 +84,9 @@ async function previousBuildQueries(s: Stack, owner: string, moderator: string, 
 
 test("captures hidden on the previous schema unhide after the HERO-33 migration; the previous build's queries still work", { timeout: 240_000 }, async () => {
   mkdirSync(prefix);
-  const previous = readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name) && name !== RELEASE).sort();
+  // Every migration dated before HERO-33's; the later 20261218000000 grants on HERO-33's functions and
+  // is applied together with it below, as the deploy does.
+  const previous = readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name) && name < RELEASE).sort();
   assert.ok(readdirSync(migrationsDirectory).includes(RELEASE));
   for (const file of previous) copyFileSync(join(migrationsDirectory, file), join(prefix, file));
   stack = await startStack({ authSchema: false, migrations: prefix });
@@ -111,11 +113,14 @@ test("captures hidden on the previous schema unhide after the HERO-33 migration;
   const before = await previousBuildQueries(s, owner, moderator, [moved, unmoved]);
   assert.ok(before.pending.includes(unmoved));
 
-  // The HERO-33 migration, as the deploy applies it.
-  await migrate(s.postgres.adminUrl);
+  // The HERO-33 migration and the later capture activity / operator role migration, as the deploy applies them.
+  assert.deepEqual(await migrate(s.postgres.adminUrl), [RELEASE.slice(0, 14), "20261218000000"]);
   assert.equal(await exists("unhide_media_check"), true);
   const applied = await s.operator.query<{ count: number }>("select count(*)::int as count from beachhero_migrations.applied");
-  assert.equal(applied.rows[0].count, previous.length + 1);
+  assert.equal(applied.rows[0].count, previous.length + 2);
+  const role = await s.operator.query<{ ok: boolean }>(
+    "select exists (select 1 from pg_roles where rolname = 'beachhero_operator_moderator' and not rolcanlogin and not rolbypassrls) as ok");
+  assert.equal(role.rows[0].ok, true, "the NOLOGIN operator moderator role exists");
   // Re-running the migration is a no-op.
   await migrate(s.postgres.adminUrl);
 

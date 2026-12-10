@@ -49,8 +49,12 @@ async function publishClip(owner: string) {
 test("an owner-deleted due clip stays out of lifetime Shakas when the old expiry job runs mid-upgrade", async () => {
   mkdirSync(prefix);
   // Every migration except the release's, also those dated after it (HERO-19's draft retry details
-  // went live first): the live order, where the release files are applied last.
-  const live = readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name) && !release.includes(name)).sort();
+  // went live first): the live order, where the release files are applied last. Migrations from
+  // 20261217000000 on came after this release and build on it (20261218000000 replaces its 8-argument
+  // public_profile), so they are applied after the release files, as a later deploy does.
+  const all = readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name)).sort();
+  const live = all.filter((name) => !release.includes(name) && name < "20261217000000_");
+  const later = all.filter((name) => name >= "20261217000000_");
   for (const file of live) copyFileSync(join(migrationsDirectory, file), join(prefix, file));
   stack = await startStack({ authSchema: false, migrations: prefix });
   const applied = await stack.operator.query<{ version: string; count: number }>(
@@ -94,6 +98,10 @@ test("an owner-deleted due clip stays out of lifetime Shakas when the old expiry
     const left = await stack.operator.query("select id from public.media where id = any($1::uuid[])", [[ownerDeleted, expired]]);
     assert.equal(left.rowCount, 0, "both clips are gone after the expiry run");
   }
+  // The later releases (automated moderation, capture activity) on top.
+  for (const file of later) copyFileSync(join(migrationsDirectory, file), join(prefix, file));
+  assert.deepEqual(await migrate(stack.postgres.adminUrl, { directory: prefix }), later.map((name) => name.slice(0, 14)),
+    "the later migrations apply on top of the release");
   assert.deepEqual(await migrate(stack.postgres.adminUrl, source === migrationsDirectory ? {} : { directory: prefix }), [],
     "the full migration set is already applied, with unchanged checksums");
 

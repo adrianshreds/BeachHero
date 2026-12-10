@@ -140,7 +140,11 @@ test("HERO-8: account settings and capture credits lead to a bilingual public pr
   await choose(guest, "es-CR");
   await guest.getByRole("heading", { name: "Capturas publicadas" }).waitFor();
   await assertNoOverflow(guest);
-  await guest.getByRole("link", { name: /HERO-8 synthetic published photo/ }).click();
+  const photoLinks = guest.getByRole("link", { name: /HERO-8 synthetic published photo/ });
+  // HERO-34: the published photo is listed in the capture activity too, besides its card in the captures list.
+  assert.equal(await guest.locator(".clip-activity-selected").getByRole("link", { name: /HERO-8 synthetic published photo/ }).count(), 1,
+    "the photo is listed in the capture activity");
+  await photoLinks.and(guest.locator("a.coastal-capture")).click();
   await guest.getByRole("link", { name: `Publicado por @${username}` }).waitFor();
   await guest.goto(app + `/u/${username.toUpperCase()}`);
   assert.equal(guest.url(), app + `/u/${username}`);
