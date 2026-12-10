@@ -53,11 +53,12 @@ export interface ObjectStore {
    *  unhide racing it cannot leave a live copy behind). */
   remove(kind: ObjectKind, id: string): Promise<"removed" | "absent">;
   /** Idempotent move out of the live tree. New opens fail at once; a transfer that already holds the
-   *  file open may finish (the caller's transfer deadline bounds it). */
+   *  file open may finish (the caller's transfer deadline bounds it). Throws when the file keeps a live
+   *  name after the move (a second name for the same file, left by an older version's interrupted unhide). */
   quarantine(kind: ObjectKind, id: string): Promise<"moved" | "absent">;
-  /** Idempotent move back into the live tree (an unhide). Never replaces a live file: link() refuses an
-   *  existing name, and a quarantined copy is only dropped when the live file is that same file.
-   *  "absent" when the file is in neither place. */
+  /** Idempotent move back into the live tree (an unhide): one atomic rename, so the file always keeps
+   *  exactly one name, whatever other hides and unhides run at the same time. Refuses when a different
+   *  file is live under this id; never removes a name. "absent" when the file is in neither place. */
   unquarantine(kind: ObjectKind, id: string): Promise<"moved" | "absent">;
   /** Removes stale temp files and files (live or quarantined) older than `olderThanMs` that `isKnown` does not accept. */
   sweep(isKnown: (kind: ObjectKind, id: string) => Promise<boolean>, olderThanMs: number,
@@ -76,10 +77,10 @@ function check(kind: ObjectKind, id: string) {
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
 /** Points a test can pause at, to run another operation in between (never set by the app). */
-export type StoreStep = "remove:live" | "remove:quarantine" | "unquarantine:linked";
+export type StoreStep = "remove:live" | "remove:quarantine" | "unquarantine:checked" | "unquarantine:moved";
 export type StoreOptions = { onStep?: (step: StoreStep, kind: ObjectKind, id: string) => Promise<void> | void };
 
-// A remove stops after a pass that finds neither name. A concurrent unhide can only link a quarantined
+// A remove stops after a pass that finds neither name. A concurrent unhide can only move a quarantined
 // copy back live while that copy exists, and a pass removes it; the bound only guards against a bug.
 const MAX_REMOVE_PASSES = 8;
 
@@ -259,7 +260,7 @@ export function createObjectStore(root: string, options: StoreOptions = {}): Obj
 
     async remove(kind, id) {
       check(kind, id);
-      // A move between the two names (an unhide links quarantine -> live, a hide renames
+      // A move between the two names (an unhide renames quarantine -> live, a hide renames
       // live -> quarantine) can slip between the two unlinks of one pass and leave that pass empty.
       // Passes alternate their order, so the pass after such a miss looks at the destination first,
       // and only two empty passes in a row (one in each order) end the loop.
@@ -294,12 +295,16 @@ export function createObjectStore(root: string, options: StoreOptions = {}): Obj
       await realDirs(liveFolder(kind, id), false);
       try {
         await rename(live(kind, id), quarantined(kind, id));
-        return "moved";
       } catch (error) {
         if (!missing(error)) throw error;
         // A repeat of an earlier, finished move is still a success.
         return await fileSize(quarantined(kind, id)) !== null ? "moved" : "absent";
       }
+      // rename() between two names of the same file does nothing and reports success: the file would
+      // still be live. A file a concurrent unhide moved back has one name and is that unhide's to report.
+      const left = await lstat(live(kind, id)).catch((error: unknown) => { if (missing(error)) return null; throw error; });
+      if (left && left.nlink > 1) throw new Error("the object still has a live name after the move");
+      return "moved";
     },
 
     async unquarantine(kind, id) {
@@ -308,27 +313,30 @@ export function createObjectStore(root: string, options: StoreOptions = {}): Obj
       const source = quarantined(kind, id);
       await realDirs(liveFolder(kind, id), true);
       await realDirs(quarantineFolder(kind), false);
+      const info = (path: string) => lstat(path).catch((error: unknown) => { if (missing(error)) return null; throw error; });
+      // Nothing in quarantine: a repeat of an earlier, finished move (or one a concurrent unhide made) is still a success.
+      const settled = async () => await fileSize(target) !== null ? "moved" as const : "absent" as const;
+      const found = await info(source);
+      if (!found) return await settled();
       // Only a regular file ever goes live: never a symlink or anything else found in quarantine.
-      const found = await lstat(source).catch((error: unknown) => { if (missing(error)) return null; throw error; });
-      if (found && !found.isFile()) throw new Error("quarantined object is not a regular file");
-      try {
-        // link() never replaces an existing name, so a live file is never overwritten.
-        await link(source, target);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === "ENOENT") {
-          // A repeat of an earlier, finished move is still a success.
-          return await fileSize(target) !== null ? "moved" : "absent";
-        }
-        if (code !== "EEXIST") throw error;
-        // Something is already live under this id. Drop the quarantined name only when it is the very
-        // same file (a move interrupted between link and unlink); otherwise leave both for a person.
-        const [a, b] = await Promise.all([lstat(source).catch(() => null), lstat(target).catch(() => null)]);
-        if (!b?.isFile()) throw error;
-        if (a && (a.ino !== b.ino || a.dev !== b.dev)) throw error;
+      if (!found.isFile()) throw new Error("quarantined object is not a regular file");
+      const current = await info(target);
+      if (current) {
+        // A different live file under this id is never replaced, and the quarantined copy is kept for a person.
+        if (!current.isFile() || current.ino !== found.ino || current.dev !== found.dev) throw new Error("a different object is already live under this id");
+        // Both names are the same file (an older version's unhide stopped between link and unlink): it is
+        // live already. Removing the quarantined name could race a hide and drop the file's last name.
+        return "moved";
       }
-      await step("unquarantine:linked", kind, id);
-      await unlink(source).catch((error: unknown) => { if (!missing(error)) throw error; });
+      await step("unquarantine:checked", kind, id);
+      // One atomic rename: the file has exactly one name before and after, whoever else moves it.
+      try {
+        await rename(source, target);
+      } catch (error) {
+        if (!missing(error)) throw error;
+        return await settled();
+      }
+      await step("unquarantine:moved", kind, id);
       const folder = await open(join(/*turbopackIgnore: true*/ target, ".."), constants.O_RDONLY | constants.O_DIRECTORY);
       try { await folder.sync(); } finally { await folder.close(); }
       return "moved";

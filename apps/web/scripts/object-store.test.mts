@@ -408,11 +408,17 @@ test("HERO-33: unquarantine puts the very same bytes back live, repeats safely a
     assert.equal(await store.unquarantine("rendition", id), "moved");
     assert.equal(statSync(livePath).ino, inode);
 
-    // A move interrupted between link and unlink: both names are the same file; the repeat finishes it.
+    // HERO-37: two names for one file (an older version's unhide stopped between link and unlink). The
+    // file is live, so an unhide succeeds, but it removes no name (that removal could race a hide and drop
+    // the last one); a hide refuses, because the file would still be live. Both names stay for a person.
     await store.quarantine("rendition", id);
     linkSync(join(root, "quarantine", "rendition", id), livePath);
     assert.equal(await store.unquarantine("rendition", id), "moved");
-    assert.ok(!existsSync(join(root, "quarantine", "rendition", id)));
+    assert.ok(existsSync(livePath) && existsSync(join(root, "quarantine", "rendition", id)), "unhide keeps both names");
+    await assert.rejects(store.quarantine("rendition", id), /still has a live name/);
+    assert.equal(statSync(livePath).ino, inode, "hide keeps the live name");
+    assert.equal(statSync(join(root, "quarantine", "rendition", id)).ino, inode, "and the quarantined one");
+    rmSync(join(root, "quarantine", "rendition", id));
 
     // A different live file under the same id is never replaced, and the quarantined copy is kept.
     await store.quarantine("rendition", id);
@@ -456,7 +462,7 @@ test("HERO-33: unquarantine creates a missing live folder privately", async () =
 
 test("Phase 2 (Reviewer M1): a delete racing an unhide never leaves a copy, at every interleaving", async () => {
   // Each case pauses one operation at a named step and runs the other to completion right there.
-  for (const pause of ["remove:live", "remove:quarantine", "unquarantine:linked"] as const) {
+  for (const pause of ["remove:live", "remove:quarantine", "unquarantine:checked", "unquarantine:moved"] as const) {
     const { root, done } = fixture();
     try {
       const id = randomUUID();
@@ -571,7 +577,7 @@ test("Phase 2 (Security B, C): moves refuse symlinked folders; inherited keys ar
   } finally { done(); }
 });
 
-test("HERO-37: two unhides and a hide never lose the file, wherever the first unhide pauses", async () => {
+test("HERO-37: two unhides and a hide never lose the file, wherever the first unhide pauses", async (t) => {
   // Unhide A stops at its n-th step (a promise barrier, no timers); unhide B and then a hide run to the
   // end inside that pause; then A goes on. Steps are matched by their "unquarantine:" prefix, so the
   // same test runs against any version of the store, and every step A reports is tried.
@@ -589,6 +595,7 @@ test("HERO-37: two unhides and a hide never lose the file, wherever the first un
   };
   const every = await pauses();
   assert.ok(every.length > 0, "unquarantine reports at least one step");
+  t.diagnostic(`unhide A pauses at: ${every.join(", ")}`);
   for (let n = 0; n < every.length; n += 1) {
     const { root, done } = fixture();
     try {
