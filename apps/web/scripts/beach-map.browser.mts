@@ -228,8 +228,6 @@ test("HERO-35: guests see all 59 beaches on one clustered map and in one searcha
   await fakeGoogle(page, requests);
   await page.goto(`${app}/`);
   await page.locator("[data-surf-map] button").first().waitFor();
-  // The homepage map's own moves are not this page's.
-  const homeMoves = (await cameras(page)).length;
   await page.getByRole("banner").getByRole("link", { name: "Beaches", exact: true }).tap();
   await page.getByRole("heading", { level: 1, name: "Beach activity", exact: true }).waitFor();
   await selectedHeading(page, "Pavones").waitFor();
@@ -252,7 +250,8 @@ test("HERO-35: guests see all 59 beaches on one clustered map and in one searcha
   const lats = ORDER.map((id) => positionOf(id).lat);
   const lngs = ORDER.map((id) => positionOf(id).lng);
   assert.deepEqual(maps.fits.at(-1)?.bounds, { north: Math.max(...lats), south: Math.min(...lats), east: Math.max(...lngs), west: Math.min(...lngs) });
-  assert.equal(maps.cameras.length, homeMoves, "the page opens on all 59, not zoomed to the selection");
+  // Only this page's map counts: the homepage map the visit began on may still settle before it is removed.
+  assert.deepEqual(maps.cameras.filter((camera) => camera.map === maps.options.length - 1), [], "the page opens on all 59, not zoomed to the selection");
   // The homepage map the visit began on was removed with its page; only the newest one is live.
   assert.equal(maps.overlays, 1);
   const options = maps.options.at(-1) as { mapId?: string; minZoom: number; styles: { featureType?: string; stylers: { visibility?: string }[] }[]; gestureHandling: string; restriction: unknown };

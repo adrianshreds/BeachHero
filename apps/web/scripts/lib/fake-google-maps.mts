@@ -12,7 +12,7 @@ export type FakeMapsState = {
   fits: { bounds: { north: number; south: number; east: number; west: number }; padding: unknown }[];
   pans: { lat: number; lng: number }[];
   zooms: number[];
-  cameras: { center: { lat: number; lng: number }; zoom: number }[];
+  cameras: { center: { lat: number; lng: number }; zoom: number; map: number }[];
   setOptions: Record<string, unknown>[];
   overlays: number;
 };
@@ -37,6 +37,8 @@ const SCRIPT = `
     constructor(element, options) {
       this.element = element; this.overlays = new Set(); this.zoom = options.zoom; this.options = options;
       this.center = options.center;
+      // Which map moved: the index of its options, so a page can tell its own moves from an earlier page's map.
+      this.index = window.__maps.options.length;
       window.__maps.options.push(options);
       const inner = document.createElement("div"); inner.className = "gm-style"; element.append(inner);
       // Tests drag the picture as a visitor's finger would (the fake has no gestures of its own).
@@ -72,7 +74,7 @@ const SCRIPT = `
     panTo(position) { window.__maps.pans.push(position); this.center = position; this.redraw(); }
     setCenter(position) { this.center = position; this.redraw(); }
     moveCamera({ center, zoom }) {
-      window.__maps.cameras.push({ center, zoom });
+      window.__maps.cameras.push({ center, zoom, map: this.index });
       if (center) this.center = center;
       if (zoom !== undefined) this.zoom = zoom;
       this.redraw();
