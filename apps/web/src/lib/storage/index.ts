@@ -27,6 +27,7 @@ function checked(store: ObjectStore, root: string): ObjectStore {
     readAll: async (...args) => { await gate(); return store.readAll(...args); },
     remove: async (...args) => { await gate(); return store.remove(...args); },
     quarantine: async (...args) => { await gate(); return store.quarantine(...args); },
+    unquarantine: async (...args) => { await gate(); return store.unquarantine(...args); },
     sweep: async (...args) => { await gate(); return store.sweep(...args); },
   };
 }

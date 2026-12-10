@@ -6,8 +6,8 @@
 //   --older-than-minutes N      only files older than N minutes (default 60, at least 10)
 //   --apply                     delete; without it the script only reports what it would delete
 //
-// A file is "known" when media_object_registered(id) is true. Files in quarantine are never touched here:
-// they leave only through the delete flow.
+// A file is "known" when media_object_registered(id) is true. Quarantined files are judged the same way:
+// a hidden item's files keep their registered id, so only a copy left behind by a deleted item goes.
 import { Pool } from "pg";
 import { assertPrivateRoot, createObjectStore, type ObjectKind } from "../src/lib/storage/object-store.ts";
 

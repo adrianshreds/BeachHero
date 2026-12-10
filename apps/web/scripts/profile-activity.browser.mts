@@ -1,7 +1,7 @@
 // HERO-16 public profile in a browser: Lifetime Shakas with the owner's Edit profile button directly under it,
-// Pinned clips (owner pin and unpin, stale pins gone on read), and the compact 30-day clip activity (both window
-// edges, the default day, dots by keyboard and touch, links only to clips that can be opened, a busy day paged so
-// every playable clip is reachable, and the empty states). Guests, another signed-in account and the owner; English and Costa Rican Spanish; no sideways
+// Pinned clips (owner pin and unpin, stale pins gone on read), and the compact 30-day capture activity, photos and clips
+// (HERO-34; both window edges, the default day, dots by keyboard and touch, links only to captures that can be opened, a busy
+// day paged so every playable clip is reachable, and the empty states: no buttons and no selection ring when nothing was posted). Guests, another signed-in account and the owner; English and Costa Rican Spanish; no sideways
 // scrolling at 320, 390, 768 and 1280 px, standard and doubled root text, with a 3:1 boundary on every calendar dot; keyboard focus on the
 // selected day (Tab and Shift+Tab in and out) distinct from its selected ring in forced and normal colours. Set PROFILE_EVIDENCE_DIR to also save labelled screenshots.
 import assert from "node:assert/strict";
@@ -53,9 +53,10 @@ async function screenshot(page: Page, name: string) {
   await page.screenshot({ path: join(dir, `${name}.png`), fullPage: true });
 }
 
-// Every enabled date's dot has a boundary of at least 3:1 against the panel behind it (WCAG 2.2 non-text contrast), the five
+// Every date's dot has a boundary of at least 3:1 against the panel behind it (WCAG 2.2 non-text contrast), the five
 // levels have five different fills, and the selected ring and the focus outline differ from that boundary and from each other.
-async function assertDotBoundaries(page: Page, label: string) {
+// An empty window (empty: true) has plain, non-interactive day cells and no selected day, so only the boundaries and fills count.
+async function assertDotBoundaries(page: Page, label: string, { empty = false } = {}) {
   const report = await page.locator(".clip-activity").evaluate((section) => {
     const rgb = (value: string) => (value.match(/rgba?\(([^)]+)\)/)?.[1] ?? "").split(/[ ,/]+/).filter(Boolean).map(Number);
     const lum = ([r, g, b]: number[]) => {
@@ -65,15 +66,16 @@ async function assertDotBoundaries(page: Page, label: string) {
     const ratio = (a: number[], b: number[]) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => p - q); return (y + 0.05) / (x + 0.05); };
     const panel = rgb(getComputedStyle(section).backgroundColor);
     const ring = (shadow: string) => ({ color: rgb(shadow), width: Number(shadow.match(/(\d+(?:\.\d+)?)px\s+inset/)?.[1] ?? 0) });
-    const days = [...section.querySelectorAll<HTMLButtonElement>("button.clip-activity-day")];
+    const days = [...section.querySelectorAll<HTMLElement>(".clip-activity-day")];
     const dots = days.map((day) => {
       const style = getComputedStyle(day.querySelector(".clip-activity-dot")!);
       const edge = ring(style.boxShadow);
-      return { day: day.dataset.day, enabled: !day.disabled, width: edge.width, ratio: ratio(edge.color, panel), edge: edge.color.join(",") };
+      return { day: day.dataset.day, tag: day.tagName.toLowerCase(), enabled: !(day as HTMLButtonElement).disabled,
+        width: edge.width, ratio: ratio(edge.color, panel), edge: edge.color.join(",") };
     });
     const fills = new Set([...section.querySelectorAll(".clip-activity-legend .clip-activity-dot")].map((dot) => getComputedStyle(dot).backgroundColor));
-    const selected = days.find((day) => day.getAttribute("aria-pressed") === "true")!;
-    const selectedRing = ring(getComputedStyle(selected).boxShadow).color.join(",");
+    const selected = days.find((day) => day.getAttribute("aria-pressed") === "true");
+    const selectedRing = selected ? ring(getComputedStyle(selected).boxShadow).color.join(",") : null;
     const hex = getComputedStyle(section).getPropertyValue("--coastal-focus").trim().replace("#", "");   // the :focus-visible outline colour
     const focus = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(",");
     return { panel: panel.join(","), dots, fills: fills.size, selectedRing, focus };
@@ -81,11 +83,17 @@ async function assertDotBoundaries(page: Page, label: string) {
   assert.equal(report.panel, "251,252,250", `${label}: the calendar panel is the Coastal paper #FBFCFA`);
   assert.equal(report.dots.length, 30, `${label}: 30 dots`);
   for (const dot of report.dots) {
+    assert.equal(dot.tag, empty ? "span" : "button", `${label}: ${dot.day} is ${empty ? "a plain cell" : "a button"}`);
     assert.ok(dot.enabled, `${label}: ${dot.day} is an enabled date`);
     assert.ok(dot.width >= 1 && dot.ratio >= 3, `${label}: ${dot.day} dot boundary ${dot.ratio.toFixed(2)}:1, ${dot.width}px (needs 3:1)`);
   }
   assert.equal(report.fills, 5, `${label}: five levels, five fills`);
   const edge = report.dots[0].edge;
+  if (empty) {
+    assert.equal(report.selectedRing, null, `${label}: no selected day in an empty window`);
+    assert.notEqual(report.focus, edge, `${label}: focus ${report.focus} and dot boundary ${edge} are distinct`);
+    return;
+  }
   assert.ok(report.selectedRing !== edge && report.focus !== edge && report.selectedRing !== report.focus,
     `${label}: selected ring ${report.selectedRing}, focus ${report.focus} and dot boundary ${edge} are distinct`);
 }
@@ -165,7 +173,7 @@ async function assertCalendarFocus(page: Page, label: string, forced: boolean) {
   }));
 }
 
-test("HERO-16: Lifetime Shakas, Edit profile, Pinned clips and 30-day clip activity", { timeout: 300_000 }, async (t) => {
+test("HERO-16 / HERO-34: Lifetime Shakas, Edit profile, Pinned clips and 30-day capture activity", { timeout: 300_000 }, async (t) => {
   const app = localUrl("APP_URL");
   const browser = await launchTestBrowser(t);
   const owner = await fx.account("hero16-owner");
@@ -218,20 +226,20 @@ test("HERO-16: Lifetime Shakas, Edit profile, Pinned clips and 30-day clip activ
         [`/api/media/${twoA.id}`, `/api/media/${today.id}`], `${label}: newest pin first, played from the public copy`);
 
       const activity = page.getByRole("region", { name: tr("profileActivity") });
-      await activity.getByText(tr("profileActivityTotalOther", { count: 4 })).waitFor();
+      await activity.getByText(tr("profileActivityTotalOther", { count: 5 })).waitFor();
       const dots = page.getByRole("group", { name: tr("profileActivityCalendar") }).getByRole("button");
       assert.equal(await dots.count(), 30, `${label}: 30 days`);
       assert.equal(await page.locator(`[data-day="${costaRicaDay(-29)}"]`).count(), 1, `${label}: the window's first day`);
       assert.equal(await page.locator(`[data-day="${costaRicaDay(-30)}"]`).count(), 0, `${label}: not the day before`);
       assert.equal(await page.locator(`[data-day="${costaRicaDay(0)}"]`).getAttribute("aria-pressed"), "true", `${label}: today selected`);
       assert.equal(await page.locator(`[data-day="${costaRicaDay(0)}"]`).getAttribute("aria-label"),
-        tr("profileActivityDayLabel", { date: longDay(costaRicaDay(0), locale), clips: tr("profileActivityClipOne", { count: 1 }) }), label);
+        tr("profileActivityDayLabel", { date: longDay(costaRicaDay(0), locale), clips: tr("profileActivityClipOther", { count: 2 }) }), label);
       const selected = page.locator(".clip-activity-selected");
       assert.deepEqual(await selected.getByRole("link").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href"))),
-        [`/media/${today.id}`], `${label}: only the clip, not the photo`);
+        [`/media/${photo.id}`, `/media/${today.id}`], `${label}: the photo and the clip, newest first`);
       await selected.getByRole("heading", { name: tr("profileActivityThatDay") }).waitFor();
       assert.equal((await selected.locator(".clip-activity-date").innerText()).replace(/\s+/g, " "),
-        `${longDay(costaRicaDay(0), locale)} · ${tr("profileActivityClipOne", { count: 1 })}`, `${label}: the date as plain text`);
+        `${longDay(costaRicaDay(0), locale)} · ${tr("profileActivityClipOther", { count: 2 })}`, `${label}: the date as plain text`);
       assert.equal(await page.locator(".clip-activity select, .clip-activity [role=combobox]").count(), 0, `${label}: no date dropdown`);
       await assertNoOverflow(page);
       await assertDotBoundaries(page, label);
@@ -350,9 +358,9 @@ test("HERO-16: Lifetime Shakas, Edit profile, Pinned clips and 30-day clip activ
     const page = await open(browser, app, 390, "en");
     await page.goto(profile, { waitUntil: "networkidle" });
     await page.locator(".profile-pins").getByText(tr("profilePinsEmpty")).waitFor();
-    // Lifetime keeps the Shaka on the expired-but-not-yet-removed clip; the window drops both clips.
+    // Lifetime keeps the Shaka on the expired-but-not-yet-removed clip; the window drops both clips and keeps the photo.
     assert.equal((await page.locator(".profile-lifetime").innerText()).replace(/\s+/g, " "), `4 ${tr("profileLifetimeShakaOther")}`);
-    await page.getByText(tr("profileActivityTotalOther", { count: 2 })).waitFor();
+    await page.getByText(tr("profileActivityTotalOther", { count: 3 })).waitFor();
     await page.context().close();
   }
 
@@ -365,6 +373,15 @@ test("HERO-16: Lifetime Shakas, Edit profile, Pinned clips and 30-day clip activ
     await page.getByText(tr("profilePinsEmpty")).waitFor();
     assert.equal((await page.locator(".profile-lifetime").innerText()).replace(/\s+/g, " "), `0 ${tr("profileLifetimeShakaOther")}`);
     assert.equal(await page.locator(".clip-activity-selected").count(), 0, "no day details when the window is empty");
+    // no dead selection ring: 30 plain day cells, none pressed, no buttons, and a click selects nothing
+    assert.equal(await page.locator('.clip-activity [aria-pressed="true"]').count(), 0, `empty ${width}px: nothing pressed`);
+    assert.equal(await page.locator("button.clip-activity-day").count(), 0, `empty ${width}px: no day buttons`);
+    assert.equal(await page.locator(".clip-activity-day").count(), 30, `empty ${width}px: 30 day cells`);
+    await assertDotBoundaries(page, `empty ${width}px`, { empty: true });
+    await page.locator(`[data-day="${costaRicaDay(0)}"]`).click();
+    await page.locator(`[data-day="${costaRicaDay(-5)}"]`).click();
+    assert.equal(await page.locator('.clip-activity [aria-pressed="true"]').count(), 0, `empty ${width}px: a click presses nothing`);
+    assert.equal(await page.locator(".clip-activity-selected").count(), 0, `empty ${width}px: a click opens no day details`);
     await assertNoOverflow(page);
     await screenshot(page, `after-empty-${width}`);
     await page.context().close();

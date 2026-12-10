@@ -71,7 +71,21 @@ export function ClipActivity({ activity, selectedDay, basePath }: { activity: Ac
             {weekdays.map((name, row) => (
               <span key={`w${row}`} className="clip-activity-weekday" aria-hidden="true" style={{ gridRow: row + 1 }}>{name}</span>
             ))}
-            {weeks.map((week, column) => week.map((cell, row) => cell ? (
+            {weeks.map((week, column) => week.map((cell, row) => cell ? (total === 0 ? (
+              // Nothing was posted in the window, so no day summary renders: plain cells, no dead selection ring.
+              <span
+                key={cell.day}
+                className="clip-activity-day"
+                data-level={cell.level}
+                data-day={cell.day}
+                style={{ gridColumn: column + 2, gridRow: row + 1 }}
+                role="img"
+                aria-label={t("profileActivityDayLabel", { date: formatDay(cell.day, locale, "long"), clips: clipCount(cell.clips) })}
+                title={t("profileActivityDayLabel", { date: formatDay(cell.day, locale, "long"), clips: clipCount(cell.clips) })}
+              >
+                <span className="clip-activity-dot" aria-hidden="true" />
+              </span>
+            ) : (
               <button
                 key={cell.day}
                 ref={(node) => { if (node) cells.current.set(cell.day, node); else cells.current.delete(cell.day); }}
@@ -89,7 +103,7 @@ export function ClipActivity({ activity, selectedDay, basePath }: { activity: Ac
               >
                 <span className="clip-activity-dot" aria-hidden="true" />
               </button>
-            ) : <span key={`${column}-${row}`} aria-hidden="true" style={{ gridColumn: column + 2, gridRow: row + 1 }} />))}
+            )) : <span key={`${column}-${row}`} aria-hidden="true" style={{ gridColumn: column + 2, gridRow: row + 1 }} />))}
           </div>
         </div>
         <div className="clip-activity-legend" aria-hidden="true">

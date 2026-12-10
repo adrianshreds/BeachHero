@@ -440,4 +440,11 @@ test("/privacy tells visitors what is kept, who else sees it, and where to write
   assert.deepEqual([...new Set(near.map((m) => m[1] ?? m[2]))], ["30"], "no backup period other than 30 days is promised");
   assert.match(html, /copies may remain in our server backups for up to 30 days after deletion/);
   assert.match(html, /copies in backups disappear within 30 days/);
+  // HERO-33 release gate: the automated moderation check and its external AI model are disclosed, and it only hides.
+  assert.match(html, /After a capture is published, our automated moderation check sends a preview image \(or sample frames from a clip\) and its caption to an external AI model to check that the upload is surfing-related\./);
+  assert.match(html, /When a moderator or our automated non-surfing check hides a capture/);
+  assert.match(html, /Automated checks only hide captures \(never delete them\), and a person can unhide a wrongly hidden capture after review\./);
+  // HERO-34: the profile activity covers photos and clips.
+  assert.match(html, /Capture activity covers only the past 30 days and comes from photos and clips that are still published\./);
+  assert.doesNotMatch(html, /Clip activity/);
 });

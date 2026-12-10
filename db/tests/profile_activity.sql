@@ -1,4 +1,4 @@
--- HERO-16: Lifetime Shakas and 30-day clip activity. Synthetic fixtures; one transaction, rolled back.
+-- HERO-16 / HERO-34: Lifetime Shakas and 30-day capture activity (photos and clips). Synthetic fixtures; one transaction, rolled back.
 -- The clock is "faked" by moving rows back in time as the table owner (a superuser session).
 --
 -- Actors: P owner (profile tide_counter), V1..V3 voters (…02, …03, …04), M moderator (…05).
@@ -124,19 +124,23 @@ begin
   if (select activity_today from public.public_profile('tide_counter')) <> v_today then
     raise exception 'FAIL: activity day is not today in Costa Rica';
   end if;
-  -- Clips in the window: C1 (day 0), C2 (day -29), C8 (day -1, counted, not openable). Not C3 (day -30).
-  if public.bh_test_window_clips() <> 3 then raise exception 'FAIL: % clips in the window, expected 3', public.bh_test_window_clips(); end if;
+  -- Captures in the window: C1 clip and C4 photo (day 0), C2 (day -29), C8 (day -1, counted, not openable). Not C3 (day -30).
+  if public.bh_test_window_clips() <> 4 then raise exception 'FAIL: % captures in the window, expected 4', public.bh_test_window_clips(); end if;
   if (select jsonb_agg(d->>'day') from public.public_profile('tide_counter') p, jsonb_array_elements(p.activity) d)
      <> jsonb_build_array((v_today - 29)::text, (v_today - 1)::text, v_today::text) then
     raise exception 'FAIL: window days %', (select activity from public.public_profile('tide_counter'));
   end if;
   if public.bh_test_day(30) is not null then raise exception 'FAIL: the day before the window was listed'; end if;
+  -- Day 0: the photo C4 and the clip C1, both counted and listed, by published_at desc, id desc (same instant, so id).
   v := public.bh_test_day(0);
-  if (v->>'clips')::int <> 1 or jsonb_array_length(v->'available') <> 1
-     or v->'available'->0->>'id' <> '66000000-0000-4000-8001-000000000001'
+  if (v->>'clips')::int <> 2 or (v->>'playable')::int <> 2 or jsonb_array_length(v->'available') <> 2
+     or (select jsonb_agg(a->>'id') from jsonb_array_elements(v->'available') a)
+        <> jsonb_build_array('66000000-0000-4000-8001-000000000004', '66000000-0000-4000-8001-000000000001')
      or v->'available'->0->>'beach' <> 'Activity test beach'
-     or v->'available'->0->>'caption' <> 'Synthetic 01'
+     or v->'available'->0->>'caption' <> 'Synthetic 04'
+     or v->'available'->1->>'caption' <> 'Synthetic 01'
      or (select array_agg(k order by k collate "C") from jsonb_object_keys(v->'available'->0) k) <> array['beach','caption','captured_on','id','published_at']
+     or (select array_agg(k order by k collate "C") from jsonb_object_keys(v) k) <> array['after','available','clips','day','more','playable']
   then raise exception 'FAIL: today''s entry %', v; end if;
   if public.bh_test_day(29)->'available'->0->>'id' <> '66000000-0000-4000-8001-000000000002' then
     raise exception 'FAIL: first day of the window';
@@ -164,7 +168,7 @@ update public.media set status = 'published', published_at = coalesce(published_
   where id = '66000000-0000-4000-8001-000000000002';
 set local role anon;
 do $$ begin
-  if public.bh_test_window_clips() <> 3 or (public.bh_test_day(29)->>'clips')::int <> 1 then
+  if public.bh_test_window_clips() <> 4 or (public.bh_test_day(29)->>'clips')::int <> 1 then
     raise exception 'FAIL: republishing moved or doubled a clip';
   end if;
 end $$;
@@ -235,14 +239,20 @@ set local role authenticated;
 select set_config('request.jwt.claims', '{"role":"authenticated","sub":"66000000-0000-4000-8000-000000000005"}', true);
 do $$ begin
   perform public.hide_media('66000000-0000-4000-8001-000000000001', 'Synthetic moderation');
-  if public.bh_test_lifetime() <> 6 or public.bh_test_window_clips() <> 2 or public.bh_test_day(0) is not null then
-    raise exception 'FAIL: hiding a clip left its Shakas or day in the activity';
+  -- C1 leaves; day 0 keeps the photo C4.
+  if public.bh_test_lifetime() <> 6 or public.bh_test_window_clips() <> 3 or (public.bh_test_day(0)->>'clips')::int <> 1
+     or (select jsonb_agg(a->>'id') from jsonb_array_elements(public.bh_test_day(0)->'available') a)
+        <> jsonb_build_array('66000000-0000-4000-8001-000000000004') then
+    raise exception 'FAIL: hiding a clip left its Shakas or itself in the activity (%)', public.bh_test_day(0);
   end if;
 end $$;
 select set_config('request.jwt.claims', '{"role":"authenticated","sub":"66000000-0000-4000-8000-000000000001"}', true);
 do $$ begin
   perform public.begin_media_deletion('66000000-0000-4000-8001-000000000004');
   if public.bh_test_lifetime() <> 3 then raise exception 'FAIL: deleting a capture kept its Shakas (%)', public.bh_test_lifetime(); end if;
+  if public.bh_test_window_clips() <> 2 or public.bh_test_day(0) is not null then
+    raise exception 'FAIL: deleting the photo left it in the activity (% in the window)', public.bh_test_window_clips();
+  end if;
 end $$;
 reset role;
 

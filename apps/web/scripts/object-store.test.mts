@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, linkSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,7 @@ import { hideMediaFlow } from "../src/lib/media/hide.ts";
 import { definitelyNotCommitted, putAndRegister } from "../src/lib/db/objects.ts";
 import type { Db, DbError } from "../src/lib/db/types.ts";
 import {
-  assertPrivateRoot, createObjectStore, ObjectExists, ObjectSizeMismatch, ObjectTooLarge, type ObjectStore,
+  assertPrivateRoot, createObjectStore, liveObjectPath, ObjectExists, ObjectSizeMismatch, ObjectTooLarge, type ObjectStore,
 } from "../src/lib/storage/object-store.ts";
 
 function fixture() {
@@ -384,4 +384,189 @@ test("HERO-18: only a PostgreSQL answer counts as a definite rollback", () => {
   for (const code of [undefined, "", "ABORT", "EPIPE", "EPERM", "ECONNRESET", "ETIMEDOUT", "08000", "08006", "08P01", "57P01", "57014", "58030", "XX000", "40003", "PGRST116"]) {
     assert.equal(definitelyNotCommitted({ code, message: "" }), false, String(code));
   }
+});
+
+test("HERO-33: unquarantine puts the very same bytes back live, repeats safely and never overwrites", async () => {
+  const { root, store, done } = fixture();
+  try {
+    const id = randomUUID();
+    const { etag } = await store.put("rendition", id, bodyOf(DATA), { maxBytes: 5000 });
+    const livePath = join(root, "renditions", id.slice(0, 2), id);
+    assert.equal(liveObjectPath(root, "rendition", id), livePath);
+    const inode = statSync(livePath).ino;
+    await store.quarantine("rendition", id);
+    assert.equal(await store.stat("rendition", id), null);
+    assert.equal(await store.unquarantine("rendition", id), "moved");
+    assert.equal(statSync(livePath).ino, inode, "the same file, not a copy");
+    assert.equal(statSync(livePath).mode & 0o777, 0o600);
+    assert.ok(!existsSync(join(root, "quarantine", "rendition", id)));
+    assert.deepEqual(await store.readAll("rendition", id, { size: DATA.length, etag }, new AbortController().signal), DATA);
+    assert.equal(await store.unquarantine("rendition", id), "moved", "a repeat is still a success");
+    assert.equal(await store.unquarantine("rendition", randomUUID()), "absent");
+    // hide, unhide, hide, unhide.
+    assert.equal(await store.quarantine("rendition", id), "moved");
+    assert.equal(await store.unquarantine("rendition", id), "moved");
+    assert.equal(statSync(livePath).ino, inode);
+
+    // A move interrupted between link and unlink: both names are the same file; the repeat finishes it.
+    await store.quarantine("rendition", id);
+    linkSync(join(root, "quarantine", "rendition", id), livePath);
+    assert.equal(await store.unquarantine("rendition", id), "moved");
+    assert.ok(!existsSync(join(root, "quarantine", "rendition", id)));
+
+    // A different live file under the same id is never replaced, and the quarantined copy is kept.
+    await store.quarantine("rendition", id);
+    writeFileSync(livePath, "other", { mode: 0o600 });
+    await assert.rejects(store.unquarantine("rendition", id));
+    assert.equal(readFileSync(livePath, "utf8"), "other");
+    assert.ok(existsSync(join(root, "quarantine", "rendition", id)));
+    rmSync(livePath);
+
+    // Never a symlink, from either side.
+    const secret = join(root, "secret.txt");
+    writeFileSync(secret, "secret", { mode: 0o600 });
+    const sneaky = randomUUID();
+    symlinkSync(secret, join(root, "quarantine", "rendition", sneaky));
+    await assert.rejects(store.unquarantine("rendition", sneaky));
+    assert.equal(await store.stat("rendition", sneaky), null);
+    symlinkSync(secret, livePath);
+    await assert.rejects(store.unquarantine("rendition", id));
+    assert.equal(readFileSync(secret, "utf8"), "secret");
+
+    // Invalid ids and kinds never reach the disk.
+    for (const bad of ["../x", "", "not-a-uuid", `${id}/..`]) await assert.rejects(store.unquarantine("rendition", bad));
+    await assert.rejects(store.unquarantine("other" as "rendition", id));
+    assert.throws(() => liveObjectPath(root, "rendition", "../x"));
+    assert.throws(() => liveObjectPath("relative", "rendition", id));
+  } finally { done(); }
+});
+
+test("HERO-33: unquarantine creates a missing live folder privately", async () => {
+  const { root, store, done } = fixture();
+  try {
+    const id = randomUUID();
+    await store.put("original", id, bodyOf(DATA), { maxBytes: 5000 });
+    await store.quarantine("original", id);
+    rmSync(join(root, "originals", id.slice(0, 2)), { recursive: true });
+    assert.equal(await store.unquarantine("original", id), "moved");
+    assert.equal(statSync(join(root, "originals", id.slice(0, 2))).mode & 0o077, 0);
+    assert.deepEqual(await store.stat("original", id), { size: DATA.length });
+  } finally { done(); }
+});
+
+test("Phase 2 (Reviewer M1): a delete racing an unhide never leaves a copy, at every interleaving", async () => {
+  // Each case pauses one operation at a named step and runs the other to completion right there.
+  for (const pause of ["remove:live", "remove:quarantine", "unquarantine:linked"] as const) {
+    const { root, done } = fixture();
+    try {
+      const id = randomUUID();
+      const plain = createObjectStore(root);
+      await plain.put("rendition", id, bodyOf(DATA), { maxBytes: 5000 });
+      await plain.quarantine("rendition", id);
+      let other: Promise<unknown> | null = null;
+      let fired = false;
+      const paused = createObjectStore(root, {
+        async onStep(step) {
+          if (step !== pause || fired) return;
+          fired = true;
+          // Interleave: the other operation runs entirely inside this pause.
+          other = pause.startsWith("remove") ? plain.unquarantine("rendition", id).catch((error: unknown) => error) : plain.remove("rendition", id);
+          await other;
+        },
+      });
+      const first = pause.startsWith("remove") ? paused.remove("rendition", id) : paused.unquarantine("rendition", id).catch((error: unknown) => error);
+      await first;
+      assert.ok(fired, pause);
+      await other;
+      assert.deepEqual(everyFile(root).filter((path) => path.includes(id)), [], `${pause}: nothing left behind`);
+      assert.equal(await plain.stat("rendition", id, { quarantined: true }), null, pause);
+    } finally { done(); }
+  }
+});
+
+test("Phase 2 (Reviewer M1): a link that appears behind the first unlink is found by the next pass", async () => {
+  // Pause after the live unlink and link the quarantined copy back live, as an unhide does: a second
+  // pass must find and remove the live copy.
+  const { root, done } = fixture();
+  try {
+    const id = randomUUID();
+    const plain = createObjectStore(root);
+    await plain.put("original", id, bodyOf(DATA), { maxBytes: 5000 });
+    await plain.quarantine("original", id);
+    const steps: string[] = [];
+    const store = createObjectStore(root, {
+      onStep(step) {
+        steps.push(step);
+        if (steps.length === 1) linkSync(join(root, "quarantine", "original", id), join(root, "originals", id.slice(0, 2), id));
+      },
+    });
+    assert.equal(await store.remove("original", id), "removed");
+    assert.equal(await plain.stat("original", id, { quarantined: true }), null);
+    assert.deepEqual(steps, [
+      "remove:live", "remove:quarantine", // finds the quarantined name; the live link appeared behind it
+      "remove:quarantine", "remove:live", // the reverse order finds the live copy
+      "remove:live", "remove:quarantine", "remove:quarantine", "remove:live", // two empty passes, one each way
+    ]);
+  } finally { done(); }
+});
+
+test("Phase 2 (Reviewer M1): sweep also removes stale, unknown quarantined files and keeps known ones", async () => {
+  const { root, store, done } = fixture();
+  try {
+    const known = randomUUID();
+    const orphan = randomUUID();
+    const fresh = randomUUID();
+    for (const id of [known, orphan, fresh]) {
+      await store.put("rendition", id, bodyOf(DATA), { maxBytes: 5000 });
+      await store.quarantine("rendition", id);
+    }
+    const old = new Date(Date.now() - 3_600_000 * 2);
+    for (const id of [known, orphan]) utimesSync(join(root, "quarantine", "rendition", id), old, old);
+    writeFileSync(join(root, "quarantine", "rendition", "notes.txt"), "keep");
+    utimesSync(join(root, "quarantine", "rendition", "notes.txt"), old, old);
+    const knows = async (kind: string, id: string) => kind === "rendition" && id === known;
+    assert.equal(await store.sweep(knows, 3_600_000, { dryRun: true }), 1);
+    assert.ok(existsSync(join(root, "quarantine", "rendition", orphan)), "a dry run removes nothing");
+    assert.equal(await store.sweep(knows, 3_600_000), 1);
+    assert.ok(!existsSync(join(root, "quarantine", "rendition", orphan)));
+    for (const id of [known, fresh]) assert.ok(existsSync(join(root, "quarantine", "rendition", id)));
+    assert.ok(existsSync(join(root, "quarantine", "rendition", "notes.txt")), "a foreign name is left for a person");
+  } finally { done(); }
+});
+
+test("Phase 2 (Security B, C): moves refuse symlinked folders; inherited keys are not kinds", async () => {
+  const { root, store, done } = fixture();
+  try {
+    const elsewhere = mkdtempSync(join(tmpdir(), "bh-elsewhere-"));
+    try {
+      // quarantine/<kind> replaced by a link to another folder: neither move follows it.
+      const id = randomUUID();
+      await store.put("rendition", id, bodyOf(DATA), { maxBytes: 5000 });
+      mkdirSync(join(root, "quarantine"), { recursive: true, mode: 0o700 });
+      symlinkSync(elsewhere, join(root, "quarantine", "rendition"));
+      await assert.rejects(store.quarantine("rendition", id), /not a real directory/);
+      assert.deepEqual(await store.stat("rendition", id), { size: DATA.length }, "the live file did not move");
+      writeFileSync(join(elsewhere, id), "planted", { mode: 0o600 });
+      rmSync(join(root, "renditions", id.slice(0, 2), id));
+      await assert.rejects(store.unquarantine("rendition", id), /not a real directory/);
+      assert.equal(await store.stat("rendition", id), null, "nothing from outside went live");
+      rmSync(join(root, "quarantine", "rendition"));
+
+      // A live <aa> folder replaced by a link.
+      const other = randomUUID();
+      await store.put("original", other, bodyOf(DATA), { maxBytes: 5000 });
+      await store.quarantine("original", other);
+      rmSync(join(root, "originals", other.slice(0, 2)), { recursive: true });
+      symlinkSync(elsewhere, join(root, "originals", other.slice(0, 2)));
+      await assert.rejects(store.unquarantine("original", other), /not a real directory/);
+      assert.ok(!existsSync(join(elsewhere, other)), "nothing was linked through the symlink");
+      assert.ok(existsSync(join(root, "quarantine", "original", other)));
+    } finally { rmSync(elsewhere, { recursive: true, force: true }); }
+
+    for (const kind of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+      await assert.rejects(store.remove(kind as "original", randomUUID()), TypeError, kind);
+      await assert.rejects(store.unquarantine(kind as "original", randomUUID()), TypeError, kind);
+      assert.throws(() => liveObjectPath(root, kind as "original", randomUUID()), TypeError, kind);
+    }
+  } finally { done(); }
 });

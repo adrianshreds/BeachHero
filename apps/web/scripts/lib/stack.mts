@@ -136,11 +136,12 @@ const web = fileURLToPath(new URL("../../", import.meta.url));
 
 /**
  * Starts the production build of the app on a loopback port against this stack. The build must
- * exist (`npm run build`). The app gets only the variables it needs.
+ * exist (`npm run build`). The app gets only the variables it needs. `port`: a fixed loopback port
+ * (the local preview lab); a free one otherwise.
  */
-export async function startApp(stack: Stack, { extraEnv = {} as Record<string, string> } = {}) {
+export async function startApp(stack: Stack, { extraEnv = {} as Record<string, string>, port: fixedPort = undefined as number | undefined } = {}) {
   if (!existsSync(join(web, ".next/BUILD_ID"))) throw new Error("Run `npm run build` before the app-level tests");
-  const port = await freePort();
+  const port = fixedPort ?? await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: "production",

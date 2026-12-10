@@ -66,7 +66,7 @@ export default async function PublicProfilePage({ params, searchParams }: Props)
   const activity = profile && !error ? parseActivity(profile.activity_today, profile.activity) : null;
   const shakas = profile && !error ? lifetimeShakas(profile.lifetime_shakas) : null;
   const clipTitle = (item: { caption: string | null; beach: string }) =>
-    item.caption ?? t("profileActivityUntitled", { beach: item.beach });
+    item.caption ?? t("profilePinUntitled", { beach: item.beach });
 
   const captures = profile?.captures.slice(0, PROFILE_PAGE_SIZE) ?? [];
   const last = profile && profile.captures.length > PROFILE_PAGE_SIZE ? captures.at(-1) : undefined;

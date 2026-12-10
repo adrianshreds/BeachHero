@@ -12,11 +12,13 @@ import { PublisherCredit } from "@/components/publisher-credit";
 import { captureProfileCredit } from "@/lib/profile/data";
 import { CoastalShell } from "@/components/coastal-shell";
 import { HideForm } from "@/components/hide-form";
+import { UnhideForm } from "@/components/unhide-form";
 import { getViewer } from "@/lib/auth";
 import { loginPath } from "@/lib/auth-links";
 import { formatDate } from "@/lib/beaches";
 import { mediaUrlError } from "@/lib/media/errors";
 import { expiryDay, formatExpiryDate } from "@/lib/media/expiry";
+import { hiddenNotice } from "@/lib/media/moderation-reasons";
 import { MAX_CAPTION, REPORT_REASONS, isUuid } from "@/lib/media/rules";
 import styles from "./page.module.css";
 
@@ -55,6 +57,14 @@ const MOD_MESSAGES: Record<string, { key: MessageKey; error?: boolean }> = {
   reason: { key: "modReason", error: true },
   forbidden: { key: "modForbiddenHide", error: true },
   failed: { key: "modHideFailed", error: true },
+  unhidden: { key: "modUnhidden" },
+  already_visible: { key: "modAlreadyVisible" },
+  unhide_expired: { key: "modUnhideExpired", error: true },
+  unhide_deleting: { key: "modUnhideDeleting", error: true },
+  unhide_pending: { key: "modUnhidePending", error: true },
+  unhide_unavailable: { key: "modUnhideUnavailable", error: true },
+  unhide_forbidden: { key: "modForbidden", error: true },
+  unhide_failed: { key: "modFailed", error: true },
 };
 
 export default async function MediaPage({ params, searchParams }: Props) {
@@ -230,9 +240,10 @@ export default async function MediaPage({ params, searchParams }: Props) {
             <p className="notice">{t("draftVisibility")}</p>
           ) : null}
           {item.status === "hidden" ? (
-            <p className="panel error" role="status">
-              {item.hidden_reason ? t("hiddenWithReason", { reason: item.hidden_reason }) : t("hiddenNoReason")}
-            </p>
+            <div className="panel error" role="status">
+              <p>{hiddenNotice(t, item.hidden_reason)}</p>
+              {isOwner && !removing ? <p>{t("hiddenReviewPromise")}</p> : null}
+            </div>
           ) : null}
 
           {preparing ? (
@@ -336,6 +347,12 @@ export default async function MediaPage({ params, searchParams }: Props) {
               ) : null}
               {item.status === "published" && !removing ? (
                 <HideForm mediaId={id} back="media" />
+              ) : item.status === "hidden" && deleting ? (
+                <p>{t("modUnhideDeleting")}</p>
+              ) : item.status === "hidden" && expired ? (
+                <p>{t("modUnhideExpired")}</p>
+              ) : item.status === "hidden" ? (
+                <UnhideForm mediaId={id} label={title} />
               ) : (
                 <p className="muted">{t("moderationStatus", { status: t(removing ? "statusBeingDeleted" : mediaStatuses[item.status]) })}</p>
               )}
