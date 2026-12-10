@@ -28,8 +28,11 @@
     body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; }
     header, main, footer { width: min(100% - 2rem, 70rem); margin-inline: auto; }
     header { padding-block: 1.5rem 1rem; }
+    header a { display: inline-flex; align-items: center; min-height: 44px; }
     header img { display: block; width: 12rem; max-width: 60%; height: auto; }
-    main { flex: 1; display: grid; gap: 1.5rem; padding-bottom: 2rem; }
+    main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; padding-bottom: 2rem; }
+    main > *, .next, .cta, h1, p { min-width: 0; overflow-wrap: anywhere; }
+    :focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }
     h1 { margin: 0; font-size: clamp(1.6rem, 1.2rem + 2vw, 2.6rem); line-height: 1.15; }
     .lede { margin: .5rem 0 0; color: var(--slate); font-size: 1.1rem; line-height: 1.5; max-width: 52rem; }
     .stage {
@@ -38,27 +41,28 @@
     }
     video { display: block; width: 100%; aspect-ratio: 16 / 9; height: auto; border-radius: 1rem; background: var(--ink); }
     .next {
-      display: grid; gap: 1rem; justify-items: start; background: var(--paper); border: 2px solid var(--slate);
-      border-radius: 1.5rem; padding: 1.25rem 1.5rem;
+      display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; justify-items: start;
+      background: var(--paper); border: 2px solid var(--slate); border-radius: 1.5rem; padding: clamp(1rem, 4vw, 1.5rem);
     }
     .next p { margin: 0; color: var(--slate); line-height: 1.5; }
     .cta {
-      display: inline-flex; align-items: center; gap: .6rem; min-height: 3rem; padding: .85rem 1.5rem;
+      display: inline-flex; align-items: center; gap: .6rem; min-height: 3rem; max-width: 100%; padding: .85rem clamp(.75rem, 4vw, 1.5rem);
       border-radius: 999px; border: 3px solid var(--ink); background: var(--coral); color: var(--ink);
       font-size: 1.15rem; font-weight: 700; text-decoration: none; line-height: 1.2;
-      transition: box-shadow .2s ease, transform .2s ease;
+      transition: box-shadow .2s ease;
     }
     .cta:hover { background: var(--seafoam); }
-    .cta:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }
-    .cta[data-ended] { box-shadow: 0 0 0 6px var(--paper), 0 0 0 12px var(--teal); transform: scale(1.04); }
+    /* Ended highlight: a teal halo framed by an ink ring (12.93:1 on paper), at most 10px wide so it stays inside .next. */
+    .cta[data-ended] { box-shadow: 0 0 0 3px var(--paper), 0 0 0 7px var(--teal), 0 0 0 9px var(--ink); }
     @media (prefers-reduced-motion: no-preference) {
       .cta[data-ended] { animation: wave 1.6s ease-in-out 3; }
-      @keyframes wave { 50% { box-shadow: 0 0 0 6px var(--paper), 0 0 0 18px var(--seafoam); } }
+      @keyframes wave { 50% { box-shadow: 0 0 0 3px var(--paper), 0 0 0 8px var(--seafoam), 0 0 0 10px var(--ink); } }
     }
-    @media (prefers-reduced-motion: reduce) { .cta { transition: none; } .cta[data-ended] { transform: none; } }
+    @media (prefers-reduced-motion: reduce) { .cta { transition: none; } .cta[data-ended] { animation: none; } }
     @media (forced-colors: active) {
       .stage, .next, .cta { border-color: CanvasText; }
-      .cta[data-ended] { outline: 4px solid Highlight; outline-offset: 4px; }
+      .cta[data-ended] { border-width: 5px; border-color: Highlight; outline: none; }
+      :focus-visible, .cta:focus-visible, .cta[data-ended]:focus-visible { outline: 3px solid CanvasText; outline-offset: 4px; }
     }
     .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     footer { padding-block: 1rem 2rem; color: var(--slate); }
@@ -76,7 +80,7 @@
     </section>
 
     <div class="stage">
-      <video id="walkthrough" controls preload="metadata" playsinline poster="video-poster.svg" aria-describedby="title">
+      <video id="walkthrough" controls preload="metadata" playsinline poster="video-poster.svg" aria-labelledby="title">
         <source src="walkthrough.mp4" type="video/mp4">
         <track kind="captions" src="walkthrough.en.vtt" srclang="en" label="English" default>
         <p>Your browser cannot play this video. <a href="walkthrough.mp4">Download the walkthrough (MP4)</a>.</p>
