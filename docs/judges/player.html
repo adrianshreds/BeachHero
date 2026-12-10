@@ -4,8 +4,9 @@
   Publish it from an orphan gh-pages branch so main never carries video files:
     index.html          this file
     walkthrough.mp4     the final H.264/AAC render (never committed to main)
-    walkthrough.en.vtt  English captions (WebVTT)
-    video-poster.svg    copy of docs/judges/video-poster.svg
+    walkthrough.en.vtt  English closed captions (WebVTT); off by default because the video has burned-in captions
+    video-poster.webp   copy of docs/judges/video-poster.webp (the poster frame)
+    video-poster.svg    copy of docs/judges/video-poster.svg (fallback)
     beachhero-logo.png  copy of apps/web/public/coastal/beachhero-logo.png
   No build step, no external scripts, fonts or trackers.
 -->
@@ -14,7 +15,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BeachHero walkthrough</title>
-  <meta name="description" content="A 2.5-minute founder and architecture walkthrough of BeachHero, then a link to the live app at beachhero.app.">
+  <meta name="description" content="A 2-minute founder and architecture walkthrough of BeachHero, then a link to the live app at beachhero.app.">
   <meta name="theme-color" content="#FBFCFA">
   <style>
     :root {
@@ -29,7 +30,7 @@
     header, main, footer { width: min(100% - 2rem, 70rem); margin-inline: auto; }
     header { padding-block: 1.5rem 1rem; }
     header a { display: inline-flex; align-items: center; min-height: 44px; }
-    header img { display: block; width: 12rem; max-width: 60%; height: auto; }
+    header img { display: block; width: min(12rem, 60vw); height: auto; }
     main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; padding-bottom: 2rem; }
     main > *, .next, .cta, h1, p { min-width: 0; overflow-wrap: anywhere; }
     :focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }
@@ -75,14 +76,15 @@
   </header>
   <main>
     <section aria-labelledby="title">
-      <h1 id="title">Watch the 2.5-minute BeachHero walkthrough</h1>
-      <p class="lede">The founder shows how BeachHero works, from one Hostinger server with PostgreSQL and sandboxed FFmpeg to a 5-agent stress test and a 23/23 blind moderation check.</p>
+      <h1 id="title">Watch the 2-minute BeachHero walkthrough</h1>
+      <p class="lede">The founder shows how BeachHero works, from one Hostinger server with PostgreSQL and sandboxed FFmpeg to a local 5-agent stress test and a 23/23 local-lab blind moderation check.</p>
     </section>
 
     <div class="stage">
-      <video id="walkthrough" controls preload="metadata" playsinline poster="video-poster.svg" aria-labelledby="title">
+      <video id="walkthrough" controls preload="metadata" playsinline poster="video-poster.webp" aria-labelledby="title">
         <source src="walkthrough.mp4" type="video/mp4">
-        <track kind="captions" src="walkthrough.en.vtt" srclang="en" label="English" default>
+        <!-- The video already shows burned-in captions, so this track is off by default and stays selectable in the captions menu. -->
+        <track kind="captions" src="walkthrough.en.vtt" srclang="en" label="English">
         <p>Your browser cannot play this video. <a href="walkthrough.mp4">Download the walkthrough (MP4)</a>.</p>
       </video>
     </div>

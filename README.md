@@ -9,21 +9,21 @@ Photographers tag surf photos and clips of up to 20 seconds by beach and date ac
 ## 1. Watch the walkthrough
 
 <!-- BEACHHERO_VIDEO_EMBED -->
-<!-- Lead / PR Shepherd: replace the marker line above with the GitHub inline video attachment URL of the final render, on a line of its own. -->
 
-<!-- Streaming player: https://adrianshreds.github.io/BeachHero/ is a placeholder. Swap it for the final player URL
-     (docs/judges/player.html published with the MP4 and captions on the orphan gh-pages branch, never on main). -->
 <p align="center">
   <a href="https://adrianshreds.github.io/BeachHero/">
-    <img src="docs/judges/video-poster.svg" alt="Play the 2.5-minute BeachHero walkthrough" width="720">
+    <picture>
+      <source srcset="docs/judges/video-poster.webp" type="image/webp">
+      <img src="docs/judges/video-poster.svg" alt="Play the 2-minute BeachHero founder and architecture walkthrough" width="720">
+    </picture>
   </a>
 </p>
 
-<p align="center">About 2.5 minutes: the founder and architecture walkthrough, from a single Hostinger server with PostgreSQL and sandboxed FFmpeg to the 5-agent stress test and the 23/23 blind pixel moderation check.</p>
+<p align="center">About 2 minutes (2:06): the founder and architecture walkthrough, from a single Hostinger server with PostgreSQL and sandboxed FFmpeg to the local 5-agent stress test and the 23/23 local-lab blind pixel moderation check.</p>
 
 ## 2. Explore the live app
 
-### **[Open live BeachHero -> beachhero.app](https://beachhero.app/)**
+### **[Open live BeachHero: beachhero.app](https://beachhero.app/)**
 
 **Guided judge tour.** Stops 1 to 4 need no sign-in.
 
@@ -56,7 +56,7 @@ flowchart LR
 | **Two-file media isolation** | Each upload keeps a private original (mode 0600) and gets a sanitized public rendition: clips re-encoded by FFmpeg inside a Bubblewrap sandbox and photos re-encoded by Sharp with only JPEG, PNG, and WebP decoders enabled (64-megapixel limit). Viewers only ever receive the public rendition. |
 | **Guardrails** | Per-account caps on drafts, storage and publish attempts, one upload at a time, a 20% free-disk reserve, 7-day draft cleanup, and published captures expiring 30 days after publication (currently in dry-run on production). |
 | **Moderation** | Every 15 minutes an automated review checks newly published captures and can only hide them: it runs through a restricted SSH command that accepts only list and hide. That command uses the `bhmoderator` database login, a member of `beachhero_operator_moderator`, which can call only the seven `operator_*` hide and unhide functions, has no table grants, cannot bypass row-level security, and none of those functions deletes media. A human moderator reviews and can Unhide on `/mod`. Signed-in viewers can report. |
-| **Tests, zero skips** | 315 unit tests, 20 SQL policy suites, 118 integration tests, and 142 Playwright browser checks across 320 px to 1440 px, English and es-CR, 200% text zoom, and forced colors. All run on disposable local stacks with synthetic data. |
+| **Tests, zero skips** | 316 unit tests, 20 SQL policy suites, 118 integration tests, and 144 Playwright browser checks across 320 px to 1440 px, English and es-CR, 200% text zoom, and forced colors. All run on disposable local stacks with synthetic data. |
 
 ## 4. Run and verify locally
 

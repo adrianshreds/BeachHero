@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-labelledby="t d">
-  <title id="t">Watch the 2.5-minute BeachHero walkthrough</title>
+  <title id="t">Watch the 2-minute BeachHero walkthrough</title>
   <desc id="d">Video preview card for the BeachHero founder and architecture walkthrough, with a play button.</desc>
   <defs>
     <filter id="soft" x="-10%" y="-10%" width="120%" height="130%">
@@ -19,10 +19,10 @@
   <g font-family="Geist, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
     <rect x="112" y="200" width="436" height="44" rx="22" fill="#C7F9CC" stroke="#556270" stroke-width="1.5"/>
     <text x="330" y="229" text-anchor="middle" font-size="20" font-weight="600" fill="#1F323B">Founder and architecture walkthrough</text>
-    <text x="112" y="330" font-size="58" font-weight="700" fill="#1F323B">Watch the 2.5-minute</text>
+    <text x="112" y="330" font-size="58" font-weight="700" fill="#1F323B">Watch the 2-minute</text>
     <text x="112" y="404" font-size="58" font-weight="700" fill="#1F323B">BeachHero walkthrough</text>
     <text x="112" y="458" font-size="24" fill="#556270">From one Hostinger server, PostgreSQL and sandboxed FFmpeg</text>
-    <text x="112" y="492" font-size="24" fill="#556270">to a 5-agent stress test and a 23/23 blind moderation check.</text>
+    <text x="112" y="492" font-size="24" fill="#556270">to a local 5-agent stress test and a 23/23 local-lab blind check.</text>
     <text x="112" y="540" font-size="20" font-weight="600" fill="#556270">English captions · Follow us on Instagram @beachheroapp</text>
   </g>
   <g>
