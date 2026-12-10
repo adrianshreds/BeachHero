@@ -60,17 +60,30 @@ flowchart LR
 
 ## 4. Run and verify locally
 
-Needs Node 22 or 24, Docker, `psql`, `ffmpeg` and `ffprobe`. Every suite uses a disposable PostgreSQL container and synthetic data.
+This section is optional and is meant for technical judges or developers who want to audit the code and run the automated test suites on their own machine. You do not need to run anything here to explore the live app in section 2.
+
+Every test suite is self-contained and needs no cloud accounts, API keys, mail credentials, or access to `beachhero.app`: the scripts spin up a temporary PostgreSQL 17 database in Docker, create synthetic test accounts and sample media on local disk, use local stand-ins for email and Google Maps, and remove the container when finished.
+
+**Prerequisites:** Node 22 or 24, Docker (running locally), `psql` (PostgreSQL client), `ffmpeg`, and `ffprobe`.
 
 ```sh
 cd apps/web && npm ci
 npm run typecheck && npm run lint
-npm test                 # unit tests
-npm run test:db          # SQL policy suites
+npm test
+npm run test:db
 npm run build && npm run test:integration
-npm run test:browser     # Playwright, after a build
+npm run test:browser
 ```
 
-More detail: [Developer and operator guide](DEVELOPMENT.md) and [how the test suites run](apps/web/scripts/TESTING.md).
+| Command | What it verifies |
+| --- | --- |
+| `cd apps/web && npm ci` | Installs the exact locked packages from `package-lock.json`. |
+| `npm run typecheck && npm run lint` | Checks TypeScript types and code rules before anything runs. |
+| `npm test` | Runs 316 fast unit tests (validation, sign-in codes, map math, media isolation rules) with no database needed. |
+| `npm run test:db` | Boots a disposable PostgreSQL 17 container, applies all 49 migrations and role grants, and runs 20 SQL row-level security and permission suites. |
+| `npm run build && npm run test:integration` | Builds the production Next.js app and runs 118 end-to-end API, database, upload, moderation, and storage tests against real local files. |
+| `npm run test:browser` | Runs 144 Playwright Chromium checks across phone and desktop widths (320 px to 1440 px), English and Spanish (`es-CR`), 200% text zoom, and high-contrast forced colors. |
+
+More detail: [Developer and operator guide](DEVELOPMENT.md) (local environment variables and server operations) and [how the test suites run](apps/web/scripts/TESTING.md) (what each suite covers).
 
 Follow us on Instagram [@beachheroapp](https://www.instagram.com/beachheroapp/).
