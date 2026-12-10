@@ -1,0 +1,117 @@
+<!doctype html>
+<!--
+  BeachHero walkthrough player (template).
+  Publish it from an orphan gh-pages branch so main never carries video files:
+    index.html          this file
+    walkthrough.mp4     the final H.264/AAC render (never committed to main)
+    walkthrough.en.vtt  English closed captions (WebVTT); off by default because the video has burned-in captions
+    video-poster.webp   copy of docs/judges/video-poster.webp (the poster frame)
+    video-poster.svg    copy of docs/judges/video-poster.svg (fallback)
+    beachhero-logo.png  copy of apps/web/public/coastal/beachhero-logo.png
+  No build step, no external scripts, fonts or trackers.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BeachHero walkthrough</title>
+  <meta name="description" content="A 2-minute founder and architecture walkthrough of BeachHero, then a link to the live app at beachhero.app.">
+  <meta name="theme-color" content="#FBFCFA">
+  <style>
+    :root {
+      --coral: #FF6B6B; --teal: #4ECDC4; --slate: #556270; --seafoam: #C7F9CC;
+      --paper: #FBFCFA; --mist: #EFF3F2; --ink: #1F323B;
+      color-scheme: light;
+      font-family: Geist, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      color: var(--ink); background: var(--mist);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; }
+    header, main, footer { width: min(100% - 2rem, 70rem); margin-inline: auto; }
+    header { padding-block: 1.5rem 1rem; }
+    header a { display: inline-flex; align-items: center; min-height: 44px; }
+    header img { display: block; width: min(12rem, 60vw); height: auto; }
+    main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; padding-bottom: 2rem; }
+    main > *, .next, .cta, h1, p { min-width: 0; overflow-wrap: anywhere; }
+    :focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }
+    h1 { margin: 0; font-size: clamp(1.6rem, 1.2rem + 2vw, 2.6rem); line-height: 1.15; }
+    .lede { margin: .5rem 0 0; color: var(--slate); font-size: 1.1rem; line-height: 1.5; max-width: 52rem; }
+    .stage {
+      background: var(--paper); border: 2px solid var(--slate); border-radius: 1.5rem; padding: clamp(.5rem, 2vw, 1rem);
+      box-shadow: 0 .75rem 2rem rgb(85 98 112 / .18);
+    }
+    video { display: block; width: 100%; aspect-ratio: 16 / 9; height: auto; border-radius: 1rem; background: var(--ink); }
+    .next {
+      display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; justify-items: start;
+      background: var(--paper); border: 2px solid var(--slate); border-radius: 1.5rem; padding: clamp(1rem, 4vw, 1.5rem);
+    }
+    .next p { margin: 0; color: var(--slate); line-height: 1.5; }
+    .cta {
+      display: inline-flex; align-items: center; gap: .6rem; min-height: 3rem; max-width: 100%; padding: .85rem clamp(.75rem, 4vw, 1.5rem);
+      border-radius: 999px; border: 3px solid var(--ink); background: var(--coral); color: var(--ink);
+      font-size: 1.15rem; font-weight: 700; text-decoration: none; line-height: 1.2;
+      transition: box-shadow .2s ease;
+    }
+    .cta:hover { background: var(--seafoam); }
+    /* Ended highlight: a teal halo framed by an ink ring (12.93:1 on paper), at most 10px wide so it stays inside .next. */
+    .cta[data-ended] { box-shadow: 0 0 0 3px var(--paper), 0 0 0 7px var(--teal), 0 0 0 9px var(--ink); }
+    @media (prefers-reduced-motion: no-preference) {
+      .cta[data-ended] { animation: wave 1.6s ease-in-out 3; }
+      @keyframes wave { 50% { box-shadow: 0 0 0 3px var(--paper), 0 0 0 8px var(--seafoam), 0 0 0 10px var(--ink); } }
+    }
+    @media (prefers-reduced-motion: reduce) { .cta { transition: none; } .cta[data-ended] { animation: none; } }
+    @media (forced-colors: active) {
+      .stage, .next, .cta { border-color: CanvasText; }
+      .cta[data-ended] { border-width: 5px; border-color: Highlight; outline: none; }
+      :focus-visible, .cta:focus-visible, .cta[data-ended]:focus-visible { outline: 3px solid CanvasText; outline-offset: 4px; }
+    }
+    .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    footer { padding-block: 1rem 2rem; color: var(--slate); }
+    footer a { color: var(--ink); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="https://beachhero.app/"><img src="beachhero-logo.png" alt="BeachHero" width="512" height="84"></a>
+  </header>
+  <main>
+    <section aria-labelledby="title">
+      <h1 id="title">Watch the 2-minute BeachHero walkthrough</h1>
+      <p class="lede">The founder shows how BeachHero works, from one Hostinger server with PostgreSQL and sandboxed FFmpeg to a local 5-agent stress test and a 23/23 local-lab blind moderation check.</p>
+    </section>
+
+    <div class="stage">
+      <video id="walkthrough" controls preload="metadata" playsinline poster="video-poster.webp" aria-labelledby="title">
+        <source src="walkthrough.mp4" type="video/mp4">
+        <!-- The video already shows burned-in captions, so this track is off by default and stays selectable in the captions menu. -->
+        <track kind="captions" src="walkthrough.en.vtt" srclang="en" label="English">
+        <p>Your browser cannot play this video. <a href="walkthrough.mp4">Download the walkthrough (MP4)</a>.</p>
+      </video>
+    </div>
+
+    <section class="next" aria-labelledby="next-title">
+      <h2 id="next-title" class="visually-hidden">Next step</h2>
+      <p>No sign-in is needed to browse beaches, galleries, beach activity and photographer profiles.</p>
+      <a class="cta" id="open-live" href="https://beachhero.app/">Ready to explore? Open live BeachHero (beachhero.app)</a>
+      <p id="ended-status" class="visually-hidden" aria-live="polite"></p>
+    </section>
+  </main>
+  <footer>
+    <p>Follow us on Instagram <a href="https://www.instagram.com/beachheroapp/">@beachheroapp</a>.</p>
+  </footer>
+  <script>
+    // The button is a plain link and works at any time; when the video ends it is highlighted and announced once.
+    const video = document.getElementById("walkthrough");
+    const cta = document.getElementById("open-live");
+    const status = document.getElementById("ended-status");
+    video.addEventListener("ended", () => {
+      cta.setAttribute("data-ended", "");
+      status.textContent = "The walkthrough ended. Open live BeachHero at beachhero.app is next.";
+    });
+    video.addEventListener("play", () => {
+      cta.removeAttribute("data-ended");
+      status.textContent = "";
+    });
+  </script>
+</body>
+</html>
