@@ -148,10 +148,10 @@ spots north to south), which is the keyboard path. Showing them sends nothing an
 - The migration adds the 54 spots to `public.beaches` under the catalogue `id` and `name` (insert only missing
   rows) and adds `check_in_enabled`, true for the five pilot beaches only. The five rows keep their ids and names.
   No coordinates are stored. Running it again changes nothing; `db/tests/catalogue_beaches.sql` replays it.
-- Check-ins stay at the five: `beach_activity()` returns only beaches with `check_in_enabled`, and the check-in
-  write refuses any other beach ("Choose a listed beach and activity"). The app also keeps `/map`, its location
-  suggestion and the check-in action on the five (`isCheckInBeach`). Switching check-ins on for more beaches
-  later is an update of that column, not a new function.
+- Check-ins follow that column: `beach_activity()` returns only beaches with `check_in_enabled`, and the check-in
+  write refuses any other beach ("Choose a listed beach and activity"). This migration enabled the five only;
+  20261216000000 added Playa Hermosa - Osa Peninsula and 20261219000000 (below) the rest. Switching check-ins on
+  for more beaches is an update of that column, not a new function.
 - Every picker (upload, correcting a failed upload, gallery search) lists the 59 in one alphabetical order,
   the same in English and Spanish (`sortBeaches` in `src/lib/beaches.ts`).
 - `scripts/catalogue-beaches.test.mts` fails if the catalogue and the migration drift apart. Ids are frozen once
@@ -172,14 +172,34 @@ spots north to south), which is the keyboard path. Showing them sends nothing an
 
 - Data only: sets `check_in_enabled` on the existing catalogue row `playa-hermosa-osa-peninsula-r14207463`,
   only while it is off. Id, name, captures and links stay as they were; running it again changes nothing.
-- The app pins it at its catalogue point (`BEACH_PLACES`, manual check-in, no outline; the `/map` pin shows
-  "Playa Hermosa", its accessible name the full one) and lists it on `/map`
+- The app pins it at its catalogue point (`BEACH_PLACES`, manual check-in, no outline) and lists it on `/map`
   and the home map between Dominical and Playa Chaman (`LANDING_BEACH_IDS`); the home list and search show it
   once, as a featured beach. On a database without its row the home map keeps it as a reference spot.
 - Rollback: revert the app, then
   `update public.beaches set check_in_enabled = false where id = 'playa-hermosa-osa-peninsula-r14207463';`.
   Existing check-ins there are kept (they drop out of the guest totals and new ones are refused), and its
   captures and gallery are untouched.
+
+### Check-ins at all 59 beaches (`20261219000000_all_beaches_check_in.sql`)
+
+- Data only: sets `check_in_enabled` on every `public.beaches` row where it is still off, so `beach_activity()`
+  returns all 59 placed beaches and the check-in write takes any of them. Ids, names, captures and links stay as
+  they were; running it again changes nothing. The file names no beach and stores no coordinates
+  (`scripts/catalogue-beaches.test.mts` checks its text). Caldera Jetty, Quepos Bombie and Drake's Bay have no
+  row, so they stay without check-ins.
+- `/map` (Beach activity) shows the 59 (`src/app/map/beach-explorer.tsx`): one clustered map that fits them all
+  (crowded beaches merge into a count; a count zooms in, and at the closest zoom opens a list of its beaches with
+  a close button), a Map/List switch, and a list in the home order (the six placed beaches, then the spots north
+  to south) with an accent-insensitive search by name, area or province. A beach chosen in the List opens the
+  map on it. Every quick view shows the place, counts, the Shaka highlight, "Find footage here", how precise the
+  marker is with its source, and the check-in panel. `?beach=` stays the only selection; an unknown id (also the
+  unplaced Caldera Jetty) opens Pavones. The location suggestion still only knows the five outlined beaches.
+- Release order: apply 20261219 before the new app serves. On a database without it the new app lists all 59,
+  but the spots show "Counts unavailable" and a check-in there is refused; the six work as before.
+- Rollback: revert the app, then
+  `update public.beaches set check_in_enabled = false where id not in ('dominical','uvita','pavones','santa-teresa','tamarindo','playa-hermosa-osa-peninsula-r14207463');`.
+  Existing check-ins at the spots are kept (they drop out of the guest totals and new ones are refused), and
+  their captures and galleries are untouched.
 
 On the homepage the beach preview card floats over the Google map (a card on the right on a desktop, a sheet
 along the bottom on a phone). The map fits the five beaches into the part the card leaves free

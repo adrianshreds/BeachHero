@@ -430,7 +430,9 @@ timed("parallel: repeated and parallel hide and unhide calls add one audit row p
   // Mixed hides and unhides fired together, no pauses: whatever wins, §5.2 holds, and one retry of the
   // winning side converges the files.
   for (let round = 0; round < 10; round++) {
-    await Promise.all([cliHideInProcess(id), moderatorUnhide(id), cliHideInProcess(id), cliUnhideInProcess(id), moderatorUnhide(id)]);
+    const results = await Promise.all([cliHideInProcess(id), moderatorUnhide(id), cliHideInProcess(id), cliUnhideInProcess(id), moderatorUnhide(id)]);
+    // HERO-37: however the moves interleave, every file keeps a name, live or quarantined.
+    assert.ok(!(await where(id)).includes("gone"), `mixed ${round}: a file has no name left ${JSON.stringify(results)}`);
     const state = await invariants(id, reference, `mixed ${round}`);
     if (state === "hidden") {
       assert.ok(["already_hidden", "hidden"].includes(String((await cliHideInProcess(id)).body.result)));
@@ -473,12 +475,25 @@ timed("interleavings: a hide and an unhide paused at each step of the other neve
   }
 
   // An unhide paused at each of its steps while a hide (the tool's, with the override) runs to the end.
-  const unhidePoints = ["rpc:unhide_media_files", "store:unquarantine#2", "step:unquarantine:linked", "rpc:finish_unhide_media",
+  const unhidePoints = ["rpc:unhide_media_files", "store:unquarantine#2", "step:unquarantine:checked", "step:unquarantine:moved",
+    "rpc:finish_unhide_media",
     "after:finish_unhide_media", "store:stat#3"];
   for (const point of unhidePoints) {
     await hidden();
     await interleave(point, (hook) => moderatorUnhide(id, hook), () => cliHideInProcess(id));
     await converge(`unhide paused at ${point}, hide ran`);
+    await published();
+  }
+  // HERO-37: three actors. The moderator's unhide pauses at each file step while a second unhide and then
+  // a hide run to the end as real operator-tool processes. No file may lose its last name; which side
+  // wins is not the point.
+  for (const point of ["step:unquarantine:checked", "step:unquarantine:moved"]) {
+    await hidden();
+    const label = `unhide paused at ${point}, a tool unhide and a tool hide ran`;
+    const [first, [second, hide]] = await interleave(point, (hook) => moderatorUnhide(id, hook),
+      async () => [await cli(["unhide", "--id", id]), await cli(["hide", "--id", id, "--override-unhide"])] as const);
+    assert.ok(!(await where(id)).includes("gone"), `${label}: ${JSON.stringify({ first, second: second.json, hide: hide.json })}`);
+    await converge(label);
     await published();
   }
   // A hide paused at each of its steps while an unhide runs to the end. The first two points come
@@ -572,7 +587,8 @@ timed("deletes: owner deletes while hidden and during an unhide leave nothing be
   }
 
   // An unhide that has passed its check, paused at each later step while the owner's delete runs to the end.
-  for (const point of ["rpc:unhide_media_files", "store:unquarantine#2", "step:unquarantine:linked", "rpc:finish_unhide_media",
+  for (const point of ["rpc:unhide_media_files", "store:unquarantine#2", "step:unquarantine:checked", "step:unquarantine:moved",
+    "rpc:finish_unhide_media",
     "after:finish_unhide_media", "store:stat#3"]) {
     const { id, objects } = await hiddenItem(point.length % 2 === 0 ? "clip" : "photo");
     const [unhidden, deleted] = await interleave(point, (hook) => moderatorUnhide(id, hook), () => ownerDelete(owner, id));

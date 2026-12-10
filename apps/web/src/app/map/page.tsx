@@ -1,16 +1,18 @@
 import { getLocale } from "@/lib/i18n/server";
-import { formatNumber, messageParts, plural, translations } from "@/lib/i18n/messages";
+import { formatNumber, translations } from "@/lib/i18n/messages";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CoastalShell } from "@/components/coastal-shell";
 import { getViewer } from "@/lib/auth";
 import { loginPath } from "@/lib/auth-links";
-import { BEACH_PLACES, isCheckInBeach } from "@/lib/beach-geography";
+import { MapCredits, SpotSource, spotPlace } from "@/components/spot-credits";
+import { isCheckInBeach } from "@/lib/beach-geography";
 import { listBeaches } from "@/lib/beaches";
 import { mapsKey } from "@/lib/maps/key";
+import { SURF_SPOTS } from "@/lib/maps/surf-spots";
 import { LANDING_BEACH_IDS } from "@/lib/landing-beach";
 import { isBeachId } from "@/lib/media/rules";
-import { BeachMap, type MapPin } from "./beach-map";
+import { BeachExplorer, type ActivityBeach } from "./beach-explorer";
 import { BeachSuggestion } from "./beach-suggestion";
 import { CheckInPanel, type Activity, type CheckIn } from "./check-in-panel";
 import { LiveRefresh } from "./live-refresh";
@@ -21,10 +23,13 @@ export async function generateMetadata(): Promise<Metadata> {
   return { title: translations(await getLocale())("mapTitle") };
 }
 
-// A placed beach missing from the coast order (none today) goes last, in the alphabetical order it came in.
+// The order of the list, as on the home map: the six placed beaches north to south, then the other catalogue spots
+// north to south (Playa Hermosa - Osa Peninsula once, with the six). A beach missing from both (none today) goes
+// last, in the alphabetical order it came in.
+const COAST_ORDER = [...new Set<string>([...LANDING_BEACH_IDS, ...SURF_SPOTS.map(({ id }) => id)])];
 const coastOrder = (id: string) => {
-  const index = (LANDING_BEACH_IDS as readonly string[]).indexOf(id);
-  return index < 0 ? LANDING_BEACH_IDS.length : index;
+  const index = COAST_ORDER.indexOf(id);
+  return index < 0 ? COAST_ORDER.length : index;
 };
 
 type Props = { searchParams: Promise<{ beach?: string | string[] }> };
@@ -43,9 +48,7 @@ export default async function MapPage({ searchParams }: Props) {
   const params = await searchParams;
   const { db, user } = await getViewer();
   const [listed, activity] = await Promise.all([listBeaches(db), db.rpc("beach_activity")]);
-  // Check-ins stay at the six placed beaches; the catalogue beaches take captures only (see isCheckInBeach). They
-  // are listed north to south, as on the home map, so Playa Hermosa - Osa Peninsula sits between Dominical and
-  // Playa Chaman.
+  // Every beach takes check-ins (see isCheckInBeach).
   const beaches = listed.filter(({ id }) => isCheckInBeach(id))
     .sort((a, b) => coastOrder(a.id) - coastOrder(b.id));
   const beach = (isBeachId(params.beach) ? beaches.find((b) => b.id === params.beach) : undefined)
@@ -70,8 +73,11 @@ export default async function MapPage({ searchParams }: Props) {
     activity: row.activity, expiresAt: row.expires_at, ...timeLeftFrom(row.expires_at),
   } : null;
 
-  const pins: MapPin[] = beaches.flatMap(({ id, name }) =>
-    BEACH_PLACES[id] ? [{ id, name, label: BEACH_PLACES[id].mapLabel, position: BEACH_PLACES[id].position }] : []);
+  const explorer: ActivityBeach[] = beaches.map(({ id, name }) => {
+    const counts = totals?.get(id);
+    return { id, name, counts: counts ? { surfing: counts.surfing, filming: counts.filming } : null };
+  });
+  const spot = SURF_SPOTS.find(({ id }) => id === beach.id);
 
   return (
     <CoastalShell active="map" guest={!user} returnTo={returnTo}>
@@ -82,31 +88,13 @@ export default async function MapPage({ searchParams }: Props) {
       </div>
       <div className={styles.layout}>
         <div className={styles.column}>
-          <BeachMap apiKey={mapsKey()} pins={pins} selected={beach.id} />
-          <nav aria-label={t("beaches")}>
-            <ul className={styles.beaches}>
-              {beaches.map(({ id, name }) => {
-                const counts = totals?.get(id);
-                return (
-                  <li key={id}>
-                    <Link href={`/map?beach=${id}`} replace scroll={false} aria-current={id === beach.id ? "true" : undefined}>
-                      <strong>{name}</strong>
-                      <span>{counts ? <>{plural(locale, counts.surfing, "surfingOne", "surfingOther")} · {plural(locale, counts.filming, "filmingOne", "filmingOther")}</> : t("countsUnavailable")}</span>
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          </nav>
-          <p className={`muted ${styles.credit}`}>
-            {messageParts(t("mapCredit"), {
-              source: <a key="source" href="https://www.openstreetmap.org/copyright">{t("mapCreditLink")}</a>,
-            })}
-          </p>
+          <BeachExplorer apiKey={mapsKey()} beaches={explorer} selected={beach.id} />
+          <p className={`muted ${styles.credit}`}><MapCredits t={t} /></p>
         </div>
         <div className={styles.column} id="beach-quick-view">
           <div aria-live="polite">
             <h2 id="beach-heading" tabIndex={-1}>{beach.name}</h2>
+            {spot && <p className={styles.place}>{spotPlace(t, spot)}</p>}
             <p className="muted">{t("activeCheckIns")}</p>
           </div>
           {selected ? (
@@ -124,6 +112,7 @@ export default async function MapPage({ searchParams }: Props) {
             </>
           )}
           <ShakaHighlight db={db} beachId={beach.id} />
+          <Link className={styles.footage} prefetch={false} href={`/gallery?edit=1&beach=${encodeURIComponent(beach.id)}`}>{t("landingFindBeachFootage")}</Link>
           {!user ? (
             <section className="panel" aria-labelledby="join-heading">
               <h3 id="join-heading">{t("joinHeading")}</h3>
@@ -138,6 +127,7 @@ export default async function MapPage({ searchParams }: Props) {
               <CheckInPanel beachId={beach.id} beachName={beach.name} checkIn={checkIn} />
             </>
           )}
+          {spot && <div className={styles.spotSource}><SpotSource t={t} spot={spot} className={styles.source} /></div>}
         </div>
       </div>
     </CoastalShell>

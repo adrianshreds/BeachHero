@@ -16,6 +16,10 @@ const fold = (name: string) => name.normalize("NFKD").replace(/\p{M}/gu, "").toL
 const CATALOGUE_MIGRATION = "20261215000000_catalogue_beaches.sql";
 // The one later migration that names a spot: it switches check-ins on for Playa Hermosa - Osa Peninsula, data only.
 const HERMOSA_CHECK_IN_MIGRATION = "20261216000000_playa_hermosa_osa_check_in.sql";
+// Check-ins at every beach: data only, and it names no spot (the loop over the other migrations checks that).
+const ALL_BEACHES_CHECK_IN_MIGRATION = "20261219000000_all_beaches_check_in.sql";
+const statementsOf = (name: string) => readFileSync(new URL(`../../../db/migrations/${name}`, import.meta.url), "utf8")
+  .replace(/^\s*--.*$/gm, "").trim().replace(/\s+/g, " ");
 const sqlRows = (sql: string) => [...sql.matchAll(/^\s*\('([a-z0-9-]+)', '((?:[^']|'')+)'\),?$/gm)].map(([, id, name]) => ({ id, name: name.replaceAll("''", "'") }));
 
 test("catalogue beaches: the migration adds exactly the 54 placed spots, by stable id and reviewed name", () => {
@@ -52,16 +56,20 @@ test("catalogue beaches: the migration adds exactly the 54 placed spots, by stab
   for (const spot of SURF_SPOTS) assert.ok(!seed.includes(spot.id), `seed.sql: ${spot.id}`);
 });
 
-test("check-ins stay at the five pilot beaches and Playa Hermosa - Osa Peninsula; every other catalogue spot takes captures only", () => {
+test("check-ins at all 59 beaches: the six placed beaches and every catalogue spot, and nothing else", () => {
   assert.deepEqual(Object.keys(BEACH_PLACES).sort(), [...LANDING_BEACH_IDS].sort());
   for (const id of LANDING_BEACH_IDS) assert.ok(isCheckInBeach(id), id);
-  for (const { id } of SURF_SPOTS) assert.equal(isCheckInBeach(id), id === PLAYA_HERMOSA_OSA_ID, id);
+  for (const { id } of SURF_SPOTS) assert.ok(isCheckInBeach(id), id);
+  const ids = new Set([...LANDING_BEACH_IDS, ...SURF_SPOTS.map(({ id }) => id)]);
+  assert.equal(ids.size, 59);
+  assert.ok([...ids].every(isCheckInBeach));
   // Its pin is the catalogue's own point: one place, one beach.
   assert.deepEqual(BEACH_PLACES[PLAYA_HERMOSA_OSA_ID].position, SURF_SPOTS.find(({ id }) => id === PLAYA_HERMOSA_OSA_ID)?.position);
   assert.equal(BEACH_PLACES[PLAYA_HERMOSA_OSA_ID].outline, undefined, "manual-only, no outline");
-  // The migration that switches it on is data only, for that one row, and only while it is off.
-  const sql = readFileSync(new URL(`../../../db/migrations/${HERMOSA_CHECK_IN_MIGRATION}`, import.meta.url), "utf8").replace(/^\s*--.*$/gm, "").trim();
-  assert.equal(sql.replace(/\s+/g, " "), `update public.beaches set check_in_enabled = true where id = '${PLAYA_HERMOSA_OSA_ID}' and not check_in_enabled;`);
+  // The migration that switched it on first stays data only, for that one row, and only while it is off.
+  assert.equal(statementsOf(HERMOSA_CHECK_IN_MIGRATION), `update public.beaches set check_in_enabled = true where id = '${PLAYA_HERMOSA_OSA_ID}' and not check_in_enabled;`);
+  // The one that switches on the rest is data only too, touches only rows that are off, and names no beach.
+  assert.equal(statementsOf(ALL_BEACHES_CHECK_IN_MIGRATION), "update public.beaches set check_in_enabled = true where not check_in_enabled;");
   for (const id of ["toString", "constructor", "__proto__", "caldera-jetty", ""]) assert.ok(!isCheckInBeach(id), id);
 });
 

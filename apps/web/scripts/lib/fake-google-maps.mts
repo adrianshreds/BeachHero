@@ -12,7 +12,7 @@ export type FakeMapsState = {
   fits: { bounds: { north: number; south: number; east: number; west: number }; padding: unknown }[];
   pans: { lat: number; lng: number }[];
   zooms: number[];
-  cameras: { center: { lat: number; lng: number }; zoom: number }[];
+  cameras: { center: { lat: number; lng: number }; zoom: number; map: number }[];
   setOptions: Record<string, unknown>[];
   overlays: number;
 };
@@ -29,12 +29,16 @@ const SCRIPT = `
   }
   // Web Mercator in miniature: 256px at zoom 0 for 360 degrees, with the map's center in the middle of the box.
   // A fit chooses the fractional zoom that makes the bounds fill the padded box, as Google does.
-  const worldX = (lng, zoom) => (lng / 360) * 256 * 2 ** zoom;
-  const worldY = (lat, zoom) => { const s = Math.sin(lat * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256 * 2 ** zoom; };
+  // \`window.__mapsScale\` (see \`crowd\`) shrinks the picture at every zoom, so beaches stay crowded even closest in.
+  const scale = window.__mapsScale ?? 1;
+  const worldX = (lng, zoom) => (lng / 360) * 256 * scale * 2 ** zoom;
+  const worldY = (lat, zoom) => { const s = Math.sin(lat * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256 * scale * 2 ** zoom; };
   class FakeMap {
     constructor(element, options) {
       this.element = element; this.overlays = new Set(); this.zoom = options.zoom; this.options = options;
       this.center = options.center;
+      // Which map moved: the index of its options, so a page can tell its own moves from an earlier page's map.
+      this.index = window.__maps.options.length;
       window.__maps.options.push(options);
       const inner = document.createElement("div"); inner.className = "gm-style"; element.append(inner);
       // Tests drag the picture as a visitor's finger would (the fake has no gestures of its own).
@@ -64,13 +68,13 @@ const SCRIPT = `
     // The center that puts the point at (w/2 - dx, h/2 - dy) on screen.
     centerAt(at, dx, dy) {
       const x = worldX(at.lng, this.zoom) + dx, y = worldY(at.lat, this.zoom) + dy;
-      const world = 256 * 2 ** this.zoom;
+      const world = 256 * scale * 2 ** this.zoom;
       this.center = { lng: (x / world) * 360, lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * y / world))) * 180 / Math.PI };
     }
     panTo(position) { window.__maps.pans.push(position); this.center = position; this.redraw(); }
     setCenter(position) { this.center = position; this.redraw(); }
     moveCamera({ center, zoom }) {
-      window.__maps.cameras.push({ center, zoom });
+      window.__maps.cameras.push({ center, zoom, map: this.index });
       if (center) this.center = center;
       if (zoom !== undefined) this.zoom = zoom;
       this.redraw();
@@ -90,8 +94,11 @@ const SCRIPT = `
 `;
 
 // `stall: "script"` never answers the Maps script; `stall: "draw"` loads the library but never draws the map.
-export async function fakeGoogle(page: Page, requests: URL[] = [], options: { stall?: "script" | "draw" } = {}) {
+// `crowd`: the picture is drawn that many times smaller at every zoom, as if the beaches stood that much closer
+// together, so some stay in one count even at the closest zoom (which the real coast does not need).
+export async function fakeGoogle(page: Page, requests: URL[] = [], options: { stall?: "script" | "draw"; crowd?: number } = {}) {
   if (options.stall === "draw") await page.addInitScript(() => { (window as unknown as { __mapsNoDraw: boolean }).__mapsNoDraw = true; });
+  if (options.crowd) await page.addInitScript((crowd) => { (window as unknown as { __mapsScale: number }).__mapsScale = 1 / crowd; }, options.crowd);
   await page.route(MAPS_URL, (route) => {
     if (options.stall === "script") return new Promise<void>(() => undefined);
     requests.push(new URL(route.request().url()));

@@ -3,23 +3,20 @@
 import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PinSlot, pinClass, SurfMapFrame, useRescueFocus } from "./surf-map";
+import { MapCredits, SpotSource, spotPlace as placeLine } from "./spot-credits";
 import { useLocale, useTranslations } from "@/lib/i18n/client";
-import { formatList, messageParts, plural, type MessageKey } from "@/lib/i18n/messages";
+import { formatList, plural, type MessageKey } from "@/lib/i18n/messages";
 import { matchesSearch, searchWords } from "@/lib/beach-search";
 import { nearbyLandingBeaches, OSA_BEACH_IDS, type LocationOutcome } from "@/lib/landing-beach";
 import type { LandingBeach, LandingSpot } from "@/lib/landing";
-import { clusterPins } from "@/lib/maps/cluster-pins";
-import { isUsable, layoutLabels, markerDotBox, pinLabel } from "@/lib/maps/place-pins";
-import { ATTRIBUTION_BAND, zoomBox } from "@/lib/maps/preview-inset";
-import { clusterSpots, SPOT_ZOOM, SURF_SPOT_CATALOGUE_URL, SURF_SPOTS, type SpotPrecision, type SurfSpot } from "@/lib/maps/surf-spots";
-import { useSurfMap, type MapArea, type Point } from "@/lib/maps/use-surf-map";
+import { layoutMarkers, MAX_ZOOM, NAME_ZOOM } from "@/lib/maps/beach-markers";
+import { pinLabel } from "@/lib/maps/place-pins";
+import { ATTRIBUTION_BAND } from "@/lib/maps/preview-inset";
+import { SURF_SPOTS, type SurfSpot } from "@/lib/maps/surf-spots";
+import { useSurfMap, type MapArea } from "@/lib/maps/use-surf-map";
 import styles from "./landing-beach-map.module.css";
 
-const NAME_ZOOM = 9;
-const MAX_ZOOM = 13;
-const MARKER_MARGIN = 28;
 const MAP_INSET = () => ({ right: 0, bottom: ATTRIBUTION_BAND });
-const OSM_CREDIT = "https://www.openstreetmap.org/copyright";
 
 // beaches: the featured beaches, with their pins. spots: the catalogue surf spots the database lists as
 // BeachHero beaches; they take clips like the featured ones. A catalogue spot missing from spots is reference only.
@@ -40,12 +37,6 @@ const locationMessages: Record<Exclude<LocationOutcome, "match" | "none">, Messa
   imprecise: "landingLocationImprecise",
   unavailable: "landingLocationUnavailable",
   timeout: "landingLocationTimeout",
-};
-
-const precisionMessages: Record<SpotPrecision, MessageKey> = {
-  feature: "spotPrecisionFeature",
-  beach: "spotPrecisionBeach",
-  approximate: "spotPrecisionApproximate",
 };
 
 type Span = { top: number; bottom: number };
@@ -111,9 +102,7 @@ function revealOnMap(frame: HTMLElement, pin: Span | null, heading: HTMLElement)
 export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
   const t = useTranslations();
   const locale = useLocale();
-  // A spot across the border (Punta Burica) names its country; the rest are in Costa Rica.
-  const spotPlace = ({ area, province, country }: SurfSpot) =>
-    country === "PA" ? t("spotInPanama", { area, province }) : `${area}, ${province}`;
+  const spotPlace = (spot: SurfSpot) => placeLine(t, spot);
   const catalogueSpots = useMemo(() => SURF_SPOTS.filter(({ id }) => !beaches.some((item) => item.id === id)), [beaches]);
   const map = useSurfMap({ apiKey: beaches.length > 0 ? apiKey : null, pins: beaches, inset: MAP_INSET, world: true, spots: catalogueSpots });
   const unavailable = map.status === "off" || map.status === "failed";
@@ -412,41 +401,19 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
   } else if (location?.outcome === "none") locationText = t(mapVisible ? "landingLocFar" : "landingLocFarList");
   else if (location) locationText = t(locationMessages[location.outcome]);
 
-  const blocked = [zoomBox(map.size)];
-  const pointsInView = (points: Record<string, Point>) => Object.entries(points).flatMap(([id, point]) =>
-    point.x >= MARKER_MARGIN && point.y >= MARKER_MARGIN && point.x <= map.size.w - MARKER_MARGIN
-    && point.y <= map.size.h - ATTRIBUTION_BAND - MARKER_MARGIN && isUsable(point, { ...map.size, blocked }) ? [{ id, ...point }] : []);
-  const points = map.zoom === null ? [] : pointsInView(map.positions);
-  const featured = clusterPins(points, map.zoom ?? 0, { labelZoom: Infinity });
-  const featuredSingles = points.filter(({ id }) => featured.singles.includes(id));
-  const featuredMarkers = [...featuredSingles, ...featured.clusters];
-  // Catalogue dots must not cover the beaches people can browse for footage.
-  const spotPoints = map.zoom !== null && map.zoom >= SPOT_ZOOM
-    ? pointsInView(map.spotPositions).filter((point) => featuredMarkers.every((marker) =>
-      Math.hypot(point.x - marker.x, point.y - marker.y) >= 56)) : [];
-  // At the closest zoom a count can no longer split, so only spots whose 44 px tap targets would overlap
-  // merge there (Punta Barigona and Mal Pais, about 1 km apart, stay two markers).
-  const secondary = clusterSpots(spotPoints, (map.zoom ?? 0) >= MAX_ZOOM ? 44 : 56);
-  const clusters = [...featured.clusters, ...secondary.filter((marker) => marker.kind === "cluster")];
   const primary = new Map(beaches.map((item) => [String(item.id), item]));
   const otherSpots = new Map(catalogueSpots.map((item) => [item.id, item]));
-  const singlePoints = [...featuredSingles, ...secondary.filter((marker) => marker.kind === "spot")];
-  const labelCandidates = singlePoints.flatMap((point) => {
-    const item = primary.get(point.id) ?? otherSpots.get(point.id);
-    return item && (primary.has(point.id) || preview?.id === point.id) ? [{ ...point, name: item.name }] : [];
+  // QA of 539eed9: when the chosen spot's label cannot fit clear of its neighbours, it stays a (selected) marker
+  // and the beach labels still show.
+  const { clusters, singles: singlePoints, named } = layoutMarkers({
+    size: map.size, zoom: map.zoom, positions: map.positions, spotPositions: map.spotPositions,
+    name: (id) => (primary.get(id) ?? otherSpots.get(id))?.name,
+    labels: (singles) => {
+      const ids = singles.flatMap(({ id }) => primary.has(id) || preview?.id === id ? [id] : []);
+      return preview?.isSpot && ids.includes(preview.id) ? [ids, ids.filter((id) => id !== preview.id)] : [ids];
+    },
   });
-  // QA of 539eed9: a label must not cover a neighbouring marker, or a tap on that marker opens the label's
-  // beach instead. Every unlabelled single marker's dot is room no label may take. When the chosen spot's
-  // label cannot fit clear of its neighbours, it stays a (selected) marker and the beach labels still show.
-  const labelArea = (candidates: typeof labelCandidates) => ({ ...map.size, blocked: [...blocked,
-    ...clusters.map(({ x, y }) => ({ left: x - MARKER_MARGIN, right: x + MARKER_MARGIN, top: y - MARKER_MARGIN, bottom: y + MARKER_MARGIN })),
-    ...singlePoints.filter(({ id }) => !candidates.some((candidate) => candidate.id === id)).map(markerDotBox)], margin: 8, center: true });
-  const layoutNames = (candidates: typeof labelCandidates) => layoutLabels(candidates, labelArea(candidates), "left");
-  const fullNames = map.zoom !== null && map.zoom >= NAME_ZOOM ? layoutNames(labelCandidates) : null;
-  const named = fullNames && !fullNames.clean && preview?.isSpot && labelCandidates.some(({ id }) => id === preview.id)
-    ? layoutNames(labelCandidates.filter(({ id }) => id !== preview.id)) : fullNames;
 
-  const credit = <a key="source" href={OSM_CREDIT}>{t("mapCreditLink")}</a>;
   const reset = () => {
     cancelLocation();
     setLocation(null);
@@ -580,12 +547,7 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
               </>}
               {spot && <>
                 {!clipBeach && <p>{t("spotNoClips")}</p>}
-                <p data-precision={spot.precision}>{t(precisionMessages[spot.precision])}</p>
-                <p className={styles.source}>{messageParts(t("spotSource"), { source: credit })}</p>
-                {spot.geonames && <p className={styles.source}>{messageParts(t("spotGeoNames"), {
-                  source: <a key="geonames" href={spot.geonames}>GeoNames</a>,
-                  licence: <a key="licence" href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>,
-                })}</p>}
+                <SpotSource t={t} spot={spot} className={styles.source} />
               </>}
             </div>
             {group.length > 0 && <div className={styles.group}>
@@ -623,10 +585,7 @@ export function LandingBeachMap({ beaches, spots, failed, apiKey }: Props) {
           </div>
         </div>
       </div>
-      <p className={styles.credit}>{messageParts(t("mapCredit"), { source: credit })} {messageParts(t("spotCredit"), {
-        source: <a key="source" href={OSM_CREDIT}>OpenStreetMap</a>,
-        licence: <a key="licence" href="https://opendatacommons.org/licenses/odbl/1-0/">{t("spotLicence")}</a>,
-      })} <a href={SURF_SPOT_CATALOGUE_URL} download="cr-pacific.json" type="application/json">{t("spotDownload")}</a></p>
+      <p className={styles.credit}><MapCredits t={t} /></p>
     </section>
   );
 }

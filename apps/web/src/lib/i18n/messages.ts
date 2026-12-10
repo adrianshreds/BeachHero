@@ -526,7 +526,7 @@ export const messages = {
   mapLoading: ["Loading the map…", "Cargando el mapa…"],
   useLocation: ["Use my location to suggest a beach", "Sugerir una playa con mi ubicación"],
   locationPrivacy: ["Your position stays on this device and is not saved.", "Su ubicación se queda en este dispositivo y no se guarda."],
-  manualBeaches: ["{beaches} can only be chosen by hand.", "Seleccione manualmente estas playas: {beaches}."],
+  manualBeaches: ["Automatic suggestions cover Tamarindo, Santa Teresa, Dominical and Pavones. You can choose any of the 59 beaches from the map or the searchable list.", "Las sugerencias automáticas cubren Tamarindo, Santa Teresa, Dominical y Pavones. Puede elegir cualquiera de las 59 playas en el mapa o en la lista con buscador."],
   locationFound: ["You appear to be at {beach}. This is an estimate: nothing is counted until you check in.", "Parece que está en {beach}. Es una estimación. Solo se le incluirá en el total si registra su presencia."],
   showBeach: ["Show {beach}", "Mostrar {beach}"],
   locationImprecise: ["Your location is not precise enough to suggest a beach. Choose your beach from the list.", "Su ubicación no es lo suficientemente precisa para sugerir una playa. Elija su playa de la lista."],
@@ -586,6 +586,7 @@ export const messages = {
   landingShowAll: ["Show all beaches", "Ver todas las playas"],
   landingClusterLabelN: ["{count} beaches", "{count} playas"],
   landingClusterNameN: ["{count} beaches: {names}. Press to zoom in.", "{count} playas: {names}. Presione para acercar el mapa."],
+  landingClusterHasSelected: ["Includes the selected beach: {name}.", "Incluye la playa seleccionada: {name}."],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof messages;

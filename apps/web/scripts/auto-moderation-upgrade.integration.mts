@@ -113,11 +113,11 @@ test("captures hidden on the previous schema unhide after the HERO-33 migration;
   const before = await previousBuildQueries(s, owner, moderator, [moved, unmoved]);
   assert.ok(before.pending.includes(unmoved));
 
-  // The HERO-33 migration and the later capture activity / operator role migration, as the deploy applies them.
-  assert.deepEqual(await migrate(s.postgres.adminUrl), [RELEASE.slice(0, 14), "20261218000000"]);
+  // The HERO-33 migration and the later capture activity / operator role and all-beaches check-in migrations, as the deploy applies them.
+  assert.deepEqual(await migrate(s.postgres.adminUrl), [RELEASE.slice(0, 14), "20261218000000", "20261219000000"]);
   assert.equal(await exists("unhide_media_check"), true);
   const applied = await s.operator.query<{ count: number }>("select count(*)::int as count from beachhero_migrations.applied");
-  assert.equal(applied.rows[0].count, previous.length + 2);
+  assert.equal(applied.rows[0].count, previous.length + 3);
   const role = await s.operator.query<{ ok: boolean }>(
     "select exists (select 1 from pg_roles where rolname = 'beachhero_operator_moderator' and not rolcanlogin and not rolbypassrls) as ok");
   assert.equal(role.rows[0].ok, true, "the NOLOGIN operator moderator role exists");

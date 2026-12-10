@@ -7,6 +7,8 @@ import { clusterPins, inCostaRica, mergeClosest, mergeUntilClean, type Group } f
 import { isUsable, labelWidth, layoutLabels, pinLabel, placePins, type PinArea } from "../src/lib/maps/place-pins.ts";
 import { placePopover, type Box } from "../src/lib/maps/popover-place.ts";
 import { zoomBox, ZOOM_KEEP_OUT, ZOOM_SIDE_PADDING } from "../src/lib/maps/preview-inset.ts";
+import { ALL_BEACHES_PADDING, markersAt, revealZoom } from "../src/lib/maps/beach-markers.ts";
+import { SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
 
 const positions = LANDING_BEACH_IDS.map((id) => ({ id, ...BEACH_PLACES[id].position }));
 const near = (a: number, b: number, within = 0.5) => Math.abs(a - b) <= within;
@@ -286,4 +288,50 @@ test("labels: a lone beach whose label cannot be placed ends the merging instead
   const twice = mergeUntilClean(["a", "b", "c"], [], { a: { x: 10, y: 10 }, b: { x: 20, y: 10 }, c: { x: 300, y: 300 } }, () => ({ clean: false }));
   assert.deepEqual(twice.singles, []);
   assert.equal(twice.groups.length, 1);
+});
+
+// No two /map markers' 44 px targets overlap (QA of HERO-35: a count that grew towards Bejuco covered it).
+const apart = (markers: { x: number; y: number }[], where: string) => {
+  for (const [index, a] of markers.entries()) {
+    for (const b of markers.slice(index + 1)) {
+      assert.ok(Math.abs(a.x - b.x) >= 44 || Math.abs(a.y - b.y) >= 44, `${where}: markers at ${a.x},${a.y} and ${b.x},${b.y} overlap`);
+    }
+  }
+};
+
+test("/map fits all 59 beaches at phone and desktop sizes, counts every one once, and can show each on its own", () => {
+  const featured = Object.fromEntries(Object.entries(BEACH_PLACES).map(([id, { position }]) => [id, position]));
+  const spots = Object.fromEntries(SURF_SPOTS.filter(({ id }) => !featured[id]).map(({ id, position }) => [id, position]));
+  const all = [...Object.values(featured), ...Object.values(spots)];
+  assert.equal(all.length, 59);
+  const options = { nearFeatured: "merge" as const, spotZoom: 0, name: (id: string) => id, labels: (singles: { id: string }[]) => [singles.map(({ id }) => id)] };
+  // The /map frame at 320, 390, 1280 and 1440 px wide windows (and a short phone).
+  for (const size of [{ w: 288, h: 380 }, { w: 358, h: 380 }, { w: 358, h: 470 }, { w: 690, h: 374 }, { w: 790, h: 468 }]) {
+    for (const fractional of [true, false]) {
+      const where = `${size.w}x${size.h}${fractional ? "" : " whole zoom"}`;
+      const camera = fitCamera(all, size, ALL_BEACHES_PADDING(), { minZoom: 6, fractional })!;
+      // Google never has to clamp the fit to /map's minimum zoom, which would push beaches out of view.
+      const fit = fitCamera(all, size, ALL_BEACHES_PADDING(), { fractional })!;
+      assert.ok(fit.zoom >= 6, `${where}: fit zoom ${fit.zoom}`);
+      const { clusters, singles } = markersAt(camera, size, featured, spots, options);
+      const ids = [...clusters.flatMap((cluster) => cluster.ids), ...singles.map(({ id }) => id)];
+      assert.equal(ids.length, 59, `${where}: ${ids.length} beaches in markers`);
+      assert.equal(new Set(ids).size, 59, `${where}: each beach in one marker`);
+      for (const { x, y } of [...clusters, ...singles]) assert.ok(x >= 28 && y >= 28 && x <= size.w - 28 && y <= size.h - 68, `${where}: marker at ${x},${y}`);
+      apart([...clusters, ...singles], where);
+      // Zooming in on the middle of the coast, step by step, never draws overlapping markers either.
+      for (let zoom = Math.ceil(camera.zoom * 4) / 4; zoom <= 13; zoom += 0.25) {
+        const view = markersAt({ center: camera.center, zoom }, size, featured, spots, options);
+        apart([...view.clusters, ...view.singles], `${where} at zoom ${zoom}`);
+      }
+    }
+    // Every beach, centred, becomes a marker of its own by the closest zoom.
+    for (const id of [...Object.keys(featured), ...Object.keys(spots)]) {
+      const zoom = revealZoom(id, size, 6, featured, spots, options);
+      const shown = markersAt({ center: featured[id] ?? spots[id], zoom }, size, featured, spots, options);
+      assert.ok(shown.singles.some((single) => single.id === id), `${size.w}x${size.h}: ${id} alone at zoom ${zoom}`);
+      apart([...shown.clusters, ...shown.singles], `${size.w}x${size.h}: ${id} shown`);
+      assert.ok(zoom >= 9 && zoom <= 13, `${id}: zoom ${zoom}`);
+    }
+  }
 });

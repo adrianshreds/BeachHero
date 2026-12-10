@@ -408,11 +408,17 @@ test("HERO-33: unquarantine puts the very same bytes back live, repeats safely a
     assert.equal(await store.unquarantine("rendition", id), "moved");
     assert.equal(statSync(livePath).ino, inode);
 
-    // A move interrupted between link and unlink: both names are the same file; the repeat finishes it.
+    // HERO-37: two names for one file (an older version's unhide stopped between link and unlink). The
+    // file is live, so an unhide succeeds, but it removes no name (that removal could race a hide and drop
+    // the last one); a hide refuses, because the file would still be live. Both names stay for a person.
     await store.quarantine("rendition", id);
     linkSync(join(root, "quarantine", "rendition", id), livePath);
     assert.equal(await store.unquarantine("rendition", id), "moved");
-    assert.ok(!existsSync(join(root, "quarantine", "rendition", id)));
+    assert.ok(existsSync(livePath) && existsSync(join(root, "quarantine", "rendition", id)), "unhide keeps both names");
+    await assert.rejects(store.quarantine("rendition", id), /still has a live name/);
+    assert.equal(statSync(livePath).ino, inode, "hide keeps the live name");
+    assert.equal(statSync(join(root, "quarantine", "rendition", id)).ino, inode, "and the quarantined one");
+    rmSync(join(root, "quarantine", "rendition", id));
 
     // A different live file under the same id is never replaced, and the quarantined copy is kept.
     await store.quarantine("rendition", id);
@@ -456,7 +462,7 @@ test("HERO-33: unquarantine creates a missing live folder privately", async () =
 
 test("Phase 2 (Reviewer M1): a delete racing an unhide never leaves a copy, at every interleaving", async () => {
   // Each case pauses one operation at a named step and runs the other to completion right there.
-  for (const pause of ["remove:live", "remove:quarantine", "unquarantine:linked"] as const) {
+  for (const pause of ["remove:live", "remove:quarantine", "unquarantine:checked", "unquarantine:moved"] as const) {
     const { root, done } = fixture();
     try {
       const id = randomUUID();
@@ -569,4 +575,65 @@ test("Phase 2 (Security B, C): moves refuse symlinked folders; inherited keys ar
       assert.throws(() => liveObjectPath(root, kind as "original", randomUUID()), TypeError, kind);
     }
   } finally { done(); }
+});
+
+test("HERO-37: two unhides and a hide never lose the file, wherever the first unhide pauses", async (t) => {
+  // Unhide A stops at its n-th step (a promise barrier, no timers); unhide B and then a hide run to the
+  // end inside that pause; then A goes on. Steps are matched by their "unquarantine:" prefix, so the
+  // same test runs against any version of the store, and every step A reports is tried.
+  const pauses = async () => {
+    const { root, done } = fixture();
+    try {
+      const id = randomUUID();
+      const plain = createObjectStore(root);
+      await plain.put("rendition", id, bodyOf(DATA), { maxBytes: 5000 });
+      await plain.quarantine("rendition", id);
+      const steps: string[] = [];
+      await createObjectStore(root, { onStep(step) { if (step.startsWith("unquarantine:")) steps.push(step); } }).unquarantine("rendition", id);
+      return steps;
+    } finally { done(); }
+  };
+  const every = await pauses();
+  assert.ok(every.length > 0, "unquarantine reports at least one step");
+  t.diagnostic(`unhide A pauses at: ${every.join(", ")}`);
+  for (let n = 0; n < every.length; n += 1) {
+    const { root, done } = fixture();
+    try {
+      const id = randomUUID();
+      const livePath = join(root, "renditions", id.slice(0, 2), id);
+      const quarantinePath = join(root, "quarantine", "rendition", id);
+      const plain = createObjectStore(root);
+      await plain.put("rendition", id, bodyOf(DATA), { maxBytes: 5000 });
+      await plain.quarantine("rendition", id);
+      let seen = 0;
+      let at = "";
+      let reached!: () => void;
+      let release!: () => void;
+      const paused = new Promise<void>((resolve) => { reached = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const a = createObjectStore(root, {
+        async onStep(step) {
+          if (!step.startsWith("unquarantine:") || seen++ !== n) return;
+          at = step;
+          reached();
+          await gate;
+        },
+      });
+      const first = a.unquarantine("rendition", id).catch((error: unknown) => error);
+      await paused;
+      const second = await plain.unquarantine("rendition", id).catch((error: unknown) => error);
+      const hide = await plain.quarantine("rendition", id).catch((error: unknown) => error);
+      release();
+      const result = await first;
+      const names = [livePath, quarantinePath].filter((path) => existsSync(path));
+      assert.equal(names.length, 1,
+        `paused at ${at}: ${names.length} names left (unhide A ${String(result)}, unhide B ${String(second)}, hide ${String(hide)})`);
+      assert.deepEqual(readFileSync(names[0]), DATA, `${at}: the original bytes`);
+      // The store still works both ways on what is left.
+      assert.equal(await plain.quarantine("rendition", id), "moved", at);
+      assert.equal(await plain.unquarantine("rendition", id), "moved", at);
+      assert.deepEqual(readFileSync(livePath), DATA, at);
+      assert.ok(!existsSync(quarantinePath), at);
+    } finally { done(); }
+  }
 });
