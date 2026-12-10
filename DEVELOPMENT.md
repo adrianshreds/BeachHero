@@ -9,9 +9,10 @@ Signed-in viewers can report media, and moderators can hide it. Only the owner c
 | Issue | What it covers | Where |
 | --- | --- | --- |
 | TES-1 | Photographer signs in, uploads a photo (JPEG/PNG/WebP) or clip (MP4/WebM/MOV, at most 20 s and 150 MB) with a beach and date, and publishes it once | `/login`, `/settings`, `/upload`, `publish_media()` |
-| HERO-2 | Coastal landing page with a surf hero, beach discovery map, and **Find my footage** into the gallery | `/` |
+| HERO-2 | Coastal landing page with a surf hero, beach discovery map of the 59 placed beaches with search, and **Find my footage** into the gallery | `/` |
 | TES-2 | Anonymous gallery by beach and date, detail page, clip playback with seeking (HTTP range) | `/`, `/gallery`, `/media/[id]`, `/api/media/[id]` |
 | TES-3 | Report (signed-in, once per viewer), moderator hide with a reason, audit log, owner-only edit/delete | `/media/[id]`, `/mod`, `hide_media()`, `dismiss_report()` |
+| Later MVP releases | Beach activity at all 59 beaches (Surfing and Behind a camera check-ins, Shaka highlights), Shakas, public profiles with pins and 30-day Capture activity, unhide and the operator's post-publish hide, English and Spanish (es-CR) | `/map`, `/u/[username]`, `/mod`, `scripts/moderate-media.mts` |
 | TES-4 | End-to-end journey check | `npm run test:integration` and `npm run test:browser` in CI (see `apps/web/scripts/TESTING.md`, which also lists what is not ported) |
 
 The landing hero uses the newest public photo. Its responsive editorial fallback is "Riding the rolling wave" by Austin Neill ([CC0 source](https://commons.wikimedia.org/wiki/File:Riding_the_rolling_wave_(Unsplash).jpg)). It is credited on the page and does not create a capture or appear in search.
@@ -90,6 +91,34 @@ BEACHHERO_MEDIA_EXPIRY=dry-run npm run expire-media     # lists published items 
 2. `db/provision-roles.sql` (passwords in the environment): the three logins and an empty `better_auth` schema owned by `bh_better_auth_app`.
 3. `npm run auth-schema` (the app's environment: `BEACHHERO_AUTH_DB_URL` as `bh_better_auth_app`, `APP_ORIGIN`, `BETTER_AUTH_SECRET`): Better Auth's tables and BeachHero's three helper tables. Without this step no one can sign in. It sends no mail and needs no SMTP, media or ingress settings. `scripts/auth-schema.integration.mts` provisions a database exactly this way and sends a sign-in email (button and code) through it. The script also creates `sign_in_code`: **rerun `npm run auth-schema` on deploy**, it is idempotent and needs no SQL migration.
 
+### Post-publish moderation and Capture activity (`20261217000000`, `20261218000000`)
+
+- `20261217000000_automated_moderation_hide_unhide.sql` (HERO-33): adds the audit action `unhide_media`, gives
+  owners the hide reason of their own hidden captures (`own_media`), the moderator unhide on `/mod` ("Recently
+  hidden"), and operator functions in `beachhero_private` that no application login, reader or sweeper can call.
+  An unhide moves the files back first, then clears the hide in one transaction; the 30-day expiry date is never
+  changed and closed reports are not reopened.
+- `20261218000000_profile_capture_activity.sql` (HERO-34 and HERO-33): the 30-day Capture activity on public
+  profiles counts and lists photos and clips alike (pins stay clips only; same columns and JSON keys, so the
+  previous app reads it), and creates `beachhero_operator_moderator`, a NOLOGIN role with schema usage on
+  `beachhero_private` and EXECUTE on the seven `operator_*` functions only (no table privileges, no row-security
+  bypass). An operator login is made a member of it outside the migrations; `db/provision-roles.sql` is unchanged.
+- `scripts/moderate-media.mts` (operator only, on the server that holds the database and the media root; the app
+  never runs it). Settings come from the environment only: `BEACHHERO_OPERATOR_DB_URL` (local socket or loopback,
+  never printed), `BEACHHERO_MEDIA_ROOT`, `BEACHHERO_DEPLOYMENT`. It hides, never deletes, and refuses during a
+  restore and for a database on another machine. A hide is refused for an item a moderator already unhid unless
+  `--override-unhide` is given. Exit 0 ok, 1 refused or failed, 2 bad usage; `--json` prints one JSON object.
+
+```sh
+npm run -s moderate-media -- list-published [--limit 200] [--after <cursor>] [--json]
+npm run -s moderate-media -- hide --id <uuid> [--reason "..."] [--override-unhide] [--json]
+npm run -s moderate-media -- unhide --id <uuid> [--reason "..."] [--json]
+```
+
+- Rollback: both migrations are forward-only and an app-only rollback keeps working on them. To remove the role
+  again without touching data: `drop owned by beachhero_operator_moderator; drop role beachhero_operator_moderator;`
+  (after revoking any operator login's membership).
+
 ### Upload route answers (`PUT /api/upload/<id>`)
 
 | Status | Meaning | What the page tells the person |
@@ -110,12 +139,13 @@ Deploying, DNS, HTTPS ingress, backups and the restore drill belong to the VPS r
 
 ## Google map of the surf beaches
 
-The homepage and `/map` show a real Google map (Maps JavaScript API) of the five
-MVP surf beaches with clips: Tamarindo, Santa Teresa, Dominical, Playa Chaman and
-Pavones (public positions in `src/lib/beach-geography.ts`, OpenStreetMap
-contributors; Playa Chaman keeps the id `uvita` and its point is the surf beach SINAC's
+The homepage and `/map` show a real Google map (Maps JavaScript API) of 59 placed surf beaches: the six featured
+beaches in `BEACH_PLACES` (Tamarindo, Santa Teresa, Dominical, Playa Hermosa - Osa Peninsula, Playa Chaman and
+Pavones; public positions in `src/lib/beach-geography.ts`, OpenStreetMap contributors) plus 53 more catalogue surf
+spots (below). Playa Chaman keeps the id `uvita` and its point is the surf beach SINAC's
 Marino Ballena map calls "Playa Colonia o Chamán", on the OpenStreetMap coastline; OSM's
-"Playa Colonia" outline also covers the Playa Uvita shore, so it is not used). The map is
+"Playa Colonia" outline also covers the Playa Uvita shore, so it is not used. Playa Hermosa - Osa Peninsula is a
+catalogue row pinned at its catalogue point (20261216000000 below). The map is
 a styled raster map in the Coastal palette. Its style (`src/lib/maps/surf-style.ts`) hides
 points of interest, businesses, transit, roads and town and neighbourhood labels, and
 the map is restricted to the Pacific coast. The beach buttons are ordinary page buttons
@@ -128,20 +158,21 @@ plain beach list, which selects beaches and plays clips exactly like the map.
 
 The homepage map also marks the other surf spots on Costa Rica's Pacific coast, and each of them is a BeachHero
 beach: photos and clips can be published there, its gallery browsed by date, and its weekly Shaka-ranked clip
-played from the map. This is the first coverage area: of the 62 spots on the list Adrian supplied, 54 are drawn,
-5 are the pilot beaches and 3 stay unplaced (Caldera Jetty, Quepos Bombie, Drake's Bay: no beach, no marker,
+played from the map. This is the first coverage area: of the 62 spots on the list Adrian supplied, 54 are in the
+catalogue, 5 are the pilot beaches and 3 stay unplaced (Caldera Jetty, Quepos Bombie, Drake's Bay: no beach, no marker,
 no picker entry), so it is not every surf spot. One drawn spot, Punta Burica, is just across the border in
 Panama; its card and list entry say Panama, never Costa Rica. Positions come from the catalogue
 `apps/web/src/data/surf-spots/cr-pacific.json` (OpenStreetMap data under the ODbL, a few points from GeoNames
 under CC BY 4.0; every name and point is backed by open or official geographic sources, and each spot says
 whether it marks the feature, the beach as a whole or an approximate place; sources, rules, the unresolved list
 and the rebuild steps are in that folder's README). It is bundled with the page; beaches that already have a pin
-are linked there and never repeated. From the coast zoom on, spots are small hollow dots under the pilot beach
+are linked there and never repeated, so Playa Hermosa - Osa Peninsula is a featured pin and the other 53 catalogue
+spots are dots: 6 + 53 = 59 placed beaches. From the coast zoom on, spots are small hollow dots under the featured beach
 labels, merged into a count where they crowd (a count zooms in). A tap opens a card with the name, canton and
 province (district, province and Panama for Punta Burica), its weekly clip or "No clip with Shakas this week",
 Play (the clip loads only then), Open clip and "Find footage here", how precise the marker is and the source.
-The dots are not in the Tab order: the List view names all 59 beaches once (the five pilot beaches, then the
-spots north to south), which is the keyboard path. Showing them sends nothing anywhere.
+The dots are not in the Tab order: the List view names all 59 beaches once (the six featured beaches, then the
+53 spots north to south), which is the keyboard path. Showing them sends nothing anywhere.
 
 ### Catalogue beaches (`20261215000000_catalogue_beaches.sql`)
 
@@ -202,7 +233,7 @@ spots north to south), which is the keyboard path. Showing them sends nothing an
   their captures and galleries are untouched.
 
 On the homepage the beach preview card floats over the Google map (a card on the right on a desktop, a sheet
-along the bottom on a phone). The map fits the five beaches into the part the card leaves free
+along the bottom on a phone). The map fits the six featured beaches into the part the card leaves free
 (`src/lib/maps/preview-inset.ts`, matching `landing.css`), centres a chosen beach there and moves Google's zoom
 buttons to the top left so the card never hides them. A beach zoomed out of sight or under the card has no button:
 focus only reaches what can be seen, and the map frame never scrolls (`overflow: clip`). Known limit: Google
@@ -223,4 +254,4 @@ The app sets no Content-Security-Policy today. If the host adds one, the map nee
 `https://maps.gstatic.com https://*.googleapis.com https://*.ggpht.com`, inline styles and
 `font-src` `https://fonts.gstatic.com`. Google draws its own logo and attribution; the page
 adds only the OpenStreetMap credit for beach and surf beach positions (with the ODbL link). Google receives the
-five public beach positions and the area on screen (the surf beach dots are drawn by the page); a visitor's reading for the nearby-beach button is never given to it.
+public beach positions and the area on screen (the surf beach dots are drawn by the page); a visitor's reading for the nearby-beach button is never given to it.
