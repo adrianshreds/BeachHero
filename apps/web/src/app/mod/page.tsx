@@ -4,7 +4,7 @@ import { mediaStatuses, messageForCode, messageParts, reportReasons, translation
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { dismissReportAction, retryRevokeLinksAction, unhideMediaAction } from "@/app/actions/moderation";
-import { displayHiddenReason } from "@/lib/media/moderation-reasons";
+import { displayHiddenReason, UNHIDE_REASON_DEFAULT } from "@/lib/media/moderation-reasons";
 import { HideForm } from "@/components/hide-form";
 import { getViewer } from "@/lib/auth";
 import { intlLocale } from "@/lib/i18n/locale";
@@ -279,7 +279,12 @@ export default async function ModerationPage({ searchParams }: Props) {
                       </>
                     ) : null}
                   </td>
-                  <td>{a.reason ? displayHiddenReason(t, a.reason) : ""}</td>
+                  <td>
+                    {!a.reason ? "" : locale !== "en" && a.reason.trim() === UNHIDE_REASON_DEFAULT ? (
+                      // The stored default unhide reason has no translation (SCOPE 7.2): marked as English for screen readers.
+                      <span lang="en">{a.reason}</span>
+                    ) : displayHiddenReason(t, a.reason)}
+                  </td>
                 </tr>
               ))}
             </tbody>

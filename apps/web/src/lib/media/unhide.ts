@@ -11,7 +11,9 @@
 //   5. The files are checked once more. A hide that ran at the same moment may have moved one back to
 //      quarantine after step 3; a still-published item gets it back, so a published item never keeps
 //      a quarantined file.
-// When step 4 refuses, the files go back to quarantine and the item stays hidden. When a step fails,
+// When step 4 refuses, the files go back to quarantine and the item stays hidden; when it refuses
+// because the owner is deleting the item, the files are left for the delete flow, which removes both
+// places. When a step fails,
 // the item stays hidden with its files wherever they are, and running the flow again finishes the work.
 // Works whether or not the original hide finished moving the files.
 import { storedFiles } from "./delete.ts";
@@ -80,17 +82,27 @@ async function restore(client: UnhideClient, files: File[]): Promise<"moved" | "
 }
 
 // The item is published: make sure its files are live (a hide that raced the unhide may have moved
-// one), and hand them back to quarantine only if the item was hidden again meanwhile.
+// one), and hand them back to quarantine only if the item was hidden again meanwhile. Moving files
+// into quarantine is always followed by another look: another unhide may have published the item
+// between that check and the move, and a published item must never keep a quarantined file.
+const REPAIR_ROUNDS = 4;
 async function repair(client: UnhideClient, mediaId: string): Promise<UnhideOutcome> {
   const files = await listFiles(client, mediaId);
   if (!files) return PENDING;
-  const restored = await restore(client, files) === "moved" && await allLive(client, files);
-  const state = await check(client, mediaId);
-  if (state === "already_visible") return restored ? { ok: true, result: "already_visible" } : PENDING;
-  if (state === "forbidden" || state === "failed") return PENDING;
-  // Hidden again by someone else after the publish: their hide owns the files now.
-  if (state === "ready" || state === "expired") await requarantine(client, files);
-  return { ok: true, result: "already_visible" };
+  for (let round = 0; round < REPAIR_ROUNDS; round++) {
+    const restored = await restore(client, files) === "moved" && await allLive(client, files);
+    const state = await check(client, mediaId);
+    if (state === "already_visible") return restored ? { ok: true, result: "already_visible" } : PENDING;
+    if (state === "forbidden" || state === "failed") return PENDING;
+    if (state !== "ready" && state !== "expired") return { ok: true, result: "already_visible" };
+    // Hidden again by someone else after the publish: their hide owns the files now.
+    await requarantine(client, files);
+    const after = await check(client, mediaId);
+    if (after === "forbidden" || after === "failed") return PENDING;
+    if (after !== "already_visible") return { ok: true, result: "already_visible" };
+    // Published again meanwhile: the files go back live (next round).
+  }
+  return PENDING;
 }
 
 export async function unhideMediaFlow(client: UnhideClient, mediaId: string, reason?: string): Promise<UnhideOutcome> {
@@ -109,6 +121,8 @@ export async function unhideMediaFlow(client: UnhideClient, mediaId: string, rea
   const moved = await restore(client, files);
   if (moved === null) return PENDING;
   if (moved === "absent") {
+    // An owner's delete that started meanwhile removes every copy itself: nothing goes back.
+    if (await check(client, mediaId) === "deleting") return { ok: false, stage: "check", code: "deleting" };
     await requarantine(client, files);
     return { ok: false, stage: "check", code: "files_missing" };
   }
@@ -126,7 +140,9 @@ export async function unhideMediaFlow(client: UnhideClient, mediaId: string, rea
   }
   if (finish.data === "already_visible") return repair(client, mediaId);
   if (typeof finish.data === "string" && REFUSALS.has(finish.data)) {
-    await requarantine(client, files);
+    // Deleting: the delete flow removes the live and quarantined copies. Moving a file back into
+    // quarantine here could put it where a delete that already ran would never look again.
+    if (finish.data !== "deleting") await requarantine(client, files);
     return { ok: false, stage: "finish", code: finish.data as UnhideRefusal };
   }
   if (finish.data !== "unhidden") return PENDING;

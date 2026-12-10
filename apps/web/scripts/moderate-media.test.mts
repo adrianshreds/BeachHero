@@ -173,3 +173,32 @@ test("render: one JSON object with --json, a short line otherwise", () => {
   const lines = render({ ok: true, environment: "local", items: [{ mediaId: ID, kind: "photo", publishedAt: "t", preview: null, untrustedCaption: "a\nb" }], nextCursor: null }, false);
   assert.equal(lines.split("\n").length, 2, "a caption's line break stays escaped");
 });
+
+test("Phase 2 (Security A): plain text escapes terminal control and bidi characters; --json is unchanged", () => {
+  const caption = "Surf \u009b31m red ‮evil‬ ⁦x⁩ ‎‏ \u0085 end";
+  const body = { ok: true, environment: "local", items: [{ mediaId: ID, kind: "photo", publishedAt: "t", preview: null, untrustedCaption: caption }], nextCursor: null };
+  const text = render(body, false);
+  assert.ok(!/[\u0080-\u009f‎‏‪-‮⁦-⁩]/.test(text), text);
+  for (const code of ["\\u009b", "\\u202e", "\\u202c", "\\u2066", "\\u2069", "\\u200e", "\\u200f", "\\u0085"]) assert.ok(text.includes(code), code);
+  assert.ok(text.includes("Surf ") && text.includes(" end"));
+  assert.deepEqual(JSON.parse(render(body, true)), body, "JSON mode keeps the caption exactly as data");
+});
+
+test("Phase 2 (Reviewer N1): a hide that lost to an unhide is failed with a fixed detail, never revoke_pending", async () => {
+  const hiddenAt = new Date("2026-12-10T08:00:00Z");
+  const answers = (check: unknown[] | Error) => (sql: string) => {
+    if (sql.includes("operator_hide_media")) return [{ result: "hidden", beach_id: "dominical", kind: "clip", hidden_reason: "Not surfing related.", hidden_at: hiddenAt }];
+    if (sql.includes("operator_hidden_media_files")) return [{ kind: "original", object_id: OBJECT }];
+    if (sql.includes("operator_finish_hidden_media_relocation")) return Object.assign(new Error("media is not hidden"), { code: "22023" });
+    if (sql.includes("operator_unhide_media_check")) return check;
+    return new Error("unexpected");
+  };
+  const back = { async quarantine() { return "moved" as const; }, async unquarantine() { return "moved" as const; } };
+  const stuck = { async quarantine() { return "moved" as const; }, async unquarantine(): Promise<"moved"> { throw new Error("disk"); } };
+  assert.deepEqual(await hide(fakeDb(answers([{ value: "already_visible" }])), back, "local", ID, "Not surfing related.", false),
+    { exit: 1, body: { ok: false, code: "failed", detail: "unhidden_meanwhile" } });
+  assert.deepEqual(await hide(fakeDb(answers([{ value: "already_visible" }])), stuck, "local", ID, "Not surfing related.", false),
+    { exit: 1, body: { ok: false, code: "failed", detail: "unhidden_meanwhile_restore_needed" } });
+  assert.deepEqual(await hide(fakeDb(answers(Object.assign(new Error("x"), { code: "08006" }))), back, "local", ID, "Not surfing related.", false),
+    { exit: 1, body: { ok: false, code: "failed", detail: "unhidden_meanwhile" } });
+});

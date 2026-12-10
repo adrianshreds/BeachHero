@@ -49,7 +49,8 @@ export interface ObjectStore {
     options?: ReadOptions): Promise<Response>;
   /** The whole file, only when its size is `expect.size` and it hashes to `expect.etag` when given. */
   readAll(kind: ObjectKind, id: string, expect: Expected, signal: AbortSignal, options?: ReadOptions): Promise<Buffer | null>;
-  /** Idempotent. Also removes a quarantined copy. */
+  /** Idempotent. Also removes a quarantined copy, and returns only once neither name exists (an
+   *  unhide racing it cannot leave a live copy behind). */
   remove(kind: ObjectKind, id: string): Promise<"removed" | "absent">;
   /** Idempotent move out of the live tree. New opens fail at once; a transfer that already holds the
    *  file open may finish (the caller's transfer deadline bounds it). */
@@ -58,7 +59,7 @@ export interface ObjectStore {
    *  existing name, and a quarantined copy is only dropped when the live file is that same file.
    *  "absent" when the file is in neither place. */
   unquarantine(kind: ObjectKind, id: string): Promise<"moved" | "absent">;
-  /** Removes stale temp files and files older than `olderThanMs` that `isKnown` does not accept. */
+  /** Removes stale temp files and files (live or quarantined) older than `olderThanMs` that `isKnown` does not accept. */
   sweep(isKnown: (kind: ObjectKind, id: string) => Promise<boolean>, olderThanMs: number,
     options?: { dryRun?: boolean }): Promise<number>;
 }
@@ -69,17 +70,45 @@ const PRIVATE_DIR = 0o700;
 const PRIVATE_FILE = 0o600;
 
 function check(kind: ObjectKind, id: string) {
-  if (!(kind in DIRECTORY) || !isUuid(id)) throw new TypeError("Invalid object reference");
+  if (typeof kind !== "string" || !Object.hasOwn(DIRECTORY, kind) || !isUuid(id)) throw new TypeError("Invalid object reference");
 }
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
-export function createObjectStore(root: string): ObjectStore {
+/** Points a test can pause at, to run another operation in between (never set by the app). */
+export type StoreStep = "remove:live" | "remove:quarantine" | "unquarantine:linked";
+export type StoreOptions = { onStep?: (step: StoreStep, kind: ObjectKind, id: string) => Promise<void> | void };
+
+// A remove stops after a pass that finds neither name. A concurrent unhide can only link a quarantined
+// copy back live while that copy exists, and a pass removes it; the bound only guards against a bug.
+const MAX_REMOVE_PASSES = 8;
+
+export function createObjectStore(root: string, options: StoreOptions = {}): ObjectStore {
+  const step = async (name: StoreStep, kind: ObjectKind, id: string) => { await options.onStep?.(name, kind, id); };
   if (!root.startsWith("/") || root.includes("\0")) throw new TypeError("The media root must be an absolute path");
   const live = (kind: ObjectKind, id: string) => join(/*turbopackIgnore: true*/ root, DIRECTORY[kind], id.slice(0, 2).toLowerCase(), id.toLowerCase());
   const quarantined = (kind: ObjectKind, id: string) => join(/*turbopackIgnore: true*/ root, "quarantine", kind, id.toLowerCase());
   const temp = () => join(/*turbopackIgnore: true*/ root, "tmp", randomUUID());
   const dir = (path: string) => mkdir(path, { recursive: true, mode: PRIVATE_DIR });
+
+  // Refuses unless each folder of a move under the root is a real directory: a symlink put in place
+  // of quarantine/<kind> or a live <aa> folder would send a file elsewhere. `create` makes the target
+  // folder first; a source folder that does not exist is fine (there is nothing to move).
+  async function realDirs(parts: string[], create: boolean) {
+    if (create) await dir(join(/*turbopackIgnore: true*/ root, ...parts));
+    for (let depth = 1; depth <= parts.length; depth += 1) {
+      let info;
+      try {
+        info = await lstat(join(/*turbopackIgnore: true*/ root, ...parts.slice(0, depth)));
+      } catch (error) {
+        if (!create && missing(error)) return;
+        throw error;
+      }
+      if (!info.isDirectory()) throw new Error("a media folder is not a real directory");
+    }
+  }
+  const liveFolder = (kind: ObjectKind, id: string) => [DIRECTORY[kind], id.slice(0, 2).toLowerCase()];
+  const quarantineFolder = (kind: ObjectKind) => ["quarantine", kind];
 
   async function openFile(path: string): Promise<FileHandle | null> {
     try {
@@ -230,21 +259,39 @@ export function createObjectStore(root: string): ObjectStore {
 
     async remove(kind, id) {
       check(kind, id);
+      // A move between the two names (an unhide links quarantine -> live, a hide renames
+      // live -> quarantine) can slip between the two unlinks of one pass and leave that pass empty.
+      // Passes alternate their order, so the pass after such a miss looks at the destination first,
+      // and only two empty passes in a row (one in each order) end the loop.
       let removed = false;
-      for (const path of [live(kind, id), quarantined(kind, id)]) {
-        try {
-          await unlink(path);
+      let empty = 0;
+      for (let pass = 0; pass < MAX_REMOVE_PASSES; pass += 1) {
+        let found = false;
+        const liveName = [live(kind, id), "remove:live"] as const;
+        const quarantineName = [quarantined(kind, id), "remove:quarantine"] as const;
+        for (const [path, name] of pass % 2 === 0 ? [liveName, quarantineName] : [quarantineName, liveName]) {
+          try {
+            await unlink(path);
+            found = true;
+          } catch (error) {
+            if (!missing(error)) throw error;
+          }
+          await step(name, kind, id);
+        }
+        if (found) {
           removed = true;
-        } catch (error) {
-          if (!missing(error)) throw error;
+          empty = 0;
+        } else if ((empty += 1) >= 2) {
+          return removed ? "removed" : "absent";
         }
       }
-      return removed ? "removed" : "absent";
+      throw new Error("the object kept reappearing while it was removed");
     },
 
     async quarantine(kind, id) {
       check(kind, id);
-      await dir(join(root, "quarantine", kind));
+      await realDirs(quarantineFolder(kind), true);
+      await realDirs(liveFolder(kind, id), false);
       try {
         await rename(live(kind, id), quarantined(kind, id));
         return "moved";
@@ -259,7 +306,8 @@ export function createObjectStore(root: string): ObjectStore {
       check(kind, id);
       const target = live(kind, id);
       const source = quarantined(kind, id);
-      await dir(join(/*turbopackIgnore: true*/ target, ".."));
+      await realDirs(liveFolder(kind, id), true);
+      await realDirs(quarantineFolder(kind), false);
       // Only a regular file ever goes live: never a symlink or anything else found in quarantine.
       const found = await lstat(source).catch((error: unknown) => { if (missing(error)) return null; throw error; });
       if (found && !found.isFile()) throw new Error("quarantined object is not a regular file");
@@ -279,6 +327,7 @@ export function createObjectStore(root: string): ObjectStore {
         if (!b?.isFile()) throw error;
         if (a && (a.ino !== b.ino || a.dev !== b.dev)) throw error;
       }
+      await step("unquarantine:linked", kind, id);
       await unlink(source).catch((error: unknown) => { if (!missing(error)) throw error; });
       const folder = await open(join(/*turbopackIgnore: true*/ target, ".."), constants.O_RDONLY | constants.O_DIRECTORY);
       try { await folder.sync(); } finally { await folder.close(); }
@@ -315,6 +364,15 @@ export function createObjectStore(root: string): ObjectStore {
             if (!dryRun) await unlink(path).catch(() => undefined);
             removed += 1;
           }
+        }
+        // Quarantine too: a hidden item's files keep their registered id, so only a copy whose item
+        // was deleted (a delete that raced an unhide, or one that stopped half way) is unknown here.
+        for (const name of await list(join(/*turbopackIgnore: true*/ root, "quarantine", kind))) {
+          const path = join(/*turbopackIgnore: true*/ root, "quarantine", kind, name);
+          if (!isUuid(name) || name !== name.toLowerCase() || !await stale(path)) continue;
+          if (await isKnown(kind, name)) continue;
+          if (!dryRun) await unlink(path).catch(() => undefined);
+          removed += 1;
         }
       }
       return removed;

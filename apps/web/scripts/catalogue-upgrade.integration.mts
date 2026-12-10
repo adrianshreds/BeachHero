@@ -93,7 +93,8 @@ test("the catalogue migration upgrades a database with captures and check-ins wi
   mkdirSync(prefix);
   const migrations = readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name)).sort();
   const previous = migrations.filter((name) => name < MIGRATION);
-  // HERO-33's moderation migration came later and does not touch beaches; this suite never applies it.
+  // HERO-33's moderation migration came later and does not touch beaches; it is left out of the copied
+  // set and applied last, on top of the upgraded data, at the end of this test.
   assert.deepEqual(migrations.filter((name) => name > MIGRATION), [HERMOSA_MIGRATION, "20261217000000_automated_moderation_hide_unhide.sql"],
     "only the Hermosa check-in and HERO-33 moderation migrations follow");
   for (const file of previous) copyFileSync(join(migrationsDirectory, file), join(prefix, file));

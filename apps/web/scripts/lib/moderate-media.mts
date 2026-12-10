@@ -22,9 +22,9 @@ export type Usage = { usage: string };
 
 export const USAGE = [
   "Usage (BEACHHERO_OPERATOR_DB_URL and BEACHHERO_MEDIA_ROOT come from the environment only):",
-  "  npm run moderate-media -- list-published [--limit 200] [--after <cursor>] [--json]",
-  "  npm run moderate-media -- hide --id <uuid> [--reason \"...\"] [--override-unhide] [--json]",
-  "  npm run moderate-media -- unhide --id <uuid> [--reason \"...\"] [--json]",
+  "  npm run -s moderate-media -- list-published [--limit 200] [--after <cursor>] [--json]",
+  "  npm run -s moderate-media -- hide --id <uuid> [--reason \"...\"] [--override-unhide] [--json]",
+  "  npm run -s moderate-media -- unhide --id <uuid> [--reason \"...\"] [--json]",
 ].join("\n");
 
 // <published_at as UTC ISO with microseconds>|<media id>, exactly as list-published prints it.
@@ -203,7 +203,9 @@ export async function hide(db: Queryable, store: Pick<ObjectStore, "quarantine" 
   const moved = await revokeHiddenMediaLinks(operatorClient(db, store), id);
   if (moved.ok) return { exit: 0, body: { ok: true, result: row.result, ...fields } };
   if (moved.code === "revoke_pending") return { exit: 1, body: { ok: false, code: "revoke_pending", ...fields } };
-  return { exit: 1, body: { ok: false, code: "failed" } };
+  // Unhidden by someone else while the files moved: the item is published, never a block. When a file
+  // could not be confirmed back live, `unhide --id` puts it back.
+  return { exit: 1, body: { ok: false, code: "failed", detail: moved.filesLive ? "unhidden_meanwhile" : "unhidden_meanwhile_restore_needed" } };
 }
 
 export async function unhide(db: Queryable, store: Pick<ObjectStore, "quarantine" | "unquarantine" | "stat">, environment: string,
@@ -225,9 +227,19 @@ export async function run(command: Command, db: Queryable, store: ObjectStore, r
   }
 }
 
+// Terminal control (C1, including CSI) and bidirectional override characters, which JSON.stringify
+// leaves as they are: escaped in the plain text output so a caption cannot steer the operator's terminal
+// or reorder what the operator reads.
+const UNSAFE_TEXT = /[\u0080-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const escapeText = (text: string) => text.replace(UNSAFE_TEXT, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
 /** The one JSON object, or a short plain summary for a person at a terminal. */
 export function render(body: Record<string, unknown>, json: boolean): string {
   if (json) return JSON.stringify(body);
+  return escapeText(renderText(body));
+}
+
+function renderText(body: Record<string, unknown>): string {
   if (body.ok !== true) {
     const detail = typeof body.detail === "string" ? ` (${body.detail})` : "";
     return `refused: ${String(body.code)}${detail}`;

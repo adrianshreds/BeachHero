@@ -109,13 +109,13 @@ test("HERO-33: unhidden while the files moved: the files go back live and the hi
       async unquarantine(kind) { calls.push(`unquarantine:${kind}`); return "moved"; },
     },
   };
-  assert.deepEqual(await revokeHiddenMediaLinks(client, ID), { ok: false, stage: "revoke", code: "failed" });
+  assert.deepEqual(await revokeHiddenMediaLinks(client, ID), { ok: false, stage: "revoke", code: "failed", filesLive: true });
   assert.deepEqual(calls, ["hidden_media_files", "quarantine:original", "quarantine:rendition", "finish_hidden_media_relocation",
     "unhide_media_check", "unquarantine:original", "unquarantine:rendition"]);
 });
 
-test("HERO-33: a 22023 for any other reason moves nothing back and stays pending", async () => {
-  for (const state of [{ data: "deleting", error: null }, { data: null, error: { code: "42501" } }, { data: "ready", error: null }]) {
+test("HERO-33: a 22023 while hidden again or being deleted moves nothing back and stays pending", async () => {
+  for (const state of [{ data: "deleting", error: null }, { data: "ready", error: null }, { data: "expired", error: null }]) {
     const calls: string[] = [];
     const client: HideClient = {
       rpc(fn) {
@@ -132,5 +132,51 @@ test("HERO-33: a 22023 for any other reason moves nothing back and stays pending
     };
     assert.deepEqual(await revokeHiddenMediaLinks(client, ID), { ok: false, stage: "revoke", code: "revoke_pending" });
     assert.ok(!calls.includes("unquarantine"));
+  }
+});
+
+// A race client: the hide's finish says "not hidden"; `checks` answers unhide_media_check in order.
+function raced(checks: { data: unknown; error: { code?: string } | null }[], unquarantine: (kind: string) => Promise<"moved" | "absent">) {
+  const calls: string[] = [];
+  let index = 0;
+  const client: HideClient = {
+    rpc(fn) {
+      calls.push(fn);
+      if (fn === "hidden_media_files") return Promise.resolve(PENDING);
+      if (fn === "finish_hidden_media_relocation") return Promise.resolve({ data: null, error: { code: "22023" } });
+      if (fn === "unhide_media_check") return Promise.resolve(checks[Math.min(index++, checks.length - 1)]);
+      throw new Error(`unexpected rpc ${fn}`);
+    },
+    store: {
+      async quarantine() { return "moved"; },
+      async unquarantine(kind) { calls.push(`unquarantine:${kind}`); return unquarantine(kind); },
+    },
+  };
+  return { client, calls };
+}
+
+test("Phase 2 (Reviewer N1): a transient check error after the race is asked again", async () => {
+  const { client, calls } = raced([{ data: null, error: { code: "08006" } }, { data: "already_visible", error: null }], async () => "moved");
+  assert.deepEqual(await revokeHiddenMediaLinks(client, ID), { ok: false, stage: "revoke", code: "failed", filesLive: true });
+  assert.equal(calls.filter((call) => call === "unhide_media_check").length, 2);
+  assert.ok(calls.includes("unquarantine:original") && calls.includes("unquarantine:rendition"));
+});
+
+test("Phase 2 (Reviewer N1): no answer from the check: the files go back and it is never a pending hide", async () => {
+  const { client, calls } = raced([{ data: null, error: { code: "08006" } }], async () => "moved");
+  assert.deepEqual(await revokeHiddenMediaLinks(client, ID), { ok: false, stage: "revoke", code: "failed", filesLive: true });
+  assert.equal(calls.filter((call) => call === "unhide_media_check").length, 2);
+  // A 42501 from the check is no answer either.
+  const forbidden = raced([{ data: null, error: { code: "42501" } }], async () => "moved");
+  assert.equal((await revokeHiddenMediaLinks(forbidden.client, ID)).code, "failed");
+});
+
+test("Phase 2 (Reviewer N1): a file that cannot be put back live is reported, not swallowed", async () => {
+  for (const unquarantine of [async (kind: string) => { if (kind === "rendition") throw new Error("disk"); return "moved" as const; },
+    async (kind: string) => kind === "rendition" ? "absent" as const : "moved" as const]) {
+    const { client, calls } = raced([{ data: "already_visible", error: null }], unquarantine);
+    assert.deepEqual(await revokeHiddenMediaLinks(client, ID), { ok: false, stage: "revoke", code: "failed", filesLive: false });
+    // Every file is still tried, the failing one does not stop the others.
+    assert.ok(calls.includes("unquarantine:original") && calls.includes("unquarantine:rendition"));
   }
 });

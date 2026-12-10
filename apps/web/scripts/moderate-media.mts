@@ -5,9 +5,9 @@
 //   BEACHHERO_MEDIA_ROOT       media directory
 //   BEACHHERO_DEPLOYMENT       a name for the output's "environment" field (for example local)
 // `node --env-file=<file>` works:
-//   npm run moderate-media -- list-published [--limit 200] [--after <cursor>] [--json]
-//   npm run moderate-media -- hide --id <uuid> [--reason "..."] [--override-unhide] [--json]
-//   npm run moderate-media -- unhide --id <uuid> [--reason "..."] [--json]
+//   npm run -s moderate-media -- list-published [--limit 200] [--after <cursor>] [--json]
+//   npm run -s moderate-media -- hide --id <uuid> [--reason "..."] [--override-unhide] [--json]
+//   npm run -s moderate-media -- unhide --id <uuid> [--reason "..."] [--json]
 // With --json, stdout is exactly one JSON object. Exit 0 when ok, 1 on a refusal or failure, 2 on bad usage.
 // Refused while a restore is in progress, and for a database that is not on this machine.
 import pg from "pg";

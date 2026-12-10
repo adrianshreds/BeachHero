@@ -128,8 +128,8 @@ test("fault injection: each failing step leaves the item hidden, and a retry fin
   assert.ok(!committed.calls.includes("finish_unhide_media"));
 });
 
-test("the finish refuses (expired or deleted meanwhile): files go back to quarantine, still hidden", async () => {
-  for (const code of ["expired", "deleting", "unavailable", "files_missing"]) {
+test("the finish refuses (expired or gone meanwhile): files go back to quarantine, still hidden", async () => {
+  for (const code of ["expired", "unavailable", "files_missing"]) {
     const { client, where } = fake({ checks: [ok("ready")], finish: ok(code) });
     assert.deepEqual(await unhideMediaFlow(client, ID), { ok: false, stage: "finish", code });
     assert.deepEqual([...where.values()], ["quarantine", "quarantine"]);
@@ -169,4 +169,32 @@ test("an already visible item whose file was left in quarantine is repaired", as
   assert.deepEqual([...where.values()], ["live", "live"]);
   const broken = fake({ checks: [ok("already_visible")], where: { [ORIGINAL]: "live", [RENDITION]: "gone" } });
   assert.deepEqual(await unhideMediaFlow(broken.client, ID), { ok: false, stage: "restore", code: "restore_pending" });
+});
+
+test("Phase 2 (Reviewer M1): an owner delete that started meanwhile: nothing goes back to quarantine", async () => {
+  // The finish refuses because the item is being deleted: the delete flow removes both places, so the
+  // files are not moved into quarantine where a delete that already ran would never look again.
+  const refused = fake({ checks: [ok("ready")], finish: ok("deleting") });
+  assert.deepEqual(await unhideMediaFlow(refused.client, ID), { ok: false, stage: "finish", code: "deleting" });
+  assert.ok(!refused.calls.some((call) => call.startsWith("quarantine")));
+  // The delete already removed a file before it could move: reported as deleting, nothing re-quarantined.
+  const removed = fake({ checks: [ok("ready"), ok("deleting")], where: { [ORIGINAL]: "quarantine", [RENDITION]: "gone" } });
+  assert.deepEqual(await unhideMediaFlow(removed.client, ID), { ok: false, stage: "check", code: "deleting" });
+  assert.ok(!removed.calls.some((call) => call.startsWith("quarantine")));
+  assert.ok(!removed.calls.includes("finish_unhide_media"));
+});
+
+test("Phase 2 (stress finding): a repair that hands files back to quarantine looks again and restores them if published meanwhile", async () => {
+  // Our publish, then a hide moved a file, then (after the repair saw "ready") a third unhide published
+  // the item again: the files the repair put in quarantine come back live.
+  const raced = fake({ checks: [ok("ready"), ok("ready"), ok("already_visible")], finish: ok("unhidden"),
+    afterFinish: (where) => where.set(RENDITION, "quarantine") });
+  assert.deepEqual(await unhideMediaFlow(raced.client, ID), { ok: true, result: "unhidden" });
+  assert.deepEqual([...raced.where.values()], ["live", "live"]);
+  const quarantined = raced.calls.filter((call) => call.startsWith("quarantine")).length;
+  assert.equal(quarantined, 2, "handed back once, then restored");
+  // An item flipping on every look: the repair gives up as pending after its rounds, never claiming success.
+  const flipping = fake({ checks: [ok("ready"), ...Array.from({ length: 8 }, (_, i) => ok(i % 2 === 0 ? "ready" : "already_visible"))],
+    finish: ok("unhidden"), afterFinish: (where) => where.set(RENDITION, "quarantine") });
+  assert.deepEqual(await unhideMediaFlow(flipping.client, ID), { ok: false, stage: "restore", code: "restore_pending" });
 });
