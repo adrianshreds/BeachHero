@@ -10,10 +10,13 @@ import { migrate, migrationsDirectory } from "./db-migrate.mts";
 import { deleteAccountAndMedia } from "./lib/account-cleanup.mts";
 import { startPostgres } from "./lib/pg-fixture.mts";
 import { startStack, type Stack } from "./lib/stack.mts";
+import { SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
 
 const HERMOSA = "playa-hermosa-osa-peninsula-r14207463";
-/** The beaches that take check-ins once every migration has run. */
-const CHECK_IN_BEACHES = ["dominical", "pavones", HERMOSA, "santa-teresa", "tamarindo", "uvita"].sort();
+const NOSARA = "playa-nosara-w411846810";
+const BURICA = "punta-burica-n7567875499";
+/** The beaches that take check-ins once every migration has run: all 59 (20261219000000_all_beaches_check_in.sql). */
+const CHECK_IN_BEACHES = ["dominical", "pavones", "santa-teresa", "tamarindo", "uvita", ...SURF_SPOTS.map(({ id }) => id)].sort();
 
 let stack: Stack;
 let sql: Stack["sql"];
@@ -79,6 +82,7 @@ after(async () => {
 
 test("HERO-5: guests read two totals per beach and nothing else", async () => {
   const all = await totals();
+  assert.equal(CHECK_IN_BEACHES.length, 59);
   assert.deepEqual(Object.keys(all).sort(), CHECK_IN_BEACHES);
   assert.deepEqual(Object.keys(all.pavones).sort(), ["beach_id", "filming", "lifetime_minutes", "surfing"]);
   assert.equal(sql(`select column_default from information_schema.columns where table_schema = 'beachhero_private'
@@ -127,21 +131,28 @@ test("HERO-5: unknown beaches and activities are refused without changing a chec
   assert.ifError((await first.client.rpc("check_out_of_beach")).error);
 });
 
-test("HERO-5: catalogue beaches take clips but not check-ins, except Playa Hermosa - Osa Peninsula", async () => {
-  // 20261215000000_catalogue_beaches.sql: the 54 spots are beaches; check-ins stay with the five, and
-  // 20261216000000_playa_hermosa_osa_check_in.sql adds Playa Hermosa - Osa Peninsula alone.
+test("HERO-5: every catalogue beach takes check-ins, like the five pilot beaches", async () => {
+  // 20261215000000_catalogue_beaches.sql made the 54 spots beaches; 20261216000000_playa_hermosa_osa_check_in.sql
+  // and 20261219000000_all_beaches_check_in.sql turned on their check-ins.
   assert.ifError((await checkIn(first.client, "uvita", "surfing")).error);
-  for (const beach of ["playa-nosara-w411846810", "punta-burica-n7567875499"]) {
+  for (const beach of [NOSARA, BURICA]) {
     assert.equal(sql("select count(*) from public.beaches where id = :'beach';", { beach }), "1");
-    assert.equal((await checkIn(first.client, beach, "surfing")).error?.code, "22023", `check-in at ${beach}`);
-    assert.equal((await checkInFor(first.client, beach, "filming", 2)).error?.code, "22023", `timed check-in at ${beach}`);
+    assert.ifError((await checkIn(first.client, beach, "surfing")).error, `check-in at ${beach}`);
+    assert.equal((await mine(first.client)).beach_id, beach);
+    assert.deepEqual(await counts(beach), [1, 0]);
+    assert.ifError((await checkInFor(first.client, beach, "filming", 2)).error, `timed check-in at ${beach}`);
+    assert.deepEqual(await counts(beach), [0, 1]);
   }
-  assert.equal((await mine(first.client)).beach_id, "uvita", "a refused spot leaves the check-in where it was");
+  assert.deepEqual(await counts(NOSARA), [0, 0], "moving to Punta Burica leaves Nosara");
+  assert.deepEqual(await counts("uvita"), [0, 0], "moving to a catalogue beach leaves Playa Chaman");
   assert.deepEqual(Object.keys(await totals()).sort(), CHECK_IN_BEACHES);
   assert.ifError((await checkIn(first.client, HERMOSA, "filming")).error);
   assert.equal((await mine(first.client)).beach_id, HERMOSA);
   assert.deepEqual(await counts(HERMOSA), [0, 1]);
-  assert.deepEqual(await counts("uvita"), [0, 0], "moving to Playa Hermosa leaves Playa Chaman");
+  assert.deepEqual(await counts(BURICA), [0, 0]);
+  // A place that is not a beach is still refused, and leaves the check-in where it was.
+  assert.equal((await checkIn(first.client, "caldera-jetty", "surfing")).error?.code, "22023");
+  assert.equal((await mine(first.client)).beach_id, HERMOSA);
   assert.ifError((await first.client.rpc("check_out_of_beach")).error);
   assert.deepEqual(await counts(HERMOSA), [0, 0]);
 });

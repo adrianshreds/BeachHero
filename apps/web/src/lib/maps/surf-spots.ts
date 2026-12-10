@@ -1,6 +1,7 @@
 // Surf spots from the catalogue (src/data/surf-spots, ODbL, see its README), under the labels on the list
 // BeachHero was given, placed with OpenStreetMap. Each is also a BeachHero beach under the same id and name
-// (20261215000000_catalogue_beaches.sql), so it takes clips like the five pilot beaches. The home map draws them
+// (20261215000000_catalogue_beaches.sql), so it takes clips like the five pilot beaches, and check-ins on /map
+// (20261219000000_all_beaches_check_in.sql). The home map draws them
 // as smaller markers under the pilot beaches' labels, and the List view names them all. Their positions are
 // bundled with the page, so showing them sends nothing anywhere.
 import catalogue from "../../data/surf-spots/cr-pacific.json" with { type: "json" };

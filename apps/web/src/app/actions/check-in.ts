@@ -19,7 +19,7 @@ const FAILED = "checkInFailed";
 export async function checkInAction(_prev: CheckInState, formData: FormData): Promise<CheckInState> {
   const beach = formData.get("beach");
   const activity = formData.get("activity");
-  // Only the five pilot beaches take check-ins; the database refuses any other beach too.
+  // Every BeachHero beach takes check-ins (isCheckInBeach); the database refuses any other beach too.
   if (typeof beach !== "string" || !isBeachId(beach) || !isCheckInBeach(beach)) return { error: "beachFromList" };
   if (!isActivity(activity)) return { error: "chooseActivity" };
   const hours = parseCheckInHours(activity, formData.get("hours"));

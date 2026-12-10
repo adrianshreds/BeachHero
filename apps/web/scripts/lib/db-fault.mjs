@@ -6,6 +6,8 @@
 // Faults (all optional, read afresh on every statement):
 //   { weekly: true }                       the homepage weekly-clips read fails
 //   { highlightBeach: "<id>" }             the Shaka highlight read for that beach fails
+//   { activity: true }                     the beach totals read (`beach_activity`) fails
+//   { myCheckIn: true }                    the signed-in person's own check-in read fails
 //   { landingCancel: { phase, id } }       a landing clip read stays pending until the visitor leaves:
 //                                          phase "lookup" holds the delivery lookup for media <id> in the
 //                                          database (the app must cancel the statement), phase "storage"
@@ -63,6 +65,14 @@ pg.Client.prototype.query = function patched(config, values, ...rest) {
     if (faults.highlightBeach && calls(text, "beach_shaka_highlight") && values?.[0] === faults.highlightBeach) {
       record("highlight");
       return Promise.reject(fail("Synthetic Shaka highlight failure"));
+    }
+    if (faults.activity && calls(text, "beach_activity")) {
+      record("activity");
+      return Promise.reject(fail("Synthetic beach activity failure"));
+    }
+    if (faults.myCheckIn && calls(text, "my_beach_check_in")) {
+      record("my-check-in");
+      return Promise.reject(fail("Synthetic own check-in failure"));
     }
     const held = faults.landingCancel;
     if (held?.phase === "lookup" && calls(text, "media_delivery_target") && values?.[0] === held.id) {

@@ -1,9 +1,9 @@
 "use client";
 
-import { useLocale, useTranslations } from "@/lib/i18n/client";
+import { useTranslations } from "@/lib/i18n/client";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { formatList, type MessageKey } from "@/lib/i18n/messages";
+import type { MessageKey } from "@/lib/i18n/messages";
 import { detectBeach } from "@/lib/beach-detect";
 import { BEACH_PLACES } from "@/lib/beach-geography";
 import styles from "./map.module.css";
@@ -23,7 +23,6 @@ type View = { looking?: boolean; message?: MessageKey; found?: string };
 // counted until they check in.
 export function BeachSuggestion({ names, selected }: { names: Record<string, string>; selected: string }) {
   const t = useTranslations();
-  const locale = useLocale();
   const router = useRouter();
   const [view, setView] = useState<View>({});
   const [shownFor, setShownFor] = useState(selected);
@@ -113,7 +112,6 @@ export function BeachSuggestion({ names, selected }: { names: Record<string, str
   }, [selected, handoff]);
 
   const found = view.found && names[view.found] ? view.found : undefined;
-  const manual = Object.keys(names).filter((id) => !BEACH_PLACES[id]?.outline).map((id) => names[id]);
   return (
     <div className={styles.suggestion}>
       {/* aria-disabled, not disabled: a disabled button would drop keyboard focus. */}
@@ -124,8 +122,7 @@ export function BeachSuggestion({ names, selected }: { names: Record<string, str
         {t("useLocation")}
       </button>
       <p className="muted">
-        {t("locationPrivacy")}
-        {manual.length ? <> {t("manualBeaches", { beaches: formatList(locale, manual) })}</> : ""}
+        {t("locationPrivacy")} {t("manualBeaches")}
       </p>
       <p role="status">
         {found ? t("locationFound", { beach: names[found] }) : view.message && t(view.message)}

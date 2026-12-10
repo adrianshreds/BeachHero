@@ -4,7 +4,8 @@
 // the file or the migrator again changes nothing. It also records what the previous release's own beach query
 // returns once the rows exist, which is what reverting only the app shows (DEVELOPMENT.md, "Catalogue beaches").
 // Later migrations then run as the full set does: 20261216000000 turns on check-ins at Playa Hermosa - Osa
-// Peninsula only, and replaying the catalogue file afterwards leaves that alone.
+// Peninsula only, and replaying the catalogue file afterwards leaves that alone; the full set then ends with
+// 20261219000000, which turns them on at every other beach and keeps the check-ins already made.
 // Disposable PostgreSQL and local files, synthetic accounts and media only.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -19,6 +20,7 @@ import { SURF_SPOTS } from "../src/lib/maps/surf-spots.ts";
 
 const MIGRATION = "20261215000000_catalogue_beaches.sql";
 const HERMOSA_MIGRATION = "20261216000000_playa_hermosa_osa_check_in.sql";
+const ALL_BEACHES_MIGRATION = "20261219000000_all_beaches_check_in.sql";
 const HERMOSA = "playa-hermosa-osa-peninsula-r14207463";
 const FIVE = ["dominical", "pavones", "santa-teresa", "tamarindo", "uvita"];
 const NOSARA = "playa-nosara-w411846810";
@@ -94,10 +96,11 @@ test("the catalogue migration upgrades a database with captures and check-ins wi
   const migrations = readdirSync(migrationsDirectory).filter((name) => /^\d{14}_.*\.sql$/.test(name)).sort();
   const previous = migrations.filter((name) => name < MIGRATION);
   // HERO-33's moderation migration and the HERO-34 capture activity migration came later and do not touch
-  // beaches; they are left out of the copied set and applied last, on top of the upgraded data, at the end of this test.
+  // beaches; HERO-35's turns on check-ins at every beach. They are left out of the copied set and applied last, on
+  // top of the upgraded data, at the end of this test.
   assert.deepEqual(migrations.filter((name) => name > MIGRATION), [HERMOSA_MIGRATION, "20261217000000_automated_moderation_hide_unhide.sql",
-    "20261218000000_profile_capture_activity.sql"],
-    "only the Hermosa check-in, HERO-33 moderation and HERO-34 capture activity migrations follow");
+    "20261218000000_profile_capture_activity.sql", ALL_BEACHES_MIGRATION],
+    "only the Hermosa check-in, HERO-33 moderation, HERO-34 capture activity and HERO-35 all-beaches check-in migrations follow");
   for (const file of previous) copyFileSync(join(migrationsDirectory, file), join(prefix, file));
   stack = await startStack({ authSchema: false, migrations: prefix });
   const s = stack;
@@ -193,8 +196,37 @@ test("the catalogue migration upgrades a database with captures and check-ins wi
     assert.deepEqual(await schemaState(), state, file);
   }
   assert.deepEqual(await migrate(s.postgres.adminUrl, { directory: prefix }), []);
-  // Only the later HERO-33 moderation and HERO-34 capture activity migrations are left in the full set; they apply on top of this data.
-  assert.deepEqual(await migrate(s.postgres.adminUrl), ["20261217000000", "20261218000000"]);
+  // Only the later HERO-33 moderation, HERO-34 capture activity and HERO-35 all-beaches check-in migrations are left
+  // in the full set; they apply on top of this data.
+  const checkIns = (await snapshot()).checkIns;
+  const mediaBefore = await rows("select id, beach_id, status from public.media order by id");
+  assert.deepEqual(await migrate(s.postgres.adminUrl), ["20261217000000", "20261218000000", ALL_BEACHES_MIGRATION.slice(0, 14)]);
   assert.deepEqual(await migrate(s.postgres.adminUrl), [], "the full migration set is applied, with unchanged checksums");
   assert.equal((await rows("select count(*)::int as n from public.media where beach_id = $1 and status = 'published'", [BURICA]))[0].n, 1);
+
+  // 20261219000000: every beach takes check-ins; ids, names, captures and the check-ins already made stay.
+  const everyBeach = await rows("select id, name, check_in_enabled from public.beaches order by id");
+  assert.equal(everyBeach.length, 59);
+  assert.equal(everyBeach.filter(({ check_in_enabled }) => check_in_enabled).length, 59);
+  assert.deepEqual(everyBeach.map(({ id, name }) => ({ id, name })), all.map(({ id, name }) => ({ id, name })), "ids and names unchanged");
+  assert.deepEqual(await rows("select id, beach_id, status from public.media order by id"), mediaBefore);
+  assert.deepEqual((await snapshot()).checkIns, checkIns, "the existing check-ins are kept");
+  const allTotals = (await anon.rpc("beach_activity")).data as { beach_id: string; surfing: number; filming: number }[];
+  assert.equal(allTotals.length, 59);
+  assert.deepEqual(allTotals.map(({ beach_id }) => beach_id).sort(), everyBeach.map(({ id }) => id).sort());
+  assert.deepEqual(allTotals.filter(({ beach_id }) => beach_id === HERMOSA).map(({ surfing, filming }) => [surfing, filming]), [[0, 1]]);
+  assert.ifError((await guestClient.rpc("check_in_to_beach", { p_beach_id: NOSARA, p_activity: "surfing", p_hours: 2 })).error);
+  const spotTotals = (await anon.rpc("beach_activity")).data as { beach_id: string; surfing: number; filming: number }[];
+  assert.deepEqual(spotTotals.filter(({ beach_id }) => beach_id === NOSARA).map(({ surfing, filming }) => [surfing, filming]), [[1, 0]]);
+  assert.equal((await guestClient.rpc("check_in_to_beach", { p_beach_id: "caldera-jetty", p_activity: "surfing" })).error?.code, "22023");
+  // Replaying it changes nothing.
+  const finalState = await schemaState();
+  const replay = spawnSync("psql", ["--no-psqlrc", "--no-password", "--quiet", "--set=ON_ERROR_STOP=1", "--single-transaction", "--file", join(migrationsDirectory, ALL_BEACHES_MIGRATION)], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, PGHOST: admin.hostname, PGPORT: admin.port, PGDATABASE: admin.pathname.slice(1),
+      PGUSER: decodeURIComponent(admin.username), PGPASSWORD: decodeURIComponent(admin.password) },
+  });
+  assert.equal(replay.status, 0, replay.stderr);
+  assert.deepEqual(await schemaState(), finalState, ALL_BEACHES_MIGRATION);
+  assert.deepEqual(await migrate(s.postgres.adminUrl), []);
 });

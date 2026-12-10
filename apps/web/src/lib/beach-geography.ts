@@ -3,6 +3,8 @@
 // Data © OpenStreetMap contributors, ODbL: https://www.openstreetmap.org/copyright
 // They are estimates, not surveyed boundaries. Points are [latitude, longitude].
 
+import { SURF_SPOTS } from "./maps/surf-spots.ts";
+
 export type Point = readonly [number, number];
 
 export type BeachPlace = {
@@ -11,9 +13,6 @@ export type BeachPlace = {
   // Absent when no mapped beach clearly matches: the beach is manual-only.
   outline?: readonly Point[];
   source: string;
-  // A shorter name for the /map pin when the full one does not fit a phone map; the pin's accessible name,
-  // the list and the headings keep the full name.
-  mapLabel?: string;
 };
 
 export const BEACH_PLACES: Record<string, BeachPlace> = {
@@ -58,13 +57,14 @@ export const BEACH_PLACES: Record<string, BeachPlace> = {
   "playa-hermosa-osa-peninsula-r14207463": {
     // Playa Hermosa between Dominical and Playa Chaman, the catalogue beach of the same id (src/data/surf-spots):
     // the pin is the catalogue's own point, so the map, the list and the catalogue agree. No outline: like
-    // Playa Chaman it is manual-only for location suggestions. Its full name runs off a 390 px phone map, and
-    // /map has no other Playa Hermosa, so the pin shows the short name.
-    position: { lat: 9.18141, lng: -83.76893 }, source: "OpenStreetMap relation 14207463", mapLabel: "Playa Hermosa",
+    // Playa Chaman it is manual-only for location suggestions. It keeps its full name on /map, which also shows
+    // the other Playa Hermosa.
+    position: { lat: 9.18141, lng: -83.76893 }, source: "OpenStreetMap relation 14207463",
   },
 };
 
-// Check-ins, the /map activity page and its location suggestion stay at the six beaches placed here. The
-// database enforces the same six (public.beaches.check_in_enabled, 20261215000000_catalogue_beaches.sql and
-// 20261216000000_playa_hermosa_osa_check_in.sql); the other catalogue beaches take captures only.
-export const isCheckInBeach = (id: string) => Object.hasOwn(BEACH_PLACES, id);
+// Check-ins and the /map activity page cover all 59 beaches: the six placed here and the catalogue spots
+// (src/data/surf-spots), Playa Hermosa - Osa Peninsula once, as its entry here. The database enforces the same
+// list (public.beaches.check_in_enabled, 20261219000000_all_beaches_check_in.sql). The location suggestion
+// stays at the beaches here that have an outline.
+export const isCheckInBeach = (id: string) => Object.hasOwn(BEACH_PLACES, id) || SURF_SPOTS.some((spot) => spot.id === id);

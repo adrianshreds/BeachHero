@@ -5,7 +5,7 @@ import { useLocale } from "@/lib/i18n/client";
 import { abandonGoogleMaps, loadGoogleMaps, LOAD_TIMEOUT, type Bounds, type GoogleMapInstance, type MapProjection, type Position } from "./google-maps";
 import { centerFor, fitPadding, NO_INSET, SURF_MAP_BOUNDS, SURF_MAP_STYLE, type Inset } from "./surf-style";
 import type { PinArea } from "./place-pins";
-import { between, fitCamera, project, unproject, worldCamera, type Camera } from "./camera";
+import { between, fitCamera, project, unproject, worldCamera, type Camera, type Padding } from "./camera";
 import { ZOOM_SIDE_PADDING } from "./preview-inset";
 
 export type SurfPin = { id: string; position: Position };
@@ -61,11 +61,19 @@ function gestures() {
 //
 // `spots` (optional, a fixed list) are other places drawn by the page, such as surf beaches with no clips:
 // they are only projected (`spotPositions`), never framed, fitted or merged with the pins.
-export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: { apiKey: string | null; pins: SurfPin[]; inset?: (width: number) => Inset; world?: boolean; spots?: SurfPin[] }) {
+//
+// Without `world`, `minZoom` is how far out the visitor may zoom (7 unless set), and `padding` (for a map width)
+// replaces the room fitPadding keeps around the pins when the map fits them all.
+export function useSurfMap({ apiKey, pins, inset, world = false, spots = [], minZoom = 7, padding }: {
+  apiKey: string | null; pins: SurfPin[]; inset?: (width: number) => Inset; world?: boolean; spots?: SurfPin[];
+  minZoom?: number; padding?: (width: number) => Padding;
+}) {
   const spotList = useRef(spots);
   spotList.current = spots;
   const coverage = useRef(inset);
   coverage.current = inset;
+  const fitRoom = useRef(padding);
+  fitRoom.current = padding;
   // The Maps script takes its language on its first load. The page's labels may change
   // later without rebuilding the map.
   const [scriptLocale] = useState(useLocale());
@@ -134,7 +142,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
         disableDefaultUI: true, zoomControl: true, controlSize: 44, zoomControlOptions: { position: RIGHT_BOTTOM },
         ...gestures(), clickableIcons: false,
       } : {
-        center: list[0].position, zoom: 8, minZoom: 7, maxZoom: 13,
+        center: list[0].position, zoom: 8, minZoom, maxZoom: 13,
         styles: SURF_MAP_STYLE, backgroundColor: "#bfe9e5",
         restriction: { latLngBounds: SURF_MAP_BOUNDS, strictBounds: false },
         disableDefaultUI: true, zoomControl: true, ...(zoomLeft ? { zoomControlOptions: { position: TOP_LEFT } } : {}),
@@ -142,7 +150,10 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
       });
       // A raster map that ignores fractional zoom reports a whole number: then views round instead.
       const fractional = !world || !opening || Number.isInteger(opening.zoom) || !Number.isInteger(map.getZoom() ?? 0);
-      const fitAll = () => map.fitBounds(boundsOf(list), fitPadding(container.current?.clientWidth ?? 1000, covered(), zoomLeft ? "left" : "right"));
+      const fitAll = () => {
+        const width = container.current?.clientWidth ?? 1000;
+        map.fitBounds(boundsOf(list), fitRoom.current?.(width) ?? fitPadding(width, covered(), zoomLeft ? "left" : "right"));
+      };
       let zoomed = false;
       // A place the page centred clear of its cards (`zoomAt(…, clear)`): kept there while the cards settle
       // (a phone's top card is measured after the map shows), until the visitor or the page moves the map.
@@ -354,7 +365,7 @@ export function useSurfMap({ apiKey, pins, inset, world = false, spots = [] }: {
       observer?.disconnect();
       projector?.setMap(null);
     };
-  }, [apiKey, places, scriptLocale, world]);
+  }, [apiKey, places, scriptLocale, world, minZoom]);
 
   const show = useCallback((area: MapArea, motion: Motion) => controls.current.show(area, motion), []);
   // The page changed the room its cards cover: measure again and re-frame the current area.
