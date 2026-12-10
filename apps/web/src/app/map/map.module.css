@@ -74,7 +74,9 @@
 .picker { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .picker button {
   display: grid;
-  justify-items: start;
+  /* One full-width column: the global button rule centres the grid's track (justify-content: center). */
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: start;
   align-content: center;
   gap: 2px;
   width: 100%;
