@@ -145,6 +145,22 @@ export function BeachExplorer({ apiKey, beaches, selected }: { apiKey: string | 
     if (group.length) groupTitle.current?.focus();
   }, [group]);
 
+  // Below 800px the search sticks over the list. Its measured height (it grows with larger text) keeps a row that
+  // takes focus clear of it, Shift+Tab included (scroll-margin-top in map.module.css).
+  const listShown = view === "list" || unavailable;
+  const listColumn = useRef<HTMLDivElement>(null);
+  const searchBar = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const column = listColumn.current;
+    const bar = searchBar.current;
+    if (!listShown || !column || !bar) return;
+    const update = () => column.style.setProperty("--beach-search-block", `${Math.ceil(bar.getBoundingClientRect().height)}px`);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [listShown]);
+
   function choose(id: string, marker?: HTMLElement) {
     chosenOnMap.current = id;
     if (marker && marker === document.activeElement) keep.current = id;
@@ -216,10 +232,14 @@ export function BeachExplorer({ apiKey, beaches, selected }: { apiKey: string | 
         {status === "loading" && <p className={styles.loading} role="status">{t("mapLoading")}</p>}
         {clusters.map(({ ids: members, x, y }) => {
           const names = formatList(locale, members.flatMap((id) => nameOf(id) ?? []));
+          // A count that holds the chosen beach says so (it zooms or opens a list, so it is not a pressed button).
+          const holdsSelected = members.includes(selected);
+          const selectedName = holdsSelected ? nameOf(selected) : undefined;
+          const label = t(atLimit ? "landingOpenBeachGroup" : "landingClusterNameN", { count: members.length, names });
           return <button key={members.join(" ")} type="button" className={styles.marker} style={{ left: x, top: y }}
             data-cluster={members.join(" ")} data-spot={members.every((id) => !FEATURED.has(id)) || undefined}
-            data-selected={members.includes(selected) || undefined}
-            aria-label={t(atLimit ? "landingOpenBeachGroup" : "landingClusterNameN", { count: members.length, names })}
+            data-selected={holdsSelected || undefined}
+            aria-label={selectedName ? `${label} ${t("landingClusterHasSelected", { name: selectedName })}` : label}
             onClick={(event) => {
               if (atLimit) {
                 groupOpener.current = event.currentTarget;
@@ -263,8 +283,8 @@ export function BeachExplorer({ apiKey, beaches, selected }: { apiKey: string | 
           })}
         </ul>
       </section>}
-      {(view === "list" || unavailable) && <div className={styles.listColumn}>
-        <div className={styles.search} role="search" aria-label={t("landingSearchBeaches")}>
+      {listShown && <div className={styles.listColumn} ref={listColumn}>
+        <div className={styles.search} ref={searchBar} role="search" aria-label={t("landingSearchBeaches")}>
           <label htmlFor="beach-search">{t("landingSearchBeaches")}</label>
           <input id="beach-search" type="search" value={query} placeholder={t("landingSearchHint")}
             autoComplete="off" spellCheck={false} enterKeyHint="search" aria-controls="beach-list"
@@ -276,7 +296,11 @@ export function BeachExplorer({ apiKey, beaches, selected }: { apiKey: string | 
           {rows.length > 0 ? <ul className={styles.beaches}>
             {rows.map((beach) => <li key={beach.id}>
               <Link href={`/map?beach=${encodeURIComponent(beach.id)}`} replace scroll={false} prefetch={false}
-                aria-current={beach.id === selected ? "true" : undefined} onClick={() => chooseFromList(beach.id)}>
+                aria-current={beach.id === selected ? "true" : undefined} onClick={(event) => {
+                  // A new tab or window (a modifier or another button) leaves this page as it is.
+                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                  chooseFromList(beach.id);
+                }}>
                 <strong>{beach.name}</strong>{placeOf(beach.id) && <span>{placeOf(beach.id)}</span>}<span>{countsOf(beach)}</span>
               </Link>
             </li>)}

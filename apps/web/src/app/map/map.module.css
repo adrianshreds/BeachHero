@@ -53,11 +53,19 @@
 .marker:hover > span, .marker:focus-visible > span { background: var(--coastal-seafoam); }
 .marker[aria-pressed="true"] { z-index: 1; }
 .marker[aria-pressed="true"] > span { background: var(--coastal-coral); }
-/* A count that holds the chosen beach keeps a coral ring, so the choice is never hidden without a sign. */
+/* A count that holds the chosen beach keeps a coral ring, so the choice is never hidden without a sign. The ink ring
+   outside it gives the ring 3:1 or more against the paper and the map. */
 .marker[data-selected] { z-index: 1; }
-.marker[data-selected] > span { box-shadow: 0 0 0 2px var(--coastal-paper), 0 0 0 5px var(--coastal-coral); }
+.marker[data-selected] > span {
+  box-shadow: 0 0 0 2px var(--coastal-paper), 0 0 0 5px var(--coastal-coral), 0 0 0 7px var(--coastal-ink);
+}
 .marker:focus-visible { z-index: 2; }
 .map button[aria-pressed="true"]:focus { z-index: 2; outline: 3px solid var(--coastal-focus); outline-offset: 2px; }
+/* Forced colours drop box-shadow: a thicker system-colour border and an outline on the count itself mark it instead,
+   inside the button's own focus outline. */
+@media (forced-colors: active) {
+  .marker[data-selected] > span { border: 3px solid Highlight; outline: 2px solid CanvasText; outline-offset: 0; }
+}
 
 /* The beaches under one count at the closest zoom. */
 .group {
@@ -125,9 +133,16 @@
   background: var(--coastal-paper);
   color: var(--coastal-ink);
   text-decoration: none;
+  /* Below 800px the search sticks over the list: a row that takes focus, by Shift+Tab too, stops below it. From
+     700px the page's scroll-padding-top already keeps room for the sticky header (site-nav.css). The bottom margin
+     keeps the focus ring of a row scrolled in from below in view. */
+  scroll-margin-top: calc(var(--beach-search-block, 108px) + 16px);
+  scroll-margin-bottom: 16px;
 }
 .beaches a[aria-current] { border: 2px solid var(--coastal-link); background: #e1f3ef; }
 .beaches span { font-size: 13px; color: var(--coastal-ink); }
+/* A link on its own line: a full 44px target. */
+.footage { display: inline-flex; align-items: center; justify-self: start; min-height: 44px; }
 .credit { margin: 0; font-size: 12px; }
 .place { margin: 0; color: var(--coastal-slate); }
 .spotSource { display: grid; gap: 4px; }
@@ -185,6 +200,7 @@
 @media (min-width: 800px) {
   .listColumn { height: var(--map-height); }
   .search { position: static; padding-block: 0; background: none; }
+  .beaches a { scroll-margin-block: 8px; }
   .results {
     flex: 1 1 auto;
     min-height: 0;

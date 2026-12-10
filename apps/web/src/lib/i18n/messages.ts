@@ -586,6 +586,7 @@ export const messages = {
   landingShowAll: ["Show all beaches", "Ver todas las playas"],
   landingClusterLabelN: ["{count} beaches", "{count} playas"],
   landingClusterNameN: ["{count} beaches: {names}. Press to zoom in.", "{count} playas: {names}. Presione para acercar el mapa."],
+  landingClusterHasSelected: ["Includes the selected beach: {name}.", "Incluye la playa seleccionada: {name}."],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof messages;

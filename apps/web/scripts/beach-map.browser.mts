@@ -175,7 +175,9 @@ async function assertAllInView(page: Page, selected: string, where: string) {
     assert.ok(item.width >= 44 && item.height >= 44, `${where}: ${item.name} is a 44 px target`);
     if (item.cluster) {
       assert.equal(item.label, String(item.ids.length));
-      assert.match(item.name, new RegExp(`^${item.ids.length} beaches: .+\\. Press to zoom in\\.$`));
+      // The count holding the selection says so in its name; no other count does.
+      const cue = item.ids.includes(selected) ? ` Includes the selected beach: ${escape(nameOf(selected))}\\.` : "";
+      assert.match(item.name, new RegExp(`^${item.ids.length} beaches: .+\\. Press to zoom in\\.${cue}$`));
     }
     for (const other of all) {
       if (other !== item) assert.ok(item.right <= other.left || other.right <= item.left || item.bottom <= other.top || other.bottom <= item.top, `${where}: ${item.name} and ${other.name} do not overlap`);
@@ -505,7 +507,7 @@ test("HERO-35: a count at the closest zoom opens its beaches as a list, by mouse
       const counts = mapRegion(page).locator("button[data-cluster]");
       const target = await counts.and(page.locator("[data-selected]")).count() ? counts.and(page.locator("[data-selected]")) : counts.first();
       const label = await target.getAttribute("aria-label");
-      if (label?.endsWith("Press to choose a beach.")) return target;
+      if (label?.includes(". Press to choose a beach.")) return target;
       const zoom = await mapZoom(page);
       await press(target);
       await eventually(async () => assert.ok(await mapZoom(page) > zoom));
@@ -517,7 +519,7 @@ test("HERO-35: a count at the closest zoom opens its beaches as a list, by mouse
     const heading = page.getByRole("heading", { level: 2, name: `${ids.length} beaches`, exact: true });
     await heading.waitFor();
     await page.waitForFunction(() => document.activeElement?.id === "beach-group-heading");
-    assert.match((await opener.getAttribute("aria-label"))!, new RegExp(`^${ids.length} beaches: .+\\. Press to choose a beach\\.$`));
+    assert.match((await opener.getAttribute("aria-label"))!, new RegExp(`^${ids.length} beaches: .+\\. Press to choose a beach\\.( Includes the selected beach: [^.]+\\.)?$`));
     const choices = page.locator("button[data-group-beach]");
     assert.deepEqual(await choices.evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-group-beach"))), ids);
     for (const box of await choices.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height))) assert.ok(box >= 44);
@@ -681,7 +683,9 @@ test("HERO-35: a refresh and a language switch keep the view, the search, the ma
   await page.getByRole("button", { name: "Centrar el mapa", exact: true }).tap();
   await mapRegion(page, "Mapa de playas").locator("button[data-cluster]").first().waitFor();
   const labels = await mapRegion(page, "Mapa de playas").locator("button[data-cluster]").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
-  for (const label of labels) assert.match(label!, /^\d+ playas: .+\. Presione para acercar el mapa\.$/);
+  for (const label of labels) assert.match(label!, /^\d+ playas: .+\. Presione para acercar el mapa\.( Incluye la playa seleccionada: Guiones\.)?$/);
+  assert.equal(labels.filter((label) => label!.endsWith(" Incluye la playa seleccionada: Guiones.")).length,
+    await mapRegion(page, "Mapa de playas").locator(`button[data-cluster~="${GUIONES}"]`).count(), "only the count holding Guiones names it");
   for (const viewport of [{ width: 320, height: 640 }, { width: 1280, height: 800 }]) {
     await page.setViewportSize(viewport);
     await assertNoOverflow(page);
@@ -1504,4 +1508,243 @@ test("HERO-5 timers: a refresh that removes a focused Check out keeps focus in t
   await backInView();
   await status.filter({ hasText: "You are not counted at any beach." }).waitFor();
   assert.equal(await locate.evaluate((button) => button === document.activeElement), true);
+});
+
+// HERO-35 Round 2 (accessibility). Where the focused List row sits against what sticks over the page: the sticky
+// search and the header above it, the phone bar below it (its focus ring reaches 6 px past its box).
+async function focusedRow(page: Page) {
+  return page.evaluate(() => {
+    const link = document.activeElement as HTMLElement;
+    const box = link.getBoundingClientRect();
+    const stuck = (element: Element | null) => element && ["sticky", "fixed"].includes(getComputedStyle(element).position)
+      ? element.getBoundingClientRect() : null;
+    const above = [stuck(document.querySelector('[role="search"]')), stuck(document.querySelector(".site-top"))];
+    const below = stuck(document.querySelector(".site-nav-phone"));
+    let topBand = Math.max(0, ...above.flatMap((rect) => rect ? [rect.bottom] : []));
+    let bottomBand = below && below.height ? below.top : innerHeight;
+    // From 800px the rows scroll in their own pane, which clips them (and their focus rings) at its padding box.
+    const pane = link.closest<HTMLElement>("#beach-list")!;
+    if (getComputedStyle(pane).overflowY !== "visible") {
+      const inside = pane.getBoundingClientRect().top + pane.clientTop;
+      topBand = Math.max(topBand, inside);
+      bottomBand = Math.min(bottomBand, inside + pane.clientHeight);
+    }
+    return {
+      href: link.getAttribute("href"), name: link.querySelector("strong")?.textContent ?? link.textContent,
+      top: box.top, bottom: box.bottom, topBand, bottomBand,
+    };
+  });
+}
+
+// Tab from the search through all 59 rows, then Shift+Tab back to the first: every row that takes focus is whole
+// and clear of the sticky bars, its focus ring too.
+async function walkList(page: Page, where: string) {
+  const hrefs = await page.locator("#beach-list a").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+  assert.equal(hrefs.length, 59, `${where}: 59 rows`);
+  await page.locator("#beach-search").focus();
+  const problems: string[] = [];
+  let worst = Infinity;
+  const check = async (index: number, keys: string) => {
+    const row = await focusedRow(page);
+    assert.equal(row.href, hrefs[index], `${where}: ${keys} reaches row ${index + 1}`);
+    worst = Math.min(worst, row.top - 6 - row.topBand, row.bottomBand - row.bottom - 6);
+    if (row.top - 6 < row.topBand || row.bottom + 6 > row.bottomBand) problems.push(`${keys} ${row.name}: ${JSON.stringify(row)}`);
+  };
+  for (let index = 0; index < hrefs.length; index++) {
+    await page.keyboard.press("Tab");
+    await check(index, "Tab");
+  }
+  for (let index = hrefs.length - 2; index >= 0; index--) {
+    await page.keyboard.press("Shift+Tab");
+    await check(index, "Shift+Tab");
+  }
+  assert.deepEqual(problems, [], `${where}: no focused row is under a sticky bar`);
+  return worst;
+}
+
+test("HERO-35 Round 2: below 800px a List row that takes focus, by Tab or Shift+Tab, stays clear of the sticky search", { timeout: 300_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  const sizes = [
+    { width: 320, height: 844 }, { width: 390, height: 844 }, { width: 640, height: 900 },
+    { width: 640, height: 900, large: true }, { width: 750, height: 900 },
+  ];
+  for (const locale of ["en", "es-CR"] as const) {
+    for (const { large, ...viewport } of sizes) {
+      const where = `${viewport.width}x${viewport.height}${large ? " 200% text" : ""} ${locale}`;
+      const page = await newMobilePage(browser, viewport);
+      if (locale === "es-CR") await page.context().addCookies([{ name: "bh-locale", value: "es-CR", url: app }]);
+      await fakeGoogle(page);
+      await page.goto(`${app}/map`);
+      if (large) await page.addStyleTag({ content: "html { font-size: 200% }" });
+      await page.locator("[data-surf-map] button").first().waitFor();
+      await viewButton(page, locale === "en" ? "List" : "Lista").click();
+      await page.locator("#beach-list a").first().waitFor();
+      // The room kept for the search follows its measured height (it grows with the text).
+      await eventually(async () => {
+        const room = await page.locator("#beach-list").evaluate((nav) => ({
+          kept: parseFloat(getComputedStyle(nav.querySelector("a")!).scrollMarginTop),
+          search: Math.ceil(document.querySelector('[role="search"]')!.getBoundingClientRect().height),
+        }));
+        assert.equal(room.kept, room.search + 16, `${where}: scroll-margin-top is the search's height + 16`);
+      });
+      const worst = await walkList(page, where);
+      t.diagnostic(`${where}: 59 rows by Tab and 58 by Shift+Tab, smallest clearance ${worst.toFixed(1)}px`);
+      await page.close();
+    }
+  }
+  // From 800px the search does not stick and the rows scroll in their own pane, a little room above them.
+  const wide = await newMobilePage(browser, { width: 1280, height: 900 });
+  await fakeGoogle(wide);
+  await wide.goto(`${app}/map`);
+  await markersReady(wide);
+  await viewButton(wide, "List").click();
+  assert.equal(await wide.locator("#beach-list a").first().evaluate((link) => getComputedStyle(link).scrollMarginTop), "8px");
+  await walkList(wide, "1280x900 en");
+});
+
+// Contrast of two colours (WCAG relative luminance).
+function contrast(a: string, b: string) {
+  const luminance = (colour: string) => {
+    const channels = colour.startsWith("#") ? [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16))
+      : colour.match(/\d+/g)!.slice(0, 3).map(Number);
+    const [r, g, b] = channels.map((value) => {
+      const c = value / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+test("HERO-35 Round 2: the count holding the selected beach says so and shows it at 3:1 and in forced colours; modified clicks and the footage link", { timeout: 120_000 }, async (t) => {
+  const app = localUrl("APP_URL");
+  const browser = await launchTestBrowser(t);
+  for (const [locale, cue, region] of [
+    ["en", "Includes the selected beach: Pavones.", "Map of beaches"],
+    ["es-CR", "Incluye la playa seleccionada: Pavones.", "Mapa de playas"],
+  ] as const) {
+    const page = await newMobilePage(browser, VIEWPORT);
+    if (locale === "es-CR") await page.context().addCookies([{ name: "bh-locale", value: "es-CR", url: app }]);
+    await fakeGoogle(page);
+    await page.goto(`${app}/map?beach=pavones`);
+    await page.locator("[data-surf-map] button").first().waitFor();
+    // Pavones opens inside a count: only that count names it, and it stays a zoom button, not a pressed one.
+    const counts = await mapRegion(page, region).locator("button[data-cluster]").evaluateAll((buttons) => buttons.map((button) => ({
+      ids: button.getAttribute("data-cluster")!.split(" "), label: button.getAttribute("aria-label") ?? "",
+      selected: button.hasAttribute("data-selected"), pressed: button.getAttribute("aria-pressed"),
+    })));
+    const holding = counts.filter(({ ids }) => ids.includes("pavones"));
+    assert.equal(holding.length, 1, `${locale}: Pavones is in a count when the map opens`);
+    assert.ok(holding[0].selected && holding[0].label.endsWith(` ${cue}`), `${locale}: ${holding[0].label}`);
+    assert.equal(holding[0].pressed, null, `${locale}: no aria-pressed on a count`);
+    for (const other of counts.filter(({ ids }) => !ids.includes("pavones"))) {
+      assert.ok(!other.selected && !other.label.includes(cue.split(":")[0]), `${locale}: ${other.label}`);
+    }
+    // The cue follows the selection: once Pavones has a marker of its own, no count names it.
+    const count = mapRegion(page, region).locator("button[data-selected]");
+    for (let presses = 0; await count.count(); presses++) {
+      assert.ok(presses < 4, `${locale}: four presses give Pavones its own marker`);
+      const zoom = await mapZoom(page);
+      await count.tap();
+      await eventually(async () => assert.ok(await mapZoom(page) > zoom));
+    }
+    assert.equal(await mapRegion(page, region).locator("button[data-cluster~=\"pavones\"]").count(), 0);
+    for (const label of await mapRegion(page, region).locator("button[data-cluster]").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")!))) {
+      assert.ok(!label.includes(cue.split(":")[0]), `${locale}: ${label}`);
+    }
+    await page.close();
+  }
+
+  // The ring: paper, coral, then Coastal ink outside, at 3:1 or more against the paper, the map and the coral.
+  const page = await newMobilePage(browser, VIEWPORT);
+  await fakeGoogle(page);
+  await page.goto(`${app}/map?beach=pavones`);
+  await page.locator("[data-surf-map] button").first().waitFor();
+  const selectedCount = mapRegion(page).locator("button[data-selected]");
+  const rings = [...(await selectedCount.locator("span").evaluate((span) => getComputedStyle(span).boxShadow))
+    .matchAll(/(rgba?\([^)]+\)) 0px 0px 0px (\d+)px/g)].map(([, colour, spread]) => ({ colour, spread: Number(spread) }));
+  assert.deepEqual(rings, [
+    { colour: "rgb(251, 252, 250)", spread: 2 }, { colour: "rgb(255, 107, 107)", spread: 5 }, { colour: "rgb(31, 50, 59)", spread: 7 },
+  ]);
+  const ink = rings[2].colour;
+  // Paper, the base map's water and land, and the map canvas as the audit measured it.
+  for (const around of ["#fbfcfa", "#bfe9e5", "#eff3f2", "#bcebe7", "#ff6b6b"]) {
+    assert.ok(contrast(ink, around) >= 3, `ink ring against ${around}: ${contrast(ink, around).toFixed(2)}:1`);
+  }
+  t.diagnostic(`ink ring: ${contrast(ink, "#fbfcfa").toFixed(2)}:1 on paper, ${contrast(ink, "#bcebe7").toFixed(2)}:1 on the map, ${contrast(ink, "#ff6b6b").toFixed(2)}:1 next to coral`);
+
+  // Forced colours drop the rings: a Highlight border and an outline on the count mark it instead, inside the
+  // button's own focus outline.
+  await page.emulateMedia({ forcedColors: "active" });
+  const style = (target: ReturnType<Page["locator"]>) => target.evaluate((element) => {
+    const css = getComputedStyle(element);
+    const box = element.getBoundingClientRect();
+    return { border: css.borderTopWidth, outline: css.outlineStyle, outlineWidth: parseFloat(css.outlineWidth),
+      offset: parseFloat(css.outlineOffset), shadow: css.boxShadow, half: box.width / 2 };
+  });
+  const marked = await style(selectedCount.locator("span"));
+  assert.equal(marked.shadow, "none");
+  assert.deepEqual([marked.border, marked.outline, marked.outlineWidth], ["3px", "solid", 2]);
+  const plain = await style(mapRegion(page).locator("button[data-cluster]:not([data-selected]) > span").first());
+  assert.deepEqual([plain.border, plain.outline], ["2px", "none"], "an unselected count looks as before");
+  await selectedCount.focus();
+  const focused = await style(selectedCount);
+  assert.equal(focused.outline, "solid");
+  assert.ok(marked.half + marked.offset + marked.outlineWidth < focused.half + focused.offset,
+    `the count's outline sits inside the button's focus outline: ${JSON.stringify({ marked, focused })}`);
+  await page.emulateMedia({ forcedColors: "none" });
+  await page.close();
+
+  // A List row opened in a new tab or window (a modifier, or the middle button) leaves this page alone.
+  const context = await browser.newContext({ viewport: VIEWPORT, locale: "en-US" });
+  t.after(() => context.close());
+  const desk = await context.newPage();
+  // Tabs and windows the modified clicks open are closed again; only this page matters.
+  const opened: Page[] = [];
+  context.on("page", (tab) => { opened.push(tab); void tab.close(); });
+  desk.setDefaultTimeout(8_000);
+  await fakeGoogle(desk);
+  await desk.goto(`${app}/map?beach=pavones`);
+  await markersReady(desk);
+  await viewButton(desk, "List").click();
+  const moves = (await cameras(desk)).length;
+  const nosara = listItem(desk, "Nosara");
+  for (const press of [{ modifiers: ["Control"] }, { modifiers: ["Shift"] }, { modifiers: ["Meta"] }, { modifiers: ["Alt"] }, { button: "middle" }] as const) {
+    // Cmd-click opens a new tab on macOS, but Chromium on Linux loads a Meta-click in place: stop that load, so only
+    // the page's own handling of the click is left to check.
+    if ("modifiers" in press && press.modifiers[0] === "Meta") {
+      await desk.evaluate(() => addEventListener("click", (event) => { if (event.metaKey) event.preventDefault(); }, { once: true }));
+    }
+    await nosara.click(press);
+    await desk.waitForTimeout(400);
+    const what = JSON.stringify(press);
+    assert.equal(await viewButton(desk, "List").getAttribute("aria-pressed"), "true", `${what}: the List stays`);
+    assert.equal(new URL(desk.url()).searchParams.get("beach"), "pavones", `${what}: the selection stays`);
+    assert.equal((await cameras(desk)).length, moves, `${what}: the map does not move`);
+    assert.equal(await nosara.isVisible(), true);
+  }
+  // A plain click still chooses the beach and shows it on the map.
+  await nosara.click();
+  await assertSelected(desk, "Nosara", NOSARA);
+  assert.equal(await viewButton(desk, "Map").getAttribute("aria-pressed"), "true");
+
+  // "Find footage here" on its own line is a 44px target, in both languages and at phone and desktop widths.
+  for (const [locale, name] of [["en", "Find footage here"], ["es-CR", "Buscar fotos y videos de esta playa"]] as const) {
+    if (locale === "es-CR") await context.addCookies([{ name: "bh-locale", value: "es-CR", url: app }]);
+    await desk.goto(`${app}/map?beach=${NOSARA}`);
+    const link = desk.getByRole("link", { name, exact: true });
+    for (const viewport of [{ width: 320, height: 844 }, VIEWPORT, { width: 1280, height: 900 }]) {
+      await desk.setViewportSize(viewport);
+      const box = await link.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return { height: rect.height, width: rect.width, column: element.parentElement!.getBoundingClientRect().width };
+      });
+      assert.ok(box.height >= 44, `${locale} ${viewport.width}: ${name} is ${box.height}px tall`);
+      assert.ok(box.width <= box.column, `${locale} ${viewport.width}: it fits its column`);
+      await assertNoOverflow(desk);
+    }
+    await desk.setViewportSize(VIEWPORT);
+  }
 });

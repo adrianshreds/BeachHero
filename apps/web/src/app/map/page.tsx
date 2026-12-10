@@ -112,7 +112,7 @@ export default async function MapPage({ searchParams }: Props) {
             </>
           )}
           <ShakaHighlight db={db} beachId={beach.id} />
-          <Link prefetch={false} href={`/gallery?edit=1&beach=${encodeURIComponent(beach.id)}`}>{t("landingFindBeachFootage")}</Link>
+          <Link className={styles.footage} prefetch={false} href={`/gallery?edit=1&beach=${encodeURIComponent(beach.id)}`}>{t("landingFindBeachFootage")}</Link>
           {!user ? (
             <section className="panel" aria-labelledby="join-heading">
               <h3 id="join-heading">{t("joinHeading")}</h3>
